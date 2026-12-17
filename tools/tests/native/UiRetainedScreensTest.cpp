@@ -60,8 +60,8 @@ struct ScreenHost final : Host {
 		{"ui_reducedFlashing",false},
 		// Menu tooltips (TooltipSpec), on by default.
 		{"ui_tooltips",true},
-		// Join Game's list view: rows.
-		{"ui_browserView",0.0},
+		// Join Game's, Create Server's and Demos' list views.
+		{"ui_browserView",0.0},{"ui_createMapView",1.0},{"ui_demosView",0.0},
 		// The multiplayer HUD's options and spectating at their defaults
 		// (Player Setup's HUD tab, the card's Settings page).
 		{"hud_hitSound",1.0},{"hud_scorePlums",true},{"hud_crosshairNames",1.0},{"hud_crosshairAmmo",false},{"hud_itemTimers",true},{"hud_teamLocations",true},
@@ -292,12 +292,12 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"loadBack","loadSelect","loadSave","loadDelete","loadNewer","loadOlder","loadNewGame","loadOpenFolder",
 	"saveListRefresh","saveListSort","saveListFilterManual","saveListFilterAuto","saveListClear",
 	"saveBack","saveSelect","saveSave","saveOverwrite","saveNewer","saveOlder","saveOpenFolder","restartBack","restartGo",
-	"demosBack","demosSelect","demosPlay","demosDelete","demosRefresh","demosFilter","demosNewer","demosOlder","demosOpenFolder","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
+	"demosBack","demosSelect","demosPlay","demosDelete","demosRefresh","demosFilter","demosNewer","demosOlder","demosOpenFolder","demosSearch","demosSearchClear","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
 	"arenaBack","arenaTier0","arenaTier1","arenaTier2","arenaTier3","arenaTier4","arenaMatch0","arenaMatch1","arenaMatch2","arenaMatch3",
 	"arenaTierPrevious","arenaTierNext","arenaEasier","arenaHarder","arenaStart","arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
 	"multiplayerJoin","multiplayerCreate","multiplayerDemos","multiplayerSetup","multiplayerPreferences","multiplayerBack","playerSetupClose","mpPrefsBack",
 	"createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword","createMapsNewer",
-	"createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
+	"createMapsOlder","createMapSearch","createMapSearchClear","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
 	"createRevert","createResetDefaults",
 	"joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet","joinSourceLan","joinSourceFavorites",
 	"joinClearSort","joinSortReverse","joinCopyIp","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers","joinSortGameType","joinSortMap",
@@ -399,6 +399,22 @@ static void CheckSessionActions(const Document& document) {
 					std::get<std::string>(cvar->second.literal) == "ui_browserView" && !action.arguments.at("value").inputValue &&
 					std::get<double>(action.arguments.at("value").literal) == expected,
 					"Join Game's layout button asks for table, media list or graphical tiles alone");
+				continue;
+			}
+			if (id == "createMapViewList" || id == "createMapViewTiles") {
+				const double expected = id == "createMapViewTiles" ? 1.0 : 0.0;
+				Check(cvar != action.arguments.end() && action.arguments.size() == 2 &&
+					std::get<std::string>(cvar->second.literal) == "ui_createMapView" && !action.arguments.at("value").inputValue &&
+					std::get<double>(action.arguments.at("value").literal) == expected,
+					"Create Server's map layout button asks for compact list or graphical map tiles alone");
+				continue;
+			}
+			if (id == "demoViewTable" || id == "demoViewList" || id == "demoViewTiles") {
+				const double expected = id == "demoViewTiles" ? 2.0 : id == "demoViewList" ? 1.0 : 0.0;
+				Check(cvar != action.arguments.end() && action.arguments.size() == 2 &&
+					std::get<std::string>(cvar->second.literal) == "ui_demosView" && !action.arguments.at("value").inputValue &&
+					std::get<double>(action.arguments.at("value").literal) == expected,
+					"Demos' layout button asks for table, media list or graphical tiles alone");
 				continue;
 			}
 			// A check box over a CVar of two texts (Invert Mouse) picks one of them by its value;
@@ -2956,46 +2972,67 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 		return effects.actions.size() == 1 && effects.actions[0].action == action && effects.actions[0].operation == "session.menu";
 	};
 	// Two demos, newest first, the newest selected.
-	StateValues values{{"demos.count",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.filter",0.0},
-		{"demos.shot",std::string("gfx/guis/loadscreens/generic")},{"demos.kind",std::string("Render demo v10")},
-		{"demos.status",std::string("Playable")},{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
-		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.error",std::string()},
+	StateValues values{{"demos.count",2.0},{"demos.total",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.filter",0.0},
+		{"demos.search",std::string()},{"demos.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"demos.selected_name",std::string("newer")},{"demos.selected_map",std::string("q4dm1")},
+		{"demos.selected_date",std::string("10/06/2026")},{"demos.selected_length",std::string("04:12")},
+		{"demos.kind",std::string("Render demo v10")},{"demos.status",std::string("Playable")},
+		{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
+		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true},{"demos.error",std::string()},
 		{"demos.confirm",std::string("Delete demo \"newer\"? This cannot be undone.")}};
 	const char* names[] = {"newer","older"};
 	for (int row = 0; row < 2; ++row) {
 		const auto key = "demos.row"+std::to_string(row);
-		values[key+".name"] = std::string(names[row]); values[key+".map"] = std::string("-");
-		values[key+".date"] = std::string("10/06/2026"); values[key+".length"] = std::string("--:--");
+		values[key+".name"] = std::string(names[row]); values[key+".map"] = std::string("q4dm1");
+		values[key+".date"] = std::string("10/06/2026"); values[key+".length"] = std::string("04:12");
+		values[key+".kind"] = std::string("Render demo"); values[key+".shot"] = std::string("gfx/guis/loadscreens/generic");
+		values[key+".playable"] = true;
 	}
+	host.cvars["ui_demosView"] = 0.0;
 	Check(runtime.SetState(values,error,0),"publish two demos");
 	runtime.Frame(viewport,1);
-	// The 4:3 canvas is 960 dp wide, centered: x = 160 dp at 1280x720; 1 u = 1.5 dp.
-	const float x0 = 160, u = 1.5f;
-	const auto shot = bounds("demo-shot-back");
-	Check(Near(shot.x,x0+25*u) && Near(shot.y,78*u) && Near(shot.width,183*u) && Near(shot.height,137*u),
-		"the picture keeps the stock 183x137 u at 25,78 u");
-	const auto play = bounds("demo_play-plate"), remove = bounds("demo_delete-plate"), refresh = bounds("demo_refresh-plate");
-	Check(Near(play.x,x0+21*u) && Near(play.y,256*u) && Near(remove.y,293*u) && Near(refresh.x,x0+20*u) && Near(refresh.y,330*u),
-		"PLAY, DELETE and REFRESH are section plates on the stock 37 u pitch");
+	// Modern full-bleed Master-Detail layout: top command bar, master list left, docked inspector right.
+	const auto topbar = bounds("demo-topbar"), browser = bounds("demo-browser"), inspector = bounds("demo-inspector");
+	Check(topbar.width > 960 && browser.x + browser.width <= inspector.x + 1 && inspector.x + inspector.width <= 1280,
+		"the modernized Demos page fills widescreen with master list left and docked inspector right");
+	const auto shot = bounds("demo-shot-back"), play = bounds("demo_play"), remove = bounds("demo_delete"), refresh = bounds("demo_refresh");
+	Check(shot.x >= inspector.x && shot.x + shot.width <= inspector.x + inspector.width + 1 &&
+		play.x >= inspector.x && remove.x > play.x + play.width && refresh.y >= topbar.y,
+		"the hero preview and concise PLAY + Delete footer dock inside the inspector while Refresh sits in the top bar");
 	const auto row0 = bounds("row-0"), row1 = bounds("row-1");
-	Check(Near(row0.x,x0+217*u) && Near(row0.y,78*u) && Near(row1.y-row0.y,20*u) && Near(row0.width,394*u),
-		"the rows run on the stock 20 u pitch from 217,78 u");
-	const auto mvd = bounds("tag-mvd"), render = bounds("tag-render"), incomplete = bounds("tag-incomplete");
-	Check(Near(mvd.x,x0+217*u) && Near(mvd.y,43*u) && Near(mvd.height,15*u) && render.x > mvd.x + mvd.width &&
-		incomplete.x + incomplete.width <= x0+(217+394)*u + .5f,"the filter tags line up over the headings within the list's width");
+	Check(row0.x >= browser.x && row1.y >= row0.y + row0.height - 1 && row0.width > 400,
+		"table rows stack inside the master list");
+	const auto tagAll = bounds("tag-all"), mvd = bounds("tag-mvd"), render = bounds("tag-render"), incomplete = bounds("tag-incomplete");
+	Check(tagAll.y >= topbar.y && mvd.x > tagAll.x + tagAll.width && render.x > mvd.x + mvd.width &&
+		incomplete.x + incomplete.width <= topbar.x + topbar.width + 1,"filter chips line up inside the top bar");
 	const auto name = bounds("demo-head-name"), map = bounds("demo-head-map"), date = bounds("demo-head-date"), length = bounds("demo-head-length");
-	Check(Near(name.y,63*u) && map.x > name.x && date.x > map.x && length.x > date.x,"NAME, MAP, DATE and DURATION head their columns");
+	Check(map.x > name.x && date.x > map.x && length.x > date.x,"NAME, MAP, DATE and DURATION head their columns");
 	Check(text("row-1","display") == "block" && text("row-2","display") == "none" && text("row-0-selected","display") == "block",
 		"the list shows the published demos with the newest selected");
-	Check(text("row-0-name","text") == "newer" && text("row-1-date","text") == "10/06/2026" && text("row-0-length","text") == "--:--",
+	Check(text("row-0-name","text") == "newer" && text("row-1-date","text") == "10/06/2026" && text("row-0-length","text") == "04:12",
 		"each row names its demo, its date and its duration");
 	Check(text("demo-kind","text") == "Render demo v10" && text("demo-status","text") == "Playable" &&
 		text("demo-detail","text") == "Fixed recorded camera" && Near(number("demo-status","color",1),1,.001f),
-		"the kind, status and details stand under the picture; a playable demo's status is white");
+		"the kind, status and details stand inside the inspector; a playable demo's status is white");
 	Check(text("demo-empty","display") == "none" && text("demo-error","display") == "none" && text("page-older","display") == "none",
 		"no empty state, failure or pager");
-	Check(text("tag-mvd-plate","display") == "block" && text("tag-mvd-plate-set","display") == "none" && text("tag-mvd-cross","display") == "none",
-		"no filter is set");
+	Check(text("tag-all-plate-set","display") == "block" && text("tag-mvd-plate-set","display") == "none",
+		"ALL is active when no filter is set");
+	// 3-way view switcher (0 Table, 1 Media List, 2 Graphical Tiles) + controller View button cycling.
+	Check(text("demo-thead","display") == "flex" && text("row-0-table","display") == "flex" && text("row-0-media","display") == "none" &&
+		text("row-0-tile","display") == "none","Table view active by default");
+	Check(runtime.RunEvent("onViewButton",1.05,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "demoViewList",
+		"View button steps Table -> Media List");
+	host.cvars["ui_demosView"] = 1.0; runtime.Frame(viewport,1.1);
+	Check(text("demo-thead","display") == "none" && text("row-0-media","display") == "flex" && text("row-0-tile","display") == "none",
+		"Media List hides column headers and displays strip thumbnails");
+	Check(runtime.RunEvent("onViewButton",1.15,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "demoViewTiles",
+		"View button steps Media List -> Graphical Tiles");
+	host.cvars["ui_demosView"] = 2.0; runtime.Frame(viewport,1.2);
+	const auto tile0 = bounds("row-0"), tile1 = bounds("row-1");
+	Check(text("row-0-tile","display") == "flex" && Near(tile0.y,tile1.y,2) && tile1.x >= tile0.x + tile0.width - 1,
+		"Graphical Tiles arranges demo art cards side by side in a multi-column grid");
+	host.cvars["ui_demosView"] = 0.0; runtime.Frame(viewport,1.25);
 	// Arriving: the panel fades in over 150 ms and the newest demo has focus.
 	Check(runtime.RunEvent("onActivate",2,effects,error),"the page arrives");
 	runtime.Frame(viewport,2.001);
@@ -3007,18 +3044,18 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 		std::get<double>(effects.stateChanges.at("demos.pick")) == 1,"Accept on another demo selects it");
 	Check(runtime.RunEvent("demosRow0",3.1,effects,error) && requested("play"),"Accept on the selected demo plays it");
 	Check(runtime.CanActivateControl("demo_play",3.2) && runtime.CanActivateControl("demo_delete",3.2) &&
-		runtime.CanActivateControl("demo_refresh",3.2),"a playable, deletable selection enables the plates");
+		runtime.CanActivateControl("demo_refresh",3.2),"a playable, deletable selection enables PLAY, Delete and Refresh");
 	// Accept's verb (section 13.4): PLAY on PLAY and on a chosen demo that can
-	// play, DELETE on DELETE, SELECT on REFRESH.
+	// play, DELETE on Delete, SELECT on Refresh.
 	Check(runtime.FocusControl("demo_play",3.21) && runtime.AcceptPrompt("#str_231042",3.21) == "#str_231523" &&
 		runtime.FocusControl("demo_delete",3.22) && runtime.AcceptPrompt("#str_231042",3.22) == "#str_231521" &&
-		runtime.FocusControl("demo_refresh",3.23) && runtime.AcceptPrompt("#str_231042",3.23) == "#str_231042","the plates name their verbs");
+		runtime.FocusControl("demo_refresh",3.23) && runtime.AcceptPrompt("#str_231042",3.23) == "#str_231042","the controls name their verbs");
 	// A demo this build cannot play: PLAY rests disabled, Accept on it does
 	// nothing, and its status takes the error color.
 	Check(runtime.SetState({{"demos.canPlay",false},{"demos.playable",false},{"demos.canDelete",false},
 		{"demos.status",std::string("Unsupported by this build")}},error,3.3),"an unplayable demo");
 	runtime.Frame(viewport,3.4);
-	Check(!runtime.CanActivateControl("demo_play",3.4) && !runtime.CanActivateControl("demo_delete",3.4),"PLAY and DELETE rest disabled");
+	Check(!runtime.CanActivateControl("demo_play",3.4) && !runtime.CanActivateControl("demo_delete",3.4),"PLAY and Delete rest disabled");
 	Check(runtime.RunEvent("demosRow0",3.5,effects,error) && effects.actions.empty(),"Accept on it does nothing");
 	Check(Near(number("demo-status","color",0),.894f,.01f) && Near(number("demo-status","color",1),.4275f,.01f),"its status is in the error color");
 	Check(runtime.SetState({{"demos.canPlay",true},{"demos.playable",true},{"demos.canDelete",true}},error,3.6),"playable again");
@@ -3030,48 +3067,50 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 	Check(runtime.RunEvent("deleteConfirmed",4.4,effects,error) && requested("delete"),"YES deletes and closes the confirmation");
 	runtime.Frame(viewport,4.9);
 	Check(text("deleteModal","display") == "none","the confirmation has closed");
-	// A filter tag sets its filter, and clears it while set.
+	// Filter chips set/toggle/replace demos.filter.
 	Check(runtime.RunEvent("filterTag1",5,effects,error) && requested("filter") && effects.stateChanges.count("demos.filter") &&
 		std::get<double>(effects.stateChanges.at("demos.filter")) == 1,"MULTI-VIEW sets its filter");
 	runtime.Frame(viewport,5.1);
-	Check(text("tag-mvd-plate","display") == "none" && text("tag-mvd-plate-set","display") == "block" && text("tag-mvd-cross","display") == "block" &&
-		text("tag-render-plate","display") == "block","the set tag rests brighter with its close cross");
-	Check(Near(number("tag-mvd-plate-set","opacity"),.6f,.001f) && Near(number("tag-render-plate","opacity"),.28f,.001f),
-		"set tags rest at 0.60, unset ones at 0.28");
+	Check(text("tag-mvd-plate-set","display") == "block" && text("tag-all-plate-set","display") == "none" &&
+		text("tag-render-plate-set","display") == "none","the active filter chip highlights cleanly");
 	Check(runtime.RunEvent("filterTag1",5.2,effects,error) && requested("filter") &&
-		std::get<double>(effects.stateChanges.at("demos.filter")) == 0,"Accept on the set tag clears it");
+		std::get<double>(effects.stateChanges.at("demos.filter")) == 0,"Accept on the active chip clears it");
 	Check(runtime.RunEvent("filterTag3",5.3,effects,error) && std::get<double>(effects.stateChanges.at("demos.filter")) == 3,
-		"another tag replaces the filter");
-	// A failure says why over the foot of the picture.
+		"another chip replaces the filter");
+	// A failure overlays the foot of the inspector preview.
 	Check(runtime.SetState({{"demos.error",std::string("#str_231119")}},error,6),"a failed deletion");
 	runtime.Frame(viewport,6.1);
-	const auto strip = bounds("demo-error");
-	Check(text("demo-error","display") == "block" && text("demo-error-text","text") == "#str_231119" && Near(strip.y,177*u),
-		"the reason fills the stock strip at the picture's foot");
+	const auto strip = bounds("demo-error"), previewBox = bounds("demo-shot-back");
+	Check(text("demo-error","display") == "block" && text("demo-error-text","text") == "#str_231119" &&
+		strip.y >= previewBox.y && Near(strip.y + strip.height, previewBox.y + previewBox.height, 2),
+		"the error banner docks cleanly at the preview's foot");
 	// More demos than the list holds: the pager rows.
 	Check(runtime.SetState({{"demos.count",130.0},{"demos.first",64.0},{"demos.selected",64.0},{"demos.error",std::string()}},error,7),"a second page");
 	runtime.Frame(viewport,7.1);
-	Check(text("page-newer","display") == "block" && text("page-older","display") == "block","a middle page offers both neighbours");
-	// No demos: the empty state, its sentence telling a filter apart, and the
-	// plates disabled; REFRESH takes the focus.
-	Check(runtime.SetState({{"demos.count",0.0},{"demos.first",0.0},{"demos.selected",-1.0},{"demos.filter",0.0},{"demos.canPlay",false},
-		{"demos.canDelete",false}},error,8),"no demos");
+	Check(text("page-newer","display") == "flex" && text("page-older","display") == "flex","a middle page offers both neighbours");
+	// No demos: the empty state distinguishes unfiltered, filtered, and searched states; Refresh takes focus.
+	Check(runtime.SetState({{"demos.count",0.0},{"demos.first",0.0},{"demos.selected",-1.0},{"demos.filter",0.0},{"demos.search",std::string()},
+		{"demos.canPlay",false},{"demos.canDelete",false}},error,8),"no demos");
 	runtime.Frame(viewport,8.1);
-	Check(text("demo-empty","display") == "block" && text("demo-empty-text","text") == "#str_231115" && text("row-0","display") == "none" &&
+	Check(text("demo-empty","display") == "flex" && text("demo-empty-text","text") == "#str_231115" && text("row-0","display") == "none" &&
 		text("demo_emptyclear","display") == "none","the empty state says where demos come from");
 	Check(runtime.SetState({{"demos.filter",2.0}},error,8.2),"a filter hides them all");
 	runtime.Frame(viewport,8.3);
-	Check(text("demo-empty-text","text") == "#str_231118" && text("demo_emptyclear","display") == "block",
-		"the empty state says the filter hides them and offers CLEAR FILTERS");
-	Check(runtime.RunEvent("clearDemoFilter",8.32,effects,error) && requested("filter") && effects.stateChanges.count("demos.filter"),
-		"CLEAR FILTERS clears the filter and asks the session for the list again");
+	Check(text("demo-empty-text","text") == "#str_231118" && text("demo_emptyclear","display") == "flex",
+		"the empty state says the filter hides them and offers CLEAR");
+	Check(runtime.SetState({{"demos.search",std::string("q4dm99")}},error,8.31),"a search hides them all");
+	runtime.Frame(viewport,8.315);
+	Check(text("demo-empty-text","text") == "#str_234296" && text("demo_search_clear","display") == "flex",
+		"active search reveals inline clear cross and search-empty message");
+	Check(runtime.RunEvent("clearDemoFilter",8.32,effects,error) && effects.actions.size() == 2 && effects.stateChanges.count("demos.filter"),
+		"CLEAR clears filter and search and asks the session again");
 	runtime.Frame(viewport,8.34);
-	Check(text("demo_emptyclear","display") == "none" && text("demo-empty-text","text") == "#str_231115","with no filter it is not offered");
+	Check(text("demo_emptyclear","display") == "none" && text("demo-empty-text","text") == "#str_231115","with no filter or search it hides");
 	Check(runtime.SetState({{"demos.filter",2.0}},error,8.36),"the filter again");
 	runtime.Frame(viewport,8.38);
 	Check(runtime.RunEvent("onActivate",8.4,effects,error),"an empty page arrives");
 	runtime.Frame(viewport,8.6);
-	Check(runtime.FocusedControl() == "demo_refresh","REFRESH has focus");
+	Check(runtime.FocusedControl() == "demo_refresh","Refresh has focus");
 }
 
 // The title's MODS dialog (section 6): the modal grown into a list dialog, the
@@ -5896,6 +5935,7 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	}
 	const std::pair<const char*,const char*> menu[] = {{"back","createBack"},{"createMap","createMap"},{"createStart","createStart"},
 		{"createName","createName"},{"mapsNewer","createMapsNewer"},{"mapsOlder","createMapsOlder"},{"createMapCycle","createMapCycle"},
+		{"createMapSearch","createMapSearch"},{"createMapSearchClear","createMapSearchClear"},
 		{"createPassword","createPassword"},{"createRconPassword","createRconPassword"},{"createBanList","createBanList"},
 		{"createBanPick","createBanPick"},{"createBanRemove","createBanRemove"},{"createMotd","createMotd"},
 		{"createAdminPassword","createAdminPassword"},{"createRefPassword","createRefPassword"},
@@ -5957,34 +5997,67 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 		const auto found = runtime.PresentedValue(node,property); return found ? found->text : std::string("?");
 	};
 	const auto bounds = [&](const std::string& id) { Bounds b; Check(runtime.GetBounds(id,b),"a Create Server node is laid out"); return b; };
-	StateValues maps = {{"create.map_count",3.0},{"create.map_first",0.0},{"create.map_selected",1.0},{"create.map0",std::string("THE FRAGGING YARD")},
-		{"create.map1",std::string("SANDSTORM")},{"create.map2",std::string("THE LOST FLEET")},{"create.shot",std::string("gfx/guis/loadscreens/generic")},
+	host.cvars["ui_createMapView"] = 1.0;
+	StateValues maps = {{"create.map_count",3.0},{"create.map_total",3.0},{"create.map_first",0.0},{"create.map_selected",1.0},
+		{"create.map0",std::string("THE FRAGGING YARD")},{"create.map0.path",std::string("q4dm1")},
+		{"create.map0.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.map1",std::string("SANDSTORM")},{"create.map1.path",std::string("q4dm2")},
+		{"create.map1.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.map2",std::string("THE LOST FLEET")},{"create.map2.path",std::string("q4ctf1")},
+		{"create.map2.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.shot",std::string("gfx/guis/loadscreens/generic")},{"create.selected_name",std::string("SANDSTORM")},
+		{"create.selected_path",std::string("q4dm2")},{"create.summary_mode",std::string("Deathmatch")},
+		{"create.summary_players",std::string("8P")},{"create.summary_limits",std::string("20 · 10m")},
 		{"create.gametype",0.0},{"create.fraglimit",20.0},{"create.maxplayers",8.0}};
 	Check(runtime.SetState(maps,error,0.4),"publish the page");
 	Check(runtime.RunEvent("onActivate",0.5,effects,error),"the page arrives");
 	runtime.Frame(viewport,0.575);
 	Check(value("create-panel","opacity") > .3f && value("create-panel","opacity") < .7f && runtime.FocusedControl() == "create_start",
-		"its content fades in over 150 ms and CREATE SERVER takes the focus");
+		"its content fades in over 150 ms and START takes the focus");
 	runtime.Frame(viewport,0.7);
-	// The 4:3 canvas at 1280x720: x = 160 dp, 1 u = 1.5 dp.
+	// Modern full-bleed Master-Detail layout: Map Picker Gallery left, Tabbed Settings + Pinned Footer right.
 	const float x0 = 160, u = 1.5f;
-	const auto shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"),
-		start = bounds("create_start"), reset = bounds("create_reset");
-	Check(Near(shot.x,x0+45*u,1) && Near(shot.y,75*u,1) && Near(shot.width,183*u,1) && Near(list.x,x0+42*u,1) && Near(list.y,219*u,1),
-		"the levelshot and the map list stand where the stock page's do");
-	// MATCH opens on its GAME heading (22 u, the Create Server audit), then the game type on the 24 u pitch.
+	const auto mapsPane = bounds("create-maps-pane"), settingsPane = bounds("create-settings-pane"),
+		shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"),
+		start = bounds("create_start"), reset = bounds("create_reset"), banQuick = bounds("create_banlist_quick"),
+		footerBox = bounds("create-footer"), optionsBox = bounds("create-options"), promptBox = bounds("prompts");
+	Check(mapsPane.x + mapsPane.width <= settingsPane.x + 1 && settingsPane.x + settingsPane.width <= 1280 &&
+		shot.x >= mapsPane.x && list.y >= shot.y + shot.height,"Map Picker Gallery stands left of Settings Pane with Hero Briefing above maps");
+	Check(footerBox.y >= optionsBox.y + optionsBox.height - 1 && footerBox.y + footerBox.height <= promptBox.y + 1 &&
+		reset.x < banQuick.x && banQuick.x + banQuick.width < start.x,
+		"non-wordy footer (Reset icon, Ban List icon, START) pins cleanly below settings and above prompts");
+	// Graphical Map Tiles default to multi-column side-by-side layout and toggle cleanly to Compact List.
+	const auto tile0 = bounds("map-0"), tile1 = bounds("map-1");
+	Check(text("map-0-tile-shot","display") == "block" && text("map-0-list-shot","display") == "none" &&
+		Near(tile0.y,tile1.y,2) && tile1.x >= tile0.x + tile0.width - 1,
+		"Graphical Map Tiles lay out side by side with full-bleed levelshot art");
+	Check(runtime.RunEvent("onViewButton",0.701,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "createMapViewList",
+		"View button switches Map Grid -> Map List");
+	host.cvars["ui_createMapView"] = 0.0; runtime.Frame(viewport,0.702);
+	const auto rowMap0 = bounds("map-0"), rowMap1 = bounds("map-1");
+	Check(text("map-0-list-shot","display") == "block" && text("map-0-tile-shot","display") == "none" &&
+		rowMap1.y >= rowMap0.y + rowMap0.height - 1,"Compact Map List stacks full-width rows with mini thumbnails");
+	host.cvars["ui_createMapView"] = 1.0; runtime.Frame(viewport,0.703);
+	// Portrait stacks Map Gallery above Settings Pane.
+	{
+		Viewport tall; tall.canvasHeight = 720; tall.width = 720; tall.height = 1280;
+		runtime.Frame(tall,0.7035);
+		const auto tMaps = bounds("create-maps-pane"), tSet = bounds("create-settings-pane");
+		Check(tSet.y >= tMaps.y + tMaps.height - 1,"portrait stacks Map Gallery over Settings Pane");
+		runtime.Frame(viewport,0.704);
+	}
+	// MATCH opens on its GAME heading (22 u), then Game Type on the 24 u pitch inside create-options.
 	const auto gameHeading = bounds("head-game");
-	Check(Near(gameHeading.x,x0+228*u,1) && Near(gameHeading.y,73*u,1) && Near(gameHeading.height,22*u,.5f) &&
-		Near(gametype.x,x0+228*u,1) && Near(gametype.y,(73+22)*u,1) && Near(gametype.height,24*u,.5f) && Near(start.x,x0+228*u,1) &&
-		Near(start.y,397*u,1) && reset.x >= start.x+start.width+6 && Near(reset.x+reset.width,x0+(228+377)*u,1),
-		"MATCH starts with its GAME heading at 228,73 u, CREATE SERVER aligns to the column, and RESET TO DEFAULTS stands beside it flush to the column's trailing edge");
+	Check(Near(gameHeading.y,optionsBox.y,1) && Near(gameHeading.height,22*u,.5f) &&
+		Near(gametype.x,optionsBox.x,1) && Near(gametype.y,gameHeading.y+22*u,1) && Near(gametype.height,24*u,.5f),
+		"MATCH starts with its GAME heading at the top of create-options followed by Game Type on the 24 u pitch");
 	Check(runtime.GetControlState("create_reset") == ControlState::Disabled && text("create-fraglimit_reset","display") == "none",
-		"Reset to Defaults is disabled and row revert buttons are hidden while all settings are at default");
+		"Reset icon is disabled and row revert buttons are hidden while all settings are at default");
 	const auto strip = bounds("tab-match");
-	Check(strip.y+strip.height <= 73*u+.5f && strip.x >= x0+228*u-.5f,"the tab strip stands over the settings column");
+	Check(strip.y+strip.height <= optionsBox.y+1 && strip.x >= optionsBox.x-.5f,"the tab strip stands over the settings column");
 	const auto frag = bounds("create-fraglimit"), fragTrack = bounds("create-fraglimit-track"), fragNum = bounds("create-fraglimit_number"),
 		time = bounds("create-timelimit"), timeTrack = bounds("create-timelimit-track"), timeNum = bounds("create-timelimit_number");
-	Check(Near(frag.y,(73+22+48)*u,1) && Near(time.y,(73+22+72)*u,1) &&
+	Check(Near(frag.y,gameHeading.y+(22+48)*u,1) && Near(time.y,gameHeading.y+(22+72)*u,1) &&
 		Near(frag.width,377*u,1) && Near(time.width,377*u,1) &&
 		Near(fragNum.y,frag.y,1) && fragNum.x >= fragTrack.x+fragTrack.width+8 && fragNum.x+fragNum.width <= frag.x+frag.width &&
 		Near(timeNum.y,time.y,1) && timeNum.x >= timeTrack.x+timeTrack.width+8 && timeNum.x+timeNum.width <= time.x+time.width,
@@ -6047,8 +6120,9 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// Q steps back, and from MATCH Q wraps to SERVER.
 	Check(runtime.RunEvent("onTabNext",1.3,effects,error) && runtime.FocusedControl() == "tab-rules","E shows RULES");
 	runtime.Frame(viewport,1.35);
-	Check(text("create-ruleset_marked","display") == "block" && text("create-gametype_marked","display") == "none" && Near(bounds("head-gameplay").y,73*u,1) &&
-		Near(bounds("create-ruleset").y,(73+22)*u,1),"RULES shows its GAMEPLAY heading and the rules' rows from the column's top");
+	Check(text("create-ruleset_marked","display") == "block" && text("create-gametype_marked","display") == "none" &&
+		Near(bounds("head-gameplay").y,optionsBox.y,1) && Near(bounds("create-ruleset").y,optionsBox.y+22*u,1),
+		"RULES shows its GAMEPLAY heading and the rules' rows from the column's top");
 	// Outside team modes the team rows lock (Tourney here); the grappling
 	// hook acts under the Classic ruleset alone; the spectator lock needs
 	// spectators; a locked row's revert button locks with it.
@@ -6070,8 +6144,9 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	Check(runtime.RunEvent("onTabPrevious",1.5,effects,error) && runtime.RunEvent("onTabPrevious",1.51,effects,error) &&
 		runtime.FocusedControl() == "tab-server","Q from MATCH wraps to SERVER");
 	runtime.Frame(viewport,1.55);
-	Check(text("create-name_marked","display") == "block" && Near(bounds("head-server").y,73*u,1) && Near(bounds("create-name").y,(73+22)*u,1) &&
-		text("create-ruleset_marked","display") == "none","SERVER starts with its SERVER heading and the server's name");
+	Check(text("create-name_marked","display") == "block" && Near(bounds("head-server").y,optionsBox.y,1) &&
+		Near(bounds("create-name").y,optionsBox.y+22*u,1) && text("create-ruleset_marked","display") == "none",
+		"SERVER starts with its SERVER heading and the server's name");
 	// The password rows follow Use password, as the stock popup's do; Set
 	// password dims and hides its text while Use password is off.
 	const auto usepass = bounds("create-usepass"), password = bounds("create-password"), rcon = bounds("create-rconpassword");
@@ -6505,14 +6580,17 @@ static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 	Check(probed(CheckPointerReach(host,StroggPage(argv[21]).c_str(),"guis/menu/restartlevel_strogg.rui",{},"onActivate"),
 		{"skill-0","skill-1","skill-2","skill-3","skill-4","restart_go","restart_back"}),"the Strogg Restart Level's plates take the pointer");
 	Check(probed(CheckPointerReach(host,argv[22],"guis/menu/demos.rui",{{"demos.count",1.0},{"demos.first",0.0},{"demos.selected",0.0},
-		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true}},"onActivate"),{"row-0","tag-mvd","tag-render","tag-legacy","tag-incomplete","demo_play",
-		"demo_delete","demo_refresh","demo_openfolder","demo_back","deleteModal_yes","deleteModal_no"}),"Demos' plates, tags, demo, BACK and confirmation take the pointer");
+		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true}},"onActivate"),{"row-0","tag-all","tag-mvd","tag-render",
+		"tag-legacy","tag-incomplete","demo-search","demo_view_table","demo_view_list","demo_view_tiles","demo_play",
+		"demo_delete","demo_refresh","demo_openfolder","demo_back","deleteModal_yes","deleteModal_no"}),
+		"Demos' topbar, view switcher, rows, inspector actions, BACK and confirmation take the pointer");
 	Check(probed(CheckPointerReach(host,argv[24],"guis/menu/credits.rui",{},"onActivate"),{"credits_back"}),"Credits' BACK takes the pointer");
 	Check(probed(CheckPointerReach(host,argv[27],"guis/menu/createserver.rui",{{"create.map_count",20.0},{"create.map_first",0.0},
 		{"create.map_selected",1.0},{"create.any_modified",true},{"create.fraglimit.modified",true}},"onActivate"),
-		{"create_start","create_reset","create_back","create-name","create-fraglimit","create-fraglimit_number","create-fraglimit_reset",
+		{"create_start","create_reset","create_banlist_quick","create_back","create-map-search","create_map_view_list","create_map_view_tiles",
+		"create-name","create-fraglimit","create-fraglimit_number","create-fraglimit_reset",
 		"create-timelimit","create-timelimit_number","map-0","map-2","maps_scroll","resetModal_yes","resetModal_no"}),
-		"Create Server's options, limit sliders and text boxes, revert and reset controls, maps, map scroll and dialogs take the pointer");
+		"Create Server's map gallery, search, view switcher, options, limit sliders, revert/reset/ban controls and dialogs take the pointer");
 	Check(probed(CheckPointerReach(host,argv[28],"guis/menu/joingame.rui",{{"join.count",3.0},{"join.first",0.0},{"join.selected",0.0},
 		{"join.listed",3.0},{"join.scanning",true},{"join.progress",0.5},{"join.notice",std::string("Scanning")},{"join.detail.valid",true}},
 		"onActivate"),
@@ -7202,8 +7280,37 @@ static void CheckTouchMobile(ScreenHost& host, const char* pak0MenuDir, const ch
 		{{"arena_loaded", true}, {"arena_canStart", true}, {"arena_difficulty", 2.0}, {"arenaCampaignProgress", 3.0}, {"arena_canReset", true}},
 		"onActivate", {"arena_back", "arena_start", "tier-0"});
 	probeTouchDoc(join(pak0MenuDir, "touch/demos.rui"), "guis/menu/touch/demos.rui",
-		{{"demos.count", 1.0}, {"demos.first", 0.0}, {"demos.selected", 0.0}, {"demos.canPlay", true}, {"demos.canDelete", true}},
-		"onActivate", {"demo_back", "row-0", "demo_play", "demo_delete"});
+		{{"demos.count", 2.0}, {"demos.first", 0.0}, {"demos.selected", 0.0}, {"demos.canPlay", true}, {"demos.canDelete", true}},
+		"onActivate", {"demo_back", "tag-all", "demo-search", "demo_refresh", "demo_view_table", "demo_view_list", "demo_view_tiles",
+		 "row-0", "demo_play", "demo_delete"});
+	// Touch Demos Graphical Tiles check: 1 col on 360 dp phone portrait, 2 cols on landscape tablet.
+	{
+		Document tdDoc; std::vector<Diagnostic> tdDiags;
+		Check(tdDoc.Load(Read(join(pak0MenuDir, "touch/demos.rui").c_str()), tdDiags) && tdDiags.empty(),
+			"touch/demos.rui loads cleanly for Graphical Tiles checks");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(tdDoc, "guis/menu/touch/demos.rui", tdDiags), "touch demos runtime");
+		std::string err; Runtime::EventEffects fx;
+		host.cvars["ui_demosView"] = 2.0;
+		Check(rt.SetState({{"demos.count", 2.0}, {"demos.first", 0.0}, {"demos.selected", 0.0},
+			{"demos.row0.name", std::string("match1")}, {"demos.row1.name", std::string("match2")},
+			{"demos.row0.shot", std::string("gfx/guis/loadscreens/generic")},
+			{"demos.row1.shot", std::string("gfx/guis/loadscreens/generic")}}, err, 1.0), "touch demos tile state");
+		Check(rt.RunEvent("onActivate", 1.01, fx, err), "touch demos activate");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds p0, p1;
+		Check(rt.GetBounds("row-0", p0) && rt.GetBounds("row-1", p1) &&
+			p0.x >= 0.f && p0.x + p0.width <= static_cast<float>(phonePortrait.width) + 1.5f &&
+			p1.y >= p0.y + p0.height - 1.f,
+			"touch Demos Graphical Tiles stacks 1 column per row on 360 dp portrait phone");
+		rt.Frame(tablet, 1.4);
+		Bounds t0, t1;
+		Check(rt.GetBounds("row-0", t0) && rt.GetBounds("row-1", t1) &&
+			Near(t0.y, t1.y, 2.f) && t0.x + t0.width <= t1.x + 1.5f &&
+			t1.x + t1.width <= static_cast<float>(tablet.width) + 1.5f,
+			"touch Demos Graphical Tiles lays out 2 columns per row on landscape tablet");
+		host.cvars["ui_demosView"] = 0.0;
+	}
 	probeTouchDoc(join(pak0MenuDir, "touch/joingame.rui"), "guis/menu/touch/joingame.rui",
 		{{"join.count", 2.0}, {"join.first", 0.0}, {"join.selected", 0.0}, {"join.listed", 2.0}, {"join.detail.valid", true}},
 		"onActivate", {"join_back", "join_favorites", "join_view_table", "join_view_list", "join_view_tiles",
@@ -7239,7 +7346,36 @@ static void CheckTouchMobile(ScreenHost& host, const char* pak0MenuDir, const ch
 	}
 	probeTouchDoc(join(pak0MenuDir, "touch/createserver.rui"), "guis/menu/touch/createserver.rui",
 		{{"create.map_count", 4.0}, {"create.map_first", 0.0}, {"create.map_selected", 0.0}, {"create.any_modified", true}},
-		"onActivate", {"create_back", "create_start", "create_reset"}, {"tab_maps", "tab_match", "tab_rules", "tab_modifiers", "tab_server"});
+		"onActivate", {"create_back", "create-map-search", "create_map_view_list", "create_map_view_tiles", "map-0",
+		 "create_start", "create_reset", "create_banlist_quick"},
+		{"tab_maps", "tab_match", "tab_rules", "tab_modifiers", "tab_server", "tab_maps"});
+	// Touch Create Server Map Tiles check: 1 col on 360 dp phone portrait, 2 cols on landscape tablet.
+	{
+		Document tcDoc; std::vector<Diagnostic> tcDiags;
+		Check(tcDoc.Load(Read(join(pak0MenuDir, "touch/createserver.rui").c_str()), tcDiags) && tcDiags.empty(),
+			"touch/createserver.rui loads cleanly for Graphical Map Tiles checks");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(tcDoc, "guis/menu/touch/createserver.rui", tcDiags), "touch createserver runtime");
+		std::string err; Runtime::EventEffects fx;
+		host.cvars["ui_createMapView"] = 1.0;
+		Check(rt.SetState({{"create.map_count", 2.0}, {"create.map_first", 0.0}, {"create.map_selected", 0.0},
+			{"create.map0", std::string("THE FRAGGING YARD")}, {"create.map1", std::string("SANDSTORM")},
+			{"create.map0.shot", std::string("gfx/guis/loadscreens/generic")},
+			{"create.map1.shot", std::string("gfx/guis/loadscreens/generic")}}, err, 1.0), "touch map tile state");
+		Check(rt.RunEvent("onActivate", 1.01, fx, err), "touch createserver activate");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds p0, p1;
+		Check(rt.GetBounds("map-0", p0) && rt.GetBounds("map-1", p1) &&
+			p0.x >= 0.f && p0.x + p0.width <= static_cast<float>(phonePortrait.width) + 1.5f &&
+			p1.y >= p0.y + p0.height - 1.f,
+			"touch Create Server Map Tiles stacks 1 column per row on 360 dp portrait phone");
+		rt.Frame(tablet, 1.4);
+		Bounds t0, t1;
+		Check(rt.GetBounds("map-0", t0) && rt.GetBounds("map-1", t1) &&
+			Near(t0.y, t1.y, 2.f) && t0.x + t0.width <= t1.x + 1.5f &&
+			t1.x + t1.width <= static_cast<float>(tablet.width) + 1.5f,
+			"touch Create Server Map Tiles lays out 2 columns per row on landscape tablet");
+	}
 	probeTouchDoc(join(pak0MenuDir, "touch/mp_welcome.rui"), "guis/menu/touch/mp_welcome.rui",
 		{{"mp.welcome.team_mode", true}, {"mp.join0.shown", true}, {"mp.join0.available", true}},
 		"open", {"join-slot-0", "prompt-mainmenu", "prompt-leave"}, {"tab_server", "tab_players", "tab_settings", "tab_join"});
@@ -8969,10 +9105,12 @@ int main(int argc, char** argv) {
 			"load-shot-back","load_go-plate");
 		StateValues demos{{"demos.count",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.kind",std::string("Render demo v10")},
 			{"demos.status",std::string("Playable")},{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
-			{"demos.row0.name",std::string("newer")},{"demos.row0.map",std::string("-")},{"demos.row0.date",std::string("11/02/2026")},
-			{"demos.row0.length",std::string("--:--")},{"demos.row1.name",std::string("older")},{"demos.row1.length",std::string("--:--")}};
-		CheckListTextScale(host,argv[22],"guis/menu/demos.rui",demos,"demo-list",{"demo-kind","demo-status","demo-detail"},
-			"demo-shot-back","demo_play-plate");
+			{"demos.canPlay",true},{"demos.canDelete",true},{"demos.selected_name",std::string("newer")},
+			{"demos.row0.name",std::string("newer")},{"demos.row0.map",std::string("q4dm1")},{"demos.row0.date",std::string("11/02/2026")},
+			{"demos.row0.length",std::string("04:12")},{"demos.row1.name",std::string("older")},{"demos.row1.length",std::string("03:05")}};
+		CheckTextScaleCase(host,{argv[22],"guis/menu/demos.rui",demos,{"onActivate"},
+			{{{"demo-topbar","demo-workspace"}}},{{"demo-search-viewport","demo-search"}},
+			{"demo_play","demo_delete","demo_refresh","demo_back"}});
 	}
 	if (runs("pages")) CheckPagesTextScale(host,argv);
 	if (runs("strogg-pages")) {

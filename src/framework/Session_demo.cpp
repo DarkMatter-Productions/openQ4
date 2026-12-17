@@ -547,6 +547,7 @@ static void DemoProbeEntry( demoLibraryEntry_t &entry ) {
 			entry.cleanEnd = info.cleanEnd;
 			entry.durationMS = info.durationMS;
 			entry.mapName = DemoSanitizeText( info.mapName );
+			entry.mapPath = entry.mapName;
 			entry.gameType = DemoSanitizeText( info.gameType );
 			entry.status = DemoLocalized( info.compatible ? "#str_41546" : "#str_41547" );
 			entry.details = DemoLocalized(
@@ -635,6 +636,7 @@ static void DemoProbeEntry( demoLibraryEntry_t &entry ) {
 				idStr map = retailMap;
 				map.StripLeadingOnce( "maps/" );
 				map.StripFileExtension();
+				entry.mapPath = map;
 				entry.mapName = DemoSanitizeText( Session_LevelDisplayName( map, "" ) );
 			}
 		} else if ( ambiguousWrapper && !decodedOpenQ4Stream ) {
@@ -664,6 +666,7 @@ static void DemoProbeEntry( demoLibraryEntry_t &entry ) {
 				}
 				entry.gameType = info.header.GetString( "mode" );
 				if ( !info.firstMap.IsEmpty() ) {
+					entry.mapPath = info.firstMap;
 					entry.mapName = DemoSanitizeText( Session_LevelDisplayName( info.firstMap, info.firstEntityFilter ) );
 				}
 				const int levels = info.summarized ? info.summary.GetInt( "segments" ) : 0;
@@ -750,6 +753,7 @@ static void DemoProbeEntry( demoLibraryEntry_t &entry ) {
 			entry.cleanEnd = info.cleanEnd;
 			entry.durationMS = info.durationMS;
 			entry.mapName = DemoSanitizeText( info.mapName );
+			entry.mapPath = entry.mapName;
 			entry.gameType = DemoSanitizeText( info.gameType );
 			entry.serverName = DemoSanitizeText( info.serverName );
 			entry.players = DemoSanitizeText( info.players );

@@ -136,6 +136,7 @@ struct demoLibraryEntry_t {
 	idStr					path;
 	idStr					displayName;
 	idStr					mapName;
+	idStr					mapPath;
 	idStr					gameType;
 	idStr					format;
 	idStr					status;
@@ -914,6 +915,7 @@ public:
 	int					retainedDemoFirst;
 	int					retainedDemoSelected;
 	int					retainedDemoFilter;
+	idStr				retainedDemoSearch;
 	// The multiplayer Escape and Welcome cards, loaded inside each
 	// multiplayer level load; the card covering the game's menu now (NULL:
 	// none) and whether it is Welcome; a stock page that took the menu over
@@ -997,6 +999,8 @@ public:
 	idList<int>			retainedCreateMaps;		// the map decls the chosen game type plays, in list order
 	int					retainedCreateMapFirst;	// the first of them the list holds
 	int					retainedCreateMapSelected;	// the chosen one among them (-1: none)
+	int					retainedCreateMapTotal;	// maps matching the chosen game type before search filtering
+	idStr				retainedCreateMapSearch;	// live case-insensitive filter for Create Server maps
 	idStrList			retainedCreateBanGuids;		// PLAYER BAN LIST's rows' GUIDs, in list order
 	int					retainedCreateBanSelected;	// the chosen row (-1: none)
 	idUserInterface *	guiRetainedJoin;		// the retained Join Game sub-page (NULL until it loads)

@@ -124,6 +124,8 @@ idCVar ui_controllerNotice( "ui_controllerNotice", "0", CVAR_GUI | CVAR_INTEGER 
 idCVar ui_retained( "ui_retained", "1", CVAR_GUI | CVAR_BOOL | CVAR_ARCHIVE, "use the retained interface by default; 0 selects the stock interface" );
 idCVar ui_hudScale( "ui_hudScale", "1", CVAR_GUI | CVAR_FLOAT | CVAR_ARCHIVE, "retained status bar scale, independent of menus", .5f, 2.0f );
 idCVar ui_browserView( "ui_browserView", "0", CVAR_GUI | CVAR_INTEGER | CVAR_ARCHIVE, "the server browser's list: 0 table, 1 media list, 2 graphical tiles", 0, 2 );
+idCVar ui_createMapView( "ui_createMapView", "1", CVAR_GUI | CVAR_INTEGER | CVAR_ARCHIVE, "Start Server map picker: 0 compact list, 1 graphical map tiles", 0, 1 );
+idCVar ui_demosView( "ui_demosView", "0", CVAR_GUI | CVAR_INTEGER | CVAR_ARCHIVE, "Demos library view: 0 table, 1 media list, 2 graphical tiles", 0, 2 );
 idCVar ui_hudSafeInset( "ui_hudSafeInset", "0", CVAR_GUI | CVAR_FLOAT | CVAR_ARCHIVE, "retained status bar safe inset in percent of viewport", 0.0f, 10.0f );
 idCVar ui_retainedCaptureLoadFade( "ui_retainedCaptureLoadFade", "0", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT, "diagnostic: use the engine screenshot command to capture the middle and end of the retained loading fade" );
 
@@ -10044,6 +10046,7 @@ void idSessionLocal::HandleRetainedMultiplayerPageRequest( idUserInterface *gui,
 			// Each arrival shows every demo, the newest selected, published
 			// while the page leaves.
 			retainedDemoFilter = 0;
+			retainedDemoSearch.Clear();
 			PublishRetainedDemosPage( demos, NULL, 0, NULL );
 			BeginRetainedSubpage( gui, true, RETAINED_SUBPAGE_DEMOS );
 		} else {
@@ -11069,6 +11072,7 @@ void idSessionLocal::OpenRetainedCreateServer() {
 	// Any levelshot the idle frames have not read yet, so browsing the maps
 	// never loads one.
 	PrecacheRetainedLevelshots( true );
+	retainedCreateMapSearch.Clear();
 	PublishRetainedCreateServer( page );
 	PublishRetainedCreateMaps( page, true );
 	SetGUI( page, NULL );
@@ -11114,6 +11118,76 @@ void idSessionLocal::PublishRetainedCreateServer( idUserInterface *gui ) {
 	gui->SetStateInt( "create.gametype", gameType );
 	gui->SetStateBool( "create.gametype.modified", gameTypeModified );
 	gui->SetStateBool( "create.any_modified", anyModified || gameTypeModified );
+	// Compact live match briefing telemetry for the Map Picker hero strip.
+	idStr modeLabel = RETAINED_CREATE_GAMETYPES[ gameType ];
+	{
+		const char *modesList = common->GetLanguageDict()->GetString( "#str_200929" );
+		if ( modesList != NULL && modesList[ 0 ] != '\0' && idStr::Cmp( modesList, "#str_200929" ) != 0 ) {
+			const char *p = modesList;
+			int idx = 0;
+			while ( p != NULL && *p != '\0' ) {
+				const char *semi = strchr( p, ';' );
+				if ( idx == gameType ) {
+					modeLabel.Clear();
+					if ( semi != NULL ) {
+						modeLabel.Append( p, static_cast<int>( semi - p ) );
+					} else {
+						modeLabel = p;
+					}
+					break;
+				}
+				p = semi != NULL ? semi + 1 : NULL;
+				++idx;
+			}
+		}
+	}
+	const int maxP = idMath::ClampInt( 1, 16, cvarSystem->GetCVarInteger( "si_maxPlayers" ) );
+	const int bots = idMath::ClampInt( 0, 16, cvarSystem->GetCVarInteger( "bot_minPlayers" ) );
+	const idStr playersLabel = bots > 0 ? va( "%dP (+%d)", maxP, bots ) : va( "%dP", maxP );
+	idStr limitsLabel;
+	if ( gameType == 12 ) {
+		const int waves = idMath::ClampInt( 0, 99, cvarSystem->GetCVarInteger( "si_hordeWaves" ) );
+		const int lives = idMath::ClampInt( 1, 9, cvarSystem->GetCVarInteger( "si_hordeLives" ) );
+		limitsLabel = waves > 0 ? va( "%dW · %dL", waves, lives ) : va( "%dL", lives );
+	} else {
+		const int timeLim = idMath::ClampInt( 0, 60, cvarSystem->GetCVarInteger( "si_timeLimit" ) );
+		int scoreLim = 0;
+		const char *scoreSuffix = "";
+		if ( gameType == 3 || gameType == 4 || gameType == 10 || gameType == 11 ) {
+			scoreLim = idMath::ClampInt( 1, 999, cvarSystem->GetCVarInteger( "si_captureLimit" ) );
+		} else if ( gameType == 5 ) {
+			scoreLim = idMath::ClampInt( 1, 999, cvarSystem->GetCVarInteger( "si_controlTime" ) );
+			scoreSuffix = "s";
+		} else if ( gameType == 7 || gameType == 8 || gameType == 9 ) {
+			scoreLim = idMath::ClampInt( 0, 60, cvarSystem->GetCVarInteger( "si_roundLimit" ) );
+		} else {
+			scoreLim = idMath::ClampInt( 0, 999, cvarSystem->GetCVarInteger( "si_fragLimit" ) );
+		}
+		if ( scoreLim > 0 && timeLim > 0 ) {
+			limitsLabel = va( "%d%s · %dm", scoreLim, scoreSuffix, timeLim );
+		} else if ( scoreLim > 0 ) {
+			limitsLabel = va( "%d%s", scoreLim, scoreSuffix );
+		} else if ( timeLim > 0 ) {
+			limitsLabel = va( "%dm", timeLim );
+		} else {
+			limitsLabel = "--";
+		}
+	}
+	static const char *const presetKeys[] = {
+		"#str_231960", "#str_231962", "#str_231964", "#str_231966", "#str_231981", "#str_231982",
+		"#str_231983", "#str_231988", "#str_231984", "#str_231985", "#str_41308", "#str_41467"
+	};
+	const int preset = Session_RetainedCreatePreset();
+	idStr presetLabel;
+	if ( preset >= 2 && preset <= 13 ) {
+		presetLabel = common->GetLanguageDict()->GetString( presetKeys[ preset - 2 ] );
+	} else if ( cvarSystem->GetCVarBool( "si_instagib" ) ) {
+		presetLabel = common->GetLanguageDict()->GetString( "#str_231960" );
+	}
+	gui->SetStateString( "create.summary_mode", modeLabel.c_str() );
+	gui->SetStateString( "create.summary_players", playersLabel.c_str() );
+	gui->SetStateString( "create.summary_limits", limitsLabel.c_str() );
+	gui->SetStateString( "create.summary_preset", presetLabel.c_str() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -11136,14 +11210,33 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	if ( rescan ) {
 		const char *gametype = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
 		const int count = fileSystem->GetNumMaps();
-		retainedCreateMaps.Clear();
-		for ( int pass = 0; pass < 2 && retainedCreateMaps.Num() == 0; ++pass ) {
+		idList<int> allMaps;
+		for ( int pass = 0; pass < 2 && allMaps.Num() == 0; ++pass ) {
 			for ( int i = 0; i < count; ++i ) {
 				const idDict *dict = fileSystem->GetMapDecl( i );
 				if ( pass == 0 ? MapSupportsStartServerGameType( dict, gametype ) : MapSupportsAnyMPGameType( dict ) ) {
-					retainedCreateMaps.Append( i );
+					allMaps.Append( i );
 				}
 			}
+		}
+		retainedCreateMapTotal = allMaps.Num();
+		retainedCreateMaps.Clear();
+		idStr needle = retainedCreateMapSearch;
+		needle.ToLower();
+		for ( int i = 0; i < allMaps.Num(); ++i ) {
+			if ( !needle.IsEmpty() ) {
+				const idDict *dict = fileSystem->GetMapDecl( allMaps[ i ] );
+				const char *key = dict->GetString( "name" );
+				idStr mapName = common->GetLanguageDict()->GetString( key[ 0 ] != '\0' ? key : dict->GetString( "path" ) );
+				mapName.RemoveColors();
+				mapName.ToLower();
+				idStr mapPath = dict->GetString( "path" );
+				mapPath.ToLower();
+				if ( strstr( mapName.c_str(), needle.c_str() ) == NULL && strstr( mapPath.c_str(), needle.c_str() ) == NULL ) {
+					continue;
+				}
+			}
+			retainedCreateMaps.Append( allMaps[ i ] );
 		}
 		retainedCreateMapSelected = retainedCreateMaps.Num() > 0 ? 0 : -1;
 		const idStr current = cvarSystem->GetCVarString( "si_map" );
@@ -11158,26 +11251,61 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	}
 	for ( int row = 0; row < RETAINED_CREATE_MAP_ROWS; ++row ) {
 		const int index = retainedCreateMapFirst + row;
-		idStr name;
+		idStr name, shortPath, rowShot;
 		if ( index < retainedCreateMaps.Num() ) {
 			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ index ] );
+			const char *path = dict->GetString( "path" );
 			const char *key = dict->GetString( "name" );
-			name = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : dict->GetString( "path" ) );
+			name = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : path );
 			name.RemoveColors();
+			shortPath = path;
+			shortPath.StripLeadingOnce( "mp/" );
+			rowShot = RetainedPauseShot( path );
 		}
 		gui->SetStateString( va( "create.map%d", row ), name.c_str() );
+		gui->SetStateString( va( "create.map%d.path", row ), shortPath.c_str() );
+		gui->SetStateString( va( "create.map%d.shot", row ), rowShot.c_str() );
 	}
 	idStr shot = RETAINED_LOAD_GENERIC_SHOT;
+	idStr selectedName, selectedPath;
 	if ( retainedCreateMapSelected >= 0 ) {
-		const char *path = fileSystem->GetMapDecl( retainedCreateMaps[ retainedCreateMapSelected ] )->GetString( "path" );
+		const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ retainedCreateMapSelected ] );
+		const char *path = dict->GetString( "path" );
+		const char *key = dict->GetString( "name" );
+		selectedName = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : path );
+		selectedName.RemoveColors();
+		selectedPath = path;
+		selectedPath.StripLeadingOnce( "mp/" );
 		cvarSystem->SetCVarString( "si_map", path, CVAR_ARCHIVE );
 		shot = RetainedPauseShot( path );
-	} else {
+	} else if ( retainedCreateMapSearch.IsEmpty() ) {
 		cvarSystem->SetCVarString( "si_map", "" );
+	} else {
+		const idStr current = cvarSystem->GetCVarString( "si_map" );
+		if ( !current.IsEmpty() ) {
+			shot = RetainedPauseShot( current.c_str() );
+			selectedPath = current;
+			selectedPath.StripLeadingOnce( "mp/" );
+			selectedName = selectedPath;
+			const int count = fileSystem->GetNumMaps();
+			for ( int i = 0; i < count; ++i ) {
+				const idDict *dict = fileSystem->GetMapDecl( i );
+				if ( !current.Icmp( dict->GetString( "path" ) ) ) {
+					const char *key = dict->GetString( "name" );
+					selectedName = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : current.c_str() );
+					selectedName.RemoveColors();
+					break;
+				}
+			}
+		}
 	}
 	gui->SetStateInt( "create.map_count", retainedCreateMaps.Num() );
+	gui->SetStateInt( "create.map_total", retainedCreateMapTotal );
 	gui->SetStateInt( "create.map_first", retainedCreateMapFirst );
 	gui->SetStateInt( "create.map_selected", retainedCreateMapSelected );
+	gui->SetStateString( "create.map_search", retainedCreateMapSearch.c_str() );
+	gui->SetStateString( "create.selected_name", selectedName.c_str() );
+	gui->SetStateString( "create.selected_path", selectedPath.c_str() );
 	gui->SetStateString( "create.shot", shot.c_str() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
@@ -11290,6 +11418,18 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 		retainedCreateMapFirst = first;
 		retainedCreateMapSelected = older ? first : first + RETAINED_CREATE_MAP_ROWS - 1;
 		PublishRetainedCreateMaps( gui, false );
+		return;
+	}
+	if ( !idStr::Icmp( request, "createMapSearch" ) ) {
+		retainedCreateMapSearch = Session_RetainedCreateText( gui, "create.map_search", 31 );
+		retainedCreateMapSearch.StripLeading( ' ' );
+		retainedCreateMapSearch.StripTrailingWhitespace();
+		PublishRetainedCreateMaps( gui, true );
+		return;
+	}
+	if ( !idStr::Icmp( request, "createMapSearchClear" ) ) {
+		retainedCreateMapSearch.Clear();
+		PublishRetainedCreateMaps( gui, true );
 		return;
 	}
 	if ( !idStr::Icmp( request, "createBanList" ) ) {
@@ -13026,10 +13166,28 @@ void idSessionLocal::PublishRetainedDemosPage( idUserInterface *gui, const char 
 	ScanDemoLibrary();
 	retainedDemoFilter = idMath::ClampInt( 0, RETAINED_DEMO_FILTER_COUNT - 1, retainedDemoFilter );
 	retainedDemoRows.Clear();
+	idStr needle = retainedDemoSearch;
+	needle.ToLower();
 	for ( int i = 0; i < demoLibrary.Num(); ++i ) {
-		if ( Session_DemoEntryMatchesFilter( demoLibrary[i], RETAINED_DEMO_FILTERS[ retainedDemoFilter ] ) ) {
-			retainedDemoRows.Append( i );
+		if ( !Session_DemoEntryMatchesFilter( demoLibrary[i], RETAINED_DEMO_FILTERS[ retainedDemoFilter ] ) ) {
+			continue;
 		}
+		if ( !needle.IsEmpty() ) {
+			sessionDemoText_t text;
+			Session_DemoEntryText( demoLibrary[i], text );
+			idStr nameLow = text.name;
+			nameLow.ToLower();
+			idStr mapLow = text.map;
+			mapLow.ToLower();
+			idStr pathLow = demoLibrary[i].mapPath;
+			pathLow.ToLower();
+			if ( strstr( nameLow.c_str(), needle.c_str() ) == NULL &&
+				 strstr( mapLow.c_str(), needle.c_str() ) == NULL &&
+				 strstr( pathLow.c_str(), needle.c_str() ) == NULL ) {
+				continue;
+			}
+		}
+		retainedDemoRows.Append( i );
 	}
 	const int count = retainedDemoRows.Num();
 	int select = count > 0 ? idMath::ClampInt( 0, count - 1, selectRow ) : -1;
@@ -13042,25 +13200,45 @@ void idSessionLocal::PublishRetainedDemosPage( idUserInterface *gui, const char 
 	retainedDemoSelected = select;
 	retainedDemoFirst = select > 0 ? select / RETAINED_DEMO_ROWS * RETAINED_DEMO_ROWS : 0;
 	gui->SetStateInt( "demos.filter", retainedDemoFilter );
+	gui->SetStateString( "demos.search", retainedDemoSearch.c_str() );
+	gui->SetStateInt( "demos.total", demoLibrary.Num() );
 	gui->SetStateBool( "demos.canOpenFolder", UserStorage_CanOpenFileManager() );
 	PublishRetainedDemoRows( gui );
 	PublishRetainedDemoSelection( gui, error );
 #endif
 }
 
-// Each row's demo: its name, map, date and duration.
+// Each row's demo: its name, map, date, duration, kind, playability and preview thumbnail/levelshot.
 void idSessionLocal::PublishRetainedDemoRows( idUserInterface *gui ) {
 #ifndef ID_DEDICATED
 	for ( int row = 0; row < RETAINED_DEMO_ROWS; ++row ) {
 		const int index = retainedDemoFirst + row;
 		sessionDemoText_t text;
+		idStr shot;
+		bool playable = false;
 		if ( index < retainedDemoRows.Num() ) {
-			Session_DemoEntryText( demoLibrary[ retainedDemoRows[ index ] ], text );
+			const demoLibraryEntry_t &entry = demoLibrary[ retainedDemoRows[ index ] ];
+			Session_DemoEntryText( entry, text );
+			playable = entry.playable;
+			shot = RETAINED_LOAD_GENERIC_SHOT;
+			const char *mapShotKey = !entry.mapPath.IsEmpty() ? entry.mapPath.c_str() : entry.mapName.c_str();
+			if ( mapShotKey[ 0 ] != '\0' ) {
+				shot = RetainedPauseShot( mapShotKey );
+			}
+			idStr thumbnail = entry.path;
+			thumbnail.StripFileExtension();
+			thumbnail += "_thumb";
+			if ( UI_RetainedImageSource( thumbnail.c_str() ) && fileSystem->ReadFile( va( "%s.png", thumbnail.c_str() ), NULL, NULL ) > 0 ) {
+				shot = thumbnail;
+			}
 		}
 		gui->SetStateString( va( "demos.row%d.name", row ), text.name.c_str() );
 		gui->SetStateString( va( "demos.row%d.map", row ), text.map.c_str() );
 		gui->SetStateString( va( "demos.row%d.date", row ), text.date.c_str() );
 		gui->SetStateString( va( "demos.row%d.length", row ), text.length.c_str() );
+		gui->SetStateString( va( "demos.row%d.kind", row ), text.kind.c_str() );
+		gui->SetStateString( va( "demos.row%d.shot", row ), shot.c_str() );
+		gui->SetStateBool( va( "demos.row%d.playable", row ), playable );
 	}
 	gui->SetStateInt( "demos.count", retainedDemoRows.Num() );
 	gui->SetStateInt( "demos.first", retainedDemoFirst );
@@ -13078,8 +13256,9 @@ void idSessionLocal::PublishRetainedDemoSelection( idUserInterface *gui, const c
 	if ( retainedDemoSelected >= 0 && retainedDemoSelected < retainedDemoRows.Num() ) {
 		const demoLibraryEntry_t &entry = demoLibrary[ retainedDemoRows[ retainedDemoSelected ] ];
 		Session_DemoEntryText( entry, text );
-		if ( !entry.mapName.IsEmpty() ) {
-			shot = RetainedPauseShot( entry.mapName.c_str() );
+		const char *mapShotKey = !entry.mapPath.IsEmpty() ? entry.mapPath.c_str() : entry.mapName.c_str();
+		if ( mapShotKey[ 0 ] != '\0' ) {
+			shot = RetainedPauseShot( mapShotKey );
 		}
 		// openQ4 MP-22: the recording's own thumbnail, where one was taken
 		idStr thumbnail = entry.path;
@@ -13095,6 +13274,10 @@ void idSessionLocal::PublishRetainedDemoSelection( idUserInterface *gui, const c
 	}
 	gui->SetStateInt( "demos.selected", retainedDemoSelected );
 	gui->SetStateString( "demos.shot", shot.c_str() );
+	gui->SetStateString( "demos.selected_name", text.name.c_str() );
+	gui->SetStateString( "demos.selected_map", text.map.c_str() );
+	gui->SetStateString( "demos.selected_date", text.date.c_str() );
+	gui->SetStateString( "demos.selected_length", text.length.c_str() );
 	gui->SetStateString( "demos.kind", text.kind.c_str() );
 	gui->SetStateString( "demos.status", text.status.c_str() );
 	gui->SetStateString( "demos.detail", text.detail.c_str() );
@@ -13160,6 +13343,18 @@ void idSessionLocal::HandleRetainedDemosRequest( idUserInterface *gui, const cha
 	}
 	if ( !idStr::Icmp( request, "demosFilter" ) ) {
 		retainedDemoFilter = gui->State().GetInt( "demos.filter", "0" );
+		PublishRetainedDemosPage( gui, chosen ? selectedPath.c_str() : NULL, 0, NULL );
+		return;
+	}
+	if ( !idStr::Icmp( request, "demosSearch" ) ) {
+		retainedDemoSearch = Session_RetainedCreateText( gui, "demos.search", 31 );
+		retainedDemoSearch.StripLeading( ' ' );
+		retainedDemoSearch.StripTrailingWhitespace();
+		PublishRetainedDemosPage( gui, chosen ? selectedPath.c_str() : NULL, 0, NULL );
+		return;
+	}
+	if ( !idStr::Icmp( request, "demosSearchClear" ) ) {
+		retainedDemoSearch.Clear();
 		PublishRetainedDemosPage( gui, chosen ? selectedPath.c_str() : NULL, 0, NULL );
 		return;
 	}

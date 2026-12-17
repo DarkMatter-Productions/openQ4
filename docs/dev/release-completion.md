@@ -16061,6 +16061,17 @@ heading. It is not the contents of the 14 September 2026 release. See the
   graphical map-art tiles) that adapt across 4:3, 16:9, 21:9/32:9, portrait,
   mobile touch and VR.
 
+- The rebuilt Start Server and Demos menus share the same widescreen-aware
+  Master-Detail design across desktop, portrait, mobile touch and VR. Start
+  Server pairs an adaptive graphical Map Gallery (`ui_createMapView`: tile grid
+  or compact list with thumbnails and inline map search) and live match-briefing
+  card beside tabbed settings, replacing multi-word button plates with iconic
+  Reset and Ban List controls, a concise `START` action, and `UNBAN` in the
+  shared Ban List modal. The Demos browser adds inline search, iconic Refresh
+  and Open Folder actions, a docked Demo Inspector with `PLAY` and an iconic
+  Delete control, and three layout modes persisted in `ui_demosView` (`0` table,
+  `1` media list, `2` graphical tiles).
+
 - The rebuilt server browser shows the same server card: point at a server,
   or move to it with the keyboard or a controller, to see its address,
   players and settings beside it.

@@ -125,7 +125,7 @@ enum { DEMO_CAP_PLAY = 1 << 0, DEMO_CAP_DELETE = 1 << 7 };
 enum demoLibraryType_t { DEMO_LIBRARY_MVD, DEMO_LIBRARY_RENDER };
 struct demoLibraryEntry_t {
     demoLibraryType_t type = DEMO_LIBRARY_RENDER; int capabilities = 0; bool playable = false;
-    idStr path, displayName, mapName, status;
+    idStr path, displayName, mapName, mapPath, status;
 };
 struct sessionDemoText_t { idStr name, map, date, length, kind, status, detail; };
 static bool Session_DemoEntryMatchesFilter(const demoLibraryEntry_t& entry, const char* filter) {
@@ -309,7 +309,7 @@ struct Game {
 } gameObject, *game = &gameObject;
 struct CVar { bool value = false; bool GetBool() const { return value; } } ui_retained, ui_retainedSystem, ui_retainedMultiplayer;
 // Join Game's list view (0 rows, 1 tiles).
-struct IntegerCVar { int value = 0; int GetInteger() const { return value; } } ui_browserView;
+struct IntegerCVar { int value = 0; int GetInteger() const { return value; } } ui_browserView, ui_createMapView, ui_demosView;
 // Key bindings: a bound command's key as the key lists name it ("^ikHH"),
 // and a key's name by number.
 struct idKeyInput {
@@ -750,6 +750,7 @@ public:
     // and deleted, and refusals.
     idUserInterface* guiRetainedDemos = nullptr; idList<int> retainedDemoRows;
     int retainedDemoFirst = 0, retainedDemoSelected = -1, retainedDemoFilter = 0;
+    idStr retainedDemoSearch;
     void PublishRetainedDemosPage(idUserInterface*, const char*, int, const char*); void PublishRetainedDemoRows(idUserInterface*);
     void PublishRetainedDemoSelection(idUserInterface*, const char*); void HandleRetainedDemosRequest(idUserInterface*, const char*);
     idList<demoLibraryEntry_t> demoLibrary; std::vector<demoLibraryEntry_t> demoFiles;
@@ -807,7 +808,9 @@ public:
     void PublishRetainedMpPreferences(idUserInterface* gui) { mpPrefsPublishes.push_back(gui); }
     void HandleRetainedMpPreferencesRequest(idUserInterface*, const char* request) { mpPrefsRequests.push_back(request); }
     // Its Create Server sub-page and the maps it lists; the servers started.
-    idUserInterface* guiRetainedCreate = nullptr; idList<int> retainedCreateMaps; int retainedCreateMapFirst = 0, retainedCreateMapSelected = -1;
+    idUserInterface* guiRetainedCreate = nullptr; idList<int> retainedCreateMaps;
+    int retainedCreateMapFirst = 0, retainedCreateMapSelected = -1, retainedCreateMapTotal = 0;
+    idStr retainedCreateMapSearch;
     struct retainedLevelshot_t { idStr name; bool map = false, material = false; };
     idList<retainedLevelshot_t> retainedLevelshots; int retainedLevelshotsFrom = 0; void PrecacheRetainedLevelshots(bool, bool = true);
     void QueueRetainedLevelshot(const char*, bool);
@@ -1429,12 +1432,20 @@ int main() {
         CHECK(legacyActions.empty() && s.retainedSubpageFrom == mp && mp->named.back() == "subpageEnterDemos" && s.retainedSubpageDeeper &&
               s.retainedSubpageKind == RETAINED_SUBPAGE_DEMOS && s.retainedSubpageUntil == commonObject.time + 350 && s.demoMenus.empty());
         // The library is published while the page leaves.
-        CHECK(page->state["demos.count"] == "3" && page->state["demos.selected"] == "0" && page->state["demos.filter"] == "0" &&
+        CHECK(page->state["demos.count"] == "3" && page->state["demos.total"] == "3" && page->state["demos.selected"] == "0" &&
+              page->state["demos.filter"] == "0" && page->state["demos.search"].empty() &&
               page->state["demos.row0.name"] == "newest" && page->state["demos.row2.name"] == "oldest" &&
-              page->state["demos.row3.name"].empty() && page->state["demos.canPlay"] == "1" && page->state["demos.kind"] == "Render demo");
+              page->state["demos.row3.name"].empty() && page->state["demos.canPlay"] == "1" && page->state["demos.kind"] == "Render demo" &&
+              page->state["demos.selected_name"] == "newest" && page->state["demos.row1.shot"] == s.RetainedPauseShot("mp/q4dm1"));
         s.HandleRetainedSessionRequest(mp, "multiplayerCreate"); CHECK(s.retainedSubpageKind == RETAINED_SUBPAGE_DEMOS);  // nothing else meanwhile
         commonObject.time += 350; s.UpdateRetainedSubpage();
         CHECK(s.guiActive == page && s.retainedSubpageFrom == nullptr && !s.RetainedPageActive());
+        // Live demo search filters by name/map/kind and clears cleanly.
+        page->state["demos.search"] = "q4dm1"; s.HandleRetainedSessionRequest(page, "demosSearch");
+        CHECK(page->state["demos.count"] == "1" && page->state["demos.total"] == "3" && page->state["demos.row0.name"] == "middle" &&
+              page->state["demos.selected"] == "0" && page->state["demos.selected_map"] == "mp/q4dm1");
+        s.HandleRetainedSessionRequest(page, "demosSearchClear");
+        CHECK(page->state["demos.count"] == "3" && page->state["demos.search"].empty() && page->state["demos.row0.name"] == "newest");
         // A row selects its demo, which brings its map's picture and status.
         page->state["demos.pick"] = "1"; s.HandleRetainedSessionRequest(page, "demosSelect");
         CHECK(page->state["demos.selected"] == "1" && page->state["demos.canPlay"] == "0" && page->state["demos.playable"] == "0" &&
@@ -1799,9 +1810,23 @@ int main() {
         CHECK(create->state["create.gametype"] == "0" && create->state["create.fraglimit"] == "20" && create->state["create.maxplayers"] == "8" &&
               create->state["create.teamdamage"] == "1" && create->state["create.botskill"] == "5" && create->state["create.name"] == "openQ4 Server");
         CHECK(create->state["create.password"] == "hunter2" && create->state["create.rconpassword"] == "" && create->state["create.mapcycle"] == "mapcycle");
-        CHECK(create->state["create.map_count"] == "2" && create->state["create.map0"] == "#str_q4dm1" && create->state["create.map1"] == "mp/q4dm5" &&
+        CHECK(create->state["create.map_count"] == "2" && create->state["create.map_total"] == "2" &&
+              create->state["create.map0"] == "#str_q4dm1" && create->state["create.map1"] == "mp/q4dm5" &&
+              create->state["create.map1.path"] == "q4dm5" && create->state["create.map1.shot"] == "gfx/guis/loadscreens/q4dm5" &&
               create->state["create.map2"] == "" && create->state["create.map_selected"] == "1" &&
+              create->state["create.selected_name"] == "mp/q4dm5" && create->state["create.selected_path"] == "q4dm5" &&
+              create->state["create.summary_players"] == "8P" && create->state["create.summary_limits"] == "20" &&
               create->state["create.shot"] == "gfx/guis/loadscreens/q4dm5" && cvarSystemObject.strings["si_map"] == "mp/q4dm5");
+        // Inline map search filters by map name/path and preserves si_map when empty.
+        create->state["create.map_search"] = "dm5"; s.HandleRetainedSessionRequest(create, "createMapSearch");
+        CHECK(create->state["create.map_count"] == "1" && create->state["create.map_total"] == "2" &&
+              create->state["create.map0"] == "mp/q4dm5" && create->state["create.map_selected"] == "0");
+        create->state["create.map_search"] = "nomatchmap"; s.HandleRetainedSessionRequest(create, "createMapSearch");
+        CHECK(create->state["create.map_count"] == "0" && create->state["create.map_total"] == "2" &&
+              create->state["create.map_selected"] == "-1" && cvarSystemObject.strings["si_map"] == "mp/q4dm5");
+        s.HandleRetainedSessionRequest(create, "createMapSearchClear");
+        CHECK(create->state["create.map_count"] == "2" && create->state["create.map_search"].empty() &&
+              create->state["create.map_selected"] == "1");
         // Settings: in range a verb writes its CVar and the page follows; out of
         // range it is refused and said; the player counts keep their order.
         s.HandleRetainedSessionRequest(create, "createFragLimit 35"); CHECK(cvarSystemObject.strings["si_fragLimit"] == "35" && create->state["create.fraglimit"] == "35");
@@ -5336,7 +5361,8 @@ def check_create_server(menu: str) -> None:
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuCommand(') if verb.startswith('create')} == \
         {'createBack', 'createMap', 'createStart', 'createName', 'createMapCycle', 'createPassword', 'createRconPassword',
          'createMapsNewer', 'createMapsOlder', 'createBanList', 'createBanPick', 'createBanRemove', 'createMotd',
-         'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults'}
+         'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults',
+         'createMapSearch', 'createMapSearchClear'}
     # The text fields against the generator: the name, the map cycle and the
     # two passwords, each capped at its stock field's length.
     texts = re.findall(r'\{ "(create[A-Za-z]+)",\s+"(create\.[a-z]+)",\s+"([A-Za-z_]+)",\s+(\d+) \}',
@@ -5376,6 +5402,7 @@ def check_create_server(menu: str) -> None:
               for ident, control in controls.items() if control['role'] == 'text'}
     assert policy == {'create-name': (False, False, 25), 'create-mapcycle': (False, True, 200),
                       'create-password': (True, True, 16), 'create-rconpassword': (True, True, 16),
+                      'create-map-search': (False, True, 31),
                       # the Create Server audit (30 November 2026)
                       'create-motd': (False, True, 256), 'create-adminpassword': (True, True, 64),
                       'create-refpassword': (True, True, 64)}, policy
@@ -6541,7 +6568,7 @@ def main() -> int:
         'void idSessionLocal::HandleRetainedRestartRequest(', 'idUserInterface *idSessionLocal::RetainedDemosPage(',
         'void idSessionLocal::OpenRetainedDemos(', 'void idSessionLocal::PublishRetainedDemosPage(',
         'void idSessionLocal::PublishRetainedDemoRows(', 'void idSessionLocal::PublishRetainedDemoSelection(',
-        'void idSessionLocal::HandleRetainedDemosRequest(', 'void idSessionLocal::PublishRetainedMods(',
+        'static idStr Session_RetainedCreateText(', 'void idSessionLocal::HandleRetainedDemosRequest(', 'void idSessionLocal::PublishRetainedMods(',
         'void idSessionLocal::SelectRetainedMod(', 'void idSessionLocal::OpenRestartMenu(',
         'void idSessionLocal::PublishRetainedCredits(', 'idUserInterface *idSessionLocal::RetainedArenaPage(',
         'void idSessionLocal::HandleRetainedArenaRequest(', 'idUserInterface *idSessionLocal::RetainedMultiplayerPage(',
@@ -6552,7 +6579,7 @@ def main() -> int:
         'static int Session_RetainedCreateDefaultValue(', 'static const char *Session_RetainedCreateDefaultText(',
         'static void Session_SyncRetainedHordeWaveBounds(',
         'static bool Session_ResetRetainedCreateSetting(', 'static void Session_ResetRetainedCreateDefaults(',
-        'static bool Session_RetainedCreateSettingRequest(', 'static idStr Session_RetainedCreateText(',
+        'static bool Session_RetainedCreateSettingRequest(',
         'idUserInterface *idSessionLocal::RetainedCreateServerPage(', 'void idSessionLocal::OpenRetainedCreateServer(',
         'void idSessionLocal::PublishRetainedCreateServer(', 'void idSessionLocal::PublishRetainedCreateMaps(',
         'static bool Session_BanListRow(', 'void idSessionLocal::PublishRetainedCreateBans(',

@@ -98,7 +98,7 @@ def _touch_ban_modal(doc: Document, prefix: str = "create", pick_key: str | None
          "then": [{"op": "action", "action": remove_verb}]}
     ]
     modal = touch_modal(doc, "banModal", "#str_200921", extra_contents=[list_box],
-                        yes_key="#str_200922", yes_event="banRemoveConfirmed", no_key="#str_200923", theme=theme)
+                        yes_key="#str_234281", yes_event="banRemoveConfirmed", no_key="#str_200923", theme=theme)
     doc.bind("banModal_yes.enabled", "banModal_yes", "enabled", {"op": ">=", "args": [_s(f"{prefix}.ban_selected"), 0]})
     return modal
 
@@ -681,18 +681,26 @@ def _touch_player_stats_card(doc: Document, *, plates: bool = True, match_awards
 # --------------------------------------------------------- 1. Create Server
 
 def touch_createserver() -> dict:
-    """Dedicated 1:1 physical-dp Create Server screen built inside touch_geometry()
-    with touch_subpage(): 5 category hub (Map Selection, Match, Rules, Modifiers,
-    Server), full setting/revert/visibility parity, touch tooltips, sticky Create
-    Server + Reset to Defaults footer, and touch Ban List & Reset modals."""
+    """Dedicated 1:1 physical-dp Create Server screen: direct tabbed workspace
+    (MAPS / MATCH / RULES / MODIFIERS / SERVER) with persistent selected-map &
+    live match telemetry briefing bar, inline Map Search + Compact List /
+    Graphical Map Tiles switcher (1-col phone portrait, 2-col landscape &
+    tablet), full setting/revert/visibility parity, crisp non-wordy sticky
+    footer (Reset icon + Ban List icon + 1-word START), and touch Ban List &
+    Reset modals."""
     from retained_create_server import (
         CAPTURE_TYPES, CHOICES, CONTROL_TYPES, CREATE_TABS, DUEL_TYPES,
         FRAG_TYPES, HEADINGS, MAP_ROWS, MAPCYCLE_BYTES, MOTD_BYTES,
         NAME_BYTES, PASSWORDS, ROUND_TYPES, SETTINGS, TEAM_TYPES,
-        TOURNEY_TYPES, WAVE_TYPES, among, link_row, lock_unless, password_row,
-        revert_mark, setting_action, show_when, text_row,
+        TOURNEY_TYPES, WAVE_TYPES, _icon_ban_shield, _icon_reset_centered,
+        among, link_row, lock_unless, password_row, revert_mark,
+        setting_action, show_when, text_row,
     )
-    from retained_mp_menus import match_number_row, value_row
+    from retained_join_game import (
+        _f, _icon_cross, _icon_search, _icon_view_list, _icon_view_tiles,
+        chamfer_outline,
+    )
+    from retained_mp_menus import dedupe_symbols, match_number_row, value_row
 
     theme = MARINE_THEME
     doc = Document("openq4.createserver")
@@ -700,62 +708,295 @@ def touch_createserver() -> dict:
                       ("createName", "createName"), ("createRevert", "createRevert"),
                       ("createResetDefaults", "createResetDefaults"), ("mapsNewer", "createMapsNewer"),
                       ("mapsOlder", "createMapsOlder"), ("createMotd", "createMotd"),
-                      ("createMapCycle", "createMapCycle"), ("createBanList", "createBanList")):
+                      ("createMapCycle", "createMapCycle"), ("createBanList", "createBanList"),
+                      ("createMapSearch", "createMapSearch"), ("createMapSearchClear", "createMapSearchClear")):
         doc.session(verb, cmd)
+    doc.actions["createMapViewList"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 0}}
+    doc.actions["createMapViewTiles"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 1}}
     doc.state.update({
+        b.ASPECT_STATE: {"type": "number", "initial": 0.5625, "view": "aspect"},
+        "create.tab": {"type": "number", "initial": 0},
+        "create.map_view": {"type": "number", "initial": 1, "cvar": "ui_createMapView"},
         "create.gametype": {"type": "number", "initial": 0},
         "create.map_count": {"type": "number", "initial": 0},
+        "create.map_total": {"type": "number", "initial": 0},
         "create.map_first": {"type": "number", "initial": 0},
         "create.map_selected": {"type": "number", "initial": -1},
         "create.pick": {"type": "number", "initial": -1},
         "create.shot": {"type": "string", "initial": ""},
+        "create.selected_name": {"type": "string", "initial": ""},
+        "create.selected_path": {"type": "string", "initial": ""},
+        "create.map_search": {"type": "string", "initial": ""},
+        "create.summary_mode": {"type": "string", "initial": ""},
+        "create.summary_players": {"type": "string", "initial": ""},
+        "create.summary_limits": {"type": "string", "initial": ""},
+        "create.summary_preset": {"type": "string", "initial": ""},
         "create.name": {"type": "string", "initial": ""},
         "create.motd": {"type": "string", "initial": ""},
         "create.mapcycle": {"type": "string", "initial": ""},
         "create.revert": {"type": "string", "initial": ""},
         "create.any_modified": {"type": "boolean", "initial": False},
     })
+    doc.events["onBack"] = [{"op": "action", "action": "back"}]
+    doc.events["mapSearchEntered"] = [{"op": "action", "action": "createMapSearch"}]
+
+    tab_defs = [("maps", "#str_234289"), *[(n, k) for n, k, _ in CREATE_TABS]]
+    for t_idx, (t_name, _t_key) in enumerate(tab_defs):
+        doc.events[f"tab_{t_name}"] = [{"op": "setState", "values": {"create.tab": t_idx}}]
+    doc.events["onActivate"] = [
+        {"op": "setState", "values": {"create.tab": 0}},
+        {"op": "focus", "control": "create_start"},
+    ]
 
     sizes = Sizes(None)
     tl = doc.timelines.items
+    is_tile = _ne(_s("create.map_view"), 0)
+    wide_touch = {"op": ">=", "args": [_s(b.ASPECT_STATE), 1.25]}
 
-    # --- Category 0: MAP SELECTION ---
-    shot = picture("create-shot", "", {
+    def t_icon_btn(ident: str, label_key: str, paths_rest: list, *, action: str | None = None, event: str | None = None,
+                   active: dict | None = None, paths_active: list | None = None, w: float = 44.0, h: float = 42.0,
+                   extra: list = ()) -> dict:
+        shape = chamfer_outline(cut_tl=6.0)
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.68), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid([0.03, 0.045, 0.03, 0.88])),
+            path("r", [(0.6, _f(1, -0.6)), (0.6, 6.2), (6.2, 0.6), (_f(1, -0.6), 0.6)], closed=False,
+                 stroke=stroke(solid(rgb(OLIVE, 0.8)), 1.1)),
+        ])
+        glyph = vector(f"{ident}-g", {**FULL, "display": keyword("block"), "opacity": number(0.92), "pointer-events": keyword("none")}, paths_rest)
+        kids = [bg, glyph]
+        if active is not None:
+            lit = vector(f"{ident}-lit", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+                path("f", shape, fill=solid(rgb(ORANGE, 0.32))),
+                path("e", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE)), 1.3)),
+                *(paths_active or paths_rest),
+            ])
+            doc.bind(f"{ident}-lit.display", f"{ident}-lit", "display", _sel(active, "block", "none"))
+            doc.bind(f"{ident}-g.display", f"{ident}-g", "display", _sel(active, "none", "block"))
+            kids.append(lit)
+        kids.extend(extra)
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.68)), (f"{ident}-g", "opacity", number(0.92))],
+            "hover": [(f"{ident}-bg", "opacity", number(0.95)), (f"{ident}-g", "opacity", number(1))],
+            "focus": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-g", "opacity", number(1))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-g", "opacity", number(1))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.25)), (f"{ident}-g", "opacity", number(0.3))],
+        })
+        ctrl = {"role": "button", "label": label_key, "states": ids}
+        ctrl["action" if action else "event"] = action or event
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "width": length(w), "height": length(h), "flex-shrink": number(0),
+        }, kids, control=ctrl)
+
+    # --- Persistent Compact Hero Match Briefing Strip ---
+    hero_shot = picture("create-shot", "", {
         "position": keyword("relative"), "display": keyword("block"),
-        "width": length(100, "%"), "height": length(156), "background-color": colour([0, 0, 0, 0.6]),
-    }, fit="fill")
+        "width": length(64), "height": length(44), "margin-right": length(8),
+        "flex-shrink": number(0), "background-color": colour([0, 0, 0, 0.6]),
+    }, fit="cover")
     doc.bind("create-shot.image", "create-shot", "image", _s("create.shot"))
-    shot_card = touch_card("create-shot-card", theme, [shot], pad_x=10, pad_y=10, margin_bottom=10)
-    shot_card["properties"]["width"] = length(ROW_W_DP)
+    h_name = _bound_label(doc, "create-hero-name", "create.selected_name", face="marine", size=13.5, line=17,
+                          tint=list(theme.text), nowrap=True, margin_bottom=2)
+    h_mode = _bound_label(doc, "create-hero-mode", "create.summary_mode", size=11.5, line=15, tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+    h_mode["properties"].update({"width": keyword("auto"), "margin-right": length(8), "flex-shrink": number(0), "overflow": keyword("visible")})
+    h_players = _bound_label(doc, "create-hero-players", "create.summary_players", size=11.5, line=15, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
+    h_players["properties"].update({"width": keyword("auto"), "margin-right": length(8), "flex-shrink": number(0), "overflow": keyword("visible")})
+    h_limits = _bound_label(doc, "create-hero-limits", "create.summary_limits", size=11.5, line=15, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
+    h_limits["properties"].update({"width": keyword("auto"), "flex-shrink": number(0), "overflow": keyword("visible")})
+    h_pills = group("create-hero-pills", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "align-items": keyword("center"), "width": length(100, "%"),
+    }, [h_mode, h_players, h_limits])
+    h_meta = group("create-hero-meta", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "justify-content": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+    }, [h_name, h_pills])
+    hero_strip = touch_card("create-hero", theme, [group("create-hero-row", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"),
+    }, [hero_shot, h_meta])], pad_x=10, pad_y=8, margin_bottom=8)
 
-    m_newer = button(sizes, tl, "maps-newer", "#str_231127", {"action": "mapsNewer"}, width=ROW_W_DP, theme=theme, font_size=14, pad_y=12)
+    # --- Top Scrollable Tab Strip (MAPS / MATCH / RULES / MODIFIERS / SERVER) ---
+    tab_chips = [
+        touch_chip(doc, f"tab-{t_name}", t_key, {"event": f"tab_{t_name}"}, theme=theme,
+                   active=_eq(_s("create.tab"), t_idx), font_size=12.5, min_h=38.0, margin_right=5.0, margin_bottom=4.0)
+        for t_idx, (t_name, t_key) in enumerate(tab_defs)
+    ]
+    tab_bar = group("create-tabs", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "width": length(100, "%"), "margin-bottom": length(8),
+    }, tab_chips)
+
+    # --- Tab 0: MAPS (Inline Search + View Switcher + Graphical Map Tiles / Compact List) ---
+    s_shape = chamfer_outline(cut_tl=6.0)
+    s_bg = vector("create-map-search-plate", {**FULL, "opacity": number(0.88), "pointer-events": keyword("none")}, [
+        path("bg", s_shape, fill=solid([0.03, 0.045, 0.03, 0.94])),
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.55)), 1.0)),
+    ])
+    s_focus = vector("create-map-search-focus", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE)), 1.4)),
+    ])
+    s_icon = vector("create-map-search-icon", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(16), "height": length(16),
+        "margin-left": length(10), "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+    }, _icon_search([1, 1, 1, 0.6]))
+    s_parts = {p: f"create-map-search-{p}" for p in ("viewport", "text", "selection", "caret", "composition", "validation")}
+    whole = [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))]
+    ink = lambda name, tint, w, h: vector(name, {**absolute(left=0, top=0, width=w, height=h), "display": keyword("block"),
+                                                 "opacity": number(1), "pointer-events": keyword("none")},
+                                          [path("ink", whole, fill=solid(tint))])
+    s_text = label(s_parts["text"], PLACEHOLDER, {
+        **absolute(left=2, top=0, width=4096, height=38),
+        **typeface("lowpixel", 15, 38, rgb(VALUE)), "white-space": keyword("pre"), "text-align": keyword("left"),
+    })
+    s_hint = label("create-map-search-hint", "#str_234282", {
+        **absolute(left=2, top=0, right=2), "bottom": length(0), "display": keyword("block"),
+        **typeface("lowpixel", 14, 38, [1, 1, 1, 0.38]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+    })
+    has_q = _ne(_s("create.map_search"), "")
+    doc.bind("create-map-search-hint.display", "create-map-search-hint", "display", _sel(has_q, "none", "block"))
+    s_vp = group(s_parts["viewport"], {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        "height": length(38), "overflow": keyword("hidden"),
+    }, [s_hint, ink(s_parts["selection"], rgb(ORANGE, 0.4), 0, 38), s_text,
+        ink(s_parts["caret"], [1, 1, 1, 1], 1, 38), ink(s_parts["composition"], rgb(ORANGE), 0, 1)])
+    s_val = label(s_parts["validation"], PLACEHOLDER, {**absolute(left=0, top=0, width=0, height=0), "display": keyword("none"),
+                                                       **typeface("lowpixel", 12, 16, rgb(ERROR))})
+    doc.actions["enter.create-map-search"] = {
+        "input": "string", "operation": "ui.state.set",
+        "arguments": {"key": "create.map_search", "value": {"input": "value"}, "event": "mapSearchEntered"},
+    }
+    s_ids = doc.states("create-map-search", {
+        "default": [("create-map-search-plate", "opacity", number(0.88)), ("create-map-search-focus", "opacity", number(0))],
+        "hover": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(0.6))],
+        "focus": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(1))],
+        "pressed": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(1))],
+        "disabled": [("create-map-search-plate", "opacity", number(0.35)), ("create-map-search-focus", "opacity", number(0))],
+    })
+    s_field = group("create-map-search", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "flex-grow": number(1), "min-width": length(0), "height": length(42),
+    }, [s_bg, s_focus, s_icon, s_vp, s_val], control={
+        "role": "text", "label": "#str_234282", "action": "enter.create-map-search",
+        "value": _s("create.map_search"), "maxBytes": 31, "allowEmpty": True, "parts": s_parts, "states": s_ids,
+    })
+    s_clear = t_icon_btn("create_map_search_clear", "#str_234284", _icon_cross(rgb(VALUE), 4.5), action="createMapSearchClear", w=38, h=42)
+    s_clear["properties"].update({"display": keyword("none"), "margin-left": length(4)})
+    doc.bind("create_map_search_clear.display", "create_map_search_clear", "display", _sel(has_q, "flex", "none"))
+    v_list = t_icon_btn("create_map_view_list", "#str_234291", _icon_view_list([1, 1, 1, 0.72]),
+                        paths_active=_icon_view_list([1, 1, 1, 1]), action="createMapViewList",
+                        active=_eq(_s("create.map_view"), 0), w=42, h=42)
+    v_list["properties"]["margin-left"] = length(6)
+    v_tiles = t_icon_btn("create_map_view_tiles", "#str_234290", _icon_view_tiles([1, 1, 1, 0.72]),
+                         paths_active=_icon_view_tiles([1, 1, 1, 1]), action="createMapViewTiles",
+                         active=is_tile, w=42, h=42)
+    v_tiles["properties"]["margin-left"] = length(4)
+    map_bar = group("create-map-bar", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(10),
+    }, [s_field, s_clear, v_list, v_tiles])
+
+    m_newer = button(sizes, tl, "maps-newer", "#str_231127", {"action": "mapsNewer"}, theme=theme, font_size=14, pad_y=12)
     m_newer["properties"]["display"] = keyword("none")
     doc.bind("maps-newer.display", "maps-newer", "display", _sel({"op": ">", "args": [_s("create.map_first"), 0]}, "block", "none"))
+
     map_cards = []
     for idx in range(MAP_ROWS):
         ident, key = f"map-{idx}", f"create.map{idx}"
         doc.state[key] = {"type": "string", "initial": ""}
+        doc.state[f"{key}.path"] = {"type": "string", "initial": ""}
+        doc.state[f"{key}.shot"] = {"type": "string", "initial": ""}
         chosen = {"op": "+", "args": [_s("create.map_first"), idx]}
+        vis = {"op": "<", "args": [chosen, _s("create.map_count")]}
+        sel = _eq(_s("create.map_selected"), chosen)
         ev = f"mapRow{idx}"
         doc.events[ev] = [
-            {"op": "if", "condition": _eq(_s("create.map_selected"), chosen),
+            {"op": "if", "condition": sel,
              "then": [{"op": "focus", "control": "create_start"}],
              "else": [{"op": "setState", "values": {"create.pick": idx}}, {"op": "action", "action": "createMap"}]}
         ]
-        nm = _bound_label(doc, f"{ident}-name", key, size=15, line=20, tint=list(theme.text), nowrap=True, margin_bottom=0)
-        mc = touch_list_card(doc, ident, PLACEHOLDER, {"event": ev}, [nm], theme=theme,
-                             selected=_eq(_s("create.map_selected"), chosen), min_h=48, margin_bottom=6)
-        mc["properties"]["width"] = length(ROW_W_DP)
-        doc.bind(f"{ident}.display", ident, "display", _sel({"op": "<", "args": [chosen, _s("create.map_count")]}, "block", "none"))
-        map_cards.append(mc)
-    m_older = button(sizes, tl, "maps-older", "#str_231128", {"action": "mapsOlder"}, width=ROW_W_DP, theme=theme, font_size=14, pad_y=12)
+        # Tile view hero art + scrim
+        t_shot = picture(f"{ident}-tshot", "", {**FULL, "pointer-events": keyword("none")}, fit="cover")
+        doc.bind(f"{ident}-tshot.image", f"{ident}-tshot", "image", _s(f"{key}.shot"))
+        t_scrim = vector(f"{ident}-tscrim", {**FULL, "pointer-events": keyword("none")}, [
+            path("g", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
+                 fill=linear((0, 0), (0, _f(1)), [(0, [0, 0, 0, 0.14]), (0.55, [0, 0, 0, 0.35]), (1, [0, 0, 0, 0.92])])),
+        ])
+        t_nm = _bound_label(doc, f"{ident}-tname", key, face="marine", size=14, line=18, tint=[1, 1, 1, 0.96], nowrap=True, margin_bottom=0)
+        t_cd = _bound_label(doc, f"{ident}-tcode", f"{key}.path", size=11.5, line=15, tint=[0.76, 0.82, 0.62, 0.88], nowrap=True, margin_bottom=0)
+        t_foot = group(f"{ident}-tfoot", {
+            **absolute(left=10, right=10, bottom=8), "pointer-events": keyword("none"),
+        }, [t_nm, t_cd])
+        t_hero = group(f"{ident}-hero", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+            "height": length(108), "overflow": keyword("hidden"), "pointer-events": keyword("none"),
+        }, [t_shot, t_scrim, t_foot])
+        doc.bind(f"{ident}-hero.display", f"{ident}-hero", "display", _sel(is_tile, "block", "none"))
+
+        # Compact List view row
+        l_shot = picture(f"{ident}-lshot", "", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(52), "height": length(34),
+            "margin-right": length(10), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, fit="cover")
+        doc.bind(f"{ident}-lshot.image", f"{ident}-lshot", "image", _s(f"{key}.shot"))
+        l_nm = _bound_label(doc, f"{ident}-name", key, size=14.5, line=19, tint=list(theme.text), nowrap=True, margin_bottom=0)
+        l_nm["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0), "margin-right": length(8)})
+        l_cd = _bound_label(doc, f"{ident}-code", f"{key}.path", size=12, line=16, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
+        l_cd["properties"].update({"width": keyword("auto"), "flex-shrink": number(0)})
+        l_row = group(f"{ident}-lrow", {
+            "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"), "padding-left": length(8), "padding-right": length(8),
+            "padding-top": length(6), "padding-bottom": length(6), "box-sizing": keyword("border-box"),
+            "pointer-events": keyword("none"),
+        }, [l_shot, l_nm, l_cd])
+        doc.bind(f"{ident}-lrow.display", f"{ident}-lrow", "display", _sel(is_tile, "none", "flex"))
+
+        mc = touch_list_card(doc, ident, PLACEHOLDER, {"event": ev}, [t_hero, l_row], theme=theme,
+                             selected=sel, min_h=48, display="block", margin_bottom=0)
+        mc["properties"].update({"padding-left": length(0), "padding-right": length(0),
+                                 "padding-top": length(0), "padding-bottom": length(0), "overflow": keyword("hidden")})
+        slot = group(f"{ident}-slot", {
+            "position": keyword("relative"), "display": keyword("none"), "box-sizing": keyword("border-box"),
+            "width": length(100, "%"), "padding-right": length(0), "padding-bottom": length(8),
+            "flex-shrink": number(0),
+        }, [mc])
+        doc.bind(f"{ident}-slot.display", f"{ident}-slot", "display", _sel(vis, "block", "none"))
+        doc.bind(f"{ident}-slot.width", f"{ident}-slot", "width",
+                 _sel(_and(is_tile, wide_touch), 50.0, 100.0))
+        doc.bind(f"{ident}-slot.padding-right", f"{ident}-slot", "padding-right",
+                 _sel(_and(is_tile, wide_touch), 8.0, 0.0))
+        map_cards.append(slot)
+
+    maps_grid = group("maps-grid", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "width": length(100, "%"),
+    }, map_cards)
+
+    m_empty_clr = button(sizes, tl, "maps_clear_search", "#str_234284", {"action": "createMapSearchClear"}, theme=theme, primary=True, margin_bottom=0)
+    m_empty_clr["properties"]["display"] = keyword("none")
+    doc.bind("maps_clear_search.display", "maps_clear_search", "display", _sel(has_q, "block", "none"))
+    m_empty = touch_card("maps-empty", theme, [
+        label("maps-empty-text", "#str_234283", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+            **typeface("lowpixel", 15, 20, list(theme.text_dim)), "margin-bottom": length(10),
+        }), m_empty_clr,
+    ], display="none")
+    doc.bind("maps-empty.display", "maps-empty", "display", _sel(_eq(_s("create.map_count"), 0), "block", "none"))
+
+    m_older = button(sizes, tl, "maps-older", "#str_231128", {"action": "mapsOlder"}, theme=theme, font_size=14, pad_y=12)
     m_older["properties"]["display"] = keyword("none")
     doc.bind("maps-older.display", "maps-older", "display",
              _sel({"op": "<", "args": [{"op": "+", "args": [_s("create.map_first"), MAP_ROWS]}, _s("create.map_count")]}, "block", "none"))
-    map_col = [shot_card, m_newer, *map_cards, m_older]
 
-    # --- Categories 1..4: MATCH, RULES, MODIFIERS, SERVER ---
-    width, value_x, row_h = ROW_W_DP, 168.0, ROW_H_DP
+    maps_panel = group("create-panel-maps", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+    }, [map_bar, m_newer, maps_grid, m_empty, m_older])
+    doc.bind("create-panel-maps.display", "create-panel-maps", "display", _sel(_eq(_s("create.tab"), 0), "block", "none"))
+
+    # --- Tabs 1..4: MATCH, RULES, MODIFIERS, SERVER ---
+    width, value_x, row_h = ROW_W_DP, 146.0, ROW_H_DP
     by_id = {}
     by_state = {}
     controls = {}
@@ -766,7 +1007,6 @@ def touch_createserver() -> dict:
             action = setting_action(doc, verb, "number" if kind in ("slider", "slider_entry") else kind)
             ident = f"create-{state}"
             if kind in ("slider", "slider_entry"):
-                # Plain full-width touch slider (no cramped desktop numeric entry box).
                 parts = [value_row(doc, ident, label_key, "slider", width, value_x, value=_s(key), action=action,
                                    slider=(minimum, maximum, 1, 0), row_h=row_h, placement="screen", wrap=True)]
             elif kind == "number":
@@ -801,7 +1041,6 @@ def touch_createserver() -> dict:
         doc.events["banListOpen"] = [{"op": "action", "action": "createBanList"}, {"op": "call", "event": "banModalShow"}]
         by_id["create-banlist"] = link_row(doc, "create-banlist", "#str_233845", width, row_h, "banListOpen")
 
-        # Exact game-type visibility & dependency rules from retained_create_server.py
         team, tourney = among(TEAM_TYPES), among(TOURNEY_TYPES)
         for state, types in (("fraglimit", FRAG_TYPES), ("capturelimit", CAPTURE_TYPES), ("controltime", CONTROL_TYPES)):
             show_when(doc, by_state[state], among(types))
@@ -839,33 +1078,62 @@ def touch_createserver() -> dict:
             lock_unless(doc, ident, not_ig)
         lock_unless(doc, "create-quadhog", _and(not_ig, _eq(_s("create.gametype"), 0)))
 
-    tabs = [("maps", "#str_200050", [map_col])]
-    for tab_name, tab_key, idents in CREATE_TABS:
-        col = []
+    setting_panels = []
+    for t_idx, (tab_name, _tab_key, idents) in enumerate(CREATE_TABS, start=1):
+        items = []
         for ident in idents:
             if ident in HEADINGS:
-                col.append((ident, HEADINGS[ident]))
+                items.append(heading(sizes, ident, HEADINGS[ident], theme=theme, size=14))
             else:
-                col.append(by_id[ident])
-        tabs.append((tab_name, tab_key, [col]))
+                node = by_id[ident]
+                node["properties"].update({"width": length(100, "%"), "margin-bottom": length(6)})
+                for child in node.get("children", ()):
+                    cw = child.get("properties", {}).get("width")
+                    if cw and cw.get("unit") == "dp" and abs(cw.get("value", 0) - width) < 0.5:
+                        child["properties"]["width"] = length(100, "%")
+                if ident == "create-banlist":
+                    for child in node.get("children", ()):
+                        if child.get("id") == "create-banlist-chevron":
+                            child["properties"].pop("left", None)
+                            child["properties"]["right"] = length(14)
+                        elif child.get("id") == "create-banlist-label":
+                            child["properties"].pop("width", None)
+                            child["properties"]["right"] = length(32)
+                _centre_sliders(node)
+                items.append(node)
+        panel = group(f"create-panel-{tab_name}", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(100, "%"),
+        }, items)
+        doc.bind(f"create-panel-{tab_name}.display", f"create-panel-{tab_name}", "display",
+                 _sel(_eq(_s("create.tab"), t_idx), "block", "none"))
+        setting_panels.append(panel)
 
-    # Footer: Reset to Defaults + primary Create Server
-    reset_btn = button(sizes, tl, "create_reset", "#str_233993", {"event": "resetModalShow"},
-                       theme=theme, font_size=14, pad_y=12, margin_bottom=0)
-    reset_btn["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(130), "margin-right": length(8)})
+    # --- Crisp Non-Wordy Sticky Footer: Reset Icon + Ban List Icon + 1-word START ---
+    pip = vector("create_reset-pip", {**absolute(right=6, top=6, width=6, height=6), "display": keyword("none"),
+                                      "pointer-events": keyword("none")}, [
+        path("dot", [(0, 0), (6, 0), (6, 6), (0, 6)], fill=solid(rgb(ORANGE)))])
+    doc.bind("create_reset-pip.display", "create_reset-pip", "display", _sel(_s("create.any_modified"), "block", "none"))
+    reset_btn = t_icon_btn("create_reset", "#str_233993", _icon_reset_centered([1, 1, 1, 0.9]),
+                           event="resetModalShow", w=48, h=46, extra=[pip])
+    reset_btn["properties"]["margin-right"] = length(8)
     doc.bind("create_reset.enabled", "create_reset", "enabled", _s("create.any_modified"))
-    start_btn = button(sizes, tl, "create_start", "#str_200026", {"action": "createStart"},
-                       theme=theme, primary=True, font_size=15, pad_y=12, margin_bottom=0)
-    start_btn["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(150)})
+
+    ban_btn = t_icon_btn("create_banlist_quick", "#str_233845", _icon_ban_shield([1, 1, 1, 0.88]),
+                         event="banListOpen", w=48, h=46)
+    ban_btn["properties"]["margin-right"] = length(10)
+
+    start_btn = button(sizes, tl, "create_start", "#str_234280", {"action": "createStart"},
+                       theme=theme, primary=True, font_size=17, pad_y=12, nowrap=True, margin_bottom=0)
+    start_btn["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(120)})
     f_rule = vector("create-footer-rule", {**absolute(left=0, top=0, right=0, height=1.5)}, [
-        path("r", [(0, 0.75), ({"fraction": 1}, 0.75)], closed=False, stroke=stroke(solid(rgb(theme.rail_card, 0.75)), 1.5))])
+        path("r", [(0, 0.75), (_f(1), 0.75)], closed=False, stroke=stroke(solid(rgb(theme.rail_card, 0.75)), 1.5))])
     footer = group("create-footer", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
-        "flex-wrap": keyword("wrap"), "row-gap": length(8), "width": length(100, "%"), "box-sizing": keyword("border-box"),
+        "align-items": keyword("center"), "width": length(100, "%"), "box-sizing": keyword("border-box"),
         "padding-left": length(MARGIN_DP), "padding-right": length(MARGIN_DP),
         "padding-top": length(FOOTER_PAD_DP), "padding-bottom": length(FOOTER_PAD_DP),
         "flex-shrink": number(0), "background-color": colour(list(theme.header_bg)),
-    }, [f_rule, reset_btn, start_btn])
+    }, [f_rule, reset_btn, ban_btn, start_btn])
 
     bans = _touch_ban_modal(doc, prefix="create")
     reset_modal = touch_modal(doc, "resetModal", "#str_233993", body_key="#str_233994",
@@ -874,11 +1142,10 @@ def touch_createserver() -> dict:
     doc.events["resetModalHidden"].append({
         "op": "if", "condition": _not(_s("create.any_modified")), "then": [{"op": "focus", "control": "create_start"}],
     })
-    from retained_mp_menus import dedupe_symbols
-    return dedupe_symbols(touch_subpage(doc, "create", "#str_200026", tabs, overlays=[bans, reset_modal],
-                                        back_id="create_back", back_command="createBack",
-                                        first_focus={"maps": [{"op": "focus", "control": "map-0"}]},
-                                        footer=[footer], theme=theme))
+
+    header = touch_header(doc, "create_back", "#str_200026", back_event="onBack", theme=theme)
+    return dedupe_symbols(_page_shell(doc, "create", theme, header, [hero_strip, tab_bar, maps_panel, *setting_panels],
+                                      footer=[footer], overlays=[bans, reset_modal], max_width=760))
 
 
 # ----------------------------------------------------------- 2. MP Welcome

@@ -4472,6 +4472,8 @@ void idSessionLocal::Clear() {
 	retainedCreateMaps.Clear();
 	retainedCreateMapFirst = 0;
 	retainedCreateMapSelected = -1;
+	retainedCreateMapTotal = 0;
+	retainedCreateMapSearch.Clear();
 	retainedCreateBanGuids.Clear();
 	retainedCreateBanSelected = -1;
 	guiRetainedJoin = NULL;
@@ -4511,6 +4513,7 @@ void idSessionLocal::Clear() {
 	retainedDemoFirst = 0;
 	retainedDemoSelected = -1;
 	retainedDemoFilter = 0;
+	retainedDemoSearch.Clear();
 	loadGameFailure = LOADGAME_FAILURE_NONE;
 	guiRetainedEscape = guiRetainedWelcome = guiRetainedMultiplayer = NULL;
 	guiRetainedSummary = guiRetainedArenaPause = retainedMultiplayerTarget = NULL;

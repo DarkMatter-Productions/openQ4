@@ -753,48 +753,40 @@ def link_row(doc: Document, ident: str, label_key: str, width: float, row_h: flo
 
 def ban_dialog_size() -> tuple[float, float]:
     """PLAYER BAN LIST's width and its action plates' (dp): each plate takes
-    the longest REMOVE BAN or CLOSE of any language and 50 dp, at least the
-    stock 180 dp, and the dialog both plates beside each other with its 30 and
-    33 dp margins and a 12 dp gap, at least the stock popup's width."""
-    longest = max(text_width("marine", text, 20) for key in ("#str_200922", "#str_200923") for text in table_text(key).values())
-    action_w = round(max(180.0, longest + 50), 1)
+    the longest UNBAN or CLOSE of any language and 50 dp, at least 176 dp,
+    and the dialog both plates beside each other with its 30 and 33 dp margins
+    and a 12 dp gap, at least the stock popup's width."""
+    longest = max(text_width("marine", text, 20) for key in ("#str_234281", "#str_200923") for text in table_text(key).values())
+    action_w = round(max(176.0, longest + 50), 1)
     return round(max(U * BAN_MIN_WIDTH, 2 * action_w + 30 + 33 + 12), 1), action_w
 
 
 def ban_list_modal(doc: Document, prefix: str = "create", pick_key: str | None = None, pick_verb: str = "createBanPick",
                    remove_verb: str = "createBanRemove", details: bool = False) -> dict:
-    """PLAYER BAN LIST (section 6, the list dialog as MODS builds it): the
-    game's ban list under NAME and GUID headings and an olive rule, on 20 u
-    rows with the list's light and a scrollbar, or a line saying there is
-    none; REMOVE BAN and CLOSE stand where YES and NO do. The session
-    publishes the list before the dialog shows (create.ban*) with no row
-    chosen. A row's first Accept chooses it, Accept on the chosen row moves on
-    to REMOVE BAN, which removes its ban; CLOSE and Back return to VIEW LOCAL
-    SERVER BAN LIST. The multiplayer card's Admin page shows the same dialog
-    over its own list: `prefix` names the list's state, `pick_key` the row a
-    row's Accept names and the two verbs choose a ban and remove it; with
-    `details` a third column under DETAILS gives each ban's reason and the
-    time it has left (MP-18), and the name and range share the rest."""
+    """PLAYER BAN LIST (section 6): the game's ban list under NAME and GUID
+    headings and an olive rule, on 20 u rows with the list's light and a
+    scrollbar, or a line saying there is none; concise UNBAN and CLOSE plates
+    stand at the foot. Shared by Create Server and Escape -> Admin."""
     pick_key = pick_key or f"{prefix}.ban_pick"
     doc.state.update({f"{prefix}.ban_count": {"type": "number", "initial": 0}, f"{prefix}.ban_selected": {"type": "number", "initial": -1},
                       pick_key: {"type": "number", "initial": -1}})
     doc.session(pick_verb, pick_verb)
     doc.session(remove_verb, remove_verb)
     width_dp, action_w = ban_dialog_size()
-    left, top, list_h = BAN_LIST_LEFT, BAN_LIST_TOP, BAN_LIST_H
+    left, head_top, top, list_h = BAN_LIST_LEFT, 18.0, 33.0, 187.0
     list_w = width_dp / U - 2 * left
     guid_x = round(list_w * (0.34 if details else 0.5), 1)
     detail_x = round(list_w * 0.62, 1) if details else list_w
-    heading = {**typeface("lowpixel", 13, U * 12, [1, 1, 1, 0.4]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")}
+    heading = {**typeface("lowpixel", 13, U * 12, [1, 1, 1, 0.45]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")}
     parts = [
-        label("ban-head-name", "#str_200242", {**absolute(left=U * left, top=U * 12, width=U * (guid_x - 4), height=U * 12), **heading}),
-        label("ban-head-guid", "#str_200924", {**absolute(left=U * (left + guid_x), top=U * 12,
+        label("ban-head-name", "#str_200242", {**absolute(left=U * left, top=U * head_top, width=U * (guid_x - 4), height=U * 12), **heading}),
+        label("ban-head-guid", "#str_200924", {**absolute(left=U * (left + guid_x), top=U * head_top,
               width=U * (detail_x - guid_x - (4 if details else 0)), height=U * 12), **heading}),
-        *([label("ban-head-detail", "#str_232826", {**absolute(left=U * (left + detail_x), top=U * 12,
+        *([label("ban-head-detail", "#str_232826", {**absolute(left=U * (left + detail_x), top=U * head_top,
                  width=U * (list_w - detail_x), height=U * 12), **heading})] if details else []),
-        vector("ban-rule", absolute(left=U * left, top=U * top - 0.6, width=U * list_w, height=1.2), [
-            path("rule", [(0, 0.6), ({"fraction": 1}, 0.6)], closed=False, stroke=stroke(solid(rgb(OLIVE, 0.26)), 1.2))]),
-        label("ban-empty", "#str_231130", {**absolute(left=U * left, top=U * (top + 8), width=U * list_w, height=U * 16),
+        vector("ban-rule", absolute(left=U * left, top=U * (top - 2) - 0.6, width=U * list_w, height=1.2), [
+            path("rule", [(0, 0.6), ({"fraction": 1}, 0.6)], closed=False, stroke=stroke(solid(rgb(OLIVE, 0.3)), 1.2))]),
+        label("ban-empty", "#str_231130", {**absolute(left=U * left, top=U * (top + 10), width=U * list_w, height=U * 16),
               **typeface("lowpixel", 15, U * 16, [1, 1, 1, 0.6]), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
               "display": keyword("block")}),
     ]
@@ -803,7 +795,7 @@ def ban_list_modal(doc: Document, prefix: str = "create", pick_key: str | None =
     rows = []
     width, height = U * (list_w - 16), U * BAN_ROW_H
     cell = {"white-space": keyword("nowrap"), "overflow": keyword("hidden"), "pointer-events": keyword("none")}
-    tints = ([1, 1, 1, 0.9], [1, 1, 1, 0.65])
+    tints = ([1, 1, 1, 0.92], [1, 1, 1, 0.65])
     for index in range(BAN_ROWS):
         ident, key = f"ban-row-{index}", f"{prefix}.ban{index}"
         cells = []
@@ -829,40 +821,24 @@ def ban_list_modal(doc: Document, prefix: str = "create", pick_key: str | None =
         rows.append(group(ident, {"position": keyword("relative"), "display": keyword("none"), "width": length(width), "height": length(height),
                                   "flex-shrink": number(0)}, [*row_plates(ident, width, height, selectable=True), *cells],
                           control={"role": "button", "label": PLACEHOLDER, "event": event, "states": ids}))
-    column_node = group("ban-column", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column")}, rows)
+    column_node = group("ban-column", {"position": keyword("relative"), "display": keyword("block")}, rows)
     parts.append(group("ban-list", {**absolute(left=U * left, top=U * top, width=width, height=U * list_h), "overflow": keyword("auto")},
                        [column_node]))
     parts.append(objectives_scrollbar(doc, "ban_scroll", "ban-list", OLIVE, ORANGE, U * (left + list_w) - 24, U * top, U * list_h,
                                       line_step=U * BAN_ROW_H, key="#str_200921"))
     modal = confirmation(doc, "banModal", "#str_200921", PLACEHOLDER, None, yes_event="banRemoveConfirmed", wide_title=True,
                          height_u=BAN_HEIGHT, top_u=BAN_TOP, actions_u=BAN_HEIGHT - 40, contents=parts,
-                         yes_key="#str_200922", no_key="#str_200923", width_dp=width_dp, action_w=action_w)
+                         yes_key="#str_234281", no_key="#str_200923", width_dp=width_dp, action_w=action_w)
     doc.events["banRemoveConfirmed"] = [{"op": "if", "condition": {"op": ">=", "args": [{"state": f"{prefix}.ban_selected"}, 0]},
                                          "then": [{"op": "action", "action": remove_verb}]}]
     doc.bind("banModal_yes.enabled", "banModal_yes", "enabled", {"op": ">=", "args": [{"state": f"{prefix}.ban_selected"}, 0]})
     return modal
 
 
-def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> tuple[list, dict]:
-    """The settings column under its tab strip (the multiplayer menu tree
-    audit, 20 November 2026): every setting of the stock page and its
-    ADVANCED OPTIONS popup, with the password and map cycle text fields and
-    VIEW LOCAL SERVER BAN LIST, each row shown on its tab alone
-    (CREATE_TABS). The strip is the multiplayer card's (retained_mp_menus.
-    tab_strip): the shown tab rises in the tab green, the Q and E keycaps at
-    its ends, or a controller's shoulder buttons, step through the tabs and
-    take the focus to the tab shown, and each opening starts on MATCH.
-
-    Rows follow what they act on: the limit row is the chosen game type's
-    (Frag Limit, Capture Limit or Control Time), Tourney's round limit
-    shows in Tourney alone and the Round Limit in the round modes (Clan
-    Arena, Freeze Tag, Red Rover); the team rows (Auto Balance, Shuffle Teams, Team
-    Damage, Timeouts per Team) dim outside team modes; Set password dims and
-    hides its text while Use password is off; the grappling hook dims under
-    Quake 4's ruleset; the map cycle script's name shows only while Map
-    Rotation runs it; the spectator lock dims while spectators are off; a
-    fixed loadout (Instagib, a weapon arena) dims the rules it overrides.
-    Returns the strip's nodes and the column."""
+def settings_tabs(doc: Document, width: float, value_x: float, row_h: float, modal_open: dict) -> tuple[list, dict, dict]:
+    """The settings column under its tab strip: MATCH, RULES, MODIFIERS and
+    SERVER. Uses display:block on create-options so rows never flex-shrink
+    vertically, and a flex-anchored scrollbar tracking any viewport height."""
     controls = {}
     entries = setting_rows(doc, SETTINGS, width, value_x, row_h, controls, "screen")
     by_state = {state: node for (state, *_), (_ident, node) in zip(SETTINGS, entries)}
@@ -872,7 +848,6 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     entries += [(f"create-{password[0]}", revert_mark(doc, [password_row(doc, *password, width, value_x, row_h)],
                                                       f"create-{password[0]}", password[0], width, row_h))
                 for password in PASSWORDS]
-    # The message of the day (si_motd), which players read while the map loads.
     doc.state["create.motd"] = {"type": "string", "initial": ""}
     doc.session("createMotd", "createMotd")
     doc.events["motdEntered"] = [{"op": "action", "action": "createMotd"}]
@@ -886,13 +861,11 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     mapcycle = revert_mark(doc, [text_row(doc, "create-mapcycle", "#str_200072", width, value_x, "create.mapcycle", "mapCycleEntered",
                                           MAPCYCLE_BYTES, row_h, allow_empty=True)], "create-mapcycle", "mapcycle", width, row_h)
     entries.append(("create-mapcycle", mapcycle))
-    # VIEW LOCAL SERVER BAN LIST asks for the list, then opens it over the
-    # page; its CLOSE comes back to this row.
     doc.session("createBanList", "createBanList")
     doc.events["banListOpen"] = [{"op": "action", "action": "createBanList"}, {"op": "call", "event": "banModalShow"}]
     entries.append(("create-banlist", link_row(doc, "create-banlist", "#str_233845", width, row_h, "banListOpen")))
 
-    # What each row acts on.
+    # Game-type visibility & dependency rules.
     team, tourney = among(TEAM_TYPES), among(TOURNEY_TYPES)
     for state, types in (("fraglimit", FRAG_TYPES), ("capturelimit", CAPTURE_TYPES), ("controltime", CONTROL_TYPES)):
         show_when(doc, by_state[state], among(types))
@@ -901,21 +874,15 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     show_when(doc, by_state["roundtime"], among(ROUND_TYPES))
     for state in ("hordewaves", "hordestartwave", "hordedifficulty", "hordelives", "hordeawakening"):
         show_when(doc, by_state[state], among(WAVE_TYPES))
-    # Horde has no competitive profile (the session keeps it casual).
     lock_unless(doc, controls["matchtype"], {"op": "!", "args": [among(WAVE_TYPES)]})
     script = {"op": "==", "args": [{"state": "create.maprotation"}, 3]}
     show_when(doc, mapcycle, script)
     for state in ("autobalance", "shuffle", "teamdamage", "teamlock", "forfeit", "pausedisconnect"):
         lock_unless(doc, controls[state], team)
-    # Timeouts serve the teams and, since 30 November, each Duel seat; their
-    # length matters while there are any.
     sides = among(TEAM_TYPES + DUEL_TYPES)
     lock_unless(doc, controls["timeouts"], sides)
     lock_unless(doc, controls["timeoutlength"], {"op": "&&", "args": [sides, {"op": ">", "args": [{"state": "create.timeouts"}, 0]}]})
-    # The ready share counts only while players ready up in a warmup.
     lock_unless(doc, controls["readyshare"], {"op": "&&", "args": [{"state": "create.warmup"}, {"state": "create.ready"}]})
-    # Host auto-join applies only on a listen server when server auto-join or
-    # forced join (Spectators off) is active.
     lock_unless(doc, controls["ownerautojoin"], {"op": "&&", "args": [
         {"op": "!", "args": [{"state": "create.dedicated"}]},
         {"op": "||", "args": [{"state": "create.autojoin"}, {"op": "!", "args": [{"state": "create.spectators"}]}]},
@@ -929,10 +896,6 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     doc.bind("create-password-viewport.display", "create-password-viewport", "display", {"op": "select", "args": [using, "block", "none"]})
     lock_unless(doc, "create-grapple", {"op": "==", "args": [{"state": "create.ruleset"}, 1]})
     lock_unless(doc, "create-spectatorlock", {"state": "create.spectators"})
-    # A fixed loadout (Instagib, a weapon arena) spawns no weapons and sells
-    # nothing, so Weapon Stay, buying and Weapons Frenzy have nothing to act
-    # on while one is on. Instagib also switches off the rules it overrides,
-    # and Quad Hog is a Deathmatch rule (rvMPModifiers::Resolve in the game).
     not_instagib = {"op": "!", "args": [{"state": "create.instagib"}]}
     free_loadout = {"op": "&&", "args": [not_instagib, {"op": "==", "args": [{"state": "create.weaponarena"}, 0]}]}
     for ident in ("create-weaponstay", "create-buying", "create-frenzy"):
@@ -941,7 +904,6 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
         lock_unless(doc, ident, not_instagib)
     lock_unless(doc, "create-quadhog", {"op": "&&", "args": [not_instagib, {"op": "==", "args": [{"state": "create.gametype"}, 0]}]})
 
-    # The rows in their tabs' order, each shown on its tab alone.
     by_id = dict(entries)
     assert sorted(by_id) == sorted(ident for _, _, idents in CREATE_TABS for ident in idents), sorted(by_id)
     rows = [by_id[ident] for _, _, idents in CREATE_TABS for ident in idents]
@@ -949,8 +911,6 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     for tab, (_name, _key, idents) in enumerate(CREATE_TABS):
         on_tab = {"op": "==", "args": [{"state": "create.tab"}, tab]}
         for ident in idents:
-            # A row its game type or another setting shows keeps that
-            # condition on its tab; every other row shows on its tab alone.
             node = by_id[ident]
             node_id = node["id"]
             own = next((binding for binding in doc.bindings if binding["node"] == node_id and binding["property"] == "display"), None)
@@ -961,16 +921,13 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
             shown = node["properties"].get("display", keyword("block"))["value"]
             node["properties"]["display"] = keyword(shown if tab == 0 else "none")
             doc.bind(f"{node_id}.tab", node_id, "display", {"op": "select", "args": [on_tab, shown, "none"]})
+
     from retained_mp_menus import tab_strip
     shows = lambda tab: {"op": "==", "args": [{"state": "create.tab"}, tab]}  # noqa: E731
     count = len(CREATE_TABS)
     focus_shown = [{"op": "if", "condition": shows(tab), "then": [{"op": "focus", "control": f"tab-{name}"}]}
                    for tab, (name, _key, _idents) in enumerate(CREATE_TABS)]
-    # A new tab's rows replace the old ones at once and fade in (section 8's
-    # page.enter curve, opacity alone: the column scrolls, and a slide would
-    # part it from its scrollbar). See docs/dev/ui/transitions.md.
     doc.timelines.add("create-tab-enter", TAB_ENTER_MS, [
-        # The 1 ms key holds it at 0: a play retargets its first key from the column's current value.
         track("create-options", "opacity", [(0, number(0)), (1, number(0), PAGE_ENTER_EASE), (TAB_ENTER_MS, number(1))])])
     enter = {"op": "playTimeline", "timeline": "create-tab-enter"}
     for tab, (name, _key, _idents) in enumerate(CREATE_TABS):
@@ -980,42 +937,45 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
         target = (count - 1 + step) % count
         for tab in reversed(range(count - 1)):
             target = {"op": "select", "args": [shows(tab), (tab + step) % count, target]}
-        doc.events[event] = [{"op": "setState", "values": {"create.tab": target}}, enter, *focus_shown]
+        doc.events[event] = [{"op": "if", "condition": {"op": "!", "args": [modal_open]},
+                              "then": [{"op": "setState", "values": {"create.tab": target}}, enter, *focus_shown]}]
     strip = tab_strip(doc, width, [(name, key, None) for name, key, _idents in CREATE_TABS], top=0, state="create.tab")
-    # Above 100 % text each row's value stands under its label (section 2's
-    # reflow) and the rows scroll in the column's room.
     for ident, node in entries:
         if node["id"] == f"{ident}_marked":
             stack_marked_row(doc, node, ident, width, value_x, row_h)
         elif node.get("control") and node["control"]["role"] != "button":
             stack_row(doc, node, width, value_x, row_h)
-    column = group("create-options", {**absolute(left=U * OPTIONS[0], top=U * OPTIONS[1], width=width, height=row_h * TAB_ROWS),
-                                      "display": keyword("flex"), "flex-direction": keyword("column"), "overflow": keyword("auto"),
-                                      "opacity": number(1)},
-                   rows)
-    # Every tab now runs past the column's thirteen rows (the Create Server
-    # audit), so the column carries the map list's scrollbar at its trailing
-    # edge, the trough just clear of the plates.
-    scrollbar = objectives_scrollbar(doc, "options_scroll", "create-options", OLIVE, ORANGE, U * OPTIONS[0] + width - 14,
-                                     U * OPTIONS[1], row_h * TAB_ROWS, line_step=row_h, key="#str_231004")
+    column = group("create-options", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(width), "height": length(100, "%"), "flex-shrink": number(0),
+        "overflow": keyword("auto"), "opacity": number(1),
+    }, rows)
+    scrollbar = objectives_scrollbar(doc, "options_scroll", "create-options", OLIVE, ORANGE, 0, 0, 100,
+                                     line_step=row_h, key="#str_231004")
+    scrollbar["properties"] = {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(12), "height": length(100, "%"), "margin-left": length(2), "flex-shrink": number(0),
+    }
     return strip, column, scrollbar
 
 
 def check_create_fits() -> None:
-    """Every shipped language's labels fit: the headings and the plates'
-    labels on one line, a row's label in its column on two lines, and a
-    choice's names in its value column; the number rows check their own
-    messages and the tab strip its tabs."""
-    one_line = [("#str_200050", "lowpixel", 14, U * MAPS_HEAD[2]), ("#str_200026", "marine", 23.7, U * START_LABEL[2]),
-                ("#str_233993", "marine", 16, RESET_W - 34),
-                ("#str_231127", "marine", 16, U * (MAP_LIST[2] - 22 - 18)),
-                ("#str_231128", "marine", 16, U * (MAP_LIST[2] - 22 - 18))]
-    # VIEW LOCAL SERVER BAN LIST in its row, and PLAYER BAN LIST's title (the
-    # wide title slot) and empty line.
+    """Every shipped language's labels fit: headings, concise START and UNBAN
+    plates, every setting row's label in two lines, and every choice's names."""
+    one_line = [
+        ("#str_200050", "lowpixel", 12, 220.0),
+        ("#str_234280", "marine", 20, 148.0),
+        ("#str_234284", "marine", 14, 120.0),
+        ("#str_231127", "marine", 15, 240.0),
+        ("#str_231128", "marine", 15, 240.0),
+    ]
     ban_w, _ = ban_dialog_size()
-    one_line += [("#str_233845", "lowpixel", 15, U * OPTIONS[2] - 60),
-                 *((key, "lowpixel", 14, U * OPTIONS[2] - 16) for key in HEADINGS.values()), ("#str_231130", "lowpixel", 15, ban_w - 2 * U * BAN_LIST_LEFT),
-                 ("#str_200921", "marine", 20, ban_w * (1 - 7 / 512) - 6 - (ban_w * 14 / 512 + 17))]
+    one_line += [
+        ("#str_233845", "lowpixel", 15, U * OPTIONS[2] - 60),
+        *((key, "lowpixel", 14, U * OPTIONS[2] - 16) for key in HEADINGS.values()),
+        ("#str_231130", "lowpixel", 15, ban_w - 2 * U * BAN_LIST_LEFT),
+        ("#str_200921", "marine", 20, ban_w * (1 - 7 / 512) - 6 - (ban_w * 14 / 512 + 17)),
+    ]
     check_fits(tuple(one_line), ())
     from retained_mp_menus import wrapped_width
     labels = [key for _, _, key, *_ in SETTINGS] + ["#str_200052", "#str_200072", "#str_233826",
@@ -1043,22 +1003,582 @@ def check_create_fits() -> None:
                     raise SystemExit(f"{names} in {language}: {item!r} needs {text_width('lowpixel', item, 14):.0f} dp of {value_w:.0f}")
 
 
+def _icon_ban_shield(tint: list) -> list:
+    """Crisp 14x14 dp shield-slash icon for Ban List utility button."""
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("shield", [(f(0.5, 0), f(0.5, -7)), (f(0.5, 6), f(0.5, -4.5)), (f(0.5, 5.5), f(0.5, 1.5)),
+                        (f(0.5, 0), f(0.5, 7)), (f(0.5, -5.5), f(0.5, 1.5)), (f(0.5, -6), f(0.5, -4.5))],
+             stroke=stroke(solid(tint), 1.4)),
+        path("slash", [(f(0.5, -3.5), f(0.5, -3)), (f(0.5, 3.5), f(0.5, 3.5))],
+             closed=False, stroke=stroke(solid(tint), 1.5)),
+    ]
+
+
+def _icon_reset_centered(tint: list) -> list:
+    """Centered return-arrow icon for the non-wordy Reset Defaults icon button."""
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("head", [(f(0.5, -6), f(0.5, -2)), (f(0.5, -2), f(0.5, -6)), (f(0.5, -2), f(0.5, 2))], fill=solid(tint)),
+        path("tail", [(f(0.5, -2), f(0.5, -2)), (f(0.5, 3.5), f(0.5, -2)), (f(0.5, 5.5), f(0.5, 0)),
+                      (f(0.5, 5.5), f(0.5, 3.5)), (f(0.5, 3.5), f(0.5, 5.5)), (f(0.5, -3), f(0.5, 5.5))],
+             closed=False, stroke=stroke(solid(tint), 1.6)),
+    ]
+
+
+def _map_search_bar(doc: Document, vr_cond: dict) -> dict:
+    """Recessed inline map search bar + 2-way Compact List / Graphical Map Grid
+    view switcher icons (persisted in ui_createMapView)."""
+    from retained_join_game import (
+        _f, _icon_cross, _icon_search, _icon_view_list, _icon_view_tiles,
+        chamfer_outline, icon_button,
+    )
+    doc.state["create.map_search"] = {"type": "string", "initial": ""}
+    doc.session("createMapSearch", "createMapSearch")
+    doc.session("createMapSearchClear", "createMapSearchClear")
+    doc.events["mapSearchEntered"] = [{"op": "action", "action": "createMapSearch"}]
+
+    shape = chamfer_outline(cut_tl=6.0)
+    bg = vector("create-map-search-plate", {**FULL, "opacity": number(0.88), "pointer-events": keyword("none")}, [
+        path("bg", shape, fill=solid([0.03, 0.045, 0.03, 0.94])),
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.52)), 1.0)),
+    ])
+    focus_rail = vector("create-map-search-focus", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE)), 1.3)),
+    ])
+    icon = vector("create-map-search-icon", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(16), "height": length(16),
+        "margin-left": length(8), "margin-right": length(4), "flex-shrink": number(0), "pointer-events": keyword("none"),
+    }, _icon_search([1, 1, 1, 0.55]))
+
+    parts = {part: f"create-map-search-{part}" for part in ("viewport", "text", "selection", "caret", "composition", "validation")}
+    whole = [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))]
+    ink = lambda name, tint, w, h: vector(name, {**absolute(left=0, top=0, width=w, height=h), "display": keyword("block"),
+                                                 "opacity": number(1), "pointer-events": keyword("none")},
+                                          [path("ink", whole, fill=solid(tint))])
+    text_node = label(parts["text"], PLACEHOLDER, {
+        **absolute(left=2, top=0, width=4096, height=28),
+        **typeface("lowpixel", 13.5, 28, rgb(VALUE, 0.95)), "white-space": keyword("pre"), "text-align": keyword("left"),
+    })
+    hint = label("create-map-search-hint", "#str_234282", {
+        **absolute(left=2, top=0, right=2), "bottom": length(0), "display": keyword("block"),
+        **typeface("lowpixel", 12.5, 28, [1, 1, 1, 0.36]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        "opacity": number(1),
+    })
+    has_q = {"op": "!=", "args": [{"state": "create.map_search"}, ""]}
+    doc.bind("create-map-search-hint.display", "create-map-search-hint", "display",
+             {"op": "select", "args": [has_q, "none", "block"]})
+    viewport = group(parts["viewport"], {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        "height": length(28), "overflow": keyword("hidden"),
+    }, [hint, ink(parts["selection"], rgb(ORANGE, 0.4), 0, 28), text_node,
+        ink(parts["caret"], [1, 1, 1, 1], 1, 28), ink(parts["composition"], rgb(ORANGE), 0, 1)])
+    validation = label(parts["validation"], PLACEHOLDER, {
+        **absolute(left=0, top=0, width=0, height=0), "display": keyword("none"),
+        **typeface("lowpixel", 11, 14, rgb(ERROR)),
+    })
+    action = "enter.create-map-search"
+    doc.actions[action] = {"input": "string", "operation": "ui.state.set",
+                           "arguments": {"key": "create.map_search", "value": {"input": "value"}, "event": "mapSearchEntered"}}
+    ids = doc.states("create-map-search", {
+        "default": [("create-map-search-plate", "opacity", number(0.88)), ("create-map-search-focus", "opacity", number(0)),
+                    ("create-map-search-hint", "opacity", number(1))],
+        "hover": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(0.6)),
+                  ("create-map-search-hint", "opacity", number(0.85))],
+        "focus": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(1)),
+                  ("create-map-search-hint", "opacity", number(0))],
+        "pressed": [("create-map-search-plate", "opacity", number(1)), ("create-map-search-focus", "opacity", number(1)),
+                    ("create-map-search-hint", "opacity", number(0))],
+        "disabled": [("create-map-search-plate", "opacity", number(0.35)), ("create-map-search-focus", "opacity", number(0)),
+                     ("create-map-search-hint", "opacity", number(0.35))],
+    })
+    field = group("create-map-search", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "flex-grow": number(1), "min-width": length(0), "height": length(30),
+    }, [bg, focus_rail, icon, viewport, validation], control={
+        "role": "text", "label": "#str_234282", "action": action,
+        "value": {"state": "create.map_search"}, "maxBytes": 31, "allowEmpty": True, "parts": parts, "states": ids,
+    })
+    doc.bind("vr.create-map-search.height", "create-map-search", "height", {"op": "select", "args": [vr_cond, 40.0, 30.0]})
+
+    clear_btn = icon_button(doc, "create_map_search_clear", "#str_234284", tooltip_key="#str_234284",
+                            paths_rest=_icon_cross(rgb(VALUE), 4.0), action="createMapSearchClear",
+                            width=28.0, height=30.0, vr_cond=vr_cond, cut=0.0)
+    clear_btn["properties"]["display"] = keyword("none")
+    clear_btn["properties"]["margin-left"] = length(3)
+    doc.bind("create_map_search_clear.display", "create_map_search_clear", "display",
+             {"op": "select", "args": [has_q, "flex", "none"]})
+
+    # 2-Way Map View Switcher (0 = Compact Media List, 1 = Graphical Map Tiles)
+    doc.actions["createMapViewList"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 0}}
+    doc.actions["createMapViewTiles"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 1}}
+    is_list = {"op": "==", "args": [{"state": "create.map_view"}, 0]}
+    is_tile = {"op": "!=", "args": [{"state": "create.map_view"}, 0]}
+    v_list = icon_button(doc, "create_map_view_list", "#str_234291", tooltip_key="#str_234291",
+                         paths_rest=_icon_view_list([1, 1, 1, 0.72]), paths_active=_icon_view_list([1, 1, 1, 1]),
+                         action="createMapViewList", active=is_list, width=32.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    v_list["properties"]["margin-left"] = length(8)
+    v_tiles = icon_button(doc, "create_map_view_tiles", "#str_234290", tooltip_key="#str_234290",
+                          paths_rest=_icon_view_tiles([1, 1, 1, 0.72]), paths_active=_icon_view_tiles([1, 1, 1, 1]),
+                          action="createMapViewTiles", active=is_tile, width=32.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    v_tiles["properties"]["margin-left"] = length(3)
+
+    return group("create-map-bar", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
+        "flex-shrink": number(0),
+    }, [field, clear_btn, v_list, v_tiles])
+
+
+def _hero_map_card(doc: Document, portrait: dict, vr_cond: dict) -> dict:
+    """Selected-map hero briefing banner over the Map Picker: chamfered
+    levelshot, active preset/modifier pill, selected map name + code, and live
+    match telemetry pills (Game Type, Players/Bots, Limits)."""
+    from build_retained_screens import RAIL_CARD, picture
+    from retained_join_game import _f, chamfer_outline
+
+    shot = picture("create-shot", "", {**FULL, "pointer-events": keyword("none")}, fit="cover")
+    doc.bind("create-shot.image", "create-shot", "image", {"state": "create.shot"})
+
+    scrim = vector("create-hero-scrim", {**FULL, "pointer-events": keyword("none")}, [
+        path("grad", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
+             fill=linear((0, 0), (0, _f(1)), [(0, [0, 0, 0, 0.45]), (0.42, [0, 0, 0, 0.28]),
+                                              (0.75, [0, 0, 0, 0.76]), (1, [0, 0, 0, 0.94])])),
+    ])
+    frame = vector("create-shot-frame", {**FULL, "pointer-events": keyword("none")}, [
+        path("rail", chamfer_outline(cut_tl=10.0, cut_br=12.0, inset=0.6),
+             stroke=stroke(solid(rgb(RAIL_CARD, 0.85)), 1.2)),
+        path("accent", [(0.75, 22.0), (0.75, 10.2), (10.2, 0.75), (60.0, 0.75)],
+             closed=False, stroke=stroke(solid(rgb(ORANGE, 0.88)), 1.6)),
+    ])
+
+    kicker = label("create-head-maps", "#str_200050", {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("lowpixel", 11.5, 16, rgb(VALUE, 0.85)), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    preset_lbl = label("create-hero-preset-label", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 11.0, 16, [1, 1, 1, 0.96]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind("create-hero-preset-label.text", "create-hero-preset-label", "text", {"state": "create.summary_preset"})
+    preset_bg = vector("create-hero-preset-bg", {**FULL, "pointer-events": keyword("none")}, [
+        path("p", chamfer_outline(cut_tl=5.0), fill=solid(rgb(ORANGE, 0.88))),
+    ])
+    preset_pill = group("create-hero-preset", {
+        "position": keyword("relative"), "display": keyword("none"), "padding-left": length(8), "padding-right": length(8),
+        "padding-top": length(1), "padding-bottom": length(1), "flex-shrink": number(0),
+        "pointer-events": keyword("none"),
+    }, [preset_bg, preset_lbl])
+    doc.bind("create-hero-preset.display", "create-hero-preset", "display",
+             {"op": "select", "args": [{"op": "!=", "args": [{"state": "create.summary_preset"}, ""]}, "block", "none"]})
+
+    top_row = group("create-hero-top", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("space-between"),
+        "width": length(100, "%"), "pointer-events": keyword("none"),
+    }, [kicker, preset_pill])
+
+    map_name = label("create-hero-name", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 18.0, 22, [1, 1, 1, 0.98]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "flex-shrink": number(1), "min-width": length(0),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind("create-hero-name.text", "create-hero-name", "text", {"state": "create.selected_name"})
+
+    map_code = label("create-hero-path", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"), "margin-left": length(8), "flex-shrink": number(0),
+        **typeface("lowpixel", 12.0, 22, [0.76, 0.82, 0.62, 0.88]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind("create-hero-path.text", "create-hero-path", "text", {"state": "create.selected_path"})
+
+    title_row = group("create-hero-title-row", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("baseline"), "width": length(100, "%"), "margin-bottom": length(5),
+        "pointer-events": keyword("none"),
+    }, [map_name, map_code])
+
+    def telemetry_pill(ident: str, state_key: str, accent: bool = False) -> dict:
+        bg = vector(f"{ident}-bg", {**FULL, "pointer-events": keyword("none")}, [
+            path("p", chamfer_outline(cut_tl=4.0),
+                 fill=solid(rgb(OLIVE, 0.36) if accent else [0.04, 0.06, 0.04, 0.84]),
+                 stroke=stroke(solid(rgb(ORANGE if accent else OLIVE, 0.65)), 0.9)),
+        ])
+        txt = label(f"{ident}-text", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("lowpixel", 12.0, 18, rgb(VALUE, 0.96) if accent else [0.92, 0.95, 0.86, 0.92]),
+            "white-space": keyword("nowrap"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{ident}-text.text", f"{ident}-text", "text", {"state": state_key})
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("block"),
+            "padding-left": length(8), "padding-right": length(8), "padding-top": length(1), "padding-bottom": length(1),
+            "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, [bg, txt])
+
+    pills = group("create-hero-pills", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "flex-wrap": keyword("nowrap"), "width": length(100, "%"),
+        "pointer-events": keyword("none"),
+    }, [
+        telemetry_pill("create-pill-mode", "create.summary_mode", accent=True),
+        telemetry_pill("create-pill-players", "create.summary_players"),
+        telemetry_pill("create-pill-limits", "create.summary_limits"),
+    ])
+
+    overlay = group("create-hero-overlay", {
+        **FULL, "display": keyword("flex"), "flex-direction": keyword("column"),
+        "justify-content": keyword("space-between"), "box-sizing": keyword("border-box"),
+        "padding-left": length(12), "padding-right": length(12),
+        "padding-top": length(8), "padding-bottom": length(8), "pointer-events": keyword("none"),
+    }, [top_row, group("create-hero-bottom", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "width": length(100, "%"), "pointer-events": keyword("none"),
+    }, [title_row, pills])])
+
+    hero = group("create-shot-back", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+        "height": length(118), "margin-bottom": length(8), "overflow": keyword("hidden"),
+        "background-color": colour([0, 0, 0, 0.8]), "flex-shrink": number(0),
+    }, [shot, scrim, overlay, frame])
+    doc.bind("layout.create-shot-back.height", "create-shot-back", "height",
+             {"op": "select", "args": [portrait, 96.0, {"op": "select", "args": [vr_cond, 134.0, 118.0]}]})
+    return hero
+
+
+def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict, portrait: dict,
+                       narrow_land: dict, vr_cond: dict) -> dict:
+    """One adaptive map entry (`map-<i>`): renders as a rich Graphical Map Tile
+    with full-bleed levelshot art in Tile Grid mode, or as a crisp compact media
+    row with mini thumbnail and map code in List mode."""
+    from build_retained_screens import LARGER, TEXT, picture, text_times
+    from retained_join_game import _f, chamfer_outline
+
+    ident = f"map-{index}"
+    name_key = f"create.map{index}"
+    path_key = f"create.map{index}.path"
+    shot_key = f"create.map{index}.shot"
+    doc.state[name_key] = {"type": "string", "initial": ""}
+    doc.state[path_key] = {"type": "string", "initial": ""}
+    doc.state[shot_key] = {"type": "string", "initial": ""}
+
+    chosen = {"op": "+", "args": [{"state": "create.map_first"}, index]}
+    visible = {"op": "<", "args": [chosen, {"state": "create.map_count"}]}
+    selected = {"op": "==", "args": [{"state": "create.map_selected"}, chosen]}
+
+    # Background plate, hover/focus wash, selected highlight
+    tile_shape = chamfer_outline(cut_tl=8.0, cut_br=10.0)
+    plate = vector(f"{ident}-plate", {**FULL, "pointer-events": keyword("none")}, [
+        path("bg", tile_shape, fill=solid([0.04, 0.055, 0.035, 0.88])),
+        path("edge", chamfer_outline(cut_tl=8.0, cut_br=10.0, inset=0.6),
+             stroke=stroke(solid(rgb(OLIVE, 0.42)), 1.0)),
+    ])
+    tile_shot = picture(f"{ident}-tile-shot", "", {
+        **absolute(left=1, top=1, right=1, bottom=1), "display": keyword("block"), "pointer-events": keyword("none"),
+    }, fit="cover")
+    doc.bind(f"{ident}-tile-shot.image", f"{ident}-tile-shot", "image", {"state": shot_key})
+    doc.bind(f"{ident}-tile-shot.display", f"{ident}-tile-shot", "display", {"op": "select", "args": [is_tile, "block", "none"]})
+
+    tile_scrim = vector(f"{ident}-tile-scrim", {**FULL, "display": keyword("block"), "pointer-events": keyword("none")}, [
+        path("grad", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
+             fill=linear((0, 0), (0, _f(1)), [(0, [0, 0, 0, 0.14]), (0.45, [0, 0, 0, 0.25]),
+                                              (0.76, [0, 0, 0, 0.80]), (1, [0, 0, 0, 0.95])])),
+    ])
+    doc.bind(f"{ident}-tile-scrim.display", f"{ident}-tile-scrim", "display", {"op": "select", "args": [is_tile, "block", "none"]})
+
+    list_shot = picture(f"{ident}-list-shot", "", {
+        **absolute(left=8, top=5, width=48, height=26), "display": keyword("none"), "pointer-events": keyword("none"),
+    }, fit="cover")
+    doc.bind(f"{ident}-list-shot.image", f"{ident}-list-shot", "image", {"state": shot_key})
+    doc.bind(f"{ident}-list-shot.display", f"{ident}-list-shot", "display", {"op": "select", "args": [is_tile, "none", "block"]})
+
+    hover = vector(f"{ident}-hover", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("wash", tile_shape, fill=solid(rgb(ORANGE, 0.16))),
+        path("edge", chamfer_outline(cut_tl=8.0, cut_br=10.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE, 0.72)), 1.2)),
+    ])
+    sel_node = vector(f"{ident}-selected", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+        path("wash", tile_shape, fill=linear((0, 0), (0, _f(1)), [(0, rgb(ORANGE, 0.16)), (1, rgb(ORANGE, 0.30))])),
+        path("edge", chamfer_outline(cut_tl=8.0, cut_br=10.0, inset=0.75), stroke=stroke(solid(rgb(ORANGE)), 1.8)),
+        path("pip", [(8, 2), (24, 2), (20, 6), (8, 6)], fill=solid(rgb(ORANGE))),
+    ])
+    doc.bind(f"{ident}-selected.display", f"{ident}-selected", "display", {"op": "select", "args": [selected, "block", "none"]})
+
+    focus_rail = vector(f"{ident}-focus", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("ring", chamfer_outline(cut_tl=8.0, cut_br=10.0, inset=0.75), stroke=stroke(solid(rgb(ORANGE)), 2.0)),
+    ])
+
+    # Shared title & code overlay (bottom-anchored in tile mode; top-right frosted code badge in tile mode,
+    # inline right-aligned code beside mini thumb in compact list mode so tile names get 100% width!)
+    code_badge_lbl = label(f"{ident}-badge-code", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("lowpixel", 10.5, 14, [0.88, 0.92, 0.78, 0.94]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind(f"{ident}-badge-code.text", f"{ident}-badge-code", "text", {"state": path_key})
+    code_badge = group(f"{ident}-code-badge", {
+        **absolute(top=6, right=6), "display": keyword("block"),
+        "padding-left": length(5), "padding-right": length(5),
+        "padding-top": length(2), "padding-bottom": length(2),
+        "background-color": colour([0.02, 0.03, 0.02, 0.78]),
+        "border-width": length(1), "border-color": colour(rgb(OLIVE, 0.55)),
+        "pointer-events": keyword("none"),
+    }, [code_badge_lbl])
+    doc.bind(f"{ident}-code-badge.display", f"{ident}-code-badge", "display",
+             {"op": "select", "args": [is_tile, "block", "none"]})
+
+    name_lbl = label(f"{ident}-name", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        **typeface("lowpixel", 13.5, 18, [1, 1, 1, 0.94]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+    })
+    doc.bind(f"{ident}-name.text", f"{ident}-name", "text", {"state": name_key})
+    code_lbl = label(f"{ident}-code", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("none"), "margin-left": length(6), "flex-shrink": number(0),
+        **typeface("lowpixel", 11.0, 16, [0.76, 0.82, 0.62, 0.84]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind(f"{ident}-code.text", f"{ident}-code", "text", {"state": path_key})
+    doc.bind(f"{ident}-code.display", f"{ident}-code", "display", {"op": "select", "args": [is_tile, "none", "block"]})
+
+    # Text placement wrapper
+    meta = group(f"{ident}-meta", {
+        **absolute(left=8, right=8, bottom=6), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("baseline"), "justify-content": keyword("space-between"),
+        "pointer-events": keyword("none"),
+    }, [name_lbl, code_lbl])
+    doc.bind(f"{ident}-meta.left", f"{ident}-meta", "left", {"op": "select", "args": [is_tile, 8.0, 64.0]})
+    doc.bind(f"{ident}-meta.bottom", f"{ident}-meta", "bottom", {"op": "select", "args": [is_tile, 6.0, 8.0]})
+
+    inner = group(f"{ident}-inner", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(100, "%"), "height": length(100, "%"), "overflow": keyword("hidden"),
+        "pointer-events": keyword("none"),
+    }, [plate, tile_shot, tile_scrim, list_shot, hover, sel_node, focus_rail, code_badge, meta])
+
+    event = f"mapRow{index}"
+    doc.events[event] = [
+        {"op": "if", "condition": selected,
+         "then": [{"op": "focus", "control": "create_start"}],
+         "else": [{"op": "setState", "values": {"create.pick": index}}, {"op": "action", "action": "createMap"}]}
+    ]
+    ids = doc.states(ident, {
+        "default": [(f"{ident}-hover", "opacity", number(0)), (f"{ident}-focus", "opacity", number(0)),
+                    (f"{ident}-name", "color", colour([1, 1, 1, 0.94]))],
+        "hover": [(f"{ident}-hover", "opacity", number(1)), (f"{ident}-focus", "opacity", number(0)),
+                  (f"{ident}-name", "color", colour([1, 1, 1, 1]))],
+        "focus": [(f"{ident}-hover", "opacity", number(0.5)), (f"{ident}-focus", "opacity", number(1)),
+                  (f"{ident}-name", "color", colour(rgb(ORANGE)))],
+        "pressed": [(f"{ident}-hover", "opacity", number(1)), (f"{ident}-focus", "opacity", number(1)),
+                    (f"{ident}-name", "color", colour(rgb(ORANGE)))],
+        "disabled": [(f"{ident}-hover", "opacity", number(0)), (f"{ident}-focus", "opacity", number(0)),
+                     (f"{ident}-name", "color", colour([1, 1, 1, 0.35]))],
+    })
+
+    # Outer slot uses border-box padding so 50% / 33.333% / 100% wraps with ZERO rounding jitter.
+    tile_w = {"op": "select", "args": [tile_3col, 33.333, 50.0]}
+    tile_h = {"op": "select", "args": [vr_cond, 128.0, {"op": "select", "args": [
+        {"op": "||", "args": [portrait, narrow_land]}, 96.0, 112.0]}]}
+    list_h = {"op": "select", "args": [vr_cond, 44.0, {"op": "select", "args": [LARGER, text_times(36.0), 36.0]}]}
+
+    slot = group(ident, {
+        "position": keyword("relative"), "display": keyword("none"), "box-sizing": keyword("border-box"),
+        "width": length(50, "%"), "height": length(112),
+        "padding-right": length(6), "padding-bottom": length(6), "flex-shrink": number(0),
+    }, [inner], control={"role": "button", "label": PLACEHOLDER, "event": event, "states": ids})
+    doc.bind(f"{ident}.display", ident, "display", {"op": "select", "args": [visible, "block", "none"]})
+    doc.bind(f"{ident}.width", ident, "width", {"op": "select", "args": [is_tile, tile_w, 100.0]})
+    doc.bind(f"{ident}.height", ident, "height", {"op": "select", "args": [is_tile, tile_h, list_h]})
+    doc.bind(f"{ident}.padding-right", ident, "padding-right", {"op": "select", "args": [is_tile, 6.0, 0.0]})
+    doc.bind(f"{ident}.padding-bottom", ident, "padding-bottom", {"op": "select", "args": [is_tile, 6.0, 3.0]})
+    return slot
+
+
+def _launch_footer(doc: Document, vr_cond: dict) -> dict:
+    """Pinned non-wordy Launch Footer: iconic Reset Defaults (with modified
+    amber pip), iconic Ban List shortcut, and concise 1-word START button."""
+    from retained_join_game import _f, chamfer_outline, icon_button
+
+    # Iconic Reset Defaults button (return arrow + glowing amber pip when modified)
+    reset_btn = icon_button(doc, "create_reset", "#str_233993", tooltip_key="#str_233997",
+                            paths_rest=_icon_reset_centered([1, 1, 1, 0.85]),
+                            event="resetModalShow", width=40.0, height=38.0, vr_cond=vr_cond, cut=6.0)
+    doc.bind("create_reset.enabled", "create_reset", "enabled", {"state": "create.any_modified"})
+    pip = vector("create_reset-pip", {**absolute(right=5, top=5, width=6, height=6), "display": keyword("none"),
+                                      "pointer-events": keyword("none")}, [
+        path("dot", [(0, 0), (6, 0), (6, 6), (0, 6)], fill=solid(rgb(ORANGE)))])
+    doc.bind("create_reset-pip.display", "create_reset-pip", "display",
+             {"op": "select", "args": [{"state": "create.any_modified"}, "block", "none"]})
+    reset_btn["children"].append(pip)
+
+    # Iconic Ban List button (instant access from any tab)
+    ban_btn = icon_button(doc, "create_banlist_quick", "#str_233845", tooltip_key="#str_233969",
+                          paths_rest=_icon_ban_shield([1, 1, 1, 0.82]),
+                          event="banListOpen", width=40.0, height=38.0, vr_cond=vr_cond, cut=6.0)
+    ban_btn["properties"]["margin-left"] = length(6)
+
+    util_group = group("create-footer-utils", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"),
+    }, [reset_btn, ban_btn])
+
+    # Concise 1-word primary START plate (Quake 4 45-degree open cut primary button)
+    start_shape = chamfer_outline(cut_bl=14.0)
+    start_plate = vector("create_start-plate", {**FULL, "opacity": number(0.86), "pointer-events": keyword("none")}, [
+        path("bg", start_shape, fill=linear((0, 0), (_f(1), 0), [
+            (0, rgb(OLIVE, 0.62)), (0.55, rgb(OLIVE, 0.42)), (1, rgb(OLIVE, 0.14))])),
+        path("rail", [(0.75, 0), (0.75, _f(1, -14)), (14, _f(1, -0.75)), (_f(1), _f(1, -0.75))],
+             closed=False, stroke=stroke(solid(rgb(ORANGE, 0.92)), 1.6)),
+    ])
+    start_focus = vector("create_start-focus", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("glow", start_shape, fill=linear((0, 0), (_f(1), 0), [(0, rgb(ORANGE, 0.34)), (1, rgb(ORANGE, 0.08))])),
+        path("inset", [(3.5, 3), (3.5, _f(1, -13)), (15, _f(1, -3.5)), (_f(1, -12), _f(1, -3.5))],
+             closed=False, stroke=stroke(solid(rgb(ORANGE)), 1.4)),
+    ])
+    marker_rest = vector("create_start-marker", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(11), "height": length(11),
+        "margin-right": length(10), "opacity": number(0.95), "flex-shrink": number(0), "pointer-events": keyword("none"),
+    }, [path("tri", [(0, 0), (11, 5.5), (0, 11)], fill=solid(rgb(ORANGE)))])
+    start_lbl = label("create_start-label", "#str_234280", {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 20.0, 24, [1, 1, 1, 0.96]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    start_ids = doc.states("create_start", {
+        "default": [("create_start-plate", "opacity", number(0.86)), ("create_start-focus", "opacity", number(0)),
+                    ("create_start-label", "color", colour([1, 1, 1, 0.96]))],
+        "hover": [("create_start-plate", "opacity", number(1)), ("create_start-focus", "opacity", number(0.65)),
+                  ("create_start-label", "color", colour(rgb(ORANGE)))],
+        "focus": [("create_start-plate", "opacity", number(1)), ("create_start-focus", "opacity", number(1)),
+                  ("create_start-label", "color", colour(rgb(ORANGE)))],
+        "pressed": [("create_start-plate", "opacity", number(1)), ("create_start-focus", "opacity", number(1)),
+                    ("create_start-label", "color", colour([1, 1, 1, 1]))],
+        "disabled": [("create_start-plate", "opacity", number(0.32)), ("create_start-focus", "opacity", number(0)),
+                     ("create_start-label", "color", colour([1, 1, 1, 0.35]))],
+    })
+    start_btn = group("create_start", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("center"),
+        "width": length(196), "height": length(40), "padding-left": length(18), "padding-right": length(18),
+        "box-sizing": keyword("border-box"), "flex-shrink": number(0),
+    }, [start_plate, start_focus, marker_rest, start_lbl],
+        control={"role": "button", "label": "#str_234280", "action": "createStart", "states": start_ids})
+    doc.bind("vr.create_start.height", "create_start", "height", {"op": "select", "args": [vr_cond, 46.0, 40.0]})
+    doc.bind("vr.create_start.width", "create_start", "width", {"op": "select", "args": [vr_cond, 218.0, 196.0]})
+
+    footer = group("create-footer", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("space-between"),
+        "width": length(100, "%"), "height": length(52), "padding-top": length(8),
+        "border-top-width": length(1), "border-top-color": colour(rgb(OLIVE, 0.32)),
+        "box-sizing": keyword("border-box"), "flex-shrink": number(0),
+    }, [util_group, start_btn])
+    doc.bind("vr.create-footer.height", "create-footer", "height", {"op": "select", "args": [vr_cond, 58.0, 52.0]})
+    return footer
+
+
+def _subpage_frame(doc: Document, stage: dict, back_bar: dict, overlays: list, activate: list) -> dict:
+    """Full-bleed widescreen-aware Create Server sub-page frame preserving
+    exact Multiplayer -> Create Server -> Multiplayer transition choreography."""
+    from retained_join_game import _f
+    from retained_saves import BACKING_ALPHA
+
+    panel = group("create-panel", {**absolute(left=0, top=0, right=0, bottom=0), "opacity": number(1)}, [stage, back_bar])
+    content = group("content", {**absolute(left=0, top=0, right=0, bottom=0), "transform": transform(), "opacity": number(1)}, [panel])
+
+    canvas_titles = {**absolute(top=0, width=CANVAS_W, height=720), "left": length(50, "%"), "margin-left": length(-CANVAS_W / 2)}
+    titles = group("titles", {**canvas_titles, "pointer-events": keyword("none")}, [
+        group("crumb-clip", {**absolute(left=U * CRUMB_SLOT[0], top=0, width=U * CRUMB_SPAN, height=U * 40), "overflow": keyword("hidden")}, [
+            label("crumb", "#str_200002", {**absolute(left=0, top=U * TITLE_SLOT[1], width=U * PAGE_TITLE_W, height=U * PAGE_TITLE_H),
+                                           **typeface("marine", 18, U * PAGE_TITLE_H, [1, 1, 1, 0.4]), "white-space": keyword("nowrap"),
+                                           "transform": crumb_transform()})]),
+        page_title("title", "#str_200026", *SUBPAGE_SLOT),
+    ])
+    from build_retained_screens import fixed_text
+    fixed_text(doc, titles)
+
+    bands = framing_bands("band")
+    page_top, sub_top = transform(*TOP_TO_PAGE), transform(*TOP_TO_SUBPAGE)
+    bands[0]["properties"]["transform"] = sub_top
+    bands[1]["properties"]["transform"] = transform(*BOTTOM_TO_PAGE)
+    for drawn in bands[1].get("paths", []):
+        for command in drawn["commands"]:
+            for pt in command.get("points", []):
+                if isinstance(pt[1], (int, float)):
+                    pt[1] = {"fraction": 1, "dp": round(pt[1] - 720, 4)}
+
+    backing_node = backing("create-backing")
+    backing_node["properties"] = {**FULL, "opacity": number(1), "pointer-events": keyword("none")}
+    backing_node["paths"] = [path("shade", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
+                                  fill=solid([0, 0, 0, BACKING_ALPHA]))]
+
+    identity, swept_left = transform(), transform(-640 * U, 0)
+    white = lambda alpha: colour([1, 1, 1, alpha])  # noqa: E731
+    fits = crumb_fits("#str_200002")
+    variants = [("", CRUMB_SCALE)] + [(f"-{language}", fit) for language, fit in fits.items()]
+    doc.timelines.add("arrive", 150, [
+        track("content", "opacity", [(0, number(1)), (1, number(1)), (150, number(1))]),
+        track("content", "transform", [(0, identity), (1, identity), (150, identity)]),
+        track("create-panel", "opacity", [(0, number(0)), (1, number(0)), (150, number(1))]),
+        track("create-backing", "opacity", [(0, number(0)), (1, number(0)), (150, number(1))]),
+        track("title", "color", [(0, white(0.5)), (1, white(0.5)), (150, white(0.5))]),
+    ])
+    doc.timelines.add("rest", 1, [
+        track("band-top", "transform", [(0, sub_top), (1, sub_top)]),
+        track("content", "transform", [(0, identity), (1, identity)]),
+        track("content", "opacity", [(0, number(1)), (1, number(1))]),
+        track("create-panel", "opacity", [(0, number(0)), (1, number(0))]),
+        track("create-backing", "opacity", [(0, number(0)), (1, number(0))]),
+        track("title", "color", [(0, white(0.5)), (1, white(0.5))]),
+        track("crumb", "color", [(0, white(0.4)), (1, white(0.4))]),
+        track("crumb-clip", "width", [(0, length(U * CRUMB_SPAN)), (1, length(U * CRUMB_SPAN))]),
+    ])
+    doc.timelines.add("subpageLeave", 300, [
+        track("title", "color", [(0, white(0)), (1, white(0)), (300, white(0))]),
+        track("create-panel", "opacity", [(0, number(1)), (250, number(0)), (300, number(0))]),
+        track("create-backing", "opacity", [(0, number(1)), (250, number(0)), (300, number(0))]),
+        track("content", "transform", [(0, identity), (300, swept_left)]),
+        track("band-top", "transform", [(0, sub_top, ACCEL), (300, page_top)]),
+        track("crumb", "color", [(0, white(0.4)), (150, white(0.4)), (300, white(0.5))]),
+        track("crumb-clip", "width", [(0, length(U * CRUMB_SPAN)), (150, length(U * CRUMB_SPAN)),
+                                      (151, length(U * PAGE_TITLE_W)), (300, length(U * PAGE_TITLE_W))]),
+    ])
+    for suffix, scale in variants:
+        doc.timelines.add(f"crumbRest{suffix}", 1, [track("crumb", "transform", [(0, crumb_transform(scale)), (1, crumb_transform(scale))])])
+        doc.timelines.add(f"crumbLeave{suffix}", 300, [
+            track("crumb", "transform", [(0, crumb_transform(scale)), (150, crumb_transform(scale)), (300, identity)])])
+    doc.events["onActivate"] = [{"op": "playTimeline", "timeline": "arrive"}, *by_language(doc, "crumbRest", fits), *activate]
+    doc.events["onDeactivate"] = [{"op": "playTimeline", "timeline": "rest"}, *by_language(doc, "crumbRest", fits)]
+    doc.events["subpageLeave"] = [{"op": "playTimeline", "timeline": "subpageLeave"}, *by_language(doc, "crumbLeave", fits)]
+
+    from retained_mp_menus import dedupe_symbols
+    result = doc.build(group("screen", {**FULL, "background-color": colour([0, 0, 0, 1])}, [
+        *lit_field("field", 0.7), backing_node, *bands, content, titles, *overlays,
+    ]))
+    result["canvas"]["minWidth"] = 960
+    return dedupe_symbols(result)
+
+
 def create_server_document() -> dict:
-    """The Create Server sub-page in the sub-page state (sections 8 and 9): the
-    top band one notch on, the bottom band docked, MULTIPLAYER as the crumb
-    and CREATE SERVER at the step's foot; MAP SELECTION, the chosen map's
-    levelshot over the maps the chosen game type plays, beside the settings
-    under their MATCH, RULES, MODIFIERS and SERVER tabs; CREATE SERVER under
-    them, over the stock page backing.
-    onActivate    every arrival: the content and backing fade in over 150 ms
-                  (content.in), MATCH shows and CREATE SERVER takes the focus;
-    subpageLeave  Back, 300 ms: its title drops at once, it sweeps 640 u toward
-                  the leading edge with its content fading over 250 ms, the
-                  top band steps back at once and the crumb returns to the
-                  title slot over the last 150 ms;
-    onDeactivate  places it at rest while it is hidden."""
+    """Modernized widescreen-aware Create Server sub-page:
+    - Left: Visual Map Picker & Launch Briefing (hero selected-map banner with
+      live Game Type / Players / Limits / Preset telemetry pills, inline Map
+      Search, Compact List / Graphical Map Tiles switcher, and responsive
+      multi-column Graphical Map Tile Grid).
+    - Right: Ergonomic tabbed Match Configuration (MATCH / RULES / MODIFIERS /
+      SERVER) over a pinned non-wordy Launch Footer (Reset icon, Ban List icon,
+      concise 1-word START button).
+    - Adapts seamlessly across 4:3, 16:10, 16:9, 21:9, 32:9, portrait (< 1:1),
+      VR (view.variant=="vr"), and 150%/200% text scale."""
+    from build_retained_screens import ASPECT_STATE, LARGER, RAIL_CARD, fixed_text, text_source, variant_is, walk_nodes
+    from retained_join_game import _f, chamfer_outline
+
     check_create_fits()
     doc = Document("openq4.createserver")
+    text_source(doc)
     doc.session("back", "createBack")
     doc.session("createMap", "createMap")
     doc.session("createStart", "createStart")
@@ -1069,47 +1589,215 @@ def create_server_document() -> dict:
     doc.session("mapsOlder", "createMapsOlder")
     doc.events["onBack"] = [{"op": "action", "action": "back"}]
     doc.state.update({
+        ASPECT_STATE: {"type": "number", "initial": 1.7778, "view": "aspect"},
+        "create.map_view": {"type": "number", "initial": 1, "cvar": "ui_createMapView"},
         "create.gametype": {"type": "number", "initial": 0},
         "create.map_count": {"type": "number", "initial": 0},
+        "create.map_total": {"type": "number", "initial": 0},
         "create.map_first": {"type": "number", "initial": 0},
         "create.map_selected": {"type": "number", "initial": -1},
         "create.pick": {"type": "number", "initial": -1},
         "create.shot": {"type": "string", "initial": ""},
+        "create.selected_name": {"type": "string", "initial": ""},
+        "create.selected_path": {"type": "string", "initial": ""},
+        "create.summary_mode": {"type": "string", "initial": ""},
+        "create.summary_players": {"type": "string", "initial": ""},
+        "create.summary_limits": {"type": "string", "initial": ""},
+        "create.summary_preset": {"type": "string", "initial": ""},
         "create.name": {"type": "string", "initial": ""},
         "create.revert": {"type": "string", "initial": ""},
         "create.any_modified": {"type": "boolean", "initial": False},
     })
 
-    # The map selection: the chosen map's levelshot over the list.
-    shot = picture_frame("create-shot", *SHOT, fit="fill")
-    doc.bind("create-shot.image", "create-shot", "image", {"state": "create.shot"})
-    heading = {**typeface("lowpixel", 14, U * 16, [1, 1, 1, 0.4]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")}
-    headings = [
-        header_band("create-header", *HEADER),
-        label("create-head-maps", "#str_200050", {**absolute(left=U * MAPS_HEAD[0], top=U * MAPS_HEAD[1], width=U * MAPS_HEAD[2],
-                                                             height=U * 16), **heading}),
-    ]
-    left, top, list_w, list_h = MAP_LIST
-    row_w = list_w - 22
-    newer = pager_row(doc, "maps-newer", "#str_231127", "mapsNewer", {"op": ">", "args": [{"state": "create.map_first"}, 0]}, row_w=row_w)
-    older = pager_row(doc, "maps-older", "#str_231128", "mapsOlder",
-                      {"op": "<", "args": [{"op": "+", "args": [{"state": "create.map_first"}, MAP_ROWS]}, {"state": "create.map_count"}]},
-                      row_w=row_w)
-    maps = group("maps-column", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column")},
-                 [newer, *[map_row(doc, index, row_w) for index in range(MAP_ROWS)], older])
-    # Above 100 % text the maps' rows grow with it (section 2's reflow).
-    grow_rows(doc, maps)
-    viewport = group("maps-list", {**absolute(left=U * left, top=U * top, width=U * row_w, height=U * list_h), "overflow": keyword("auto")},
-                     [maps])
-    scrollbar = objectives_scrollbar(doc, "maps_scroll", "maps-list", OLIVE, ORANGE, U * (left + list_w) - 36, U * top, U * list_h,
-                                     line_step=U * MAP_ROW_H, key="#str_200050")
+    aspect = {"state": ASPECT_STATE}
+    portrait = {"op": "<", "args": [aspect, 1.0]}
+    ultrawide = {"op": ">=", "args": [aspect, 2.0]}
+    narrow_land = {"op": "&&", "args": [{"op": ">=", "args": [aspect, 1.0]}, {"op": "<", "args": [aspect, 1.45]}]}
+    vr_cond = variant_is(doc, "vr")
+    is_tile = {"op": "!=", "args": [{"state": "create.map_view"}, 0]}
+    tile_3col = {"op": "&&", "args": [
+        {"op": "||", "args": [ultrawide, portrait]},
+        {"op": "&&", "args": [{"op": "!", "args": [vr_cond]}, {"op": "!", "args": [LARGER]}]},
+    ]}
+    modal_open = {"op": "||", "args": [{"state": "banModal.visible"}, {"state": "resetModal.visible"}]}
 
-    # The settings under their tabs, the strip in the header's room.
-    strip, column, options_scroll = settings_tabs(doc, U * OPTIONS[2], U * VALUE_X, U * ROW_PITCH)
-    tabs = group("create-tabs", absolute(left=U * OPTIONS[0], top=U * TABS_TOP, width=U * OPTIONS[2], height=U * (OPTIONS[1] - TABS_TOP)), strip)
-    start = primary_plate(doc, "create_start", "#str_200026", *START, action="createStart", label_box=START_LABEL, text=23.7,
-                          marker=START_MARKER)
-    reset_btn = reset_plate(doc, "create_reset", "#str_233993", RESET_LEFT, RESET_TOP, RESET_W, RESET_H, "resetModalShow")
+    # --- Left Pane: Hero Map Briefing + Inline Map Search + Graphical Map Gallery ---
+    hero = _hero_map_card(doc, portrait, vr_cond)
+    map_bar = _map_search_bar(doc, vr_cond)
+
+    def map_pager(ident: str, key: str, action: str, shown: dict) -> dict:
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.7), "pointer-events": keyword("none")}, [
+            path("p", chamfer_outline(cut_tl=6.0), fill=solid([0.05, 0.07, 0.05, 0.85]),
+                 stroke=stroke(solid(rgb(OLIVE, 0.55)), 1.0)),
+        ])
+        lbl = label(f"{ident}-label", key, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 14.0, 26, [1, 1, 1, 0.86]), "white-space": keyword("nowrap"),
+            "pointer-events": keyword("none"),
+        })
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.7)), (f"{ident}-label", "color", colour([1, 1, 1, 0.86]))],
+            "hover": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-label", "color", colour(rgb(ORANGE)))],
+            "focus": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-label", "color", colour(rgb(ORANGE)))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-label", "color", colour([1, 1, 1, 1]))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.3)), (f"{ident}-label", "color", colour([1, 1, 1, 0.35]))],
+        })
+        node = group(ident, {
+            "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "width": length(100, "%"), "height": length(30), "margin-bottom": length(4), "flex-shrink": number(0),
+        }, [bg, lbl], control={"role": "button", "label": key, "action": action, "states": ids})
+        doc.bind(f"{ident}.display", ident, "display", {"op": "select", "args": [shown, "flex", "none"]})
+        return node
+
+    newer = map_pager("maps-newer", "#str_231127", "mapsNewer", {"op": ">", "args": [{"state": "create.map_first"}, 0]})
+    older = map_pager("maps-older", "#str_231128", "mapsOlder",
+                      {"op": "<", "args": [{"op": "+", "args": [{"state": "create.map_first"}, MAP_ROWS]}, {"state": "create.map_count"}]})
+    map_items = [_adaptive_map_card(doc, index, is_tile, tile_3col, portrait, narrow_land, vr_cond) for index in range(MAP_ROWS)]
+    maps_col = group("maps-column", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"),
+        "width": length(100, "%"), "box-sizing": keyword("border-box"),
+    }, [newer, *map_items, older])
+    doc.bind("maps-column.flex-direction", "maps-column", "flex-direction", {"op": "select", "args": [is_tile, "row", "column"]})
+    doc.bind("maps-column.flex-wrap", "maps-column", "flex-wrap", {"op": "select", "args": [is_tile, "wrap", "nowrap"]})
+
+    # Empty map search state
+    clear_bg = vector("maps_clear_search-bg", {**FULL, "opacity": number(0.8), "pointer-events": keyword("none")}, [
+        path("p", chamfer_outline(cut_bl=8.0), fill=solid(rgb(OLIVE, 0.36)), stroke=stroke(solid(rgb(ORANGE, 0.8)), 1.2)),
+    ])
+    clear_lbl = label("maps_clear_search-label", "#str_234284", {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 14.0, 24, [1, 1, 1, 0.92]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    clear_ids = doc.states("maps_clear_search", {
+        "default": [("maps_clear_search-bg", "opacity", number(0.8)), ("maps_clear_search-label", "color", colour([1, 1, 1, 0.92]))],
+        "hover": [("maps_clear_search-bg", "opacity", number(1)), ("maps_clear_search-label", "color", colour(rgb(ORANGE)))],
+        "focus": [("maps_clear_search-bg", "opacity", number(1)), ("maps_clear_search-label", "color", colour(rgb(ORANGE)))],
+        "pressed": [("maps_clear_search-bg", "opacity", number(1)), ("maps_clear_search-label", "color", colour([1, 1, 1, 1]))],
+        "disabled": [("maps_clear_search-bg", "opacity", number(0.3)), ("maps_clear_search-label", "color", colour([1, 1, 1, 0.35]))],
+    })
+    clear_search_btn = group("maps_clear_search", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("center"),
+        "height": length(34), "padding-left": length(18), "padding-right": length(18), "margin-top": length(10),
+    }, [clear_bg, clear_lbl], control={"role": "button", "label": "#str_234284", "action": "createMapSearchClear", "states": clear_ids})
+    doc.bind("maps_clear_search.display", "maps_clear_search", "display",
+             {"op": "select", "args": [{"op": "!=", "args": [{"state": "create.map_search"}, ""]}, "flex", "none"]})
+    maps_empty = group("maps-empty", {
+        **FULL, "display": keyword("none"), "flex-direction": keyword("column"),
+        "align-items": keyword("center"), "justify-content": keyword("center"), "padding-left": length(16), "padding-right": length(16),
+    }, [
+        label("maps-empty-text", "#str_234283", {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("lowpixel", 15.0, 20, [1, 1, 1, 0.65]), "text-align": keyword("center"),
+        }),
+        clear_search_btn,
+    ])
+    doc.bind("maps-empty.display", "maps-empty", "display",
+             {"op": "select", "args": [{"op": "==", "args": [{"state": "create.map_count"}, 0]}, "flex", "none"]})
+
+    maps_viewport = group("maps-list", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "flex-grow": number(1), "min-width": length(0), "height": length(100, "%"), "overflow": keyword("auto"),
+    }, [maps_col])
+    maps_scroll = objectives_scrollbar(doc, "maps_scroll", "maps-list", OLIVE, ORANGE, 0, 0, 100,
+                                       line_step=44.0, key="#str_200050")
+    maps_scroll["properties"] = {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(12), "height": length(100, "%"), "margin-left": length(2), "flex-shrink": number(0),
+    }
+    maps_list_shell = group("maps-list-shell", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-grow": number(1), "min-height": length(0), "width": length(100, "%"),
+    }, [maps_viewport, maps_scroll, maps_empty])
+
+    maps_pane = group("create-maps-pane", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "flex-grow": number(1), "flex-shrink": number(1), "min-width": length(0), "min-height": length(0),
+        "width": length(100, "%"), "height": length(100, "%"), "max-height": length(1000),
+        "margin-right": length(12), "margin-bottom": length(0), "overflow": keyword("hidden"),
+    }, [hero, map_bar, maps_list_shell])
+    doc.bind("layout.maps-pane.flex-grow", "create-maps-pane", "flex-grow", {"op": "select", "args": [portrait, 0, 1]})
+    doc.bind("layout.maps-pane.flex-shrink", "create-maps-pane", "flex-shrink", {"op": "select", "args": [portrait, 0, 1]})
+    doc.bind("layout.maps-pane.max-height", "create-maps-pane", "max-height", {"op": "select", "args": [portrait, 460.0, 1000.0]})
+    doc.bind("layout.maps-pane.margin-right", "create-maps-pane", "margin-right", {"op": "select", "args": [portrait, 0.0, 12.0]})
+    doc.bind("layout.maps-pane.margin-bottom", "create-maps-pane", "margin-bottom", {"op": "select", "args": [portrait, 12.0, 0.0]})
+
+    # --- Right Pane: Tabbed Match Configuration + Pinned Launch Footer ---
+    options_w = U * OPTIONS[2]
+    strip, column, options_scroll = settings_tabs(doc, options_w, U * VALUE_X, U * ROW_PITCH, modal_open)
+    tabs = group("create-tabs", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(options_w), "height": length(U * (OPTIONS[1] - TABS_TOP)), "flex-shrink": number(0),
+    }, strip)
+    options_wrap = group("create-options-wrap", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-grow": number(1), "min-height": length(0), "width": length(options_w + 14), "overflow": keyword("hidden"),
+    }, [column, options_scroll])
+    footer = _launch_footer(doc, vr_cond)
+
+    settings_frame = vector("create-settings-frame", {**FULL, "pointer-events": keyword("none")}, [
+        path("bg", chamfer_outline(cut_tr=10.0, cut_bl=12.0), fill=solid([0.03, 0.042, 0.028, 0.82])),
+        path("rail", chamfer_outline(cut_tr=10.0, cut_bl=12.0, inset=0.6), stroke=stroke(solid(rgb(RAIL_CARD, 0.52)), 1.0)),
+    ])
+    settings_inner = group("create-settings-inner", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "align-items": keyword("center"), "width": length(100, "%"), "flex-grow": number(1), "min-height": length(0),
+        "padding-left": length(10), "padding-right": length(10), "padding-top": length(8), "padding-bottom": length(4),
+        "box-sizing": keyword("border-box"), "overflow": keyword("hidden"),
+    }, [tabs, options_wrap, footer])
+
+    settings_pane = group("create-settings-pane", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "width": length(100, "%"), "max-width": length(options_w + 34),
+        "flex-grow": number(0), "flex-shrink": number(0), "min-height": length(0), "overflow": keyword("hidden"),
+    }, [settings_frame, settings_inner])
+    doc.bind("layout.settings-pane.max-width", "create-settings-pane", "max-width",
+             {"op": "select", "args": [portrait, 1000.0, options_w + 34]})
+    doc.bind("layout.settings-pane.flex-grow", "create-settings-pane", "flex-grow",
+             {"op": "select", "args": [portrait, 1, 0]})
+    doc.bind("layout.settings-pane.flex-shrink", "create-settings-pane", "flex-shrink",
+             {"op": "select", "args": [portrait, 1, 0]})
+
+    workspace = group("create-workspace", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("stretch"),
+        "flex-grow": number(1), "min-height": length(0), "width": length(100, "%"), "overflow": keyword("hidden"),
+    }, [maps_pane, settings_pane])
+    doc.bind("layout.workspace.flex-direction", "create-workspace", "flex-direction",
+             {"op": "select", "args": [portrait, "column", "row"]})
+
+    shell = group("create-shell", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "width": length(100, "%"), "max-width": length(1400), "height": length(100, "%"),
+        "margin-left": keyword("auto"), "margin-right": keyword("auto"),
+        "padding-left": length(16), "padding-right": length(16), "box-sizing": keyword("border-box"),
+        "overflow": keyword("hidden"),
+    }, [workspace])
+    doc.bind("layout.shell.padding-left", "create-shell", "padding-left",
+             {"op": "select", "args": [{"op": "||", "args": [portrait, narrow_land]}, 10.0, 16.0]})
+    doc.bind("layout.shell.padding-right", "create-shell", "padding-right",
+             {"op": "select", "args": [{"op": "||", "args": [portrait, narrow_land]}, 10.0, 16.0]})
+
+    stage = group("create-stage", {
+        **absolute(left=0, top=64, right=0, bottom=56), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "overflow": keyword("hidden"),
+    }, [shell])
+
+    # Controller View button toggles Map List <-> Graphical Map Grid (guarded against modals)
+    doc.events["onViewButton"] = [{"op": "if", "condition": {"op": "!", "args": [modal_open]}, "then": [
+        {"op": "if", "condition": is_tile,
+         "then": [{"op": "action", "action": "createMapViewList"}],
+         "else": [{"op": "action", "action": "createMapViewTiles"}]}]}]
+
+    # Prompt bar anchored flush to the bottom band at all aspect ratios
+    back = page_prompts(doc, "create_back", action="back", in_canvas=False)
+    back["properties"].pop("top", None)
+    back["properties"]["bottom"] = length(13.5)
+
+    # Modals: Reset to Defaults confirmation & Player Ban List
     reset_modal = confirmation(doc, "resetModal", "#str_233993", "#str_233994", None, yes_event="resetDefaultsConfirmed")
     doc.events["resetDefaultsConfirmed"] = [
         {"op": "call", "event": "resetModalHide"},
@@ -1120,66 +1808,15 @@ def create_server_document() -> dict:
         "condition": {"op": "!", "args": [{"state": "create.any_modified"}]},
         "then": [{"op": "focus", "control": "create_start"}],
     })
-    back = page_prompts(doc, "create_back", action="back")
-
-    # PLAYER BAN LIST stands over the page, and closing it returns the focus
-    # to VIEW LOCAL SERVER BAN LIST.
     bans = ban_list_modal(doc)
-    # Above 100 % text the bans' rows grow with it (section 2's reflow); the
-    # headings are furniture and keep their size.
-    from build_retained_screens import fixed_text, walk_nodes
-    nodes = {node["id"]: node for node in walk_nodes(bans)}
-    grow_rows(doc, nodes["ban-column"])
+    ban_nodes = {node["id"]: node for node in walk_nodes(bans)}
+    grow_rows(doc, ban_nodes["ban-column"])
     for ident in ("ban-head-name", "ban-head-guid"):
-        fixed_text(doc, nodes[ident])
-    # Each arrival starts on MATCH.
-    activate = [{"op": "setState", "values": {"create.tab": 0}}, {"op": "focus", "control": "create_start"}]
-    # Above 100 % text the maps' rows and the settings grow; the headings,
-    # the tabs, CREATE SERVER and RESET TO DEFAULTS are furniture and keep their size.
-    for node in [*headings, *shot, scrollbar, options_scroll, tabs, start, reset_btn]:
+        fixed_text(doc, ban_nodes[ident])
+
+    # Furniture keeps its size at 150%/200% text while setting rows & map list rows reflow cleanly.
+    for node in (hero, map_bar, maps_scroll, options_scroll, tabs, footer, maps_empty):
         fixed_text(doc, node)
-    return tall_create_page(subpage_document(doc, "create", "#str_200002", "#str_200026", "create_start",
-                                             [*headings, *shot, viewport, scrollbar, tabs, column, options_scroll, start, reset_btn, back],
-                                             [bans, reset_modal], activate=activate))
 
-
-# A tall view's Create Server page (retained_tall): MAP SELECTION, the chosen
-# map's levelshot with the map list beside it, then the settings' tabs with
-# their rows across the column and CREATE SERVER, 1.45 times the landscape
-# size, which keeps CREATE SERVER above the bottom band at 3:4.
-TALL_GROW = 1.45
-
-
-def tall_create_page(result: dict) -> dict:
-    from retained_saves import BACKING_ALPHA
-    from retained_tall import CONTENT_W, MARGIN, TallLayout
-    tall = TallLayout(result)
-    tall.show("create-header", "none", "block")
-    tall.block(("create-head-maps",), (U * MAPS_HEAD[0], U * MAPS_HEAD[1]), (MARGIN + 4, 84), TALL_GROW)
-    shot_top = 84 + U * 16 * TALL_GROW + 6
-    tall.block(("create-shot-back", "create-shot", "create-shot-border"), (U * SHOT[0], U * SHOT[1]), (MARGIN, shot_top), TALL_GROW)
-    shot_w, shot_h = U * SHOT[2] * TALL_GROW, U * SHOT[3] * TALL_GROW
-    list_left = MARGIN + shot_w + 16
-    list_w = CONTENT_W - shot_w - 16 - 40
-    tall.bind("maps-list", "left", list_left)
-    tall.top("maps-list", shot_top)
-    tall.bind("maps-list", "width", list_w)
-    tall.bind("maps-list", "height", shot_h)
-    tall.grow("maps-column", TALL_GROW)
-    for ident in [f"map-{index}" for index in range(MAP_ROWS)] + ["maps-newer", "maps-older"]:
-        for node in (ident, f"{ident}-line", f"{ident}-hover", f"{ident}-selected", f"{ident}-focus"):
-            tall.set(node, "width", list_w)
-        text = f"{ident}-name" if ident.startswith("map-") else f"{ident}-label"
-        tall.set(text, "width", list_w - (U * 8 if ident.startswith("map-") else U * 18) * TALL_GROW)
-    tall.bind("maps_scroll", "left", list_left + list_w + 4)
-    tall.top("maps_scroll", shot_top)
-    tall.bind("maps_scroll", "height", shot_h)
-    tabs_top = shot_top + shot_h + 18
-    tall.block(("create-tabs",), (U * OPTIONS[0], U * TABS_TOP), (MARGIN, tabs_top), TALL_GROW)
-    options_top = tabs_top + U * (OPTIONS[1] - TABS_TOP) * TALL_GROW
-    tall.block(("create-options", "options_scroll"), (U * OPTIONS[0], U * OPTIONS[1]), (MARGIN, options_top), TALL_GROW)
-    start_top = options_top + U * ROW_PITCH * TAB_ROWS * TALL_GROW + 10
-    tall.block(("create_start", "create_reset"), (U * START[0], U * START[1]), (MARGIN, start_top), 1.3)
-    tall.dialogs(TALL_GROW)
-    tall.shade("create-backing", BACKING_ALPHA)
-    return result
+    activate = [{"op": "setState", "values": {"create.tab": 0}}, {"op": "focus", "control": "create_start"}]
+    return _subpage_frame(doc, stage, back, [bans, reset_modal], activate=activate)

@@ -1307,17 +1307,35 @@ def touch_arena() -> dict:
 # ------------------------------------------------------------------ 7. Demos
 
 def touch_demos() -> dict:
-    """Dedicated 1:1 physical-dp Demos library screen."""
-    from retained_demos import ROWS, TAGS, TITLE
+    """Dedicated 1:1 physical-dp Demos library screen: filter chips (ALL /
+    Multi-view / Render / Legacy / Incomplete), inline search + Refresh &
+    3-way View Switcher (Compact / Media List / Graphical Tiles — 1-col on
+    360 dp phone portrait, 2-col on landscape & tablet), compact selected-demo
+    hero strip and crisp non-wordy sticky footer (PLAY + Trash-Can Delete)."""
+    from retained_demos import ROWS, TAGS, TITLE, _icon_trash
+    from retained_join_game import (
+        _f, _icon_cross, _icon_refresh, _icon_search, _icon_view_list,
+        _icon_view_table, _icon_view_tiles, chamfer_outline,
+    )
+    from retained_mp_menus import dedupe_symbols
+
     theme = MARINE_THEME
     doc = Document("openq4.demos")
     doc.state.update({
+        b.ASPECT_STATE: {"type": "number", "initial": 0.5625, "view": "aspect"},
+        "demos.view": {"type": "number", "initial": 0, "cvar": "ui_demosView"},
         "demos.count": {"type": "number", "initial": 0},
+        "demos.total": {"type": "number", "initial": 0},
         "demos.first": {"type": "number", "initial": 0},
         "demos.selected": {"type": "number", "initial": -1},
         "demos.pick": {"type": "number", "initial": -1},
         "demos.filter": {"type": "number", "initial": 0},
+        "demos.search": {"type": "string", "initial": ""},
         "demos.shot": {"type": "string", "initial": ""},
+        "demos.selected_name": {"type": "string", "initial": ""},
+        "demos.selected_map": {"type": "string", "initial": ""},
+        "demos.selected_date": {"type": "string", "initial": ""},
+        "demos.selected_length": {"type": "string", "initial": ""},
         "demos.kind": {"type": "string", "initial": ""},
         "demos.status": {"type": "string", "initial": ""},
         "demos.detail": {"type": "string", "initial": ""},
@@ -1329,10 +1347,18 @@ def touch_demos() -> dict:
     })
     for action, command in (("back", "demosBack"), ("select", "demosSelect"), ("play", "demosPlay"),
                             ("delete", "demosDelete"), ("refresh", "demosRefresh"), ("filter", "demosFilter"),
-                            ("newer", "demosNewer"), ("older", "demosOlder")):
+                            ("newer", "demosNewer"), ("older", "demosOlder"),
+                            ("demosSearch", "demosSearch"), ("demosSearchClear", "demosSearchClear")):
         doc.session(action, command)
+    for action, value in (("demoViewTable", 0), ("demoViewList", 1), ("demoViewTiles", 2)):
+        doc.actions[action] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_demosView", "value": value}}
     doc.events["onBack"] = [{"op": "action", "action": "back"}]
-    doc.events["clearDemoFilter"] = [{"op": "setState", "values": {"demos.filter": 0}}, {"op": "action", "action": "filter"}]
+    doc.events["demoSearchEntered"] = [{"op": "action", "action": "demosSearch"}]
+    doc.events["clearDemoFilter"] = [
+        {"op": "setState", "values": {"demos.filter": 0, "demos.search": ""}},
+        {"op": "action", "action": "demosSearchClear"},
+        {"op": "action", "action": "filter"},
+    ]
     doc.events["onActivate"] = [
         {"op": "focus", "control": "demo_refresh"},
         {"op": "if", "condition": {"op": ">", "args": [_s("demos.count"), 0]}, "then": [{"op": "focus", "control": "row-0"}]},
@@ -1342,9 +1368,48 @@ def touch_demos() -> dict:
 
     sizes = Sizes(None)
     tl = doc.timelines.items
+    is_list = _eq(_s("demos.view"), 1)
+    is_tile = _eq(_s("demos.view"), 2)
+    wide_touch = {"op": ">=", "args": [_s(b.ASPECT_STATE), 1.25]}
 
-    # Filter chip strip
-    chips = []
+    def t_icon_btn(ident: str, label_key: str, paths_rest: list, *, action: str | None = None, event: str | None = None,
+                   active: dict | None = None, paths_active: list | None = None, w: float = 42.0, h: float = 40.0) -> dict:
+        shape = chamfer_outline(cut_tl=6.0)
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.68), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid([0.03, 0.045, 0.03, 0.88])),
+            path("r", [(0.6, _f(1, -0.6)), (0.6, 6.2), (6.2, 0.6), (_f(1, -0.6), 0.6)], closed=False,
+                 stroke=stroke(solid(rgb(OLIVE, 0.8)), 1.1)),
+        ])
+        glyph = vector(f"{ident}-g", {**FULL, "display": keyword("block"), "opacity": number(0.92), "pointer-events": keyword("none")}, paths_rest)
+        kids = [bg, glyph]
+        if active is not None:
+            lit = vector(f"{ident}-lit", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+                path("f", shape, fill=solid(rgb(ORANGE, 0.32))),
+                path("e", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE)), 1.3)),
+                *(paths_active or paths_rest),
+            ])
+            doc.bind(f"{ident}-lit.display", f"{ident}-lit", "display", _sel(active, "block", "none"))
+            doc.bind(f"{ident}-g.display", f"{ident}-g", "display", _sel(active, "none", "block"))
+            kids.append(lit)
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.68)), (f"{ident}-g", "opacity", number(0.92))],
+            "hover": [(f"{ident}-bg", "opacity", number(0.95)), (f"{ident}-g", "opacity", number(1))],
+            "focus": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-g", "opacity", number(1))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-g", "opacity", number(1))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.25)), (f"{ident}-g", "opacity", number(0.3))],
+        })
+        ctrl = {"role": "button", "label": label_key, "states": ids}
+        ctrl["action" if action else "event"] = action or event
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "width": length(w), "height": length(h), "flex-shrink": number(0),
+        }, kids, control=ctrl)
+
+    # Filter chip strip (ALL + 4 demo types)
+    doc.events["filterTag0"] = [{"op": "setState", "values": {"demos.filter": 0}}, {"op": "action", "action": "filter"}]
+    chips = [touch_chip(doc, "tag-all", "#str_234286", {"event": "filterTag0"}, theme=theme,
+                        active=_eq(_s("demos.filter"), 0), font_size=12.5, min_h=38.0)]
     for index, (ident, key) in enumerate(TAGS, start=1):
         chosen = _eq(_s("demos.filter"), index)
         ev = f"filterTag{index}"
@@ -1352,45 +1417,117 @@ def touch_demos() -> dict:
             {"op": "setState", "values": {"demos.filter": _sel(chosen, 0, index)}},
             {"op": "action", "action": "filter"},
         ]
-        chips.append(touch_chip(doc, ident, key, {"event": ev}, theme=theme, active=chosen))
-    chips.append(touch_chip(doc, "demo_refresh", "#str_231536", {"action": "refresh"}, theme=theme))
+        chips.append(touch_chip(doc, ident, key, {"event": ev}, theme=theme, active=chosen, font_size=12.5, min_h=38.0))
     filter_bar = group("demo-filters", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
-        "flex-wrap": keyword("wrap"), "width": length(100, "%"), "margin-bottom": length(8),
+        "flex-wrap": keyword("wrap"), "width": length(100, "%"), "margin-bottom": length(6),
     }, chips)
 
-    # Preview card
+    # Utility Bar: Inline Search + Refresh + 3-Way View Switcher
+    s_shape = chamfer_outline(cut_tl=6.0)
+    s_bg = vector("demo-search-plate", {**FULL, "opacity": number(0.88), "pointer-events": keyword("none")}, [
+        path("bg", s_shape, fill=solid([0.03, 0.045, 0.03, 0.94])),
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.55)), 1.0)),
+    ])
+    s_focus = vector("demo-search-focus", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+        path("rail", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE)), 1.4)),
+    ])
+    s_icon = vector("demo-search-icon", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(16), "height": length(16),
+        "margin-left": length(8), "margin-right": length(4), "flex-shrink": number(0), "pointer-events": keyword("none"),
+    }, _icon_search([1, 1, 1, 0.6]))
+    s_parts = {p: f"demo-search-{p}" for p in ("viewport", "text", "selection", "caret", "composition", "validation")}
+    whole = [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))]
+    ink = lambda name, tint, w, h: vector(name, {**absolute(left=0, top=0, width=w, height=h), "display": keyword("block"),
+                                                 "opacity": number(1), "pointer-events": keyword("none")},
+                                          [path("ink", whole, fill=solid(tint))])
+    s_text = label(s_parts["text"], PLACEHOLDER, {
+        **absolute(left=2, top=0, width=4096, height=36),
+        **typeface("lowpixel", 14.5, 36, rgb(VALUE)), "white-space": keyword("pre"), "text-align": keyword("left"),
+    })
+    s_hint = label("demo-search-hint", "#str_234285", {
+        **absolute(left=2, top=0, right=2), "bottom": length(0), "display": keyword("block"),
+        **typeface("lowpixel", 13.5, 36, [1, 1, 1, 0.38]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+    })
+    has_q = _ne(_s("demos.search"), "")
+    doc.bind("demo-search-hint.display", "demo-search-hint", "display", _sel(has_q, "none", "block"))
+    s_vp = group(s_parts["viewport"], {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        "height": length(36), "overflow": keyword("hidden"),
+    }, [s_hint, ink(s_parts["selection"], rgb(ORANGE, 0.4), 0, 36), s_text,
+        ink(s_parts["caret"], [1, 1, 1, 1], 1, 36), ink(s_parts["composition"], rgb(ORANGE), 0, 1)])
+    s_val = label(s_parts["validation"], PLACEHOLDER, {**absolute(left=0, top=0, width=0, height=0), "display": keyword("none"),
+                                                       **typeface("lowpixel", 12, 16, rgb(ERROR))})
+    doc.actions["enter.demo-search"] = {
+        "input": "string", "operation": "ui.state.set",
+        "arguments": {"key": "demos.search", "value": {"input": "value"}, "event": "demoSearchEntered"},
+    }
+    s_ids = doc.states("demo-search", {
+        "default": [("demo-search-plate", "opacity", number(0.88)), ("demo-search-focus", "opacity", number(0))],
+        "hover": [("demo-search-plate", "opacity", number(1)), ("demo-search-focus", "opacity", number(0.6))],
+        "focus": [("demo-search-plate", "opacity", number(1)), ("demo-search-focus", "opacity", number(1))],
+        "pressed": [("demo-search-plate", "opacity", number(1)), ("demo-search-focus", "opacity", number(1))],
+        "disabled": [("demo-search-plate", "opacity", number(0.35)), ("demo-search-focus", "opacity", number(0))],
+    })
+    s_field = group("demo-search", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "flex-grow": number(1), "min-width": length(110), "height": length(40),
+        "margin-right": length(4), "margin-bottom": length(4),
+    }, [s_bg, s_focus, s_icon, s_vp, s_val], control={
+        "role": "text", "label": "#str_234285", "action": "enter.demo-search",
+        "value": _s("demos.search"), "maxBytes": 31, "allowEmpty": True, "parts": s_parts, "states": s_ids,
+    })
+    s_clear = t_icon_btn("demo_search_clear", "#str_234284", _icon_cross(rgb(VALUE), 4.5), action="demosSearchClear", w=36, h=40)
+    s_clear["properties"].update({"display": keyword("none"), "margin-right": length(4), "margin-bottom": length(4)})
+    doc.bind("demo_search_clear.display", "demo_search_clear", "display", _sel(has_q, "flex", "none"))
+
+    ref_btn = t_icon_btn("demo_refresh", "#str_231536", _icon_refresh([1, 1, 1, 0.88]), action="refresh", w=40, h=40)
+    ref_btn["properties"].update({"margin-right": length(6), "margin-bottom": length(4)})
+    v_tbl = t_icon_btn("demo_view_table", "#str_234262", _icon_view_table([1, 1, 1, 0.72]),
+                       paths_active=_icon_view_table([1, 1, 1, 1]), action="demoViewTable",
+                       active=_eq(_s("demos.view"), 0), w=38, h=40)
+    v_tbl["properties"].update({"margin-right": length(3), "margin-bottom": length(4)})
+    v_lst = t_icon_btn("demo_view_list", "#str_234263", _icon_view_list([1, 1, 1, 0.72]),
+                       paths_active=_icon_view_list([1, 1, 1, 1]), action="demoViewList",
+                       active=is_list, w=38, h=40)
+    v_lst["properties"].update({"margin-right": length(3), "margin-bottom": length(4)})
+    v_tls = t_icon_btn("demo_view_tiles", "#str_234264", _icon_view_tiles([1, 1, 1, 0.72]),
+                       paths_active=_icon_view_tiles([1, 1, 1, 1]), action="demoViewTiles",
+                       active=is_tile, w=38, h=40)
+    v_tls["properties"]["margin-bottom"] = length(4)
+
+    util_bar = group("demo-utils", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "align-items": keyword("center"), "width": length(100, "%"),
+        "margin-bottom": length(8),
+    }, [s_field, s_clear, ref_btn, v_tbl, v_lst, v_tls])
+
+    # Selected-demo compact preview card
     shot = picture("demo-shot", "", {
         "position": keyword("relative"), "display": keyword("block"),
-        "width": length(116), "height": length(87), "margin-right": length(12), "flex-shrink": number(0),
+        "width": length(104), "height": length(72), "margin-right": length(10), "flex-shrink": number(0),
         "background-color": colour([0, 0, 0, 0.6]),
-    }, fit="fill")
+    }, fit="cover")
     doc.bind("demo-shot.image", "demo-shot", "image", _s("demos.shot"))
-    dkind = _bound_label(doc, "demo-kind", "demos.kind", size=14, line=18, tint=list(theme.text), margin_bottom=2)
-    dstat = _bound_label(doc, "demo-status", "demos.status", size=14, line=18, tint=list(theme.text), margin_bottom=2)
+    dkind = _bound_label(doc, "demo-kind", "demos.kind", size=13.5, line=17, tint=list(theme.text), margin_bottom=2)
+    dstat = _bound_label(doc, "demo-status", "demos.status", size=13.5, line=17, tint=list(theme.text), margin_bottom=2)
     doc.bind("demo-status.color", "demo-status", "color",
              [_sel(_s("demos.playable"), 1, 0.8941), _sel(_s("demos.playable"), 1, 0.4275),
-              _sel(_s("demos.playable"), 1, 0.3373), 0.9])
-    ddet = _bound_label(doc, "demo-detail", "demos.detail", size=13, line=17, tint=list(theme.text_dim), margin_bottom=0)
+              _sel(_s("demos.playable"), 1, 0.3373), 0.92])
+    ddet = _bound_label(doc, "demo-detail", "demos.detail", size=12.5, line=16, tint=list(theme.text_dim), margin_bottom=0)
     dmeta = group("demo-meta", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
                                 "flex-grow": number(1), "flex-shrink": number(1), "min-width": length(0)}, [dkind, dstat, ddet])
     dtop = group("demo-top", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
-                              "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(10)}, [shot, dmeta])
-    derr = _bound_label(doc, "demo-error-text", "demos.error", size=14, line=18, tint=rgb(ERROR), margin_bottom=8)
-    derr["properties"]["display"] = keyword("none")
+                              "align-items": keyword("center"), "width": length(100, "%")}, [shot, dmeta])
+    derr = _bound_label(doc, "demo-error-text", "demos.error", size=13.5, line=17, tint=rgb(ERROR), margin_bottom=0)
+    derr["properties"].update({"display": keyword("none"), "margin-top": length(6)})
     doc.bind("demo-error-text.display", "demo-error-text", "display", _sel(_ne(_s("demos.error"), ""), "block", "none"))
-    play_btn = button(sizes, tl, "demo_play", "#str_231523", {"action": "play"}, theme=theme, primary=True, margin_bottom=0)
-    del_btn = button(sizes, tl, "demo_delete", "#str_231521", {"event": "deleteModalShow"}, theme=theme, margin_bottom=0)
-    play_btn["properties"].update({"flex-grow": number(1), "min-width": length(136), "margin-right": length(8)})
-    del_btn["properties"].update({"flex-grow": number(1), "min-width": length(136)})
-    doc.bind("demo_play.enabled", "demo_play", "enabled", _s("demos.canPlay"))
-    doc.bind("demo_delete.enabled", "demo_delete", "enabled", _s("demos.canDelete"))
-    dacts = group("demo-actions", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
-                                   "flex-wrap": keyword("wrap"), "row-gap": length(8), "width": length(100, "%")}, [play_btn, del_btn])
-    preview = touch_card("demo-preview", theme, [dtop, derr, dacts], margin_bottom=10)
+    preview = touch_card("demo-preview", theme, [dtop, derr], pad_x=10, pad_y=8, margin_bottom=10)
     doc.bind("demo-preview.display", "demo-preview", "display", _sel({"op": ">", "args": [_s("demos.count"), 0]}, "block", "none"))
 
     # Empty state
+    filtered = _ne(_s("demos.filter"), 0)
     e_head = label("demo-empty-heading", "#str_231114", {
         "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
         "font-family": font(theme.face), "font-size": length(18), "line-height": length(24),
@@ -1401,30 +1538,60 @@ def touch_demos() -> dict:
         "font-family": font("lowpixel"), "font-size": length(15), "line-height": length(20),
         "color": colour(list(theme.text_dim)), "white-space": keyword("normal"), "margin-bottom": length(10),
     })
-    doc.bind("demo-empty-text.text", "demo-empty-text", "text", _sel(_eq(_s("demos.filter"), 0), "#str_231115", "#str_231118"))
-    e_clr = button(sizes, tl, "demo_emptyclear", "#str_231422", {"event": "clearDemoFilter"}, theme=theme, primary=True, margin_bottom=0)
+    doc.bind("demo-empty-text.text", "demo-empty-text", "text",
+             _sel(has_q, "#str_234296", _sel(filtered, "#str_231118", "#str_231115")))
+    e_clr = button(sizes, tl, "demo_emptyclear", "#str_234284", {"event": "clearDemoFilter"}, theme=theme, primary=True, margin_bottom=0)
     e_clr["properties"]["display"] = keyword("none")
-    doc.bind("demo_emptyclear.display", "demo_emptyclear", "display", _sel(_ne(_s("demos.filter"), 0), "block", "none"))
+    doc.bind("demo_emptyclear.display", "demo_emptyclear", "display", _sel(_or(filtered, has_q), "block", "none"))
     empty = touch_card("demo-empty", theme, [e_head, e_text, e_clr], display="none")
     doc.bind("demo-empty.display", "demo-empty", "display", _sel(_eq(_s("demos.count"), 0), "block", "none"))
 
-    # Demo rows
+    # Adaptive Demo Cards (Compact, Media List, Graphical Tiles)
     newer = button(sizes, tl, "page-newer", "#str_231116", {"action": "newer"}, theme=theme, font_size=14, pad_y=12)
     newer["properties"]["display"] = keyword("none")
     doc.bind("page-newer.display", "page-newer", "display", _sel({"op": ">", "args": [_s("demos.first"), 0]}, "block", "none"))
     rows = []
     for index in range(ROWS):
         ident, key = f"row-{index}", f"demos.row{index}"
-        for col in ("name", "map", "date", "length"):
+        for col in ("name", "map", "date", "length", "kind", "shot"):
             doc.state[f"{key}.{col}"] = {"type": "string", "initial": ""}
+        doc.state[f"{key}.playable"] = {"type": "boolean", "initial": True}
         demo_idx = {"op": "+", "args": [_s("demos.first"), index]}
+        vis = {"op": "<", "args": [demo_idx, _s("demos.count")]}
+        sel = _eq(_s("demos.selected"), demo_idx)
         ev = f"demosRow{index}"
         doc.events[ev] = [
-            {"op": "if", "condition": _eq(_s("demos.selected"), demo_idx),
+            {"op": "if", "condition": sel,
              "then": [{"op": "if", "condition": _s("demos.canPlay"), "then": [{"op": "action", "action": "play"}]}],
              "else": [{"op": "setState", "values": {"demos.pick": index}}, {"op": "action", "action": "select"}]}
         ]
-        r_name = _bound_label(doc, f"{ident}-name", f"{key}.name", size=15, line=20, tint=list(theme.text), nowrap=True, margin_bottom=2)
+
+        # Graphical Tile banner (shown when is_tile)
+        t_shot = picture(f"{ident}-tshot", "", {**FULL, "pointer-events": keyword("none")}, fit="cover")
+        doc.bind(f"{ident}-tshot.image", f"{ident}-tshot", "image", _s(f"{key}.shot"))
+        t_scrim = vector(f"{ident}-tscrim", {**FULL, "pointer-events": keyword("none")}, [
+            path("g", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
+                 fill=linear((0, 0), (0, _f(1)), [(0, [0, 0, 0, 0.35]), (0.55, [0, 0, 0, 0.25]), (1, [0, 0, 0, 0.90])])),
+        ])
+        t_len = _bound_label(doc, f"{ident}-tlen", f"{key}.length", size=12, line=16, tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+        t_len["properties"].update({"width": keyword("auto"), "background-color": colour([0, 0, 0, 0.72]),
+                                    "padding-left": length(6), "padding-right": length(6)})
+        t_top = group(f"{ident}-ttop", {**absolute(right=8, top=6), "pointer-events": keyword("none")}, [t_len])
+        t_hero = group(f"{ident}-hero", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(100, "%"),
+            "height": length(98), "overflow": keyword("hidden"), "pointer-events": keyword("none"),
+        }, [t_shot, t_scrim, t_top])
+        doc.bind(f"{ident}-hero.display", f"{ident}-hero", "display", _sel(is_tile, "block", "none"))
+
+        # Media List thumb (shown when is_list)
+        m_shot = picture(f"{ident}-mshot", "", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(72), "height": length(48),
+            "margin-right": length(10), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, fit="cover")
+        doc.bind(f"{ident}-mshot.image", f"{ident}-mshot", "image", _s(f"{key}.shot"))
+        doc.bind(f"{ident}-mshot.display", f"{ident}-mshot", "display", _sel(is_list, "block", "none"))
+
+        r_name = _bound_label(doc, f"{ident}-name", f"{key}.name", size=14.5, line=19, tint=list(theme.text), nowrap=True, margin_bottom=2)
         sub = group(f"{ident}-sub", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
                                      "justify-content": keyword("space-between"), "width": length(100, "%"), "pointer-events": keyword("none")}, [
             _bound_label(doc, f"{ident}-map", f"{key}.map", size=12, line=16, tint=list(theme.text_dim), nowrap=True, margin_bottom=0),
@@ -1432,21 +1599,65 @@ def touch_demos() -> dict:
         ])
         sub["children"][0]["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0), "margin-right": length(8)})
         sub["children"][1]["properties"].update({"width": keyword("auto"), "flex-shrink": number(0)})
-        card = touch_list_card(doc, ident, PLACEHOLDER, {"event": ev}, [r_name, sub], theme=theme,
-                               selected=_eq(_s("demos.selected"), demo_idx), min_h=56)
-        doc.bind(f"{ident}.display", ident, "display", _sel({"op": "<", "args": [demo_idx, _s("demos.count")]}, "block", "none"))
-        rows.append(card)
+        txt_col = group(f"{ident}-txt", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+            "justify-content": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+            "pointer-events": keyword("none"),
+        }, [r_name, sub])
+        body_row = group(f"{ident}-body", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"),
+            "padding-left": length(10), "padding-right": length(10), "padding-top": length(8), "padding-bottom": length(8),
+            "box-sizing": keyword("border-box"), "pointer-events": keyword("none"),
+        }, [m_shot, txt_col])
+
+        card = touch_list_card(doc, ident, PLACEHOLDER, {"event": ev}, [t_hero, body_row], theme=theme,
+                               selected=sel, min_h=54, display="block", margin_bottom=0)
+        card["properties"].update({"padding-left": length(0), "padding-right": length(0),
+                                   "padding-top": length(0), "padding-bottom": length(0), "overflow": keyword("hidden")})
+        slot = group(f"{ident}-slot", {
+            "position": keyword("relative"), "display": keyword("none"), "box-sizing": keyword("border-box"),
+            "width": length(100, "%"), "padding-right": length(0), "padding-bottom": length(8),
+            "flex-shrink": number(0),
+        }, [card])
+        doc.bind(f"{ident}-slot.display", f"{ident}-slot", "display", _sel(vis, "block", "none"))
+        doc.bind(f"{ident}-slot.width", f"{ident}-slot", "width", _sel(_and(is_tile, wide_touch), 50.0, 100.0))
+        doc.bind(f"{ident}-slot.padding-right", f"{ident}-slot", "padding-right", _sel(_and(is_tile, wide_touch), 8.0, 0.0))
+        rows.append(slot)
+
+    demos_grid = group("demo-grid", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "width": length(100, "%"),
+    }, rows)
     older = button(sizes, tl, "page-older", "#str_231117", {"action": "older"}, theme=theme, font_size=14, pad_y=12)
     older["properties"]["display"] = keyword("none")
     doc.bind("page-older.display", "page-older", "display",
              _sel({"op": "<", "args": [{"op": "+", "args": [_s("demos.first"), ROWS]}, _s("demos.count")]}, "block", "none"))
+
+    # Crisp Non-Wordy Sticky Footer: 1-word PLAY + iconic Trash-Can Delete
+    play_btn = button(sizes, tl, "demo_play", "#str_231523", {"action": "play"}, theme=theme, primary=True,
+                      font_size=17, pad_y=12, nowrap=True, margin_bottom=0)
+    play_btn["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(120), "margin-right": length(10)})
+    doc.bind("demo_play.enabled", "demo_play", "enabled", _s("demos.canPlay"))
+    del_btn = t_icon_btn("demo_delete", "#str_231521", _icon_trash(rgb(ERROR, 0.92)), event="deleteModalShow", w=48, h=46)
+    doc.bind("demo_delete.enabled", "demo_delete", "enabled", _s("demos.canDelete"))
+    f_rule = vector("demo-footer-rule", {**absolute(left=0, top=0, right=0, height=1.5)}, [
+        path("r", [(0, 0.75), (_f(1), 0.75)], closed=False, stroke=stroke(solid(rgb(theme.rail_card, 0.75)), 1.5))])
+    footer = group("demo-footer", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "box-sizing": keyword("border-box"),
+        "padding-left": length(MARGIN_DP), "padding-right": length(MARGIN_DP),
+        "padding-top": length(FOOTER_PAD_DP), "padding-bottom": length(FOOTER_PAD_DP),
+        "flex-shrink": number(0), "background-color": colour(list(theme.header_bg)),
+    }, [f_rule, play_btn, del_btn])
 
     modal = touch_modal(doc, "deleteModal", "#str_41556", body_state="demos.confirm",
                         yes_key="#str_231521", yes_event="deleteConfirmed", no_key="#str_200168", theme=theme)
     doc.events["deleteConfirmed"] = [{"op": "call", "event": "deleteModalHide"}, {"op": "action", "action": "delete"}]
 
     header = touch_header(doc, "demo_back", TITLE, back_event="onBack", theme=theme)
-    return _page_shell(doc, "demo", theme, header, [filter_bar, preview, empty, newer, *rows, older], overlays=[modal])
+    return dedupe_symbols(_page_shell(doc, "demo", theme, header, [filter_bar, util_bar, preview, empty, newer, demos_grid, older],
+                                      footer=[footer], overlays=[modal], max_width=760))
 
 
 # ----------------------------------------------------------- 8. Join Game

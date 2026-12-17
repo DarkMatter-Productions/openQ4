@@ -384,6 +384,10 @@ TOOLTIPS = {
     "create-hordedifficulty": "#str_233989",
     "create-hordeawakening": "#str_233984",
     "create_reset": "#str_233997",
+    "create-map-search": "#str_234292",
+    "create_map_view_list": "#str_234291",
+    "create_map_view_tiles": "#str_234290",
+    "create_banlist_quick": "#str_233969",
     # Multiplayer Preferences (guis/menu/mp_preferences.rui).
     "mpprefs_weaponorder": "#str_234055",
     "mpprefs_autojoin": "#str_234056",
