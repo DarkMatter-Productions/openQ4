@@ -243,13 +243,21 @@ void idForce_Field::Evaluate( int time ) {
 			}
 		}
 
+		// openQ4: compensate for monster mass relative to the standard 100-mass player
+		// when force/impulse fields act on AI (jump pads / accel pads / force fields)
+		// so heavier monsters (e.g. Gladiator mass 230, Gunner mass 200) launch identically.
+		const float aiMassScale = ( entity->IsType( idAI::GetClassType() ) && physics->GetMass() > 0.0f )
+			? ( physics->GetMass() / 100.0f )
+			: 1.0f;
+
 		switch( applyType ) {
 			case FORCEFIELD_APPLY_FORCE: {
+				const idVec3 scaledForce = force * ( magnitude * aiMassScale );
 				if ( randomTorque != 0.0f ) {
-					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, force * magnitude );
+					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, scaledForce );
 				}
 				else {
-					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin(), force * magnitude );
+					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin(), scaledForce );
 				}
 				break;
 			}
@@ -266,11 +274,12 @@ void idForce_Field::Evaluate( int time ) {
 				break;
 			}
 			case FORCEFIELD_APPLY_IMPULSE: {
+				const idVec3 scaledImpulse = force * ( magnitude * aiMassScale );
 				if ( randomTorque != 0.0f ) {
-					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, force * magnitude );
+					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, scaledImpulse );
 				}
 				else {
-					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin(), force * magnitude );
+					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin(), scaledImpulse );
 				}
 				break;
 			}

@@ -243,18 +243,33 @@ int main() {
 		}
 	}
 
-	// ---- champion and boss strength ----
-	CHECK(ChampionHealth(s, 80, 3) == 330);			// floor 300 + 3*10 beats 80*3
-	CHECK(ChampionHealth(s, 80, 50) == 600);		// the floor stops growing at its cap
-	CHECK(BossHealth(s, 0, 550, 1, 40) == 3300);	// waves add at most +50%
-	CHECK(ChampionHealth(s, 550, 7) == 1650);		// 550*3 beats 440
+	// ---- wave, champion and boss health scaling (+10% baseline HP per every 5 rounds) ----
+	CHECK(std::abs(WaveHealthMult(s, 1) - 1.0f) < 1e-5f);
+	CHECK(std::abs(WaveHealthMult(s, 5) - 1.0f) < 1e-5f);
+	CHECK(std::abs(WaveHealthMult(s, 6) - 1.1f) < 1e-5f);
+	CHECK(std::abs(WaveHealthMult(s, 10) - 1.1f) < 1e-5f);
+	CHECK(std::abs(WaveHealthMult(s, 11) - 1.2f) < 1e-5f);
+	CHECK(std::abs(WaveHealthMult(s, 16) - 1.3f) < 1e-5f);
+	CHECK(MonsterHealth(s, 100, 1) == 100);
+	CHECK(MonsterHealth(s, 100, 5) == 100);
+	CHECK(MonsterHealth(s, 100, 6) == 110);
+	CHECK(MonsterHealth(s, 100, 11) == 120);
+	CHECK(MonsterHealth(s, 100, 16) == 130);
+	// Equal increments of +10% baseline HP every 5 rounds
+	CHECK(MonsterHealth(s, 100, 11) - MonsterHealth(s, 100, 6) == MonsterHealth(s, 100, 6) - MonsterHealth(s, 100, 1));
+	CHECK(ChampionHealth(s, 80, 4) == 120);			// 80 * 1.5 * 1.0
+	CHECK(ChampionHealth(s, 80, 6) == 132);			// 80 * 1.5 * 1.1
+	CHECK(ChampionHealth(s, 80, 11) == 144);		// 80 * 1.5 * 1.2
+	CHECK(ChampionHealth(s, 550, 7) == 908);		// 550 * 1.5 * 1.1 = 907.5 -> 908
 	CHECK(ChampionDamageMult(s, 80) == s.championDamageMult);
 	CHECK(ChampionDamageMult(s, 1200) == 1.0f);		// natural health 4x the floor: no bonus
 	CHECK(ChampionSpeedMult(s, 300) == s.championSpeedMult);
 	CHECK(ChampionSpeedMult(s, 750) > 1.0f && ChampionSpeedMult(s, 750) < s.championSpeedMult);
-	CHECK(BossHealth(s, 0, 550, 1, 6) == 2200);		// gladiator: 550 * 4
-	CHECK(BossHealth(s, 0, 550, 3, 6) == 3300);		// + 25% per extra fighter
-	CHECK(BossHealth(s, -1, 550, 3, 6) == 550);
+	CHECK(BossHealth(s, 0, 550, 1, 6) == 1331);		// gladiator: 550 * 2.2 * 1.1
+	CHECK(BossHealth(s, 0, 550, 3, 6) == 1730);		// +15% per extra fighter: 550 * 2.2 * 1.3 * 1.1 = 1730.3
+	CHECK(BossHealth(s, 0, 550, 1, 11) == 1452);	// +10% baseline increment at wave 11: 550 * 2.2 * 1.2
+	CHECK(BossHealth(s, 0, 550, 1, 16) == 1573);	// equal +121 increment every 5 rounds
+	CHECK(BossHealth(s, -1, 550, 3, 6) == 605);
 
 	// ---- table hygiene ----
 	CHECK(NUM_MONSTER_TYPES <= MAX_MONSTER_TYPES);

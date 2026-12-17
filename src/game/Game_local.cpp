@@ -3248,6 +3248,7 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 		} else {
 			mpMapHost.NonServerMapStarted();
 		}
+		botManager.OnMapStart();
 	}
 
 	mpGame.Precache();
@@ -5154,6 +5155,13 @@ void idGameLocal::UpdateGravity( void ) {
 				idPhysics *phys = ent->GetPhysics();
 				if ( phys ) {
 					phys->SetGravity( gravity );
+				}
+			} else if ( ent->IsType( idAI::GetClassType() ) ) {
+				idPhysics *phys = ent->GetPhysics();
+				if ( phys ) {
+					idVec3 aiGravity = ent->spawnArgs.GetVector( "gravityDir", "0 0 -1" );
+					aiGravity *= gravityCVar->GetFloat();
+					phys->SetGravity( aiGravity );
 				}
 // RAVEN BEGIN
 // ddynerman: jump pads

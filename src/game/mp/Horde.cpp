@@ -117,7 +117,11 @@ static const int HORDE_HEAT_MSEC			= 3000;
 static const float HORDE_HEAT_MAX			= 6.0f;
 static const float HORDE_HEAT_DECAY			= 0.12f;	// per second
 // a jump pad or teleporter trip, over its flight (AAS travel time)
-static const float HORDE_LINK_COST			= 50.0f;
+static const float HORDE_LINK_COST				= 50.0f;
+// minimum AAS travel-time savings (centiseconds) required for a teleporter or
+// jump pad shortcut to beat a direct walking route
+static const int HORDE_TELEPORT_SHORTCUT_MARGIN	= 75;
+static const int HORDE_JUMPPAD_SHORTCUT_MARGIN	= 150;
 // si_hordeDifficulty: Easy, Normal, Hard, Nightmare
 static const float hordeDifficultyHealth[ 4 ] = { 0.7f, 1.0f, 1.3f, 1.6f };
 static const float hordeDifficultyDamage[ 4 ] = { 0.6f, 1.0f, 1.4f, 1.8f };
@@ -2902,6 +2906,67 @@ static bool HordePointInHazard( const idVec3 &point ) {
 		CONTENTS_LAVA | CONTENTS_SLIME, NULL ) != 0;
 }
 
+static bool HordeResolveTeleporterPoint( const idBounds &primaryHull, idAAS *aas32, const idVec3 &base,
+	const idVec3 *forwardHint, idVec3 &outPt ) {
+	const idBounds *smallHull = ( aas32 != NULL && aas32->GetSettings() != NULL ) ?
+		&aas32->GetSettings()->boundingBoxes[ 0 ] : NULL;
+
+	auto tryDrop = [&]( const idVec3 &start, const idBounds &hull ) -> bool {
+		idVec3 cand = start;
+		if ( HordeDropToFloor( hull, cand, HORDE_STATIC_MASK ) ) {
+			outPt = cand;
+			return true;
+		}
+		return false;
+	};
+
+	if ( tryDrop( base, primaryHull ) ) {
+		return true;
+	}
+	if ( smallHull != NULL && tryDrop( base, *smallHull ) ) {
+		return true;
+	}
+	if ( forwardHint != NULL ) {
+		idVec3 fwd = *forwardHint;
+		fwd.z = 0.0f;
+		if ( fwd.Normalize() > 0.01f ) {
+			static const float steps[ 2 ] = { 20.0f, 40.0f };
+			for ( int s = 0; s < 2; s++ ) {
+				const idVec3 probe = base + fwd * steps[ s ];
+				if ( tryDrop( probe, primaryHull ) ) {
+					return true;
+				}
+				if ( smallHull != NULL && tryDrop( probe, *smallHull ) ) {
+					return true;
+				}
+			}
+		}
+	}
+	// Recessed wall-mounted teleporters can sit too close to the back wall for a full
+	// hull drop at the trigger center; probe around the perimeter to find the approach floor.
+	static const float radii[ 2 ] = { 24.0f, 44.0f };
+	for ( int r = 0; r < 2; r++ ) {
+		for ( int k = 0; k < 8; k++ ) {
+			const float ang = k * ( idMath::TWO_PI / 8.0f );
+			const idVec3 probe = base + idVec3( idMath::Cos( ang ) * radii[ r ], idMath::Sin( ang ) * radii[ r ], 0.0f );
+			if ( smallHull != NULL && tryDrop( probe, *smallHull ) ) {
+				return true;
+			}
+			if ( tryDrop( probe, primaryHull ) ) {
+				return true;
+			}
+		}
+	}
+	trace_t tr;
+	const idVec3 top = base + idVec3( 0.0f, 0.0f, 16.0f );
+	gameLocal.TracePoint( NULL, tr, top, top - idVec3( 0.0f, 0.0f, 256.0f ), HORDE_STATIC_MASK, NULL );
+	if ( tr.fraction > 0.0f && tr.fraction < 1.0f ) {
+		outPt = tr.endpos + idVec3( 0.0f, 0.0f, 1.0f );
+		return true;
+	}
+	return false;
+}
+
 /*
 ================
 HordeSimulatePadFlight
@@ -3308,9 +3373,11 @@ void rvHordeGameState::BuildLinks( void ) {
 					continue;
 				}
 				const idBounds &triggerBounds = ent->GetPhysics()->GetAbsBounds();
-				idVec3 entry = triggerBounds.GetCenter();
-				idVec3 exit = dest->GetPhysics()->GetOrigin();
-				if ( !HordeDropToFloor( primaryHull, entry, HORDE_STATIC_MASK ) || !HordeDropToFloor( primaryHull, exit, HORDE_STATIC_MASK ) ||
+				idVec3 entry;
+				idVec3 exit;
+				const idVec3 exitFwd = dest->GetPhysics()->GetAxis()[ 0 ];
+				if ( !HordeResolveTeleporterPoint( primaryHull, aas32, triggerBounds.GetCenter(), NULL, entry ) ||
+					!HordeResolveTeleporterPoint( primaryHull, aas32, dest->GetPhysics()->GetOrigin(), &exitFwd, exit ) ||
 					HordePointInHazard( exit ) ) {
 					continue;
 				}
@@ -3319,7 +3386,7 @@ void rvHordeGameState::BuildLinks( void ) {
 				link.entityNum = ent->entityNumber;
 				link.entry = entry;
 				link.exit = exit;
-				link.apex = exit;
+				link.apex = triggerBounds.GetCenter();
 				link.padBounds = triggerBounds;
 				link.steered = false;
 				link.cost = HORDE_LINK_COST;
@@ -3352,6 +3419,29 @@ bool rvHordeGameState::LinkAreas( hordeLink_t &link, idAAS *aas, bool flying, in
 	const int areaFlags = flying ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
 	entryArea = aas->PointReachableAreaNum( link.entry, probe, areaFlags );
 	exitArea = aas->PointReachableAreaNum( link.exit, probe, areaFlags );
+	// Recessed teleporters can lie just outside a wider AAS hull's eroded boundary;
+	// probe right around the trigger/exit volume so medium and large monsters can route there.
+	if ( link.kind == HORDE_LINK_TELEPORTER && aas->GetSettings() != NULL ) {
+		const idBounds &hull = aas->GetSettings()->boundingBoxes[ 0 ];
+		const float hullHalf = Max( 24.0f, Max( hull[ 1 ].x - hull[ 0 ].x, hull[ 1 ].y - hull[ 0 ].y ) * 0.5f );
+		const float step = hullHalf + 16.0f;
+		if ( entryArea == 0 ) {
+			const idVec3 base( link.padBounds.GetCenter().x, link.padBounds.GetCenter().y, link.entry.z );
+			entryArea = aas->PointReachableAreaNum( base, probe, areaFlags );
+			for ( int k = 0; k < 8 && entryArea == 0; k++ ) {
+				const float ang = k * ( idMath::TWO_PI / 8.0f );
+				const idVec3 cand = base + idVec3( idMath::Cos( ang ) * step, idMath::Sin( ang ) * step, 0.0f );
+				entryArea = aas->PointReachableAreaNum( cand, probe, areaFlags );
+			}
+		}
+		if ( exitArea == 0 ) {
+			for ( int k = 0; k < 8 && exitArea == 0; k++ ) {
+				const float ang = k * ( idMath::TWO_PI / 8.0f );
+				const idVec3 cand = link.exit + idVec3( idMath::Cos( ang ) * step, idMath::Sin( ang ) * step, 0.0f );
+				exitArea = aas->PointReachableAreaNum( cand, probe, areaFlags );
+			}
+		}
+	}
 	if ( link.numAas < HORDE_LINK_MAX_AAS ) {
 		link.aas[ link.numAas ] = aas;
 		link.flying[ link.numAas ] = flying;
@@ -3367,9 +3457,9 @@ bool rvHordeGameState::LinkAreas( hordeLink_t &link, idAAS *aas, bool flying, in
 rvHordeGameState::LinkedTravelTime
 
 The travel time from (fromArea, from) to (toArea, to) for a monster of aas's
-hull: walking when it can, else through the one jump pad or teleporter that
-makes the trip shortest (walk to its entry, the link's own cost, walk on from
-its exit). 0 when neither reaches; link is the link used, -1 for a walk.
+hull: direct walking when fastest, or through a jump pad / teleporter whenever
+no walk exists or the link is meaningfully faster than walking around the map.
+0 when neither reaches; link is the link used, -1 for a walk.
 ================
 */
 int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying, int fromArea, const idVec3 &from,
@@ -3382,24 +3472,33 @@ int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying
 	if ( fromArea == toArea ) {
 		return 1;
 	}
+	int direct = 0;
 	if ( !skipDirect ) {
 		if ( queriesOut != NULL ) {
 			( *queriesOut )++;
 		}
-		const int direct = aas->TravelTimeToGoalArea( fromArea, from, toArea, travelFlags );
-		if ( direct > 0 ) {
+		direct = Max( 0, aas->TravelTimeToGoalArea( fromArea, from, toArea, travelFlags ) );
+		// Already within short walking time: no teleporter or jump pad can beat it.
+		if ( direct > 0 && direct <= int( HORDE_LINK_COST ) + HORDE_TELEPORT_SHORTCUT_MARGIN ) {
 			return direct;
 		}
 	}
 	if ( !linksBuilt ) {
 		BuildLinks();
 	}
-	int best = 0;
+	int best = direct;
 	// a pad's landings, like a teleporter's destinations, are consecutive links
 	// sharing one entry: the walk to it is asked once
 	int prevEntryArea = 0;
 	int prevToEntry = 0;
 	for ( int i = 0; i < links.Num(); i++ ) {
+		const int margin = ( direct > 0 )
+			? ( links[ i ].kind == HORDE_LINK_TELEPORTER ? HORDE_TELEPORT_SHORTCUT_MARGIN : HORDE_JUMPPAD_SHORTCUT_MARGIN )
+			: 0;
+		// Even a zero-distance walk to entry couldn't beat direct walk with required margin.
+		if ( direct > 0 && (int)links[ i ].cost + margin >= direct ) {
+			continue;
+		}
 		int entryArea, exitArea;
 		if ( !LinkAreas( links[ i ], aas, flying, entryArea, exitArea ) ) {
 			continue;
@@ -3429,6 +3528,13 @@ int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying
 		if ( toEntry <= 0 ) {
 			continue;
 		}
+		const int baseCost = toEntry + (int)links[ i ].cost;
+		if ( direct > 0 && baseCost + margin >= direct ) {
+			continue;
+		}
+		if ( link >= 0 && baseCost >= best ) {
+			continue;
+		}
 		int fromExit = 1;
 		if ( exitArea != toArea ) {
 			if ( queriesOut != NULL ) {
@@ -3439,8 +3545,11 @@ int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying
 		if ( fromExit <= 0 ) {
 			continue;
 		}
-		const int total = toEntry + (int)links[ i ].cost + fromExit;
-		if ( best == 0 || total < best ) {
+		const int total = baseCost + fromExit;
+		if ( direct > 0 && total + margin >= direct ) {
+			continue;
+		}
+		if ( best == 0 || link < 0 || total < best ) {
 			best = total;
 			link = i;
 		}
@@ -3473,16 +3582,9 @@ int rvHordeGameState::RouteTime( idAI *monster, const idVec3 &goal, int cachedGo
 	if ( fromArea == toArea ) {
 		return 1;
 	}
-	if ( queriesOut != NULL ) {
-		( *queriesOut )++;
-	}
-	const int walk = monster->aas->TravelTimeToGoalArea( fromArea, org, toArea, monster->move.travelFlags );
-	if ( walk > 0 ) {
-		return walk;
-	}
 	int link;
 	return LinkedTravelTime( monster->aas, monster->move.travelFlags, monster->move.moveType == MOVETYPE_FLY,
-		fromArea, org, toArea, goal, link, true, queriesOut, cachedToEntry, cachedToEntryCount );
+		fromArea, org, toArea, goal, link, false, queriesOut, cachedToEntry, cachedToEntryCount );
 }
 
 /*
@@ -3490,7 +3592,7 @@ int rvHordeGameState::RouteTime( idAI *monster, const idVec3 &goal, int cachedGo
 rvHordeGameState::RouteVia
 
 The entry of the jump pad or teleporter a monster should walk into for a goal
-it cannot walk to (idAI::MoveToEnemy asks).
+it cannot walk to or can reach significantly faster via the link (idAI::MoveToEnemy asks).
 ================
 */
 bool rvHordeGameState::RouteVia( idAI *monster, const idVec3 &goal, idVec3 &via, int &viaArea ) {
@@ -3509,7 +3611,9 @@ bool rvHordeGameState::RouteVia( idAI *monster, const idVec3 &goal, idVec3 &via,
 	if ( !LinkAreas( links[ link ], monster->aas, flying, entryArea, exitArea ) ) {
 		return false;
 	}
-	via = links[ link ].entry;
+	via = ( links[ link ].kind == HORDE_LINK_TELEPORTER )
+		? idVec3( links[ link ].padBounds.GetCenter().x, links[ link ].padBounds.GetCenter().y, links[ link ].entry.z )
+		: links[ link ].entry;
 	viaArea = entryArea;
 	hordeMonster_t *record = FindRecord( monster );
 	if ( record != NULL ) {
@@ -4916,12 +5020,13 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	}
 
 	const int naturalHealth = dict->GetInt( "health", "100" );
-	int health = naturalHealth;
+	const int healthWave = warmup ? 1 : roundNumber;
+	int health = horde::MonsterHealth( settings, naturalHealth, healthWave );
 	if ( boss >= 0 ) {
-		health = horde::BossHealth( settings, boss, naturalHealth, fightersAtWaveStart, roundNumber );
+		health = horde::BossHealth( settings, boss, naturalHealth, fightersAtWaveStart, healthWave );
 		health = Max( 1, int( health * anchorBossHealthMult + 0.5f ) );
 	} else if ( champion ) {
-		health = horde::ChampionHealth( settings, naturalHealth, roundNumber );
+		health = horde::ChampionHealth( settings, naturalHealth, healthWave );
 	}
 	// Wildcard health multiplier (e.g. Glass Cannon 0.45x; bosses are exempt).
 	const horde::wildcardInfo_t &wc = horde::WildcardInfo( waveWildcard );
@@ -5035,6 +5140,9 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	}
 	idAI *monster = static_cast< idAI * >( ent );
 	monster->SetHordeTargeting( true );
+	if ( monster->GetPhysics() != NULL ) {
+		monster->GetPhysics()->SetGravity( gameLocal.GetCurrentGravity( monster ) * PlayerGravityScale() );
+	}
 	if ( g_hordeForceRun.GetBool() ) {
 		monster->HordeForceRun();
 	}
@@ -5130,6 +5238,9 @@ void rvHordeGameState::RegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
 
 	child->team = HORDE_MONSTER_TEAM;
 	child->SetHordeTargeting( true );
+	if ( child->GetPhysics() != NULL ) {
+		child->GetPhysics()->SetGravity( gameLocal.GetCurrentGravity( child ) * PlayerGravityScale() );
+	}
 	child->fl.neverDormant = true;
 	child->combat.tacticalMaskAvailable |= AITACTICAL_MELEE_BIT;
 	child->combat.tacticalMaskAvailable &= ~( AITACTICAL_HIDE_BIT | AITACTICAL_COVER_BITS | AITACTICAL_PASSIVE_BIT );
@@ -5137,7 +5248,7 @@ void rvHordeGameState::RegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
 		child->HordeForceRun();
 	}
 
-	int health = Max( 1, child->health );
+	int health = horde::MonsterHealth( settings, Max( 1, child->health ), isWarmup ? 1 : roundNumber );
 	if ( !isWarmup && wc.healthMult != 1.0f ) {
 		health = Max( 1, int( float( health ) * wc.healthMult + 0.5f ) );
 	}
@@ -5333,6 +5444,16 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			ringAssignDirty = true;
 		}
 
+		// Keep Horde monster gravity matched to the arena's MP gravity (including
+		// Low Gravity / Pinball Night wildcards and gravity areas) so jump pads and
+		// accel pads launch every monster along the same arcs as players.
+		if ( monster->GetPhysics() != NULL ) {
+			const idVec3 desiredGravity = gameLocal.GetCurrentGravity( monster ) * PlayerGravityScale();
+			if ( monster->GetPhysics()->GetGravity() != desiredGravity ) {
+				monster->GetPhysics()->SetGravity( desiredGravity );
+			}
+		}
+
 		// Quake 4's walking monsters route only along walks; a campaign map is
 		// built so that is enough, but an arena joins its floors with drops
 		// from ledges, and without them most of the map is out of reach. Set
@@ -5432,6 +5553,29 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			record.linkEntrySet = false;
 			gameLocal.DPrintf( "Horde: %s reached its link entry, velocity %s\n", monster->GetName(),
 				monster->GetPhysics()->GetLinearVelocity().ToString( 0 ) );
+		}
+		// Wide monster hulls (aas48/aas96) walking into a recessed wall teleporter
+		// frame can bump the trim just shy of touching the trigger brush; trigger
+		// it once they are right against the opening with a clear sightline in.
+		if ( monster->HordeRoutingLink() && record.linkIndex >= 0 && record.linkIndex < links.Num() &&
+			links[ record.linkIndex ].kind == HORDE_LINK_TELEPORTER ) {
+			const hordeLink_t &tlink = links[ record.linkIndex ];
+			idEntity *trigEnt = ( tlink.entityNum >= 0 && tlink.entityNum < MAX_GENTITIES ) ? gameLocal.entities[ tlink.entityNum ] : NULL;
+			if ( trigEnt != NULL && trigEnt->IsType( idTrigger_Multi::GetClassType() ) && monster->GetPhysics() != NULL ) {
+				const idBounds expanded = tlink.padBounds.Expand( 14.0f );
+				if ( monster->GetPhysics()->GetAbsBounds().IntersectsBounds( expanded ) ) {
+					trace_t losTr;
+					gameLocal.TracePoint( monster, losTr, monster->GetEyePosition(), tlink.padBounds.GetCenter(), HORDE_STATIC_MASK, monster );
+					if ( losTr.fraction >= 1.0f ) {
+						trace_t touchTr;
+						memset( &touchTr, 0, sizeof( touchTr ) );
+						touchTr.endpos = monster->GetPhysics()->GetOrigin();
+						touchTr.endAxis = monster->GetPhysics()->GetAxis();
+						touchTr.c.entityNum = trigEnt->entityNumber;
+						trigEnt->ProcessEvent( &EV_Touch, monster, &touchTr );
+					}
+				}
+			}
 		}
 		// a jump pad throwing it (developer log)
 		if ( monster->GetPhysics()->GetLinearVelocity().z > 400.0f && gameLocal.time - record.launchLogTime > 2000 ) {

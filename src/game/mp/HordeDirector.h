@@ -110,12 +110,12 @@ struct bossProfile_t {
 // Quake 4's large Strogg that fit a multiplayer arena; Harvester and the
 // Stream Protector need hulls (aas250, aas128) no stock arena has.
 static const bossProfile_t bossProfiles[] = {
-	{ "gladiator",	"monster_gladiator",		"#str_41440",  6, 12, 4.0f, 0,				AAS_SIZE_48 },
-	{ "hovertank",	"monster_big_hh_tank",		"#str_41441",  6, 12, 2.0f, 0,				AAS_SIZE_96 },
-	{ "guardian",	"monster_network_guardian",	"#str_41442", 12, 18, 0.5f, 0,				AAS_SIZE_48 },
-	{ "makron",		"monster_makron_jr",		"#str_41443", 18, 20, 1.0f, 0,				AAS_SIZE_96 },
-	{ "valkaryne",	"monster_q4x_valkaryne",	"#str_41444", 12, 18, 0.8f, MF_AWAKENING,	AAS_SIZE_48 },
-	{ "painlord",	"monster_q4x_pain_lord",	"#str_41445", 18, 22, 0.4f, MF_AWAKENING,	AAS_SIZE_96 },
+	{ "gladiator",	"monster_gladiator",		"#str_41440",  6, 12, 2.20f, 0,				AAS_SIZE_48 },
+	{ "hovertank",	"monster_big_hh_tank",		"#str_41441",  6, 12, 1.25f, 0,				AAS_SIZE_96 },
+	{ "guardian",	"monster_network_guardian",	"#str_41442", 12, 18, 0.30f, 0,				AAS_SIZE_48 },
+	{ "makron",		"monster_makron_jr",		"#str_41443", 18, 20, 1.00f, 0,				AAS_SIZE_96 },
+	{ "valkaryne",	"monster_q4x_valkaryne",	"#str_41444", 12, 18, 0.50f, MF_AWAKENING,	AAS_SIZE_48 },
+	{ "painlord",	"monster_q4x_pain_lord",	"#str_41445", 18, 22, 0.25f, MF_AWAKENING,	AAS_SIZE_96 },
 };
 static const int NUM_BOSS_PROFILES = sizeof( bossProfiles ) / sizeof( bossProfiles[ 0 ] );
 
@@ -359,16 +359,18 @@ struct settings_t {
 	// wildcards (opt-in)
 	float	wildcardChance = 0.0f;
 	bool	wildcardAllowBossWaves = false;
+	// wave health scaling: equal +10% increments of baseline HP every 5 rounds
+	// (rounds 1-5 = 1.0x, 6-10 = 1.1x, 11-15 = 1.2x, 16-20 = 1.3x, ...)
+	float	waveHealthStep = 0.10f;
+	int		waveHealthStepInterval = 5;
 	// champions (held off during the relaxed waves 1-3 opening)
 	bool	champions = true;
 	bool	championForce = false;
 	int		championMaxPerRun = 2;
 	float	championChance = 0.6f;
 	int		championMinWave = 4;
-	float	championHealthMult = 3.0f;
-	int		championHealthFloor = 300;
-	int		championHealthPerWave = 10;
-	int		championHealthFloorCap = 600;	// the floor stops growing here (wave 30)
+	float	championHealthMult = 1.5f;
+	int		championHealthFloor = 300;		// reference HP for champion damage/speed bonus fade
 	float	championDamageMult = 1.5f;
 	float	championSpeedMult = 1.2f;
 	// bosses
@@ -378,9 +380,7 @@ struct settings_t {
 	int		bossTierWindow = 3;
 	int		bossRepeatWindow = 2;
 	float	bossBudgetMult = 0.8f;
-	float	bossHealthPerFighter = 0.25f;
-	float	bossHealthPerWave = 0.03f;		// after the boss unlocks
-	float	bossHealthWaveCap = 0.5f;		// at most +50% from waves
+	float	bossHealthPerFighter = 0.15f;
 	float	bossDamageMult = 1.15f;			// base boss outgoing damage multiplier
 	float	bossDamagePerWave = 0.015f;		// after the boss unlocks
 	float	bossDamageWaveCap = 0.35f;		// at most +35% from waves
@@ -1126,17 +1126,31 @@ inline void SpendBoss( wavePlan_t &plan ) {
 
 /*
 ================
-Champion and boss strength
+Wave, champion and boss strength
+
+Health scales in equal increments of +10% of baseline HP every 5 rounds
+(rounds 1-5 = 1.0x, 6-10 = 1.1x, 11-15 = 1.2x, 16-20 = 1.3x, ...) across
+regular monsters, champions, and bosses alike.
 ================
 */
+inline float WaveHealthMult( const settings_t &s, int wave ) {
+	const int interval = (std::max)( 1, s.waveHealthStepInterval );
+	const int tier = (std::max)( 0, wave - 1 ) / interval;
+	return 1.0f + float( tier ) * (std::max)( 0.0f, s.waveHealthStep );
+}
+
+inline int MonsterHealth( const settings_t &s, int naturalHealth, int wave ) {
+	const float base = float( (std::max)( 1, naturalHealth ) );
+	return (std::max)( 1, int( base * WaveHealthMult( s, wave ) + 0.5f ) );
+}
+
 inline int ChampionHealth( const settings_t &s, int naturalHealth, int wave ) {
-	const int floorHealth = (std::min)( s.championHealthFloor + (std::max)( 0, wave ) * s.championHealthPerWave,
-		(std::max)( s.championHealthFloor, s.championHealthFloorCap ) );
-	return (std::max)( int( naturalHealth * s.championHealthMult ), floorHealth );
+	const float base = float( (std::max)( 1, naturalHealth ) ) * (std::max)( 1.0f, s.championHealthMult );
+	return (std::max)( 1, int( base * WaveHealthMult( s, wave ) + 0.5f ) );
 }
 
 // the damage and speed bonus fades for monsters that are already strong:
-// full below the health floor, none once natural health reaches four times it
+// full below the reference health, none once natural health reaches four times it
 inline float ChampionBonusScale( const settings_t &s, int naturalHealth ) {
 	const float floorHealth = float( (std::max)( 1, s.championHealthFloor ) );
 	const float t = ( float( naturalHealth ) - floorHealth ) / ( floorHealth * 3.0f );
@@ -1153,13 +1167,12 @@ inline float ChampionSpeedMult( const settings_t &s, int naturalHealth ) {
 
 inline int BossHealth( const settings_t &s, int bossIndex, int naturalHealth, int fighters, int wave ) {
 	if ( bossIndex < 0 || bossIndex >= NUM_BOSS_PROFILES ) {
-		return naturalHealth;
+		return MonsterHealth( s, naturalHealth, wave );
 	}
 	const bossProfile_t &b = bossProfiles[ bossIndex ];
 	const float fighterMult = 1.0f + (std::max)( 0, fighters - 1 ) * (std::max)( 0.0f, s.bossHealthPerFighter );
-	const float waveMult = 1.0f + (std::min)( (std::max)( 0.0f, s.bossHealthWaveCap ),
-		(std::max)( 0, wave - b.unlockWave ) * s.bossHealthPerWave );
-	return (std::max)( 1, int( naturalHealth * b.healthMult * fighterMult * waveMult + 0.5f ) );
+	const float waveMult = WaveHealthMult( s, wave );
+	return (std::max)( 1, int( float( (std::max)( 1, naturalHealth ) ) * b.healthMult * fighterMult * waveMult + 0.5f ) );
 }
 
 inline float BossDamageMult( const settings_t &s, int bossIndex, int wave ) {

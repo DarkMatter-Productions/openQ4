@@ -783,7 +783,7 @@ void idAI::Restore( idRestoreGame *savefile ) {
 
 	// Set the AAS if the character has the correct gravity vector
 	idVec3 gravity = spawnArgs.GetVector( "gravityDir", "0 0 -1" );
-	gravity *= g_gravity.GetFloat();
+	gravity *= gameLocal.isMultiplayer ? g_mp_gravity.GetFloat() : g_gravity.GetFloat();
 	if ( gravity == gameLocal.GetGravity() ) {
 		SetAAS();
 	}
@@ -1094,7 +1094,7 @@ void idAI::Spawn( void ) {
 	physicsObj.SetOrigin( GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) );
 	
 	idVec3 gravity = spawnArgs.GetVector( "gravityDir", "0 0 -1" );
-	gravity *= g_gravity.GetFloat();
+	gravity *= gameLocal.isMultiplayer ? g_mp_gravity.GetFloat() : g_gravity.GetFloat();
 	physicsObj.SetGravity( gravity );
 
 	SetPhysics( &physicsObj );
