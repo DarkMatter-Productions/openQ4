@@ -402,7 +402,25 @@ int main(){
      search.SetPlayerSearch("^2STRAUSS");search.VisibleServers(order);assert(order.Num()==1&&order[0]==1);
      search.SetPlayerSearch("nobody");search.VisibleServers(order);assert(order.Num()==0);
      const int same=search.GetRevision();search.SetPlayerSearch("nobody");assert(search.GetRevision()==same);
+     // Unified search also matches server name, map name/path, and game type.
+     search[0].serverInfo.Set("si_mapName","Fragging Yard");search[0].serverInfo.Set("si_map","mp/q4dm5");
+     search[1].serverInfo.Set("si_gameType","CTF");search[1].serverInfo.Set("si_mapName","Ironworks");
+     search.SetPlayerSearch("without");search.VisibleServers(order);assert(order.Num()==1&&order[0]==1);
+     search.SetPlayerSearch("fragging");search.VisibleServers(order);assert(order.Num()==1&&order[0]==0);
+     search.SetPlayerSearch("q4dm5");search.VisibleServers(order);assert(order.Num()==1&&order[0]==0);
+     search.SetPlayerSearch("ctf");search.VisibleServers(order);assert(order.Num()==1&&order[0]==1);
+     assert(search.HasActiveFilters());
      search.SetPlayerSearch("");search.VisibleServers(order);assert(order.Num()==3);
+     assert(!search.HasActiveFilters());
+     // Favorites-only source mode hides non-favorites without counting as a filter cleared by ClearFilters().
+     assert(!search.IsFavoritesOnly());
+     assert(search.ToggleFavoriteServer(1)&&search.IsFavoriteServer(1));
+     search.SetFavoritesOnly(true);assert(search.IsFavoritesOnly());
+     search.VisibleServers(order);assert(order.Num()==1&&order[0]==1);
+     search.ClearFilters();assert(search.IsFavoritesOnly());
+     search.VisibleServers(order);assert(order.Num()==1&&order[0]==1);
+     search.SetFavoritesOnly(false);assert(!search.IsFavoritesOnly());
+     search.VisibleServers(order);assert(order.Num()==3);
      search.Shutdown();}
     // The scan's progress, as the stock browser's load bar shows it (and the
     // retained page reads it): a LAN sweep names its stage, then the server

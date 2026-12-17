@@ -16052,6 +16052,15 @@ heading. It is not the contents of the 14 September 2026 release. See the
   match's frag, capture or round limit, team damage, team autobalance, pure
   and spectators). openQ4 had kept the card hidden.
 
+- The rebuilt server browser has been streamlined to a modern widescreen-aware
+  Master-Detail workspace with a docked Server Inspector, a dedicated Favorites
+  tab alongside Internet and LAN, unified inline search (matching server names,
+  maps, game types and connected players), concise iconic toolbar actions with
+  tooltips in place of wordy button stacks, one-click Copy IP, and three layout
+  modes persisted in `ui_browserView` (`0` compact table, `1` media list, `2`
+  graphical map-art tiles) that adapt across 4:3, 16:9, 21:9/32:9, portrait,
+  mobile touch and VR.
+
 - The rebuilt server browser shows the same server card: point at a server,
   or move to it with the keyboard or a controller, to see its address,
   players and settings beside it.

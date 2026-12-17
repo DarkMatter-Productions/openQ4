@@ -279,7 +279,7 @@ Type these into the console, or put them in your configuration file.
 | `net_mcast6iface` | `0` | Client and server | Network interface number for the IPv6 LAN scan. `0` scans every connected network. |
 | `net_clientMaxRate` | `128000` | Client | The most a server may send you each second, in bytes. Lower it below your real download speed if matches stutter on a slow or shared line. |
 | `net_serverMaxClientRate` | `128000` | Server | The most the server sends any one player each second, in bytes, whatever they ask for. |
-| `ui_browserView` | `0` | Client | Server browser layout in the new menus: `0` rows, `1` tiles. |
+| `ui_browserView` | `0` | Client | Server browser layout in the new menus: `0` compact table, `1` media list, `2` graphical tiles. |
 | `net_serverListUrl` | *(empty)* | Client | After 0.15.0: an `https://` server list the browser reads beside the master at each **Get New List**. |
 
 ### Prediction and lag compensation

@@ -539,6 +539,8 @@ enum serverSort_t { SORT_PING, SORT_SERVERNAME, SORT_PLAYERS, SORT_GAMETYPE, SOR
                     SORT_DEDICATED, SORT_PUNKBUSTER, SORT_REPEATER, SORT_NONE };
 struct netadr_t { std::string address; };
 static const char* Sys_NetAdrToString(const netadr_t& adr) { return adr.address.c_str(); }
+static std::string clipboardText;
+static void Sys_SetClipboardData(const char* text) { clipboardText = text ? text : ""; }
 struct ServerInfo : idDict {
     int GetInt(const char* key) const { return std::atoi(GetString(key, "0")); }
     bool GetBool(const char* key) const { return GetInt(key) != 0; }
@@ -561,8 +563,16 @@ struct idServerScan {
     // (server_browser_contract.py covers the qualified names).
     static idStr MatchTypeName(const idDict& info) { return GameTypeName(info.GetString("si_gameType")); }
     void GUIInit() { calls.push_back("GUIInit"); ++revision; }
+    void Clear() { calls.push_back("Clear"); ++revision; }
     void AddFavoriteServers() { calls.push_back("AddFavoriteServers"); }
+    void EndServers() { calls.push_back("EndServers"); }
     void NetScan() { calls.push_back("NetScan"); state = NET_SCAN; ++revision; }
+    bool favoritesOnly = false;
+    bool IsFavoritesOnly() const { return favoritesOnly; }
+    void SetFavoritesOnly(bool only) {
+        calls.push_back(std::string("SetFavoritesOnly ") + (only ? "1" : "0"));
+        if (favoritesOnly != only) { favoritesOnly = only; ++revision; }
+    }
     void SetSorting(serverSort_t to) { calls.push_back("SetSorting " + std::to_string(to)); ascending = to == sort ? !ascending : true; sort = to; ++revision; }
     void ResetSorting() { calls.push_back("ResetSorting"); sort = SORT_NONE; ascending = true; ++revision; }
     // The favorites file, which the scan writes; the mod filter, which it
@@ -598,6 +608,7 @@ struct idServerScan {
     std::string search;
     void SetPlayerSearch(const char* text) { calls.push_back(std::string("SetPlayerSearch ") + text); search = text; ++revision; }
     // An empty list's CLEAR FILTERS: every filter and the search at once.
+    bool HasActiveFilters() const { return filters[0] || filters[1] || filters[2] || gameType != 0 || mod != 0 || !search.empty(); }
     void ClearFilters() {
         calls.push_back("ClearFilters"); filters[0] = filters[1] = filters[2] = false; gameType = 0; mod = 0; search.clear();
         if (menu) menu->state["filterMod"] = mods[mod];
@@ -2094,28 +2105,44 @@ int main() {
         scan.notice = std::string(300, 'n'); scan.progress = 1.0f; ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(join->state["join.notice"] == std::string(160, 'n') && join->state["join.progress"] == std::to_string(1.0f));
         scan.notice.clear(); scan.progress = 0; ++scan.revision; s.UpdateRetainedJoinGame();
-        // The details card: no row under the pointer or the focus, none; the
-        // row the runtime writes names its server, whose address, players and
-        // settings the session publishes as players' text with the row they
-        // describe; a row past the list, none; a new order, the row's new
-        // server.
-        CHECK(join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "");
+        // The docked Server Inspector: while a server is selected it stays
+        // locked onto the selection; when nothing is selected it previews the
+        // hovered/focused row (join.detail) live, clearing when past the list
+        // and updating in place when the list reorders.
         scan.players[scan.servers[scan.visible[1]].adr.address] = {"^1Grunt", "Kane"};
+        ++scan.revision; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.detail.valid"] == "1" && join->state["join.detail.locked"] == "1" &&
+              join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
+              join->state["join.detail.name"] == "^2Refinement ^7Arena" &&
+              join->state["join.detail.player0"] == "^1Grunt" && join->state["join.detail.player1"] == "Kane" && join->state["join.detail.player2"] == "" &&
+              join->state["join.detail.setting0"].rfind("Map: ", 0) == 0 && join->state["join.detail.setting1"] == "");
+        // Copy IP copies the selected server's address and pushes a notice.
+        clipboardText.clear();
+        s.HandleRetainedSessionRequest(join, "joinCopyIp");
+        CHECK(clipboardText == "10.0.0.1:28004" && join->state["notice.0.shown"] == "1" && join->state["notice.0.text"] == "#str_234267");
+        commonObject.time += 4000; s.UpdateRetainedNotices(); commonObject.time += 200; s.UpdateRetainedNotices();
+        // Clear selection to verify live hover/focus preview in the docked inspector.
+        const idStr savedSel = s.retainedJoinAddress;
+        s.retainedJoinAddress.Clear(); join->state["join.detail"] = "-1"; ++scan.revision; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.detail.valid"] == "0" && join->state["join.detail.locked"] == "0" &&
+              join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "");
         join->state["join.detail"] = "1"; s.UpdateRetainedJoinGame();
-        CHECK(join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
+        CHECK(join->state["join.detail.valid"] == "1" && join->state["join.detail.locked"] == "0" &&
+              join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
               join->state["join.detail.name"] == "^2Refinement ^7Arena" &&
               join->state["join.detail.player0"] == "^1Grunt" && join->state["join.detail.player1"] == "Kane" && join->state["join.detail.player2"] == "" &&
               join->state["join.detail.setting0"].rfind("Map: ", 0) == 0 && join->state["join.detail.setting1"] == "");
         int detailChanges = join->stateChanges; s.UpdateRetainedJoinGame(); CHECK(join->stateChanges == detailChanges);   // unchanged
         join->state["join.detail"] = "9"; s.UpdateRetainedJoinGame();
-        CHECK(join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "" &&
-              join->state["join.detail.name"] == "");
+        CHECK(join->state["join.detail.valid"] == "0" && join->state["join.detail.row"] == "-1" &&
+              join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "" && join->state["join.detail.name"] == "");
         join->state["join.detail"] = "0"; s.UpdateRetainedJoinGame();
         const std::string firstAddress = join->state["join.detail.address"];
         std::swap(scan.visible[0], scan.visible[1]); ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(join->state["join.detail.row"] == "0" && join->state["join.detail.address"] != firstAddress &&
               join->state["join.detail.player0"] == "^1Grunt");
-        std::swap(scan.visible[0], scan.visible[1]); join->state["join.detail"] = "-1"; ++scan.revision; s.UpdateRetainedJoinGame();
+        std::swap(scan.visible[0], scan.visible[1]); join->state["join.detail"] = "-1";
+        s.retainedJoinAddress = savedSel; ++scan.revision; s.UpdateRetainedJoinGame();
         scan.players.clear();
         // JOIN IP ADDRESS: nothing entered, nothing to join; an address it
         // cannot join keeps the dialog with the reason; one it can connects and
@@ -2163,7 +2190,13 @@ int main() {
                                          {"joinSortRepeater", 10}}) {
             s.HandleRetainedSessionRequest(join, verb); CHECK(scan.calls.back() == "SetSorting " + std::to_string(sort) && join->state["join.sort"] == std::to_string(sort));
         }
-        s.HandleRetainedSessionRequest(join, "joinClearSort"); CHECK(scan.calls.back() == "ResetSorting" && join->state["join.sort"] == "11");
+        s.HandleRetainedSessionRequest(join, "joinClearSort"); CHECK(scan.calls.back() == "ResetSorting" && join->state["join.sort"] == "11" && join->state["join.hasSort"] == "0");
+        // Reverse sort direction: starts Ping ascending from unsorted, then flips direction.
+        s.HandleRetainedSessionRequest(join, "joinSortReverse");
+        CHECK(scan.calls.back() == "SetSorting 0" && join->state["join.sort"] == "0" && join->state["join.ascending"] == "1" && join->state["join.hasSort"] == "1");
+        s.HandleRetainedSessionRequest(join, "joinSortReverse");
+        CHECK(scan.calls.back() == "SetSorting 0" && join->state["join.ascending"] == "0");
+        s.HandleRetainedSessionRequest(join, "joinClearSort");
         // The controller's north: the next text column, ascending, from PING
         // when the list is unsorted or sorted by a symbol.
         for (const int sort : {0, 1, 2, 3, 4, 0}) {
@@ -2211,13 +2244,23 @@ int main() {
         scan.visible = {2, 0}; ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(std::count(join->named.begin(), join->named.end(), std::string("joinRowsReveal")) == 1);
         scan.state = idServerScan::IDLE; scan.visible = {2}; ++scan.revision; s.UpdateRetainedJoinGame();
-        // The LAN, which the legacy menu's scans read too: both ask the LAN.
+        // The LAN, Favorites, and Internet sources (0 Internet, 1 LAN, 2 Favorites).
         s.HandleRetainedSessionRequest(join, "joinSourceLan");
-        CHECK(s.guiMainMenu->state["lanSet"] == "1" && join->state["join.lan"] == "1" && commands.buffered.back() == "LANScan" &&
-              commands.buffered.size() == buffered + 1 && scan.calls.back() == "GUIInit");
+        CHECK(s.guiMainMenu->state["lanSet"] == "1" && join->state["join.lan"] == "1" && join->state["join.source"] == "1" &&
+              commands.buffered.back() == "LANScan" && commands.buffered.size() == buffered + 1 && scan.calls.back() == "GUIInit");
         s.HandleRetainedSessionRequest(join, "joinRefresh"); CHECK(commands.buffered.size() == buffered + 2 && commands.buffered.back() == "LANScan");
+        scan.calls.clear();
+        s.HandleRetainedSessionRequest(join, "joinSourceFavorites");
+        CHECK(scan.favoritesOnly && join->state["join.source"] == "2" && join->state["join.lan"] == "0" &&
+              (scan.calls == std::vector<std::string>{"SetFavoritesOnly 1", "SetPlayerSearch ", "GUIInit", "Clear", "AddFavoriteServers", "EndServers", "NetScan"}));
+        s.HandleRetainedSessionRequest(join, "joinRefresh"); CHECK(scan.calls.back() == "NetScan");
+        // Media List (1) and Graphical Tiles (2) views publish and precache per-row levelshots.
+        ui_browserView.value = 2; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.row0.shot"] == "gfx/guis/loadscreens/generic" && join->state["join.row1.shot"] == "");
+        ui_browserView.value = 0; s.UpdateRetainedJoinGame();
         s.HandleRetainedSessionRequest(join, "joinSourceInternet");
-        CHECK(s.guiMainMenu->state["lanSet"] == "0" && join->state["join.lan"] == "0" && scan.calls.back() == "AddFavoriteServers");
+        CHECK(!scan.favoritesOnly && s.guiMainMenu->state["lanSet"] == "0" && join->state["join.lan"] == "0" &&
+              join->state["join.source"] == "0" && scan.calls.back() == "AddFavoriteServers");
         // Seventy servers: the list pages on and back, the last page holding
         // the rest.
         scan.state = idServerScan::IDLE; scan.servers.clear(); scan.visible.clear();
@@ -5438,7 +5481,7 @@ def check_join_game(menu: str) -> None:
     assert re.search(r'RETAINED_JOIN_DETAIL_PLAYERS = (\d+);', text).group(1) == str(join.DETAIL_PLAYERS)
     assert re.search(r'RETAINED_JOIN_DETAIL_SETTINGS = (\d+);', text).group(1) == str(join.DETAIL_SETTINGS)
     page = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/joingame.rui').read_text(encoding='utf-8'), flags=re.M))
-    assert page['detail'] == {'state': 'join.detail', 'card': 'join-detail', 'none': -1}, page['detail']
+    assert page['detail'] == {'state': 'join.detail', 'none': -1}, page['detail']
     rows = {}
     stack = [page['root']]
     while stack:
@@ -6515,7 +6558,7 @@ def main() -> int:
         'static bool Session_BanListRow(', 'void idSessionLocal::PublishRetainedCreateBans(',
         'void idSessionLocal::HandleRetainedCreateServerRequest(', 'static void Session_ScanServers(',
         'idUserInterface *idSessionLocal::RetainedJoinGamePage(', 'void idSessionLocal::OpenRetainedJoinGame(',
-        'static int Session_NetworkQualityBars(',
+        'static int Session_NetworkQualityBars(', 'static const char *Session_JoinSortLabel(', 'static idStr Session_JoinModBadge(',
         'void idSessionLocal::PublishRetainedJoinGame(', 'void idSessionLocal::PublishRetainedJoinDetail(',
         'void idSessionLocal::PushRetainedNotice(', 'void idSessionLocal::ResolveRetainedNotices(',
         'void idSessionLocal::UpdateRetainedNotices(', 'void idSessionLocal::HandleRetainedNoticeAction(',

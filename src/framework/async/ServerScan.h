@@ -145,6 +145,9 @@ public:
 	} browserFilter_t;
 	bool				IsFilterSet( browserFilter_t filter ) const;
 	void				ToggleFilter( browserFilter_t filter );
+	bool				IsFavoritesOnly() const { return favoritesOnly; }
+	void				SetFavoritesOnly( bool only );
+	bool				HasActiveFilters() const;
 	int					GetGameTypeFilter() const;
 	// The previous or next game type, round through every type; a filter the
 	// registry does not name steps from every type.
@@ -247,6 +250,7 @@ private:
 	idStrList			favorites;
 	idDict				favoriteSet;		// O(1) lookup backing IsFavorite
 	bool				favoritesLoaded;
+	bool				favoritesOnly;		// Favorites source tab: show favorited servers only
 	int					challenge;			// challenge for current scan
 	
 	int					endWaitTime;		// when to stop waiting on a port init

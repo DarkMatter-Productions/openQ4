@@ -268,7 +268,7 @@ bool SessionMenuCommand(const std::string& command) {
         "createMapsNewer","createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
         "createRevert","createResetDefaults",
         "joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet",
-        "joinSourceLan","joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers",
+        "joinSourceLan","joinSourceFavorites","joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers",
         "joinSortGameType","joinSortMap","joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext",
         "joinFilterFull","joinFilterEmpty","joinFilterPassword","joinGameTypePrevious","joinGameTypeNext","joinClearFilters",
         "msgLeft","msgRight","msgMid","presetCheckApply","presetCheckKeep","presetCheckLater",
@@ -277,7 +277,7 @@ bool SessionMenuCommand(const std::string& command) {
         "oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel",
         "oskComplete","oskOlder","oskNewer","oskPageUp","oskPageDown",
         "settingsBack","settingsControls","settingsGame","settingsDisplay","settingsAudio","settingsDefaults",
-        "joinConnect","joinSearch","joinSearchClear","joinSortNext",
+        "joinConnect","joinSearch","joinSearchClear","joinSortNext","joinSortReverse","joinCopyIp",
         "mpClose","mpMainMenu","mpDisconnect","mpStockPage","mpTeamAction",
         "mpSelectPlayer","mpMute","mpFriend","mpWelcomeAction","mpVoteYes","mpVoteNo","mpCallVote",
         "mpRail","mpSettingsControls","mpSettingsGame","mpSettingsSystem","mpSettingsAudio","mpSettingsPreferences","weaponOrderOpen","weaponOrderPick",
@@ -422,8 +422,8 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// the multiplayer announcer and map ambience volumes
 		{"g_announcer",{0,0,1,true,{},{0,1}}},{"s_announcerVolume",{0,0,1}},{"s_mpAmbientVolume",{0,0,1}},
 		{"g_skipPlayerShadowsMP",{1}},{"g_skipItemShadowsMP",{1}},
-		// Join Game's list view: rows or tiles.
-		{"ui_browserView",{0,0,1,true,{},{0,1}}},
+		// Join Game's list view: 0 table, 1 media list, 2 graphical tiles.
+		{"ui_browserView",{0,0,2,true,{},{0,1,2}}},
 		{"cl_player_outline_enemy",{2,0,0,false,levels}},{"cl_player_outline_team",{2,0,0,false,levels}},
 		{"cl_player_rimlight_enemy",{2,0,0,false,levels}},{"cl_player_rimlight_team",{2,0,0,false,levels}},
 		{"cl_player_brightskin_enemy",{2,0,0,false,levels}},{"cl_player_brightskin_team",{2,0,0,false,levels}},

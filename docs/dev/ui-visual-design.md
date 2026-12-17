@@ -2233,6 +2233,22 @@ and parallax off.
   times their size. A page that grows a fixed amount (Restart Level, the
   campaign's difficulty, the restart screen, Credits) takes its column in a
   portrait view that holds it; the list pages and the Arena keep 3:4.
+- **Server browser (Join Game).** Uses a full-bleed widescreen-aware
+  Master-Detail workspace (expanding up to 1400 dp centered, stacking vertically
+  in portrait `< 1:1`, enlarging targets and dropping to 2 columns in VR) with a
+  two-row non-wordy command and filter bar: segmented Internet / LAN / Favorites
+  source tabs, inline unified search (matching server names, maps, modes and
+  players), iconic utility buttons with tooltips (Refresh, Get New List, Direct
+  IP), a 3-way layout switcher persisted in `ui_browserView` (`0` compact table,
+  `1` horizontal media list, `2` responsive 2/3-column graphical map-art tiles),
+  compact Game Type and Mod steppers, chamfered filter chips, and a flush scan
+  progress rail visible only while scanning. A docked Server Inspector replaces
+  the legacy floating hover tooltip and stacked bottom buttons, keeping hero map
+  art, full server name, IP with one-click Copy IP, player occupancy bar, roster,
+  rules, and concise `JOIN`, `SPECTATE` and star-icon favorite actions always in
+  view. The dedicated 1:1 physical-dp touch browser (`touch/joingame.rui`) mirrors
+  these three views with a collapsible filter drawer and 1-column portrait /
+  2-column landscape tile grid.
 - **Fourth level.** Every child route beneath a sub-page uses the same detail
   construction. The top band moves another 97 u, to a 517,-63 u translation;
   the bottom band remains docked. Two parent crumbs occupy the thin spans at
