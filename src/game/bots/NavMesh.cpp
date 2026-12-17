@@ -35,14 +35,19 @@ static const float	NAV_WALKABLE_NORMAL_Z	= 0.7f;		// ~45 degrees, matches idPhys
 // fatal damage tier, but a 375-unit fall still costs 10 HP and can kill an
 // injured player; selected routes also obey that bot's landing-damage limit.
 // Stock maps hide power items behind 224-576 unit drops (the Red Armor in
-// q4ctf6's sunken centre, the Quad in q4xdm13's basin), so 192 left those
-// unreachable and turned ordinary drops into detours up to fifteen times
-// longer.  Kill pits below this are refused by their own hazard volumes.
-static const float	NAV_MAX_DROP			= 512.0f;
+// q4ctf6's sunken centre, the Quad in q4xdm13's basin, the Railgun perch in
+// q4dm7), so 512 still trapped bots on 576-unit platforms. Kill pits below
+// this are refused by their own hazard volumes, and high fall-damage penalties
+// make A* prefer stepping down via intermediate ledges whenever one exists.
+static const float	NAV_MAX_DROP			= 768.0f;
 // Falls this far deal the soft and hard landing damage in multiplayer.
 static const float	NAV_SOFT_FALL			= 250.0f;
 static const float	NAV_HARD_FALL			= 375.0f;
-static const float	NAV_FALL_DAMAGE_PENALTY	= 64.0f;
+static const float	NAV_SOFT_FALL_PENALTY	= 320.0f;	// prefer stepping down to an intermediate ledge over 5 HP fall
+static const float	NAV_HARD_FALL_PENALTY	= 512.0f;	// additional penalty over 10 HP hard fall (total +832)
+static const float	NAV_LEDGE_DROP_MIN_FALL	= 96.0f;	// minimum elevation drop for long-range ledge-descent links
+static const float	NAV_LEDGE_DROP_STEP_GAIN = 64.0f;	// an intermediate ledge must save at least this much fall over an existing drop
+static const float	NAV_LEDGE_DROP_MAX_REACH = 448.0f;	// furthest horizontal ledge-descent jump/drop scan
 static const float	NAV_MERGE_HEIGHT		= 28.0f;	// two floors this close in a cell are one node
 static const float	NAV_GROUND_OFFSET		= 1.0f;		// lift traces off the surface they start on
 static const int	NAV_MAX_NODES			= 65536;
@@ -627,6 +632,26 @@ const idBounds &rvNavMesh::GetAgentBounds( void ) {
 
 /*
 ================
+NavFallDamagePenalty
+
+Weights a descending edge by multiplayer fall-damage tiers so routing prefers
+stepping down via intermediate ledges over plunging straight down for 5-10 HP.
+================
+*/
+static float NavFallDamagePenalty( float fallHeight, bool jumped ) {
+	const float effectiveFall = fallHeight + ( jumped ? pm_jumpheight.GetFloat() : 0.0f );
+	float penalty = 0.0f;
+	if ( effectiveFall > NAV_SOFT_FALL ) {
+		penalty += NAV_SOFT_FALL_PENALTY;
+	}
+	if ( effectiveFall > NAV_HARD_FALL ) {
+		penalty += NAV_HARD_FALL_PENALTY;
+	}
+	return penalty;
+}
+
+/*
+================
 rvNavPath::Append
 ================
 */
@@ -638,6 +663,21 @@ void rvNavPath::Append( const idVec3 &origin, int travelType, int actionEntityNu
 	corner.actionEntityNum	= (short)actionEntityNum;
 
 	corners.Append( corner );
+}
+
+/*
+================
+rvNavPath::Insert
+================
+*/
+void rvNavPath::Insert( int index, const idVec3 &origin, int travelType, int actionEntityNum ) {
+	navCorner_t corner;
+
+	corner.origin			= origin;
+	corner.travelType		= (short)travelType;
+	corner.actionEntityNum	= (short)actionEntityNum;
+
+	corners.Insert( corner, idMath::ClampInt( 0, corners.Num(), index ) );
 }
 
 /*
@@ -730,6 +770,7 @@ rvNavMesh::rvNavMesh( void ) : nodeHash( NAV_HASH_BUCKETS, NAV_HASH_BUCKETS ) {
 	buildMsec		= 0;
 	gapJumpLinks	= 0;
 	trenchRimLinks	= 0;
+	ledgeDropLinks	= 0;
 	rampJumpLinks	= 0;
 	doubleJumpLinks	= 0;
 	waterExitLinks	= 0;
@@ -811,6 +852,7 @@ void rvNavMesh::Clear( void ) {
 	buildMsec		= 0;
 	gapJumpLinks	= 0;
 	trenchRimLinks	= 0;
+	ledgeDropLinks	= 0;
 	rampJumpLinks	= 0;
 	doubleJumpLinks	= 0;
 	waterExitLinks	= 0;
@@ -1586,6 +1628,85 @@ bool rvNavMesh::LandingContinuationClear( const idVec3 &origin, const idVec3 &ne
 	return count == 1 || WalkableLine( floors[0], floors[1] );
 }
 
+/*
+================
+rvNavMesh::AheadWalkableOrBlocked
+
+BotDeadlyDropAt probes vertically downward at a flat momentum lookahead point
+(origin + flatVel * 0.15 + moveDir * 16). That flat probe can poke underneath
+ascending open stairs/ramps or through a solid wall/railing into a void on the
+far side. Confirm here whether the segment from origin to ahead actually climbs
+continuously supported stairs/ramps or arrests cleanly against a solid vertical
+barrier before reaching the drop.
+================
+*/
+bool rvNavMesh::AheadWalkableOrBlocked( const idVec3 &origin, const idVec3 &ahead ) const {
+	idVec3 delta = ahead - origin;
+	delta.z = 0.0f;
+	const float dist = delta.Length();
+	if ( dist <= 1.0f ) {
+		return false;
+	}
+
+	const float stepSize = pm_stepsize.GetFloat();
+	const bool startHazardous = IsHazardous( origin, true );
+
+	// 1. Ascending stairs or ramps: climb step-by-step from origin to ahead.
+	// Only exempt the flat edge probe when the real floor rises above its +8u
+	// start and the entire segment passes WalkableLine.
+	const int steps = idMath::ClampInt( 1, 8, (int)idMath::Ceil( dist / Max( 8.0f, cellSize ) ) );
+	idVec3 cur = origin;
+	bool climbed = true;
+	for ( int i = 1; i <= steps; i++ ) {
+		idVec3 probe = origin + delta * ( (float)i / (float)steps );
+		probe.z = cur.z + stepSize;
+		idVec3 floor;
+		if ( !SampleFloor( probe, 2.0f * stepSize + NAV_GROUND_OFFSET, floor ) ||
+			 floor.z - cur.z > stepSize + NAV_WALK_RISE_SLACK ||
+			 cur.z - floor.z > stepSize + NAV_WALK_RISE_SLACK ||
+			 !NavLandingSupported( floor ) || IsLethalFloor( floor ) ||
+			 ( !startHazardous && IsHazardous( floor, true ) ) ) {
+			climbed = false;
+			break;
+		}
+		cur = floor;
+	}
+	if ( climbed && cur.z > origin.z + 8.0f && WalkableLine( origin, cur ) ) {
+		return true;
+	}
+
+	// 2. Solid vertical wall or railing taller than pm_stepsize blocking the
+	// hull before it can reach ahead. Both the impact point and any slide along
+	// the wall face must remain on continuously supported ground.
+	const idVec3 lift( 0.0f, 0.0f, NAV_GROUND_OFFSET );
+	const idVec3 stepLift( 0.0f, 0.0f, stepSize );
+	trace_t wall, wallUp;
+	if ( !NavAgentTranslation( wall, origin + lift, ahead + lift ) &&
+		 wall.fraction < 1.0f && idMath::Fabs( wall.c.normal.z ) < 0.25f &&
+		 !NavAgentTranslation( wallUp, origin + stepLift, ahead + stepLift ) &&
+		 wallUp.fraction < 1.0f && idMath::Fabs( wallUp.c.normal.z ) < 0.25f ) {
+		const idVec3 hitPos( wall.endpos.x, wall.endpos.y, origin.z );
+		if ( !LandingContinuationClear( origin, hitPos ) ) {
+			return false;
+		}
+		idVec3 remainder = ahead - hitPos;
+		remainder.z = 0.0f;
+		idVec3 wallNormal( wall.c.normal.x, wall.c.normal.y, 0.0f );
+		if ( wallNormal.Normalize() > 0.0f ) {
+			const float into = remainder * wallNormal;
+			if ( into < 0.0f ) {
+				remainder -= wallNormal * into;
+			}
+		}
+		if ( remainder.LengthSqr() <= 4.0f ||
+			 LandingContinuationClear( hitPos, hitPos + remainder ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static bool NavRecoveryFootprintContains( const idVec3 &point ) {
 	const float margin = 0.03f;
 	if ( point.x < navAgentTrace.bounds[0].x + margin || point.x > navAgentTrace.bounds[1].x - margin ||
@@ -2114,16 +2235,9 @@ void rvNavMesh::FloodFill( const idList<idVec3> &seeds ) {
 				( ( nodes[current].flags | nodes[neighbour].flags ) & NAVNODE_WATER ) != 0;
 			float cost = wetWalk ? distance * NAV_WATER_COST_SCALE : distance;
 			if ( travelType == NAVTRAVEL_DROP ) {
-				cost += NAV_DROP_PENALTY;
-				const float fall = fromFloor.z - neighbourOrigin.z;
-				if ( fall > NAV_SOFT_FALL ) {
-					cost += NAV_FALL_DAMAGE_PENALTY;
-				}
-				if ( fall > NAV_HARD_FALL ) {
-					cost += NAV_FALL_DAMAGE_PENALTY;
-				}
+				cost += NAV_DROP_PENALTY + NavFallDamagePenalty( fromFloor.z - neighbourOrigin.z, false );
 			} else if ( travelType == NAVTRAVEL_JUMP ) {
-				cost += NAV_JUMP_PENALTY;
+				cost += NAV_JUMP_PENALTY + NavFallDamagePenalty( fromFloor.z - neighbourOrigin.z, true );
 			}
 			if ( nodes[neighbour].flags & NAVNODE_HAZARD ) {
 				cost += NAV_HAZARD_PENALTY;
@@ -3019,7 +3133,8 @@ void rvNavMesh::AddGapJumpLinks( void ) {
 				if ( landing >= 0 && FindLink( takeoff, landing ) < 0 &&
 					 GapJumpClear( origin, nodes[landing].origin, runSpeed, jumpSpeed, gravity ) ) {
 					const float cost = ( nodes[landing].origin - origin ).Length() + NAV_JUMP_PENALTY +
-						NAV_GAP_PENALTY + ( ( nodes[landing].flags & NAVNODE_HAZARD ) ? NAV_HAZARD_PENALTY : 0.0f );
+						NAV_GAP_PENALTY + NavFallDamagePenalty( origin.z - nodes[landing].origin.z, true ) +
+						( ( nodes[landing].flags & NAVNODE_HAZARD ) ? NAV_HAZARD_PENALTY : 0.0f );
 					LinkNodes( takeoff, landing, cost, NAVTRAVEL_JUMP );
 					added++;
 					if ( seekingRim ) {
@@ -3044,6 +3159,247 @@ void rvNavMesh::AddGapJumpLinks( void ) {
 	}
 	gapJumpLinks = added;
 	trenchRimLinks = rimAdded;
+}
+
+/*
+================
+rvNavMesh::AddLedgeDropLinks
+
+Discovers stepped descents from elevated platforms to lower intermediate ledges
+across gaps and at off-cardinal (2:1) bearings that FloodFill (1-cell drops) and
+AddGapJumpLinks (8 rays, <= 128u fall) cannot reach. Stock arenas such as q4dm7's
+railgun perch sit 576u above the main floor with zero-fall-damage side balconies
+160u down at a 2:1 angle; linking those ledges lets bots descend without camping
+or plunging straight down for hard fall damage.
+================
+*/
+void rvNavMesh::AddLedgeDropLinks( void ) {
+	static const int rayDX[16] = {
+		1, -1, 0, 0, 1, -1, 1, -1,
+		2, 1, -1, -2, -2, -1, 1, 2
+	};
+	static const int rayDY[16] = {
+		0, 0, 1, -1, 1, 1, -1, -1,
+		1, 2, 2, 1, -1, -2, -2, -1
+	};
+
+	const idVec3 &gravityVector = gameLocal.GetGravity();
+	const float gravity = ( gravityVector.LengthSqr() > 1.0f ) ? gravityVector.Length() : 800.0f;
+	const float stepSize = pm_stepsize.GetFloat();
+	const float jumpHeight = pm_jumpheight.GetFloat();
+	const float fullSpeed = Max( 1.0f, pm_speed.GetFloat() );
+	// Ledge descents always receive a straight 56u run-up from StringPull
+	// (reaching full 320 u/s in ~26u) and are live-checked by JumpTakeoffClear.
+	const float runSpeed = fullSpeed * 0.95f;
+	const float jumpSpeed = idMath::Sqrt( 2.0f * gravity * jumpHeight );
+	const float longestAir = ( jumpSpeed + idMath::Sqrt( jumpSpeed * jumpSpeed + 2.0f * gravity * NAV_MAX_DROP ) ) / gravity;
+	const float maxReach = Min( NAV_LEDGE_DROP_MAX_REACH, runSpeed * longestAir );
+	const int numBuilt = nodes.Num();
+	int added = 0;
+
+	for ( int takeoff = 0; takeoff < numBuilt; takeoff++ ) {
+		if ( nodes[takeoff].flags & ( NAVNODE_WATER | NAVNODE_TRANSPORT ) ) {
+			continue;
+		}
+		const idVec3 origin = nodes[takeoff].origin;
+		const int gx = nodes[takeoff].gx;
+		const int gy = nodes[takeoff].gy;
+
+		// Skip nodes that already have a zero-fall-damage descent link; focus
+		// long-range ledge scans on high perches and nodes whose existing drop
+		// incurs fall damage or has no exit at all.
+		bool hasSafeDescent = false;
+		float bestExistingDropZ = -idMath::INFINITY;
+		for ( int link = nodes[takeoff].firstLink; link != -1; link = links[link].next ) {
+			const int type = links[link].travelType;
+			if ( type != NAVTRAVEL_DROP && type != NAVTRAVEL_JUMP ) {
+				continue;
+			}
+			const float destZ = nodes[links[link].node].origin.z;
+			const float existingFall = origin.z - destZ;
+			if ( existingFall > stepSize ) {
+				if ( destZ > bestExistingDropZ ) {
+					bestExistingDropZ = destZ;
+				}
+				if ( existingFall <= NAV_SOFT_FALL ) {
+					hasSafeDescent = true;
+					break;
+				}
+			}
+		}
+		if ( hasSafeDescent ) {
+			continue;
+		}
+
+		for ( int dir = 0; dir < 16; dir++ ) {
+			const int dx = rayDX[dir];
+			const int dy = rayDY[dir];
+			const bool isKnight = ( dir >= 8 );
+			const int stepX = ( dx > 0 ) ? 1 : ( ( dx < 0 ) ? -1 : 0 );
+			const int stepY = ( dy > 0 ) ? 1 : ( ( dy < 0 ) ? -1 : 0 );
+
+			// Scan only from actual ledge-edge nodes (no level floor immediately
+			// ahead in this direction) with a walkable run-up behind them.
+			if ( LevelNodeInCell( gx + stepX, gy + stepY, origin.z, stepSize ) >= 0 ) {
+				continue;
+			}
+			if ( isKnight && LevelNodeInCell( gx + dx, gy + dy, origin.z, stepSize ) >= 0 ) {
+				continue;
+			}
+
+			int runup = LevelNodeInCell( gx - stepX, gy - stepY, origin.z, stepSize );
+			if ( runup < 0 || FindLink( runup, takeoff ) < 0 ) {
+				if ( !isKnight ) {
+					continue;
+				}
+				const int majorX = dx / 2;
+				const int majorY = dy / 2;
+				runup = LevelNodeInCell( gx - majorX, gy - majorY, origin.z, stepSize );
+				if ( runup < 0 || FindLink( runup, takeoff ) < 0 ) {
+					continue;
+				}
+			}
+
+			const float cellStep = cellSize * idMath::Sqrt( (float)( dx * dx + dy * dy ) );
+			const int maxCells = (int)( maxReach / cellStep );
+			const int minK = isKnight ? 1 : 2;
+			// Inspect +/-1 cell laterally for diagonal and knight rays so
+			// intermediate balconies slightly off the exact grid ray connect.
+			const bool hasLateral = isKnight || ( dx != 0 && dy != 0 );
+			const int latCount = hasLateral ? 3 : 1;
+			int latDX[3] = { 0, 0, 0 };
+			int latDY[3] = { 0, 0, 0 };
+			if ( isKnight ) {
+				const int minorX = ( idMath::Abs( dx ) == 1 ) ? dx : 0;
+				const int minorY = ( idMath::Abs( dy ) == 1 ) ? dy : 0;
+				latDX[1] = minorX;  latDY[1] = minorY;
+				latDX[2] = -minorX; latDY[2] = -minorY;
+			} else if ( dx != 0 && dy != 0 ) {
+				latDX[1] = dx; latDY[1] = 0;
+				latDX[2] = 0;  latDY[2] = dy;
+			}
+
+			float bestLinkedZ = bestExistingDropZ;
+
+			for ( int k = minK; k <= maxCells; k++ ) {
+				int bestCand = -1;
+				int bestCX = 0;
+				int bestCY = 0;
+				const float minAcceptZ = ( bestLinkedZ > -1.0e20f ) ? ( bestLinkedZ + NAV_LEDGE_DROP_STEP_GAIN ) : -idMath::INFINITY;
+				for ( int li = 0; li < latCount; li++ ) {
+					const int cx = gx + dx * k + latDX[li];
+					const int cy = gy + dy * k + latDY[li];
+					const int key = CellKey( cx, cy );
+					for ( int n = nodeHash.First( key ); n != -1; n = nodeHash.Next( n ) ) {
+						if ( nodes[n].gx != cx || nodes[n].gy != cy ) {
+							continue;
+						}
+						if ( nodes[n].flags & NAVNODE_TRANSPORT ) {
+							continue;
+						}
+						const float fall = origin.z - nodes[n].origin.z;
+						if ( fall < NAV_LEDGE_DROP_MIN_FALL || fall > NAV_MAX_DROP ) {
+							continue;
+						}
+						if ( nodes[n].origin.z <= minAcceptZ ) {
+							continue;
+						}
+						if ( bestCand < 0 || nodes[n].origin.z > nodes[bestCand].origin.z ) {
+							bestCand = n;
+							bestCX = cx;
+							bestCY = cy;
+						}
+					}
+				}
+				if ( bestCand < 0 ) {
+					continue;
+				}
+
+				int landing = bestCand;
+				if ( !CachedLandingSupported( landing ) ) {
+					landing = LevelNodeInCell( bestCX + stepX, bestCY + stepY, nodes[bestCand].origin.z, stepSize );
+					if ( landing >= 0 && ( ( nodes[landing].flags & NAVNODE_TRANSPORT ) || !CachedLandingSupported( landing ) ) ) {
+						landing = -1;
+					}
+				}
+				if ( landing < 0 || FindLink( takeoff, landing ) >= 0 ) {
+					continue;
+				}
+
+				const idVec3 &landOrigin = nodes[landing].origin;
+				const float fall = origin.z - landOrigin.z;
+				if ( fall < NAV_LEDGE_DROP_MIN_FALL || fall > NAV_MAX_DROP || landOrigin.z <= minAcceptZ ) {
+					continue;
+				}
+
+				idVec3 flatDelta = landOrigin - origin;
+				flatDelta.z = 0.0f;
+				const float horizDist = flatDelta.Normalize();
+				if ( horizDist < cellSize * 0.5f ) {
+					continue;
+				}
+
+				const float dropTime = idMath::Sqrt( 2.0f * fall / gravity );
+				const float jumpTime = ( jumpSpeed + idMath::Sqrt( jumpSpeed * jumpSpeed + 2.0f * gravity * fall ) ) / gravity;
+				if ( horizDist > runSpeed * jumpTime + cellSize ) {
+					continue;
+				}
+
+				const float extraPenalties =
+					( ( nodes[landing].flags & NAVNODE_HAZARD ) ? NAV_HAZARD_PENALTY : 0.0f ) +
+					( ( nodes[landing].flags & NAVNODE_RIM ) ? NAV_RIM_PENALTY : 0.0f );
+
+				if ( horizDist <= fullSpeed * dropTime + cellSize &&
+					 RunningDropClear( origin, landOrigin ) ) {
+					const float cost = ( landOrigin - origin ).Length() + NAV_DROP_PENALTY +
+						NavFallDamagePenalty( fall, false ) + extraPenalties;
+					LinkNodes( takeoff, landing, cost, NAVTRAVEL_DROP );
+					bestLinkedZ = landOrigin.z;
+					added++;
+				} else {
+					// Rim nodes sit close to the platform lip so origin + flatDelta*8
+					// can lie over the drop while the actual takeoff (16u behind origin)
+					// is squarely supported. Prove the 16u run-up and jump arc together.
+					const bool rimTakeoff = ( ( nodes[takeoff].flags & NAVNODE_RIM ) != 0 ) &&
+						LandingContinuationClear( origin - flatDelta * NAV_GAP_TAKEOFF_SLACK, origin );
+					const bool jumpClear = GapJumpClear( origin, landOrigin, runSpeed, jumpSpeed, gravity, false ) ||
+						( rimTakeoff && GapJumpClear( origin, landOrigin, runSpeed, jumpSpeed, gravity, true ) );
+					if ( jumpClear ) {
+						// Require stopping room beyond touchdown (broad floor, sloped
+						// ramp, or a catching wall) and no unplanned transport on runout
+						// so a fast ledge jump cannot shoot off a narrow beam into void.
+						const idVec3 stopProbe = landOrigin + flatDelta * 24.0f;
+						idVec3 stopFloor;
+						const bool stopClear = ( SampleFloor( stopProbe + idVec3( 0.0f, 0.0f, stepSize ),
+								2.0f * stepSize + NAV_GROUND_OFFSET, stopFloor ) &&
+							NavLandingSupported( stopFloor ) && !IsLethalFloor( stopFloor ) &&
+							WalkableLine( landOrigin, stopFloor ) &&
+							TransportOnMove( landOrigin, stopFloor, -1 ) < 0 ) ||
+							( TransportOnMove( landOrigin, stopProbe, -1 ) < 0 &&
+							  AheadWalkableOrBlocked( landOrigin, stopProbe ) );
+						if ( stopClear ) {
+							const float cost = ( landOrigin - origin ).Length() + NAV_JUMP_PENALTY +
+								NAV_GAP_PENALTY + NavFallDamagePenalty( fall, true ) + extraPenalties;
+							LinkNodes( takeoff, landing, cost, NAVTRAVEL_JUMP );
+							bestLinkedZ = landOrigin.z;
+							added++;
+						}
+					}
+				}
+
+				// Once a zero-fall-damage ledge is linked along this ray, no need
+				// to scan deeper lower floors behind it.
+				if ( origin.z - bestLinkedZ <= NAV_SOFT_FALL ) {
+					break;
+				}
+			}
+		}
+	}
+
+	if ( bot_debug.GetBool() ) {
+		gameLocal.Printf( "rvNavMesh: %d ledge drop links\n", added );
+	}
+	ledgeDropLinks = added;
 }
 
 /*
@@ -4591,6 +4947,7 @@ bool rvNavMesh::Build( void ) {
 	buildLandingSupported.AssureSize( nodes.Num(), 0 );
 
 	AddGapJumpLinks();
+	AddLedgeDropLinks();
 	AddRampJumpLinks();
 	AddDoubleJumpLinks();
 	AddWaterExitLinks();
@@ -4678,12 +5035,12 @@ bool rvNavMesh::Build( void ) {
 	}
 
 	gameLocal.Printf( "rvNavMesh: %d nodes, %d links, %d areas, %d components (largest %.1f%%, %d dead ends), "
-					  "%d landmarks, %d gap jumps (%d over trenches), %d ramp jumps, %d double jumps, %d water exits, "
+					  "%d landmarks, %d gap jumps (%d over trenches), %d ledge drops, %d ramp jumps, %d double jumps, %d water exits, "
 					  "%d hazard volumes (%d priced nodes), %d transports (%d sealed nodes), "
 					  "%d seeds in %d ms (cell %g)\n",
 					  nodes.Num(), links.Num(), numAreas, numComponents,
 					  100.0f * (float)largestComponent / (float)Max( nodes.Num(), 1 ), deadEnds, numLandmarks,
-					  gapJumpLinks, trenchRimLinks, rampJumpLinks, doubleJumpLinks, waterExitLinks,
+					  gapJumpLinks, trenchRimLinks, ledgeDropLinks, rampJumpLinks, doubleJumpLinks, waterExitLinks,
 					  hazards.Num(), hazardNodes, transports.Num(), transportNodes, seeds.Num(),
 					  buildMsec, cellSize );
 
@@ -6467,7 +6824,8 @@ void rvNavMesh::StringPull( const idList<int> &nodePath, const idVec3 &goal, rvN
 				const float rise = nodes[nodePath[i + 1]].origin.z - source.z;
 				const bool rampRunup = ( immediateTravel == NAVTRAVEL_RAMPJUMP );
 				const bool needsRunup = rampRunup || immediateTravel == NAVTRAVEL_DOUBLEJUMP ||
-					across.Length() > cellSize * 1.6f || rise > pm_stepsize.GetFloat() * 2.0f;
+					across.Length() > cellSize * 1.6f || rise > pm_stepsize.GetFloat() * 2.0f ||
+					rise < -pm_stepsize.GetFloat() * 2.0f;
 				if ( across.Normalize() > 0.0f && needsRunup ) {
 					const float stepSize = pm_stepsize.GetFloat();
 					const float runupDist = rampRunup ? NAV_RAMP_RUNUP : NAV_GAP_RUNUP;

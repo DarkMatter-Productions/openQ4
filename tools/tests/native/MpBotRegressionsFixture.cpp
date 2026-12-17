@@ -261,6 +261,10 @@ struct rvNavPath {
     bool IsEmpty() const { return corners.empty(); }
     const navCorner_t& operator[](int i) const { return corners[i]; }
     void Append(idVec3 p,int type=NAVTRAVEL_WALK,int action=-1) { corners.push_back({p,type,action}); }
+    void Insert(int index,idVec3 p,int type=NAVTRAVEL_WALK,int action=-1) {
+        const int clamped=index<0 ? 0 : (index>int(corners.size()) ? int(corners.size()) : index);
+        corners.insert(corners.begin()+clamped,{p,type,action});
+    }
     float LengthFrom(idVec3 p) const {
         float result=0; for (auto c:corners) { result+=(c.origin-p).Length(); p=c.origin; } return result;
     }
@@ -325,8 +329,12 @@ struct Nav {
     bool RecoveryStepClear(const idVec3&,const idVec3& target,idVec3* supported=nullptr) {
         ++recoveryStepChecks; if(supported) *supported=target; return recoveryStepClear;
     }
+    bool aheadWalkableOrBlocked=false;
     bool LandingContinuationClear(const idVec3&,const idVec3& next) {
         return continuationClear && (!directionalContinuation || next.x<=0);
+    }
+    bool AheadWalkableOrBlocked(const idVec3&,const idVec3&) const {
+        return aheadWalkableOrBlocked;
     }
     int TransportAt(const idBounds&) const { return transport; }
     std::vector<std::pair<int,float>> volumesAhead;
@@ -490,6 +498,7 @@ struct rvBot {
     int traversalCorner=-1,stuckPathCorner=0,goalSelectedTime=0,goalItemWaitStart=0;
     int padHoldSince=0,stuckTime=0,stuckChecks=0,unstickUntil=0,traversalStartTime=0;
     int padApproachEntity=-1,padApproachSince=0,padApproachTime=0,airRecoverReported=0,airRecoverLanded=0,jumpPressTime=0;
+    int jumpRetries=0,jumpRetryPathTime=0;
     int hookPhase=BOTHOOK_NONE;
     bool airRecoverSliding=false;
     bool airRecovering=false;
@@ -630,7 +639,7 @@ bool BotChooseAirInput(idPlayer* self,idVec3& wish) {
     ++airChoices; if(airChoiceSet) { wish=airChoice; return true; }
     wish=idVec3(-self->physics.velocity.x,-self->physics.velocity.y,0); wish.Normalize(); return true;
 }
-bool BotMoveDirectionSafe(idPlayer*,const idVec3&) { return moveDirectionSafe; }
+bool BotMoveDirectionSafe(idPlayer*,const idVec3&,float=72.0f) { return moveDirectionSafe; }
 struct botCombatShotModel_t {
     float splashRadius=128,selfKnockback=80,power=1,attackerScale=0.5f,selfPushScale=2;
 };
@@ -1976,7 +1985,54 @@ void TestBotAuditFixes() {
         bot.pathCorner=1; bot.traversalStarted=false; cmd={};
         CHECK(bot.HandleJumpTakeoff(&self,cmd) && cmd.upmove==0 && cmd.forwardmove>0);
     }
-    std::puts("Bot audit fixes: fall modifiers, lava escape, pad Z-corridor, invis reveal, hearing fix, odd-frame takeoff, crossfire stability, swim/double/ramp navigation: PASS");
+    // 11. Platform-edge stall fixes: aligned NAVTRAVEL_JUMP run-up acceleration,
+    //     stalled jump-lip run-up backup, bounded takeoff timeout, overhanging-rim
+    //     escape in BotBrakeAtEdge, stair/wall exemption in BotDeadlyDropAt, and
+    //     immediate wander reroll when blocked at an edge.
+    {
+        Reset(); idPlayer self; gameLocal.entities[0]=&self; self.pfl.onGround=true;
+        // Aligned slow NAVTRAVEL_JUMP accelerates along wish over supported floor.
+        rvBot bot; bot.path.Append({0,0,0}); bot.path.Append({160,0,-128},NAVTRAVEL_JUMP);
+        bot.pathCorner=1; bot.traversalStartTime=gameLocal.time; bot.pathTime=gameLocal.time;
+        self.physics.origin={0,0,0}; self.physics.velocity={120,0,0};
+        usercmd_t cmd{};
+        CHECK(bot.HandleJumpTakeoff(&self,cmd) && cmd.upmove==0 && cmd.forwardmove>0);
+        // Stalled at jump lip >= BOT_JUMP_TAKEOFF_RUNUP_MSEC inserts a straight run-up
+        // corner behind entry and steps back toward it instead of freezing 10s.
+        self.physics.velocity={0,0,0};
+        gameLocal.time+=BOT_JUMP_TAKEOFF_RUNUP_MSEC; cmd={};
+        CHECK(bot.HandleJumpTakeoff(&self,cmd) && bot.path.Num()==3 && bot.pathCorner==0);
+        CHECK(bot.path[0].origin.x<-30 && bot.jumpRetries==1 && cmd.forwardmove<0);
+        // If no run-up exists, unstarted jump takeoff aborts in BOT_JUMP_TAKEOFF_TIMEOUT_MSEC.
+        bot.path.Clear(); bot.path.Append({0,0,0}); bot.path.Append({160,0,-128},NAVTRAVEL_JUMP);
+        bot.pathCorner=1; bot.traversalStartTime=gameLocal.time; bot.nextGoalSelectTime=gameLocal.time+5000;
+        navMesh.continuationClear=false;
+        gameLocal.time+=BOT_JUMP_TAKEOFF_TIMEOUT_MSEC+1; cmd={};
+        CHECK(bot.HandleJumpTakeoff(&self,cmd) && bot.path.IsEmpty() && bot.nextGoalSelectTime==gameLocal.time);
+        // BotBrakeAtEdge pulls an overhanging rim back inland via RecoveryStepClear.
+        Reset(); self.pfl.onGround=true; self.physics.origin={8,0,0}; self.physics.velocity={};
+        navMesh.continuationClear=false; navMesh.recoveryStepClear=true;
+        idVec3 wish(1,0,0);
+        CHECK(BotBrakeAtEdge(&self,wish) && wish.LengthSqr()>0.0f);
+        // BotBrakeAtEdge steps back 135/180 deg when +/-45 and +/-90 are blocked.
+        Reset(); self.pfl.onGround=true; self.physics.origin={-8,0,0}; self.physics.velocity={};
+        navMesh.directionalContinuation=true; // only next.x <= 0 clear
+        self.physics.origin={1,0,0}; // +45/-45/+90/-90 all have next.x > 0, only 135/180 reach <= 0
+        wish={1,0,0};
+        CHECK(BotBrakeAtEdge(&self,wish) && wish.x<0);
+        // BotDeadlyDropAt honors AheadWalkableOrBlocked for ascending stairs and walls.
+        Reset(); self.physics.origin={-50,0,0};
+        CHECK(BotDeadlyDropAt(&self,{10,0,0}));
+        navMesh.aheadWalkableOrBlocked=true;
+        CHECK(!BotDeadlyDropAt(&self,{10,0,0}));
+        // Blocked wander resets recoverWanderUntil to the next server frame.
+        Reset(); moveDirectionSafe=false; self.physics.origin={-8,0,0};
+        rvBot wanderer; wanderer.recoverValid=false; wanderer.recoverWanderUntil=gameLocal.time+2000;
+        wanderer.recoverWanderYaw=0; cmd={};
+        CHECK(!wanderer.RecoverToNavMesh(&self,cmd) && cmd.forwardmove==0);
+        CHECK(wanderer.recoverWanderUntil==gameLocal.time+gameLocal.GetMSec());
+    }
+    std::puts("Bot audit fixes: fall modifiers, lava escape, pad Z-corridor, invis reveal, hearing fix, odd-frame takeoff, crossfire stability, swim/double/ramp navigation, edge stall recovery: PASS");
 }
 int main(int argc,char** argv) {
     if(argc==1) TestBotAuditFixes();

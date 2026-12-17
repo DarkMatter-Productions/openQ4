@@ -268,12 +268,13 @@ Which of the two visibility colours a player takes.
 With a reference player it is the ordinary question - ally or opponent. Free
 flight has no side, so in a team game the two colours become the two teams, keyed
 on the team index so the assignment holds for a whole match instead of shifting
-with whoever happens to be on screen. Outside a team game there are no sides and
-everyone reads as an opponent, which is the same single colour a player sees.
+with whoever happens to be on screen; in Horde every fighter is a Marine ally.
+Outside a shared-side mode there are no sides and everyone reads as an opponent,
+which is the same single colour a player sees.
 ================
 */
 static bool Player_VisibilityUsesTeamColor( const idPlayer *reference, const idPlayer *subject ) {
-	if ( !gameLocal.IsTeamGame() ) {
+	if ( !gameLocal.PlayersShareSide() ) {
 		return false;
 	}
 	if ( reference != NULL ) {
@@ -9398,7 +9399,7 @@ void idPlayer::UpdateFocus( void ) {
 		bool aimNamed = ( trace.fraction < 1.0f ) && ( trace.c.entityNum < MAX_CLIENTS ) && ( !((idPlayer*)gameLocal.entities[ trace.c.entityNum ])->PowerUpActive( POWERUP_INVISIBILITY ) );
 		if ( aimNamed && hud_crosshairNames.GetInteger() != 1 ) {
 			const idPlayer *aimed = static_cast< const idPlayer * >( gameLocal.entities[ trace.c.entityNum ] );
-			aimNamed = hud_crosshairNames.GetInteger() == 2 && gameLocal.IsTeamGame() && aimed->team == team;
+			aimNamed = hud_crosshairNames.GetInteger() == 2 && gameLocal.PlayersShareSide() && aimed->team == team;
 		}
  		if ( aimNamed ) {
 			const char* teammateHealth = "";
@@ -9407,7 +9408,7 @@ void idPlayer::UpdateFocus( void ) {
 			if( trace.c.entityNum != aimClientNum ) {
 				if( mphud ) {		
 					mphud->SetStateString( "aim_text", va( "%s\n%s", gameLocal.userInfo[ trace.c.entityNum ].GetString( "ui_name" ), gameLocal.userInfo[ trace.c.entityNum ].GetString( "ui_clan" ) ) );
-					if( gameLocal.IsTeamGame() ) {
+					if( gameLocal.PlayersShareSide() ) {
 						mphud->SetStateInt( "aim_player_team", p->team );
 	
 						if( p->team == team ) {
@@ -9432,7 +9433,7 @@ void idPlayer::UpdateFocus( void ) {
 				}	
 			} else {
 				// update health
-				if( gameLocal.IsTeamGame() && p->team == team ) {
+				if( gameLocal.PlayersShareSide() && p->team == team ) {
 					teammateHealth = va( "^iteh %d / ^itea %d", p->health, p->inventory.armor );
 				}
 
@@ -9510,7 +9511,7 @@ void idPlayer::UpdateFocus( void ) {
 									
 				if ( !ent->IsType(idPlayer::GetClassType()) ) {
 					isOk = false;
-				} else if ( gameLocal.IsTeamGame() && ((idPlayer*)ent)->team == team ) {
+				} else if ( gameLocal.PlayersShareSide() && ((idPlayer*)ent)->team == team ) {
 					isOk = false;
 				} else if ( ((idPlayer*)ent)->instance != instance ) {
 					isOk = false;
@@ -14095,7 +14096,7 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 			killer = static_cast<idPlayer*>(attacker);
 
 			lastKiller = killer;
- 			if ( gameLocal.IsTeamGame() && killer->team == team ) {
+ 			if ( gameLocal.PlayersShareSide() && killer->team == team ) {
 				// don't worry about team killers
  				lastKiller = NULL;
  			}

@@ -141,7 +141,7 @@ void idMultiplayerGame::ReceiveAndForwardVoiceData( int clientNum, const idBitMs
 
 bool idMultiplayerGame::CanTalk( idPlayer *from, idPlayer *to, bool echo ) {
 	if ( !from || !to || from->spectating != to->spectating || to->IsPlayerMuted( from ) ||
-		to->GetArena() != from->GetArena() || ( gameLocal.IsTeamGame() && from->team != to->team ) ) return false;
+		to->GetArena() != from->GetArena() || ( gameLocal.PlayersShareSide() && from->team != to->team ) ) return false;
 	return from != to || echo;
 }
 
@@ -189,7 +189,7 @@ void idMultiplayerGame::XmitVoiceData() {
 			if ( talker >= 0 && talker < gameLocal.numClients && gameLocal.entities[talker] ) {
 				idPlayer* from = static_cast<idPlayer*>( gameLocal.entities[talker] );
 				player->mphud->SetStateString( "audio_name", from->GetUserInfo()->GetString( "ui_name" ) );
-				player->mphud->SetStateInt( "oq4_audio_team", gameLocal.IsTeamGame() ? from->team : -1 );
+				player->mphud->SetStateInt( "oq4_audio_team", gameLocal.PlayersShareSide() ? from->team : -1 );
 				player->mphud->HandleNamedEvent( "show_transmit" );
 			} else player->mphud->HandleNamedEvent( "hide_transmit" );
 			hudTransmitOther = talker;

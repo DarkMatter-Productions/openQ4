@@ -102,7 +102,7 @@ void idPlayer::UpdateQuickChat( void ) {
 		quickChatActive = true;
 		quickChatOpenedTime = now;
 		quickChatSelected = -1;
-		quickChatTeam = gameLocal.IsTeamGame();
+		quickChatTeam = gameLocal.PlayersShareSide();
 		quickChatCursor.Zero();
 		quickChatLastMouseX = usercmd.mx;
 		quickChatLastMouseY = usercmd.my;
@@ -114,7 +114,7 @@ void idPlayer::UpdateQuickChat( void ) {
 	}
 
 	if ( quickChatActive ) {
-		if ( zoomDown && !quickChatZoomHeld && gameLocal.IsTeamGame() ) {
+		if ( zoomDown && !quickChatZoomHeld && gameLocal.PlayersShareSide() ) {
 			quickChatTeam = !quickChatTeam;
 		}
 		if ( !quickChatDebug ) {
@@ -188,7 +188,7 @@ void idPlayer::DrawQuickChat( void ) {
 	quickChatGui->SetStateFloat( "fit", fit );
 	quickChatGui->SetStateFloat( "blend", quickChatBlend );
 	quickChatGui->SetStateInt( "selected", quickChatSelected );
-	quickChatGui->SetStateInt( "team", gameLocal.IsTeamGame() ? team : -1 );
+	quickChatGui->SetStateInt( "team", gameLocal.PlayersShareSide() ? team : -1 );
 	quickChatGui->SetStateInt( "channel", channel );
 	// The mouse's selector as the weapon wheel shows it: inside the hub's dead
 	// zone, releasing sends nothing.
@@ -224,7 +224,7 @@ void idPlayer::DebugQuickChat( const idCmdArgs &args ) {
 		UpdateQuickChat();
 	} else if ( action == "slot" && args.Argc() > 2 && quickChatDebug ) {
 		quickChatSelected = idMath::ClampInt( -1, QUICK_CHAT_COUNT - 1, atoi( args.Argv( 2 ) ) );
-	} else if ( action == "channel" && quickChatActive && gameLocal.IsTeamGame() ) {
+	} else if ( action == "channel" && quickChatActive && gameLocal.PlayersShareSide() ) {
 		quickChatTeam = !quickChatTeam;
 	} else if ( action == "release" && quickChatDebug ) {
 		quickChatDebugHeld = false;

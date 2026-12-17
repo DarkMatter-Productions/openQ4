@@ -222,6 +222,7 @@ public:
 	const idVec3 &			RouteStart( void ) const { return routeStart; }
 
 	void					Append( const idVec3 &origin, int travelType, int actionEntityNum = -1 );
+	void					Insert( int index, const idVec3 &origin, int travelType, int actionEntityNum = -1 );
 
 	// Total length of the remaining route, used to compare goals.
 	float					Length( void ) const;
@@ -363,6 +364,10 @@ public:
 	bool					NaturalPadLanding( int padEntityNum, idVec3 &landing ) const;
 	bool					LandingSurvivable( const idVec3 &from, const navCorner_t &corner, float maxImpactDelta ) const;
 	bool					LandingContinuationClear( const idVec3 &origin, const idVec3 &next ) const;
+	// Whether the lookahead segment from origin to ahead either climbs solid
+	// stairs/ramps above the flat edge probe or stops cleanly against a vertical
+	// wall/railing before reaching the drop.
+	bool					AheadWalkableOrBlocked( const idVec3 &origin, const idVec3 &ahead ) const;
 	// A planned drop must cross its source rim. Recheck the live pose, momentum
 	// and ground input before overriding the ordinary walking edge brake.
 	bool					DropTakeoffClear( const idVec3 &origin, const idVec3 &velocity, const idVec3 &landing,
@@ -470,6 +475,7 @@ private:
 	int						HazardAtFloor( const idVec3 &floor ) const;
 	void					FloodFill( const idList<idVec3> &seeds );
 	void					AddGapJumpLinks( void );
+	void					AddLedgeDropLinks( void );
 	void					AddRampJumpLinks( void );
 	void					AddDoubleJumpLinks( void );
 	void					AddWaterExitLinks( void );
@@ -616,6 +622,7 @@ private:
 	int						buildMsec;
 	int						gapJumpLinks;
 	int						trenchRimLinks;	// gap jumps over a trench to its far rim
+	int						ledgeDropLinks;	// stepped drops and jumps down to intermediate ledges
 	int						rampJumpLinks;	// slope-boosted running jumps off walkable ramps
 	int						doubleJumpLinks;// Classic ruleset two-hop boosted jumps
 	int						waterExitLinks;	// swim-to-surface waterjump / climb-out edges

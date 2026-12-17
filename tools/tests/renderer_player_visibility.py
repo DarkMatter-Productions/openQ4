@@ -992,8 +992,8 @@ def test_spectator_colours_mean_something_in_team_games():
         "team index so the assignment holds for a whole match",
     )
     assert_true(
-        "if ( !gameLocal.IsTeamGame() ) {" in colour,
-        "outside a team game there are no sides and everyone reads as an opponent",
+        "if ( !gameLocal.PlayersShareSide() ) {" in colour,
+        "outside a team game or Horde there are no shared sides and everyone reads as an opponent",
     )
 
     strength = cxx_function_body(
@@ -1031,8 +1031,8 @@ def test_pvs_replication_is_exempted_only_where_the_viewer_is_entitled():
         "a spectator watches the whole match",
     )
     assert_true(
-        "IsTeamGame() && exemptTeam != TEAM_NONE && other->team == exemptTeam" in body,
-        "a live player is entitled to its own team and to nothing more",
+        "PlayersShareSide() && exemptTeam != TEAM_NONE && other->team == exemptTeam" in body,
+        "a live player is entitled to its own team or Horde allies and to nothing more",
     )
     assert_true(
         "other->spectating || other->health <= 0" in body,
@@ -1048,8 +1048,8 @@ def test_pvs_replication_is_exempted_only_where_the_viewer_is_entitled():
         "the spectator exemption must key on the recipient, not on the player being written",
     )
     assert_true(
-        "spectated->team : TEAM_NONE" in server,
-        "a follow spectator must see what the player it follows would",
+        "PlayersShareSide() ) ? spectated->team : TEAM_NONE" in server,
+        "a follow spectator or live Horde/team player must replicate allies through walls",
     )
 
 

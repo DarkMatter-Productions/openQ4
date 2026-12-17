@@ -25571,7 +25571,7 @@ void idMultiplayerGame::PublishRemasteredNameTags( idUserInterface *_mphud, idPl
 		_mphud->SetStateFloat( va( "oq4_tag%d_x", i ), tags[ i ].x );
 		_mphud->SetStateFloat( va( "oq4_tag%d_y", i ), tags[ i ].y );
 		_mphud->SetStateString( va( "oq4_tag%d_name", i ), OQ4_HudColored( player->GetUserInfo()->GetString( "ui_name" ) ).c_str() );
-		_mphud->SetStateInt( va( "oq4_tag%d_team", i ), gameLocal.IsTeamGame() ? player->team : -1 );
+		_mphud->SetStateInt( va( "oq4_tag%d_team", i ), gameLocal.PlayersShareSide() ? player->team : -1 );
 		_mphud->SetStateInt( va( "oq4_tag%d_health", i ), Max( 0, player->health ) );
 	}
 }
@@ -28414,13 +28414,13 @@ void idMultiplayerGame::MessageMode( const idCmdArgs &args ) {
 		return;
 	}
 	mode = !idStr::Icmp( args.Argv( 0 ), "messagemode2" ) ? "1" : args.Argv( 1 );
-	if ( !mode[ 0 ] || !gameLocal.IsTeamGame() ) {
+	if ( !mode[ 0 ] || !gameLocal.PlayersShareSide() ) {
 		imode = 0;
 	} else {
 		imode = atoi( mode );
 	}
 	msgmodeGui->SetStateString( "messagemode", imode ? "1" : "0" );
-	msgmodeGui->SetStateBool( "chatTeamAvailable", gameLocal.IsTeamGame() );
+	msgmodeGui->SetStateBool( "chatTeamAvailable", gameLocal.PlayersShareSide() );
 	msgmodeGui->SetStateString( "chattext", "" );
 	nextMenu = 2;
 	// let the session know that we want our ingame main menu opened
@@ -32716,7 +32716,7 @@ void idMultiplayerGame::ApplyVampiricDamage( idPlayer *attacker, idActor *victim
 	if ( attacker->health <= 0 || attacker->spectating ) {
 		return;
 	}
-	if ( victim->IsType( idPlayer::GetClassType() ) && gameLocal.IsTeamGame() && attacker->team == victim->team ) {
+	if ( victim->IsType( idPlayer::GetClassType() ) && gameLocal.PlayersShareSide() && attacker->team == victim->team ) {
 		return;
 	}
 	const int taken = Min( damage, healthBefore );
