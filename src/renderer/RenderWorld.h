@@ -120,7 +120,12 @@ enum {
 	// walk reached it, so an entity on the far side of the level still gets a
 	// ring. Implies REF_OUTLINE_NODEPTH - such an entity contributes no depth, so
 	// there is nothing for a depth test to compare against.
-	REF_OUTLINE_THROUGH_WORLD = 1 << 1
+	REF_OUTLINE_THROUGH_WORLD = 1 << 1,
+
+	// Gently taper wide outlines at long camera distance (320..1600u) down to at
+	// least 1px so far players keep crisp silhouettes instead of bloating into
+	// solid blobs.
+	REF_OUTLINE_DIST_FADE = 1 << 2
 };
 
 // Presentation-only replacement of an entity's lit diffuse texture.  The

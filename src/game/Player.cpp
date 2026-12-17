@@ -41,14 +41,16 @@ idCVar net_showPredictionError( "net_showPredictionError", "-1", CVAR_INTEGER | 
 idCVar cl_player_outline_enemy( "cl_player_outline_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player outline strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_outline_team( "cl_player_outline_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player outline strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_outline_width( "cl_player_outline_width", "2.0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "multiplayer player outline width in screen pixels", 0.5f, 6.0f );
+idCVar cl_player_outline_through_walls( "cl_player_outline_through_walls", "1", CVAR_INTEGER | CVAR_GAME | CVAR_ARCHIVE, "through-wall player outlines: 0 = never (line of sight only), 1 = teammates and spectators, 2 = spectators only", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar cl_player_outline_distance_fade( "cl_player_outline_distance_fade", "1", CVAR_BOOL | CVAR_GAME | CVAR_ARCHIVE, "taper wide player outlines at long distance so far silhouettes stay crisp" );
 idCVar cl_player_rimlight_enemy( "cl_player_rimlight_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player rimlight strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_rimlight_team( "cl_player_rimlight_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player rimlight strength in multiplayer", 0.0f, 1.0f );
-idCVar cl_player_visibility_enemy_color( "cl_player_visibility_enemy_color", "1 0.12 0.05", CVAR_GAME | CVAR_ARCHIVE, "enemy player outline and rimlight color as RGB floats" );
-idCVar cl_player_visibility_team_color( "cl_player_visibility_team_color", "0.1 0.85 0.25", CVAR_GAME | CVAR_ARCHIVE, "teammate player outline and rimlight color as RGB floats" );
+idCVar cl_player_visibility_enemy_color( "cl_player_visibility_enemy_color", "1 0.12 0.05", CVAR_GAME | CVAR_ARCHIVE, "enemy player outline and rimlight color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
+idCVar cl_player_visibility_team_color( "cl_player_visibility_team_color", "0.1 0.85 0.25", CVAR_GAME | CVAR_ARCHIVE, "teammate player outline and rimlight color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
 idCVar cl_player_brightskin_enemy( "cl_player_brightskin_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_brightskin_team( "cl_player_brightskin_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin strength in multiplayer", 0.0f, 1.0f );
-idCVar cl_player_brightskin_enemy_color( "cl_player_brightskin_enemy_color", "1 0.05 0.02", CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin color as RGB floats" );
-idCVar cl_player_brightskin_team_color( "cl_player_brightskin_team_color", "0.05 1 0.22", CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin color as RGB floats" );
+idCVar cl_player_brightskin_enemy_color( "cl_player_brightskin_enemy_color", "1 0.05 0.02", CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
+idCVar cl_player_brightskin_team_color( "cl_player_brightskin_team_color", "0.05 1 0.22", CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
 idCVar g_showPlayerVisibilityEffects( "g_showPlayerVisibilityEffects", "0", CVAR_GAME | CVAR_BOOL, "log which players receive the outline / rimlight / brightskin overlays and why the rest do not" );
 
 
@@ -185,6 +187,7 @@ enum playerVisibilityReason_t {
 	PVR_IS_VIEWER,
 	PVR_VIEWER_DEAD,
 	PVR_OTHER_INSTANCE,
+	PVR_INVISIBLE,
 	PVR_NO_STRENGTH,
 	PVR_APPLIED,
 
@@ -308,13 +311,112 @@ static float Player_VisibilityStrength( const bool spectatorView, const bool tea
 	return Min( teamColor ? teamValue : enemyValue, Player_ServerVisibilityLimit() );
 }
 
-static bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
-	if ( text == NULL || text[0] == '\0' ) {
+static int Player_VisibilityHexNibble( char c ) {
+	if ( c >= '0' && c <= '9' ) {
+		return c - '0';
+	}
+	if ( c >= 'a' && c <= 'f' ) {
+		return 10 + ( c - 'a' );
+	}
+	if ( c >= 'A' && c <= 'F' ) {
+		return 10 + ( c - 'A' );
+	}
+	return -1;
+}
+
+bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
+	if ( text == NULL ) {
 		return false;
 	}
 
+	while ( *text == ' ' || *text == '\t' ) {
+		text++;
+	}
+	if ( *text == '\0' ) {
+		return false;
+	}
+
+	// Hex color: #RGB, #RRGGBB, #RRGGBBAA (alpha ignored)
+	if ( *text == '#' ) {
+		const char *hex = text + 1;
+		int len = 0;
+		while ( hex[len] != '\0' && hex[len] != ' ' && hex[len] != '\t' ) {
+			len++;
+		}
+		if ( len == 3 ) {
+			const int r = Player_VisibilityHexNibble( hex[0] );
+			const int g = Player_VisibilityHexNibble( hex[1] );
+			const int b = Player_VisibilityHexNibble( hex[2] );
+			if ( r >= 0 && g >= 0 && b >= 0 ) {
+				color.Set( ( r * 17 ) / 255.0f, ( g * 17 ) / 255.0f, ( b * 17 ) / 255.0f );
+				return true;
+			}
+		} else if ( len == 6 || len == 8 ) {
+			int h[6];
+			bool ok = true;
+			for ( int i = 0; i < 6; i++ ) {
+				h[i] = Player_VisibilityHexNibble( hex[i] );
+				if ( h[i] < 0 ) {
+					ok = false;
+				}
+			}
+			if ( ok ) {
+				color.Set(
+					( ( h[0] << 4 ) | h[1] ) / 255.0f,
+					( ( h[2] << 4 ) | h[3] ) / 255.0f,
+					( ( h[4] << 4 ) | h[5] ) / 255.0f );
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Named color (case-insensitive, matching fnTech2's visibility palette)
+	if ( ( *text >= 'a' && *text <= 'z' ) || ( *text >= 'A' && *text <= 'Z' ) ) {
+		struct namedColor_t {
+			const char *name;
+			float r, g, b;
+		};
+		static const namedColor_t kNamedColors[] = {
+			{ "red",     1.00f, 0.12f, 0.05f },
+			{ "green",   0.10f, 0.85f, 0.35f },
+			{ "lime",    0.35f, 1.00f, 0.10f },
+			{ "blue",    0.10f, 0.45f, 1.00f },
+			{ "cyan",    0.10f, 0.88f, 1.00f },
+			{ "aqua",    0.10f, 0.88f, 1.00f },
+			{ "yellow",  1.00f, 0.88f, 0.10f },
+			{ "gold",    1.00f, 0.78f, 0.12f },
+			{ "orange",  1.00f, 0.45f, 0.05f },
+			{ "magenta", 1.00f, 0.12f, 0.85f },
+			{ "pink",    1.00f, 0.35f, 0.72f },
+			{ "purple",  0.68f, 0.20f, 1.00f },
+			{ "violet",  0.68f, 0.20f, 1.00f },
+			{ "white",   1.00f, 1.00f, 1.00f },
+			{ "silver",  0.78f, 0.80f, 0.84f },
+			{ "gray",    0.55f, 0.55f, 0.55f },
+			{ "grey",    0.55f, 0.55f, 0.55f },
+			{ "black",   0.00f, 0.00f, 0.00f }
+		};
+		char buf[32];
+		int n = 0;
+		while ( text[n] != '\0' && text[n] != ' ' && text[n] != '\t' && n + 1 < static_cast<int>( sizeof( buf ) ) ) {
+			buf[n] = text[n];
+			n++;
+		}
+		buf[n] = '\0';
+		for ( int i = 0; i < static_cast<int>( sizeof( kNamedColors ) / sizeof( kNamedColors[0] ) ); i++ ) {
+			if ( idStr::Icmp( buf, kNamedColors[i].name ) == 0 ) {
+				color.Set( kNamedColors[i].r, kNamedColors[i].g, kNamedColors[i].b );
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Numeric triple: "r g b" or "r, g, b". Accepts 0..1 floats or 0..255 ints (>1.0).
 	float values[3];
 	const char *scan = text;
+	bool anyOverOne = false;
 	for ( int i = 0; i < 3; i++ ) {
 		while ( *scan == ' ' || *scan == '\t' || *scan == ',' ) {
 			scan++;
@@ -324,24 +426,53 @@ static bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
 		}
 
 		char *end = NULL;
-		values[i] = static_cast<float>( strtod( scan, &end ) );
-		if ( end == scan ) {
+		const float v = static_cast<float>( strtod( scan, &end ) );
+		if ( end == scan || !std::isfinite( v ) ) {
 			return false;
 		}
+		if ( v > 1.0f ) {
+			anyOverOne = true;
+		}
+		values[i] = v;
 		scan = end;
 	}
 
+	const float scale = anyOverOne ? ( 1.0f / 255.0f ) : 1.0f;
 	color.Set(
-		idMath::ClampFloat( 0.0f, 1.0f, values[0] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[1] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[2] ) );
+		idMath::ClampFloat( 0.0f, 1.0f, values[0] * scale ),
+		idMath::ClampFloat( 0.0f, 1.0f, values[1] * scale ),
+		idMath::ClampFloat( 0.0f, 1.0f, values[2] * scale ) );
 	return true;
 }
 
+struct playerVisibilityColorCache_t {
+	idStr	lastText;
+	idVec3	color;
+	bool	valid;
+};
+
+static idVec3 Player_ReadCachedVisibilityColor( playerVisibilityColorCache_t &cache, const idCVar &cvar, const idVec3 &fallback ) {
+	const char *text = cvar.GetString();
+	if ( text == NULL ) {
+		text = "";
+	}
+	if ( cache.valid && idStr::Cmp( text, cache.lastText.c_str() ) == 0 ) {
+		return cache.color;
+	}
+	idVec3 parsed = fallback;
+	Player_ParseVisibilityColor( text, parsed );
+	cache.lastText = text;
+	cache.color = parsed;
+	cache.valid = true;
+	return parsed;
+}
+
 static idVec4 Player_VisibilityColor( const bool teammate, const float alpha ) {
-	idVec3 color;
-	color.Set( teammate ? 0.1f : 1.0f, teammate ? 0.85f : 0.12f, teammate ? 0.25f : 0.05f );
-	Player_ParseVisibilityColor( teammate ? cl_player_visibility_team_color.GetString() : cl_player_visibility_enemy_color.GetString(), color );
+	static playerVisibilityColorCache_t enemyCache = { idStr(), idVec3( 1.0f, 0.12f, 0.05f ), false };
+	static playerVisibilityColorCache_t teamCache = { idStr(), idVec3( 0.1f, 0.85f, 0.25f ), false };
+	const idVec3 color = teammate
+		? Player_ReadCachedVisibilityColor( teamCache, cl_player_visibility_team_color, idVec3( 0.1f, 0.85f, 0.25f ) )
+		: Player_ReadCachedVisibilityColor( enemyCache, cl_player_visibility_enemy_color, idVec3( 1.0f, 0.12f, 0.05f ) );
 
 	idVec4 result;
 	result.Set( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
@@ -349,9 +480,11 @@ static idVec4 Player_VisibilityColor( const bool teammate, const float alpha ) {
 }
 
 static idVec4 Player_BrightSkinColor( const bool teammate, const float alpha ) {
-	idVec3 color;
-	color.Set( teammate ? 0.05f : 1.0f, teammate ? 1.0f : 0.05f, teammate ? 0.22f : 0.02f );
-	Player_ParseVisibilityColor( teammate ? cl_player_brightskin_team_color.GetString() : cl_player_brightskin_enemy_color.GetString(), color );
+	static playerVisibilityColorCache_t enemyCache = { idStr(), idVec3( 1.0f, 0.05f, 0.02f ), false };
+	static playerVisibilityColorCache_t teamCache = { idStr(), idVec3( 0.05f, 1.0f, 0.22f ), false };
+	const idVec3 color = teammate
+		? Player_ReadCachedVisibilityColor( teamCache, cl_player_brightskin_team_color, idVec3( 0.05f, 1.0f, 0.22f ) )
+		: Player_ReadCachedVisibilityColor( enemyCache, cl_player_brightskin_enemy_color, idVec3( 1.0f, 0.05f, 0.02f ) );
 
 	idVec4 result;
 	result.Set( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
@@ -5273,6 +5406,12 @@ void idPlayer::UpdateMultiplayerVisibilityEffects( renderEntity_t *headRenderEnt
 	}
 
 	const bool teamColor = Player_VisibilityUsesTeamColor( reference, this );
+	// Never mark an invisible opponent with outlines, rimlight, brightskin, or
+	// flat weapon tinting so visibility settings cannot defeat Invisibility.
+	if ( !teamColor && !spectatorView && PowerUpActive( POWERUP_INVISIBILITY ) ) {
+		Player_ReportVisibilityEffects( entityNumber, PVR_INVISIBLE, "skipped: opponent is invisible" );
+		return;
+	}
 	if ( idItem::UsesFlatOpponentWeapons() && !teamColor && weaponRenderEnt != NULL &&
 		weaponRenderEnt->flatDiffuseColor.w > 0.0f ) {
 		weaponRenderEnt->flatDiffuseFlags = REF_FLAT_DIFFUSE;
@@ -5306,15 +5445,21 @@ void idPlayer::UpdateMultiplayerVisibilityEffects( renderEntity_t *headRenderEnt
 		brightSkinColor = Player_BrightSkinColor( teamColor, brightSkinStrength );
 	}
 
-	// An ally, and everyone once you are spectating, gets a ring wherever they are:
-	// both are cases where knowing where people stand is the whole point, and
-	// neither leaks anything the viewer is not entitled to. An opponent seen by a
-	// live player stays depth tested and bounded by what they can actually see.
+	// An ally, and everyone once you are spectating, gets a ring wherever they are
+	// when cl_player_outline_through_walls allows it (1 = teammates and spectators,
+	// 2 = spectators only, 0 = line-of-sight only). An opponent seen by a live
+	// player always stays depth tested and bounded by what they can actually see.
 	//
 	// THROUGH_WORLD carries NODEPTH with it - the renderer draws that implication
 	// itself - but both are set here so the flags read as what was asked for.
-	const bool throughWorld = teamColor || spectatorView;
-	const int outlineFlags = throughWorld ? ( REF_OUTLINE_NODEPTH | REF_OUTLINE_THROUGH_WORLD ) : 0;
+	const int throughWallMode = idMath::ClampInt( 0, 2, cl_player_outline_through_walls.GetInteger() );
+	const bool throughWorld =
+		( throughWallMode == 1 && ( teamColor || spectatorView ) ) ||
+		( throughWallMode == 2 && spectatorView );
+	int outlineFlags = throughWorld ? ( REF_OUTLINE_NODEPTH | REF_OUTLINE_THROUGH_WORLD ) : 0;
+	if ( cl_player_outline_distance_fade.GetBool() ) {
+		outlineFlags |= REF_OUTLINE_DIST_FADE;
+	}
 	const float outlineWidth = idMath::ClampFloat( 0.5f, 6.0f, cl_player_outline_width.GetFloat() );
 
 	Player_SetVisibilityEffects( &renderEntity, outlineColor, outlineWidth, outlineFlags, rimlightColor, brightSkinColor );

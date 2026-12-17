@@ -845,39 +845,9 @@ static bool MPMenuModelSelectionDisabled( const idStr &declName ) {
 	return !declName.Length() || idStr::Icmp( declName.c_str(), "_disabled" ) == 0;
 }
 
-static bool ParseMPMenuColor( const char *text, idVec3 &color ) {
-	if ( text == NULL || text[0] == '\0' ) {
-		return false;
-	}
-
-	float values[3];
-	const char *scan = text;
-	for ( int i = 0; i < 3; i++ ) {
-		while ( *scan == ' ' || *scan == '\t' || *scan == ',' ) {
-			scan++;
-		}
-		if ( *scan == '\0' ) {
-			return false;
-		}
-
-		char *end = NULL;
-		values[i] = static_cast<float>( strtod( scan, &end ) );
-		if ( end == scan ) {
-			return false;
-		}
-		scan = end;
-	}
-
-	color.Set(
-		idMath::ClampFloat( 0.0f, 1.0f, values[0] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[1] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[2] ) );
-	return true;
-}
-
 static idVec4 MPMenuCVarColor( const char *cvarName, const idVec3 &fallback, const float alpha ) {
 	idVec3 color = fallback;
-	ParseMPMenuColor( cvarSystem->GetCVarString( cvarName ), color );
+	Player_ParseVisibilityColor( cvarSystem->GetCVarString( cvarName ), color );
 
 	return idVec4( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
 }
@@ -30371,8 +30341,9 @@ void idMultiplayerGame::UpdateMPSettingsModel( idUserInterface* currentGui ) {
 	idStr buildNames;
 	BuildMPMenuModelList( def, isTeamGame, menuModelTeam, buildValues, buildNames, forceModel );
 
+	const bool hasTeammates = gameLocal.PlayersShareSide();
 	currentGui->SetStateInt( "appearance_tab", appearanceTab );
-	currentGui->SetStateBool( "appearance_team_available", isTeamGame );
+	currentGui->SetStateBool( "appearance_team_available", hasTeammates );
 	currentGui->SetStateBool( "appearance_is_team_game", isTeamGame );
 	currentGui->SetStateInt( "appearance_model_slot", GetMPMenuAppearanceModelSlot( appearanceTab, isTeamGame, menuModelTeam ) );
 	currentGui->SetStateInt( "appearance_target_team", menuModelTeam );
@@ -30382,7 +30353,7 @@ void idMultiplayerGame::UpdateMPSettingsModel( idUserInterface* currentGui ) {
 
 	const idStr modelCVar = GetMPMenuAppearanceModelCVar( appearanceTab, menuModelTeam );
 	ResolveAndApplyMPMenuModelSelection( currentGui, buildValues, isTeamGame, menuModelTeam, def, modelCVar.c_str(), forceModel );
-	ApplyMPMenuAppearancePreviewEffects( currentGui, appearanceTab, isTeamGame );
+	ApplyMPMenuAppearancePreviewEffects( currentGui, appearanceTab, hasTeammates );
 	currentGui->StateChanged( gameLocal.realClientTime );
 }
 

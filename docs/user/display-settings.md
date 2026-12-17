@@ -487,16 +487,19 @@ Set them on the main menu's **Multiplayer → Preferences** page, on the **Appea
 | Setting | Default | What it does |
 |---|---:|---|
 | `cl_player_outline_enemy` | `0` | Opponent outline strength (`0` to `1`). |
-| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls. |
+| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls (dimmed behind cover). |
 | `cl_player_outline_width` | `2.0` | Outline width in screen pixels (`0.5` to `6.0`). |
-| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a glow around the edge of the body. |
+| `cl_player_outline_through_walls` | `1` | Through-wall outlines: `0` never (line of sight only), `1` teammates and spectators, `2` spectators only. Not in the menus. |
+| `cl_player_outline_distance_fade` | `1` | Gently tapers wide outlines at long distance (`320`–`1600` units) down to at least `1` px so distant silhouettes stay crisp. Not in the menus. |
+| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a hue-preserving edge glow around the body. |
 | `cl_player_rimlight_team` | `0` | Teammate rim-light strength (`0` to `1`). |
-| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (red, green, blue from `0` to `1`). |
-| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour. |
+| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name like `red` or `cyan`). |
+| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name). |
 | `cl_player_brightskin_enemy` | `0` | Opponent bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_team` | `0` | Teammate bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_enemy_color` | `1 0.05 0.02` | Opponent bright-skin colour. |
 | `cl_player_brightskin_team_color` | `0.05 1 0.22` | Teammate bright-skin colour. |
+| `r_playerOutlineOccludedAlpha` | `0.55` | Opacity multiplier for behind-wall segments of see-through outlines (`0` hides occluded segments, `1` matches visible strength). Not in the menus. |
 | `r_playerRimlightPower` | `2.0` | Rim-light falloff (`0.25` to `8.0`); higher keeps the glow tight to the outline. Not in the menus. |
 | `r_playerRimlightFloor` | `0` | Tints the whole body by this fraction of the rim strength (`0` to `1`), so a player facing you is still tinted. Not in the menus. |
 
@@ -510,8 +513,8 @@ seta cl_player_outline_width 2.0
 
 Notes:
 
-- The outline is a ring of constant width just outside the player's silhouette, at any distance and on any screen shape.
-- Only teammate outlines show through walls, so you can find allies anywhere on the map. Rim light and bright skins only appear where you can actually see the player.
+- The outline is a screen-space silhouette ring that holds its pixel width across any aspect ratio and smoothly tapers at long distance when `cl_player_outline_distance_fade 1` is enabled.
+- By default (`cl_player_outline_through_walls 1`), teammate and spectator outlines show through walls with occluded segments dimmed by `r_playerOutlineOccludedAlpha` (`0.55`), while visible opponent outlines always take priority over behind-wall allies. Rim light and bright skins stay depth-tested, and opponents carrying Invisibility are never highlighted.
 - The rim light needs GLSL shader support; without it the console says so once, and the outline and bright skin still work. Without GLSL the outline width is approximate.
 - Bots are treated like any other player.
 - `r_skipPlayerVisibilityEffects 1` turns all three effects off, for clean screenshots or comparisons. If a setting seems to do nothing, `g_showPlayerVisibilityEffects 1` prints whether the effects reached each player, or why they were skipped.

@@ -822,11 +822,13 @@ void GL_State( int stateBits ) {
 	//
 	// check depthFunc bits
 	//
-	if ( diff & ( GLS_DEPTHFUNC_EQUAL | GLS_DEPTHFUNC_LESS | GLS_DEPTHFUNC_ALWAYS ) ) {
+	if ( diff & ( GLS_DEPTHFUNC_EQUAL | GLS_DEPTHFUNC_LESS | GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHFUNC_GREATER ) ) {
 		if ( stateBits & GLS_DEPTHFUNC_EQUAL ) {
 			glDepthFunc( GL_EQUAL );
 		} else if ( stateBits & GLS_DEPTHFUNC_ALWAYS ) {
 			glDepthFunc( GL_ALWAYS );
+		} else if ( stateBits & GLS_DEPTHFUNC_GREATER ) {
+			glDepthFunc( GL_GREATER );
 		} else {
 			glDepthFunc( GL_LEQUAL );
 		}

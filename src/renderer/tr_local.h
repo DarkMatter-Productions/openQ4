@@ -1931,8 +1931,16 @@ const float RB_PLAYER_RIMLIGHT_MAX_POWER = 8.0f;
 const float RB_PLAYER_RIMLIGHT_MIN_FLOOR = 0.0f;
 const float RB_PLAYER_RIMLIGHT_MAX_FLOOR = 1.0f;
 
+// Player outline occluded-segment alpha ladder (0 hides behind-wall segments,
+// 1 matches visible strength). Default 0.55 dims occluded X-ray rings so
+// line-of-sight and behind-wall segments read apart at a glance.
+const float RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA = 0.0f;
+const float RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA = 1.0f;
+const float RB_PLAYER_OUTLINE_DEFAULT_OCCLUDED_ALPHA = 0.55f;
+
 extern idCVar r_playerRimlightPower;	// player rimlight falloff exponent
 extern idCVar r_playerRimlightFloor;	// player rimlight floor, keeps a sliver of colour on camera-facing surfaces
+extern idCVar r_playerOutlineOccludedAlpha;	// alpha multiplier for behind-wall see-through outline segments
 extern idCVar r_skipSubviews;			// 1 = don't render any mirrors / cameras / etc
 extern idCVar r_skipSubviewClip;		// 1 = mirror views keep no clip plane
 extern idCVar r_skipGuiShaders;			// 1 = don't render any gui elements on surfaces
@@ -2136,6 +2144,7 @@ const int GLS_POLYMODE_LINE						= 0x00002000;
 
 const int GLS_DEPTHFUNC_ALWAYS					= 0x00010000;
 const int GLS_DEPTHFUNC_EQUAL					= 0x00020000;
+const int GLS_DEPTHFUNC_GREATER					= 0x00080000;
 const int GLS_DEPTHFUNC_LESS					= 0x0;
 
 const int GLS_ATEST_EQ_255						= 0x10000000;

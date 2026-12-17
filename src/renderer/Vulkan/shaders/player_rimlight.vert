@@ -32,7 +32,9 @@ vec3 TransformVectorToWorld( vec3 localVector ) {
 
 void main() {
 	vec4 position = vec4( inPosition, 1.0 );
-	vWorldNormal = normalize( TransformVectorToWorld( inNormal ) );
+	vec3 worldNormal = TransformVectorToWorld( inNormal );
+	float normalLen2 = dot( worldNormal, worldNormal );
+	vWorldNormal = ( normalLen2 > 1e-12 ) ? ( worldNormal * inversesqrt( normalLen2 ) ) : vec3( 0.0, 0.0, 1.0 );
 	vWorldPosition = vec3(
 		dot( position, block.modelRow0 ),
 		dot( position, block.modelRow1 ),

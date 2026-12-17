@@ -1148,7 +1148,10 @@ static bool VK_SceneEffects_DrawLightGrid( const viewDef_t *viewDef ) {
 ===============================================================================
 */
 
-static const uint32_t VK_OUTLINE_STENCIL_BIT = 1;
+static const uint32_t VK_OUTLINE_STENCIL_LOS_BIT = 1;
+static const uint32_t VK_OUTLINE_STENCIL_XRAY_BIT = 2;
+static const uint32_t VK_OUTLINE_STENCIL_BOTH_BITS = VK_OUTLINE_STENCIL_LOS_BIT | VK_OUTLINE_STENCIL_XRAY_BIT;
+static const uint32_t VK_OUTLINE_STENCIL_BIT = VK_OUTLINE_STENCIL_LOS_BIT;
 static const float VK_PLAYER_OUTLINE_MIN_WIDTH = 0.5f;
 static const float VK_PLAYER_OUTLINE_MAX_WIDTH = 6.0f;
 
@@ -1215,7 +1218,7 @@ static bool VK_Scene_BindSurface( const vkSceneOverlayPass_t &pass, const drawSu
 }
 
 static void VK_Scene_DrawOutlinePush( const vkSceneOverlayPass_t &pass, const drawSurf_t *surf,
-		const float mvp[ 16 ], const float color[ 4 ], float width ) {
+		const float mvp[ 16 ], const float color[ 4 ], float width, bool distFade ) {
 	const int viewportWidth = Max( 1, pass.viewDef->viewport.x2 - pass.viewDef->viewport.x1 + 1 );
 	const int viewportHeight = Max( 1, pass.viewDef->viewport.y2 - pass.viewDef->viewport.y1 + 1 );
 	vkOutlinePush_t push;
@@ -1224,7 +1227,7 @@ static void VK_Scene_DrawOutlinePush( const vkSceneOverlayPass_t &pass, const dr
 	push.outlineParams[ 0 ] = width;
 	push.outlineParams[ 1 ] = 2.0f / (float)viewportWidth;
 	push.outlineParams[ 2 ] = 2.0f / (float)viewportHeight;
-	push.outlineParams[ 3 ] = 0.0f;
+	push.outlineParams[ 3 ] = distFade ? 1.0f : 0.0f;
 	vkCmdPushConstants( pass.cmd, VK_Exec_InteractionPipelineLayout(),
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 	vkCmdDrawIndexed( pass.cmd, VK_Device_DrawIndexCount( surf->geo->numIndexes ), 1, 0, 0, 0 );
@@ -1258,13 +1261,14 @@ static void VK_Scene_ClearOutlineStencil( const vkSceneOverlayPass_t &pass ) {
 	vkCmdClearAttachments( pass.cmd, 1, &clear, 1, &rect );
 }
 
-static void VK_Scene_SetOutlineStencil( VkCommandBuffer cmd, VkCompareOp compareOp ) {
+static void VK_Scene_SetOutlineStencil( VkCommandBuffer cmd, VkCompareOp compareOp,
+		uint32_t compareMask, uint32_t writeMask, uint32_t reference ) {
 	vkCmdSetStencilTestEnable( cmd, VK_TRUE );
 	vkCmdSetStencilOp( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
 			VK_STENCIL_OP_KEEP, compareOp );
-	vkCmdSetStencilCompareMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_OUTLINE_STENCIL_BIT );
-	vkCmdSetStencilWriteMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_OUTLINE_STENCIL_BIT );
-	vkCmdSetStencilReference( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_OUTLINE_STENCIL_BIT );
+	vkCmdSetStencilCompareMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, compareMask );
+	vkCmdSetStencilWriteMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, writeMask );
+	vkCmdSetStencilReference( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, reference );
 }
 
 static void VK_Scene_RestoreStencil( VkCommandBuffer cmd ) {
@@ -1277,9 +1281,9 @@ static void VK_Scene_RestoreStencil( VkCommandBuffer cmd ) {
 }
 
 // RB_PlayerVisibilityMaskOutlineSurface / RB_CelMaskOutlineSurface: mark the
-// pixels the body covers (all of them for a see-through entity)
-static void VK_Scene_MaskSurface( const vkSceneOverlayPass_t &pass, const drawSurf_t *surf, bool seeThrough,
-		VkPipeline &bound ) {
+// pixels the body covers so shells stay strictly outside the silhouette.
+static void VK_Scene_MaskSurface( const vkSceneOverlayPass_t &pass, const drawSurf_t *surf, bool unconditional,
+		bool twoSided, VkPipeline &bound ) {
 	float mvp[ 16 ];
 	if ( !VK_Scene_BindSurface( pass, surf, mvp ) ) {
 		return;
@@ -1294,19 +1298,19 @@ static void VK_Scene_MaskSurface( const vkSceneOverlayPass_t &pass, const drawSu
 		bound = pipeline;
 	}
 	VK_Exec_SetViewScissor( pass.cmd, pass.viewDef, pass.fbHeight );
-	VK_Scene_SetDepth( pass.cmd, true, seeThrough ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_EQUAL );
-	VK_Scene_SetCull( pass.cmd, pass.viewDef, surf->material->GetCullType() );
+	VK_Scene_SetDepth( pass.cmd, true, unconditional ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_LESS_OR_EQUAL );
+	VK_Scene_SetCull( pass.cmd, pass.viewDef, twoSided ? CT_TWO_SIDED : surf->material->GetCullType() );
 	vkSurfaceWinding_t winding( pass.cmd, surf );
 	const float noColor[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
-	VK_Scene_DrawOutlinePush( pass, surf, mvp, noColor, 0.0f );
+	VK_Scene_DrawOutlinePush( pass, surf, mvp, noColor, 0.0f, false );
 }
 
-// RB_PlayerVisibilityDrawOutlineSurface / RB_CelDrawOutlineSurface: the far
-// side of the extruded shell, so the interior fails the depth test as well as
-// the mask and only the band past the silhouette shows
+// RB_PlayerVisibilityDrawOutlineSurface / RB_CelDrawOutlineSurface: extruded
+// silhouette ring, two-sided when stencil-masked for player outlines so open
+// or near-wall meshes never drop edges, backface-culled otherwise.
 static bool VK_Scene_DrawShell( const vkSceneOverlayPass_t &pass, const drawSurf_t *surf, const float color[ 4 ],
-		float width, bool ignoreDepth, VkPipeline &bound ) {
-	if ( surf->material->Coverage() == MC_TRANSLUCENT ) {
+		float width, VkCompareOp depthCompareOp, bool distFade, bool twoSided, VkPipeline &bound ) {
+	if ( surf->material->Coverage() == MC_TRANSLUCENT || color[ 3 ] <= 0.001f ) {
 		return false;
 	}
 	float mvp[ 16 ];
@@ -1314,7 +1318,7 @@ static bool VK_Scene_DrawShell( const vkSceneOverlayPass_t &pass, const drawSurf
 		return false;
 	}
 	const VkPipeline pipeline = VK_Scene_Pipeline( VK_SCENE_OUTLINE_SHELL, VK_SCENE_MODULE_OUTLINE_VERT,
-			VK_SCENE_MODULE_OUTLINE_FRAG, GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, 0 );
+			VK_SCENE_MODULE_OUTLINE_FRAG, GLS_ALPHAMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, 0 );
 	if ( pipeline == VK_NULL_HANDLE ) {
 		return false;
 	}
@@ -1323,10 +1327,10 @@ static bool VK_Scene_DrawShell( const vkSceneOverlayPass_t &pass, const drawSurf
 		bound = pipeline;
 	}
 	VK_Exec_SetViewScissor( pass.cmd, pass.viewDef, pass.fbHeight );
-	VK_Scene_SetDepth( pass.cmd, true, ignoreDepth ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_LESS_OR_EQUAL );
-	VK_Scene_SetCull( pass.cmd, pass.viewDef, CT_BACK_SIDED );
+	VK_Scene_SetDepth( pass.cmd, true, depthCompareOp );
+	VK_Scene_SetCull( pass.cmd, pass.viewDef, twoSided ? CT_TWO_SIDED : CT_BACK_SIDED );
 	vkSurfaceWinding_t winding( pass.cmd, surf );
-	VK_Scene_DrawOutlinePush( pass, surf, mvp, color, width );
+	VK_Scene_DrawOutlinePush( pass, surf, mvp, color, width, distFade );
 	return true;
 }
 
@@ -1339,58 +1343,117 @@ static int VK_Player_OutlineOnlySurfaces( const viewDef_t *viewDef, drawSurf_t *
 	return viewDef->numOutlineDrawSurfs;
 }
 
-// RB_PlayerVisibilityDrawOutlineGroup
-static bool VK_Player_DrawOutlineGroup( const vkSceneOverlayPass_t &pass, drawSurf_t **drawSurfs,
-		int numDrawSurfs, bool seeThroughGroup ) {
-	drawSurf_t **outlineOnly = NULL;
-	int numOutlineOnly = 0;
-	if ( seeThroughGroup && pass.maskSilhouette ) {
-		numOutlineOnly = VK_Player_OutlineOnlySurfaces( pass.viewDef, outlineOnly );
+static void VK_Player_MaskOutlineList( const vkSceneOverlayPass_t &pass, drawSurf_t **surfs, int count,
+		bool seeThroughOnly, bool unconditional, VkPipeline &bound ) {
+	for ( int i = 0; i < count; i++ ) {
+		const drawSurf_t *surf = surfs[ i ];
+		if ( !VK_Player_SurfaceAllowed( surf ) ) {
+			continue;
+		}
+		const renderEntity_t &renderEntity = surf->space->entityDef->parms;
+		if ( !VK_Player_HasOutline( renderEntity ) ) {
+			continue;
+		}
+		if ( seeThroughOnly && !VK_Player_IsSeeThrough( renderEntity ) ) {
+			continue;
+		}
+		VK_Scene_MaskSurface( pass, surf, unconditional, true, bound );
 	}
+}
+
+static bool VK_Player_DrawOutlineList( const vkSceneOverlayPass_t &pass, drawSurf_t **surfs, int count,
+		bool seeThroughGroup, VkCompareOp depthCompareOp, float alphaScale, VkPipeline &bound ) {
+	bool submitted = false;
+	for ( int i = 0; i < count; i++ ) {
+		const drawSurf_t *surf = surfs[ i ];
+		if ( !VK_Player_SurfaceAllowed( surf ) ) {
+			continue;
+		}
+		const renderEntity_t &renderEntity = surf->space->entityDef->parms;
+		if ( !VK_Player_HasOutline( renderEntity ) || VK_Player_IsSeeThrough( renderEntity ) != seeThroughGroup ) {
+			continue;
+		}
+		const float width = idMath::ClampFloat( VK_PLAYER_OUTLINE_MIN_WIDTH, VK_PLAYER_OUTLINE_MAX_WIDTH,
+				renderEntity.outlineWidth );
+		const float scaledColor[ 4 ] = {
+			renderEntity.outlineColor[ 0 ],
+			renderEntity.outlineColor[ 1 ],
+			renderEntity.outlineColor[ 2 ],
+			idMath::ClampFloat( 0.0f, 1.0f, renderEntity.outlineColor[ 3 ] * alphaScale )
+		};
+		const bool distFade = ( renderEntity.outlineFlags & REF_OUTLINE_DIST_FADE ) != 0;
+		if ( VK_Scene_DrawShell( pass, surf, scaledColor, width, depthCompareOp, distFade, pass.maskSilhouette, bound ) ) {
+			submitted = true;
+		}
+	}
+	return submitted;
+}
+
+// RB_PlayerVisibilityDrawOutlinePass: 5-stage 2-bit stencil outline pass with
+// one stencil clear, LOS opponent priority over behind-wall allies, and dimmed
+// occluded through-wall segments (matching OpenGL and fnTech2).
+static bool VK_Player_DrawOutlinePass( const vkSceneOverlayPass_t &pass, drawSurf_t **drawSurfs,
+		int numDrawSurfs, bool outlineDepthTested, bool outlineSeeThrough ) {
+	const float occludedAlpha = idMath::ClampFloat(
+		RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA,
+		RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA,
+		r_playerOutlineOccludedAlpha.GetFloat() );
 	VkPipeline bound = VK_NULL_HANDLE;
+	bool submitted = false;
+
 	if ( pass.maskSilhouette ) {
 		VK_Scene_ClearOutlineStencil( pass );
-		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_ALWAYS );
-		for ( int list = 0; list < 2; list++ ) {
-			drawSurf_t **surfs = list == 0 ? drawSurfs : outlineOnly;
-			const int count = list == 0 ? numDrawSurfs : numOutlineOnly;
-			for ( int i = 0; i < count; i++ ) {
-				const drawSurf_t *surf = surfs[ i ];
-				if ( !VK_Player_SurfaceAllowed( surf ) ) {
-					continue;
-				}
-				const renderEntity_t &renderEntity = surf->space->entityDef->parms;
-				if ( !VK_Player_HasOutline( renderEntity )
-						|| ( !seeThroughGroup && VK_Player_IsSeeThrough( renderEntity ) ) ) {
-					continue;
-				}
-				VK_Scene_MaskSurface( pass, surf, VK_Player_IsSeeThrough( renderEntity ), bound );
-			}
-		}
-		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_NOT_EQUAL );
+		// Stage 1: LOS silhouette mask for all visible outlined bodies (LOS|XRAY).
+		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_ALWAYS, 0xFF,
+				VK_OUTLINE_STENCIL_BOTH_BITS, VK_OUTLINE_STENCIL_BOTH_BITS );
+		VK_Player_MaskOutlineList( pass, drawSurfs, numDrawSurfs, false, false, bound );
 	}
 
-	bool submitted = false;
-	for ( int list = 0; list < 2; list++ ) {
-		drawSurf_t **surfs = list == 0 ? drawSurfs : outlineOnly;
-		const int count = list == 0 ? numDrawSurfs : numOutlineOnly;
-		for ( int i = 0; i < count; i++ ) {
-			const drawSurf_t *surf = surfs[ i ];
-			if ( !VK_Player_SurfaceAllowed( surf ) ) {
-				continue;
+	// Stage 2: Depth-tested (opponent) shells at LEQUAL where LOS==0, setting LOS|XRAY.
+	if ( outlineDepthTested ) {
+		if ( pass.maskSilhouette ) {
+			VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_NOT_EQUAL, VK_OUTLINE_STENCIL_LOS_BIT,
+					VK_OUTLINE_STENCIL_BOTH_BITS, VK_OUTLINE_STENCIL_BOTH_BITS );
+		}
+		if ( VK_Player_DrawOutlineList( pass, drawSurfs, numDrawSurfs, false, VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f, bound ) ) {
+			submitted = true;
+		}
+	}
+
+	if ( outlineSeeThrough ) {
+		drawSurf_t **outlineOnly = NULL;
+		int numOutlineOnly = 0;
+		if ( pass.maskSilhouette ) {
+			numOutlineOnly = VK_Player_OutlineOnlySurfaces( pass.viewDef, outlineOnly );
+			// Stage 3: Unconditional through-wall mask for see-through bodies (XRAY).
+			VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_ALWAYS, 0xFF,
+					VK_OUTLINE_STENCIL_XRAY_BIT, VK_OUTLINE_STENCIL_XRAY_BIT );
+			VK_Player_MaskOutlineList( pass, drawSurfs, numDrawSurfs, true, true, bound );
+			VK_Player_MaskOutlineList( pass, outlineOnly, numOutlineOnly, true, true, bound );
+
+			VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_NOT_EQUAL, VK_OUTLINE_STENCIL_XRAY_BIT,
+					VK_OUTLINE_STENCIL_XRAY_BIT, VK_OUTLINE_STENCIL_XRAY_BIT );
+		}
+
+		// Stage 4: Visible segments of see-through shells at full alpha (LEQUAL).
+		if ( VK_Player_DrawOutlineList( pass, drawSurfs, numDrawSurfs, true, VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f, bound ) ) {
+			submitted = true;
+		}
+		if ( pass.maskSilhouette && VK_Player_DrawOutlineList( pass, outlineOnly, numOutlineOnly, true, VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f, bound ) ) {
+			submitted = true;
+		}
+
+		// Stage 5: Occluded behind-wall segments at dimmed alpha (GREATER).
+		if ( pass.maskSilhouette && occludedAlpha > 0.001f ) {
+			if ( VK_Player_DrawOutlineList( pass, drawSurfs, numDrawSurfs, true, VK_COMPARE_OP_GREATER, occludedAlpha, bound ) ) {
+				submitted = true;
 			}
-			const renderEntity_t &renderEntity = surf->space->entityDef->parms;
-			if ( !VK_Player_HasOutline( renderEntity ) || VK_Player_IsSeeThrough( renderEntity ) != seeThroughGroup ) {
-				continue;
-			}
-			const float width = idMath::ClampFloat( VK_PLAYER_OUTLINE_MIN_WIDTH, VK_PLAYER_OUTLINE_MAX_WIDTH,
-					renderEntity.outlineWidth );
-			const bool ignoreDepth = pass.maskSilhouette && VK_Player_IsSeeThrough( renderEntity );
-			if ( VK_Scene_DrawShell( pass, surf, renderEntity.outlineColor.ToFloatPtr(), width, ignoreDepth, bound ) ) {
+			if ( VK_Player_DrawOutlineList( pass, outlineOnly, numOutlineOnly, true, VK_COMPARE_OP_GREATER, occludedAlpha, bound ) ) {
 				submitted = true;
 			}
 		}
 	}
+
 	return submitted;
 }
 
@@ -1468,16 +1531,17 @@ static bool VK_SceneEffects_DrawPlayerVisibility( const viewDef_t *viewDef, draw
 				VK_Exec_SetSurfScissor( pass.cmd, viewDef, surf, pass.fbHeight );
 				VK_Scene_SetCull( pass.cmd, viewDef, surf->material->GetCullType() );
 				vkSurfaceWinding_t winding( pass.cmd, surf );
-				VK_Scene_DrawOutlinePush( pass, surf, mvp, color, 0.0f );
+				VK_Scene_DrawOutlinePush( pass, surf, mvp, color, 0.0f, false );
 				submitted = true;
 			}
 		}
 	}
 
-	// rimlight: depth tested even for a see-through entity
+	// rimlight: depth tested even for a see-through entity; premultiplied
+	// mix+add preserves hue on bright highlights while staying luminous in shadow
 	if ( rimlight ) {
 		const VkPipeline pipeline = VK_Scene_Pipeline( VK_SCENE_RIMLIGHT, VK_SCENE_MODULE_RIMLIGHT_VERT,
-				VK_SCENE_MODULE_RIMLIGHT_FRAG, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE, 0 );
+				VK_SCENE_MODULE_RIMLIGHT_FRAG, GLS_ALPHAMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, 0 );
 		if ( pipeline != VK_NULL_HANDLE ) {
 			vkCmdBindPipeline( pass.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 			VK_Scene_SetDepth( pass.cmd, true, VK_COMPARE_OP_EQUAL );
@@ -1521,11 +1585,9 @@ static bool VK_SceneEffects_DrawPlayerVisibility( const viewDef_t *viewDef, draw
 		}
 	}
 
-	// outline: depth tested group first, so a see-through ring over it wins
-	if ( outlineDepthTested && VK_Player_DrawOutlineGroup( pass, drawSurfs, numDrawSurfs, false ) ) {
-		submitted = true;
-	}
-	if ( outlineSeeThrough && VK_Player_DrawOutlineGroup( pass, drawSurfs, numDrawSurfs, true ) ) {
+	// outline: 5-stage 2-bit stencil pass (LOS opponent shells win over X-ray)
+	if ( ( outlineDepthTested || outlineSeeThrough )
+			&& VK_Player_DrawOutlinePass( pass, drawSurfs, numDrawSurfs, outlineDepthTested, outlineSeeThrough ) ) {
 		submitted = true;
 	}
 	VK_Scene_RestoreStencil( pass.cmd );
@@ -1576,13 +1638,15 @@ static bool VK_SceneEffects_DrawCelOutlines( const viewDef_t *viewDef, drawSurf_
 	VkPipeline bound = VK_NULL_HANDLE;
 	if ( pass.maskSilhouette ) {
 		VK_Scene_ClearOutlineStencil( pass );
-		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_ALWAYS );
+		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_ALWAYS, 0xFF,
+				VK_OUTLINE_STENCIL_BIT, VK_OUTLINE_STENCIL_BIT );
 		for ( int i = 0; i < numDrawSurfs; i++ ) {
 			if ( R_CelOutlineSurfaceActive( drawSurfs[ i ] ) ) {
-				VK_Scene_MaskSurface( pass, drawSurfs[ i ], false, bound );
+				VK_Scene_MaskSurface( pass, drawSurfs[ i ], false, false, bound );
 			}
 		}
-		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_NOT_EQUAL );
+		VK_Scene_SetOutlineStencil( pass.cmd, VK_COMPARE_OP_NOT_EQUAL,
+				VK_OUTLINE_STENCIL_BIT, VK_OUTLINE_STENCIL_BIT, VK_OUTLINE_STENCIL_BIT );
 	}
 
 	bool submitted = false;
@@ -1596,7 +1660,8 @@ static bool VK_SceneEffects_DrawCelOutlines( const viewDef_t *viewDef, drawSurf_
 		if ( color.w <= 0.0f ) {
 			continue;
 		}
-		if ( VK_Scene_DrawShell( pass, surf, color.ToFloatPtr(), R_CelOutlineWidthForSurface( surf ), false, bound ) ) {
+		if ( VK_Scene_DrawShell( pass, surf, color.ToFloatPtr(), R_CelOutlineWidthForSurface( surf ),
+				VK_COMPARE_OP_LESS_OR_EQUAL, false, false, bound ) ) {
 			submitted = true;
 		}
 	}

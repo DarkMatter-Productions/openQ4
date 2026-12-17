@@ -15,16 +15,27 @@ varying vec3 vWorldNormal;
 varying vec3 vWorldPosition;
 
 void main() {
-	vec3 normal = normalize( vWorldNormal );
-	vec3 viewDir = normalize( uViewOrigin.xyz - vWorldPosition );
-	float rim = 1.0 - max( dot( normal, viewDir ), 0.0 );
-	rim = pow( max( rim, 0.0 ), max( uRimParams.x, 0.001 ) );
+	float normalLen2 = dot( vWorldNormal, vWorldNormal );
+	vec3 normal = ( normalLen2 > 0.000001 ) ? ( vWorldNormal * inversesqrt( normalLen2 ) ) : vec3( 0.0, 0.0, 1.0 );
+	vec3 viewVec = uViewOrigin.xyz - vWorldPosition;
+	float viewLen2 = dot( viewVec, viewVec );
+	vec3 viewDir = ( viewLen2 > 0.000001 ) ? ( viewVec * inversesqrt( viewLen2 ) ) : vec3( 0.0, 0.0, 1.0 );
 
-	// The floor lifts the rim term itself rather than the final colour, so it
-	// still scales with the entity's requested strength instead of punching a
-	// fixed wash through a rimlight the player asked to be faint.
-	rim = clamp( rim + uRimParams.z, 0.0, 1.0 );
+	// abs(dot) keeps two-sided and grazing triangles smooth instead of saturating
+	// back-tilted normals to full rim intensity.
+	float ndv = clamp( abs( dot( normal, viewDir ) ), 0.0, 1.0 );
+	float fresnel = pow( max( 1.0 - ndv, 0.0 ), max( uRimParams.x, 0.001 ) );
 
-	float contribution = clamp( uColor.a * rim * uRimParams.y, 0.0, 1.0 );
-	gl_FragColor = vec4( uColor.rgb * contribution, contribution );
+	// Remap [0, 1] into [floor, 1] via mix() so the floor scales with entity
+	// strength and never clips the upper Fresnel gradient into a flat band.
+	float rim = mix( clamp( uRimParams.z, 0.0, 1.0 ), 1.0, fresnel );
+
+	// Premultiplied mix+add (paired with GL_ONE, GL_ONE_MINUS_SRC_ALPHA):
+	// dst' = mix( dst, color, 0.72 * weight ) + color * ( 0.45 * weight ).
+	// Preserves saturated rim hue on bright armor highlights while staying
+	// luminous in shadow.
+	float weight = clamp( uColor.a * rim * uRimParams.y, 0.0, 1.0 );
+	float mixWeight = 0.72 * weight;
+	float addWeight = 0.45 * weight;
+	gl_FragColor = vec4( uColor.rgb * ( mixWeight + addWeight ), mixWeight );
 }

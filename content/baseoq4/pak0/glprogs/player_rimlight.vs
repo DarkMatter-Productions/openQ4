@@ -15,7 +15,9 @@ vec3 TransformVectorToWorld( vec3 localVector ) {
 }
 
 void main() {
-	vWorldNormal = normalize( TransformVectorToWorld( gl_Normal.xyz ) );
+	vec3 worldNormal = TransformVectorToWorld( gl_Normal.xyz );
+	float normalLen2 = dot( worldNormal, worldNormal );
+	vWorldNormal = ( normalLen2 > 0.000001 ) ? ( worldNormal * inversesqrt( normalLen2 ) ) : vec3( 0.0, 0.0, 1.0 );
 	vWorldPosition = vec3(
 		dot( gl_Vertex, uModelMatrixRow0 ),
 		dot( gl_Vertex, uModelMatrixRow1 ),

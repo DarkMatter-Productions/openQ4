@@ -17098,11 +17098,15 @@ static void RB_STD_LightGridIndirect( void ) {
 =========================================================================================
 */
 
-// Stencil bit used to mask the outline shell against the body it belongs to.
-// The pass runs after the interactions, where RB_STD_DrawView has already
-// neutralized the shadow stencil test, and only this single bit is ever cleared
-// or written so any remaining shadow counts survive untouched.
-static const GLuint RB_PLAYER_OUTLINE_STENCIL_BIT = 1;
+// Dedicated low stencil bits used to mask player outline shells without
+// disturbing shadow counts (which center on bit 7 / 128).
+// LOS_BIT covers visible bodies and depth-tested enemy rings; XRAY_BIT covers
+// all visible bodies, visible enemy rings (so behind-wall teammates never paint
+// over visible enemies), and unconditional through-wall silhouettes.
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_LOS_BIT = 1;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT = 2;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS = RB_PLAYER_OUTLINE_STENCIL_LOS_BIT | RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_BIT = RB_PLAYER_OUTLINE_STENCIL_LOS_BIT;
 
 // Matches the value RB_DrawView and the modern executor install before their
 // own stencil clears, so restoring it leaves shared GL state exactly as found.
@@ -17220,7 +17224,7 @@ static void RB_PlayerVisibilityApplyScissor( const idScreenRect &rect ) {
 static void RB_PlayerVisibilitySetSurfaceSetup( const drawSurf_t *surf, const float *modelViewMatrix, const bool useSurfaceScissor ) {
 	glLoadMatrixf( modelViewMatrix );
 	backEnd.currentSpace = NULL;
-	RB_SetSurfaceWinding( backEnd.currentSpace );
+	RB_SetSurfaceWinding( surf->space );
 
 	RB_PlayerVisibilityApplyScissor( useSurfaceScissor ? surf->scissorRect : backEnd.viewDef->scissor );
 }
@@ -17352,18 +17356,24 @@ static void RB_PlayerVisibilitySetRimlightUniforms( const drawSurf_t *surf, cons
 	}
 }
 
-static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity ) {
+static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity, const float alphaScale ) {
 	const int viewportWidth = Max( 1, backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 );
 	const int viewportHeight = Max( 1, backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 );
 	const float outlineParams[4] = {
 		RB_PlayerVisibilityOutlineWidth( renderEntity ),
 		2.0f / static_cast<float>( viewportWidth ),
 		2.0f / static_cast<float>( viewportHeight ),
-		0.0f
+		( renderEntity.outlineFlags & REF_OUTLINE_DIST_FADE ) != 0 ? 1.0f : 0.0f
+	};
+	const float outlineColor[4] = {
+		renderEntity.outlineColor[0],
+		renderEntity.outlineColor[1],
+		renderEntity.outlineColor[2],
+		idMath::ClampFloat( 0.0f, 1.0f, renderEntity.outlineColor[3] * alphaScale )
 	};
 
 	if ( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR] >= 0 ) {
-		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR], 1, renderEntity.outlineColor.ToFloatPtr() );
+		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR], 1, outlineColor );
 	}
 	if ( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_PARAMS] >= 0 ) {
 		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_PARAMS], 1, outlineParams );
@@ -17371,9 +17381,10 @@ static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderE
 }
 
 // Marks the pixels the body itself covers, so the shell pass can stay outside
-// them. A depth tested outline only has to avoid the visible part of the body;
-// a see-through outline has to avoid all of it.
-static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf ) {
+// them. Stage 1 (unconditional == false) marks every visible outlined body at
+// LEQUAL depth; Stage 3 (unconditional == true) marks through-wall bodies at
+// ALWAYS depth so occluded rings never paint inside the hidden silhouette.
+static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf, const bool unconditional ) {
 	const renderEntity_t &renderEntity = surf->space->entityDef->parms;
 	if ( !RB_PlayerVisibilityEffectsHasOutline( renderEntity ) ) {
 		return false;
@@ -17386,18 +17397,24 @@ static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf ) {
 
 	RB_PlayerVisibilitySetSurfaceSetup( surf, surf->space->modelViewMatrix, false );
 
-	const int depthFunc = RB_PlayerVisibilityIsSeeThrough( renderEntity ) ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_EQUAL;
+	const int depthFunc = unconditional ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_LESS;
 	GL_State( GLS_DEPTHMASK | GLS_COLORMASK | GLS_ALPHAMASK | depthFunc );
-	GL_Cull( surf->material->GetCullType() );
+	GL_Cull( CT_TWO_SIDED );
 	glDisableClientState( GL_NORMAL_ARRAY );
 
 	RB_DrawElementsWithCounters( surf->geo );
 	return true;
 }
 
-static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const bool useGLSL, const bool maskSilhouette ) {
+static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const bool useGLSL, const bool maskSilhouette,
+		const int depthFunc, const float alphaScale ) {
 	const renderEntity_t &renderEntity = surf->space->entityDef->parms;
 	if ( !RB_PlayerVisibilityEffectsHasOutline( renderEntity ) || !RB_PlayerVisibilityOutlineShellAllowed( surf ) ) {
+		return false;
+	}
+
+	const float scaledAlpha = idMath::ClampFloat( 0.0f, 1.0f, renderEntity.outlineColor[3] * alphaScale );
+	if ( scaledAlpha <= 0.001f ) {
 		return false;
 	}
 
@@ -17408,34 +17425,33 @@ static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const
 
 	if ( useGLSL ) {
 		// Screen space normal extrusion holds the outline at the requested pixel
-		// width whatever the distance, which is what cl_player_outline_width
-		// documents.
+		// width (with optional distance fade) on any viewport aspect ratio.
 		RB_PlayerVisibilitySetSurfaceSetup( surf, surf->space->modelViewMatrix, false );
 		glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, normal ) ) );
 		glEnableClientState( GL_NORMAL_ARRAY );
-		RB_PlayerVisibilitySetOutlineUniforms( renderEntity );
+		RB_PlayerVisibilitySetOutlineUniforms( renderEntity, alphaScale );
 	} else {
 		float modelViewMatrix[16];
 		RB_PlayerVisibilityBuildExpandedModelViewMatrix( surf, RB_PlayerVisibilityOutlineScale( surf, RB_PlayerVisibilityOutlineWidth( renderEntity ) ), modelViewMatrix );
 		RB_PlayerVisibilitySetSurfaceSetup( surf, modelViewMatrix, false );
 		GL_SelectTexture( 0 );
 		globalImages->whiteImage->Bind();
-		glColor4fv( renderEntity.outlineColor.ToFloatPtr() );
+		const float fallbackColor[4] = {
+			renderEntity.outlineColor[0],
+			renderEntity.outlineColor[1],
+			renderEntity.outlineColor[2],
+			scaledAlpha
+		};
+		glColor4fv( fallbackColor );
 		glDisableClientState( GL_NORMAL_ARRAY );
 	}
 
-	// A see-through outline relies entirely on the silhouette mask to stay out of
-	// the body, so without one it has to keep depth testing instead. A surface
-	// forced in for its ring alone cannot fall back that way - it is in no depth
-	// buffer, so a depth test would reject all of it - which is why the pass
-	// declines to draw those at all when there is no stencil to mask with.
-	const bool ignoreDepth = maskSilhouette && RB_PlayerVisibilityIsSeeThrough( renderEntity );
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA
-		| ( ignoreDepth ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_LESS ) );
-	// Draw the far side of the shell. Its depth sits behind the body, so the
-	// interior is rejected by the depth test as well as by the stencil mask, and
-	// the visible band is exactly the part that pokes past the silhouette.
-	GL_Cull( CT_BACK_SIDED );
+	GL_State( GLS_DEPTHMASK | GLS_ALPHAMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | depthFunc );
+	// With a stencil silhouette mask active, draw two-sided so thin/open armour
+	// plates and near-wall silhouettes never drop shell edges, while stencil
+	// NOTEQUAL+REPLACE guarantees every ring pixel blends at most once. Only the
+	// no-stencil fallback restricts to backfaces to keep interior fragments out.
+	GL_Cull( maskSilhouette ? CT_TWO_SIDED : CT_BACK_SIDED );
 
 	RB_DrawElementsWithCounters( surf->geo );
 	return true;
@@ -17457,7 +17473,9 @@ static bool RB_PlayerVisibilityDrawRimlightSurface( const drawSurf_t *surf ) {
 	// outline is meant to read through geometry: it is a thin band that says
 	// "someone is there", where a rimlight through a wall shades the whole body
 	// and turns an ally marker into a full wallhack.
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL );
+	// Premultiplied blend (ONE, ONE_MINUS_SRC_ALPHA) realizes the shader's
+	// mix(dst, color, 0.72*w) + color*(0.45*w) without washing out bright armor.
+	GL_State( GLS_DEPTHMASK | GLS_ALPHAMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHFUNC_EQUAL );
 	GL_Cull( surf->material->GetCullType() );
 
 	glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, normal ) ) );
@@ -17588,30 +17606,33 @@ static bool RB_PlayerVisibilityDrawRimlightPass( drawSurf_t **drawSurfs, int num
 	return submitted;
 }
 
-// Draws one depth group's shells against a mask built for that group alone.
-//
-// A see-through body marks every pixel it covers, occluded ones included, so a
-// single shared mask let a teammate hidden behind a wall eat the ring off an
-// enemy standing in front of it - and with teammate outlines always see-through,
-// that is the ordinary case in any team mode with both outlines on. Splitting the
-// mask per group fixes it. The see-through group still masks against every
-// outlined body, because a shell that already ignores depth has nothing else
-// keeping it off the players it overlaps.
-static void RB_PlayerVisibilityMaskOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughGroup ) {
+// 5-stage 2-bit stencil outline pass (matching fnTech2's LOS/X-ray priority):
+//   Stage 1: LOS silhouette mask for every visible outlined player (both
+//            depth-tested and see-through) at LEQUAL, setting LOS|XRAY.
+//   Stage 2: Depth-tested (opponent) shells at LEQUAL where LOS==0, setting
+//            LOS|XRAY so visible enemies always win over behind-wall allies.
+//   Stage 3: Unconditional X-ray mask for see-through bodies (including forced
+//            through-world surfaces) at ALWAYS, setting XRAY.
+//   Stage 4: Visible segments of see-through shells at LEQUAL (full alpha)
+//            where XRAY==0, setting XRAY.
+//   Stage 5: Occluded behind-wall segments of see-through shells at GREATER
+//            (dimmed by r_playerOutlineOccludedAlpha) where XRAY==0.
+static void RB_PlayerVisibilityMaskOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughOnly,
+		const bool unconditional ) {
 	for ( int i = 0; i < numSurfs; i++ ) {
 		const drawSurf_t *surf = surfs[i];
 		if ( !RB_PlayerVisibilityEffectsSurfaceAllowed( surf ) ) {
 			continue;
 		}
-		if ( !seeThroughGroup && RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) ) {
+		if ( seeThroughOnly && !RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) ) {
 			continue;
 		}
-		RB_PlayerVisibilityMaskOutlineSurface( surf );
+		RB_PlayerVisibilityMaskOutlineSurface( surf, unconditional );
 	}
 }
 
 static bool RB_PlayerVisibilityDrawOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughGroup,
-		const bool useGLSLOutline, const bool maskSilhouette ) {
+		const bool useGLSLOutline, const bool maskSilhouette, const int depthFunc, const float alphaScale ) {
 	bool submitted = false;
 
 	for ( int i = 0; i < numSurfs; i++ ) {
@@ -17622,62 +17643,9 @@ static bool RB_PlayerVisibilityDrawOutlineList( drawSurf_t **surfs, int numSurfs
 		if ( RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) != seeThroughGroup ) {
 			continue;
 		}
-		if ( RB_PlayerVisibilityDrawOutlineSurface( surf, useGLSLOutline, maskSilhouette ) ) {
+		if ( RB_PlayerVisibilityDrawOutlineSurface( surf, useGLSLOutline, maskSilhouette, depthFunc, alphaScale ) ) {
 			submitted = true;
 		}
-	}
-
-	return submitted;
-}
-
-static bool RB_PlayerVisibilityDrawOutlineGroup( drawSurf_t **drawSurfs, int numDrawSurfs, const bool seeThroughGroup,
-		const bool useGLSLOutline, const bool maskSilhouette ) {
-	// Surfaces forced in for their ring alone are always see-through, so only this
-	// group ever looks at them - and only with a stencil buffer to mask against.
-	// They are in no depth buffer, so the no-stencil fallback other shells use
-	// (keep depth testing) would reject every pixel, and drawing them unmasked
-	// would paint the far side of the body as a solid blob through the wall. Both
-	// are worse than no ring, so the pass declines instead of degrading.
-	int numOutlineOnly = 0;
-	drawSurf_t **outlineOnly = NULL;
-	if ( seeThroughGroup && maskSilhouette ) {
-		outlineOnly = RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly );
-	}
-
-	bool submitted = false;
-
-	if ( maskSilhouette ) {
-		// Reserve the mask bit over the whole view before any silhouette is
-		// marked. glClear honours the scissor and the stencil write mask, so
-		// this only touches RB_PLAYER_OUTLINE_STENCIL_BIT inside the view.
-		RB_PlayerVisibilityApplyScissor( backEnd.viewDef->scissor );
-		glEnable( GL_STENCIL_TEST );
-		glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BIT );
-		glClearStencil( 0 );
-		glClear( GL_STENCIL_BUFFER_BIT );
-		glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_BIT, RB_PLAYER_OUTLINE_STENCIL_BIT );
-		glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
-
-		RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup );
-		RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup );
-
-		// Paint the shell only where the silhouette bit is clear, and claim the
-		// bit as we go so overlapping surfaces never blend their shells over
-		// each other.
-		glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_BIT, RB_PLAYER_OUTLINE_STENCIL_BIT );
-	}
-
-	if ( useGLSLOutline ) {
-		glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
-	}
-	if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
-	}
-	if ( RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
-	}
-	if ( useGLSLOutline ) {
-		glUseProgramObjectARB( 0 );
 	}
 
 	return submitted;
@@ -17686,23 +17654,91 @@ static bool RB_PlayerVisibilityDrawOutlineGroup( drawSurf_t **drawSurfs, int num
 static bool RB_PlayerVisibilityDrawOutlinePass( drawSurf_t **drawSurfs, int numDrawSurfs, const rbPlayerVisibilityWork_t &work ) {
 	RB_InitPlayerOutlineStage();
 	const bool useGLSLOutline = glConfig.GLSLProgramAvailable && R_ValidateGLSLProgram( &rbPlayerOutlineStage );
-	// No stencil buffer means no silhouette mask. The depth tested outline still
-	// works - the body's own depth rejects the shell - so only the see-through
-	// variant has to give something up. The groups still run separately, which
-	// costs nothing there: without a mask to build, each still draws every one of
-	// its own surfaces exactly once.
-	const bool maskSilhouette = glConfig.stencilBits > 0;
+	// Two dedicated stencil bits (LOS + XRAY) separate visible silhouettes from
+	// through-wall rings in one stencil clear without touching shadow bit 7.
+	// Without stencil, only depth-tested visible rings draw (backface culled).
+	const bool maskSilhouette = glConfig.stencilBits >= 2;
+	const float occludedAlpha = idMath::ClampFloat(
+		RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA,
+		RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA,
+		r_playerOutlineOccludedAlpha.GetFloat() );
 	bool submitted = false;
 
-	// Depth tested first, so a see-through ring that overlaps one lands on top -
-	// the group that is meant to cut through geometry wins the pixel.
-	if ( work.outlineDepthTested
-		&& RB_PlayerVisibilityDrawOutlineGroup( drawSurfs, numDrawSurfs, false, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
+	if ( maskSilhouette ) {
+		// One clear of LOS|XRAY bits over the view scissor serves all 5 stages.
+		RB_PlayerVisibilityApplyScissor( backEnd.viewDef->scissor );
+		glEnable( GL_STENCIL_TEST );
+		glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS );
+		glClearStencil( 0 );
+		glClear( GL_STENCIL_BUFFER_BIT );
+
+		// Stage 1: LOS silhouette mask for all visible outlined entities.
+		glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS, 0xff );
+		glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, false, false );
 	}
-	if ( work.outlineSeeThrough
-		&& RB_PlayerVisibilityDrawOutlineGroup( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
+
+	// Stage 2: Line-of-sight shells (depth-tested opponents) win over X-ray.
+	if ( work.outlineDepthTested ) {
+		if ( maskSilhouette ) {
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS );
+			glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS, RB_PLAYER_OUTLINE_STENCIL_LOS_BIT );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		}
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
+		}
+		if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, false, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( 0 );
+		}
+	}
+
+	if ( work.outlineSeeThrough ) {
+		int numOutlineOnly = 0;
+		drawSurf_t **outlineOnly = NULL;
+		if ( maskSilhouette ) {
+			outlineOnly = RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly );
+
+			// Stage 3: Unconditional through-wall mask for see-through bodies.
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT, 0xff );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+			RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, true, true );
+			RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, true, true );
+
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		}
+
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
+		}
+
+		// Stage 4: Visible segments of see-through rings at full alpha (LEQUAL).
+		if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+		if ( maskSilhouette && RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+
+		// Stage 5: Behind-wall occluded segments at dimmed alpha (GREATER).
+		if ( maskSilhouette && occludedAlpha > 0.001f ) {
+			if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_GREATER, occludedAlpha ) ) {
+				submitted = true;
+			}
+			if ( RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_GREATER, occludedAlpha ) ) {
+				submitted = true;
+			}
+		}
+
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( 0 );
+		}
 	}
 
 	if ( maskSilhouette ) {
