@@ -1902,10 +1902,10 @@ def arena_presentation(doc: HudDocument) -> dict:
     """The single-player Arena campaign's introduction, entrance and victory
     presentation (mphud.gui): the main menu's framing bands at their page
     dock, hung off reference lines sized from the view's aspect toward a 16:9
-    frame, orange accents along the bands' flats, and the cards with the stock
-    timings; it covers the whole view, not one anchor. oq4.arena is 1 for the
-    countdown entrance, 2 for the victory tableau and 3 for an opponent
-    introduction."""
+    frame, orange accents following the bands' stepped 45-degree contours,
+    and the cards with the stock timings; it covers the whole view, not one
+    anchor. oq4.arena is 1 for the countdown entrance, 2 for the victory
+    tableau and 3 for an opponent introduction."""
     declare(doc, {"arena_presentKicker": "", "arena_presentTitle": "", "arena_presentSubtitle": "", "arena_presentScore": "",
                   "arena_presentVictor": "", "arena_presentHasVictor": False, "oq4.arena": 0})
     # Reference depth: clamp((1 - aspect * 9/16) / 2, 34/480, 0.09625) of the
@@ -1919,42 +1919,83 @@ def arena_presentation(doc: HudDocument) -> dict:
     # bottom -26,386), each moved by its reference line's depth past 34 u, so
     # 16:9 and wider rest exactly at the menu's dock. The fills reach past the
     # view's edges for tall views and for the bands' travel.
-    top_edge = ui.band_edge([(x + 323, y - 63) for x, y in ui.TOP_HOME], 89.7 - 63, 68.5 - 63)
-    bottom_edge = ui.band_edge([(x + 373, y - 351) for x, y in ui.BOTTOM_HOME], 70.5, 83.6)
+    top_points = [(x + 323, y - 63) for x, y in ui.TOP_HOME]
+    top_lead_y, top_trail_y = 89.7 - 63, 68.5 - 63
+    bottom_points = [(x + 373, y - 351) for x, y in ui.BOTTOM_HOME]
+    bottom_lead_y, bottom_trail_y = 70.5, 83.6
+    top_edge = ui.band_edge(top_points, top_lead_y, top_trail_y)
+    bottom_edge = ui.band_edge(bottom_points, bottom_lead_y, bottom_trail_y)
     reach = 2400
 
-    def accent(ident: str, left_u: float, top_u: float, width_u: float, head_left_u: float) -> dict:
-        """An orange accent 4 u inside a band's flat: a clip whose run slides
-        in to draw the line, with a bright head at its leading tip."""
-        run = ui.group(f"{ident}-run", {**ui.absolute(left=0, top=0), "width": ui.length(100, "%"), "height": ui.length(100, "%"),
-                                         "display": ui.keyword("block"), "transform": ui.transform()}, [
-            ui.group(f"{ident}-line", {**ui.absolute(left=0, top=u(0.5)), "width": ui.length(100, "%"), "height": ui.length(u(1)),
-                                       "display": ui.keyword("block"), "background-color": ui.colour(rgb("#F27D0F", 0.9))}),
-            ui.group(f"{ident}-head", {**ui.absolute(left=u(head_left_u), top=0), "width": ui.length(u(12)), "height": ui.length(u(2)),
-                                       "display": ui.keyword("block"), "background-color": ui.colour([1, 0.86, 0.55, 1]),
-                                       "opacity": num(0)})])
-        return ui.group(ident, {"position": ui.keyword("absolute"), "left": ui.length(50, "%"),
-                                "margin-left": ui.length(round(-480 + u(left_u), 3)), "top": ui.length(u(top_u)),
-                                "width": ui.length(u(width_u)), "height": ui.length(u(2)), "overflow": ui.keyword("hidden"),
-                                "display": ui.keyword("block"), "opacity": num(0)}, [run])
+    def offset_band_edge(points: list[tuple[float, float]], lead_y: float, trail_y: float, offset_u: float) -> list:
+        """Exact perpendicular miter offset of a monotonic framing-band edge,
+        preserving constant spacing across flats, 45-degree ramps and notches.
+        Positive `offset_u` shifts downward into the viewport; negative upward."""
+        padded = [(points[0][0] - 100.0, lead_y), *points, (points[-1][0] + 100.0, trail_y)]
+        shifted = []
+        for idx in range(1, len(padded) - 1):
+            dx1, dy1 = padded[idx][0] - padded[idx - 1][0], padded[idx][1] - padded[idx - 1][1]
+            dx2, dy2 = padded[idx + 1][0] - padded[idx][0], padded[idx + 1][1] - padded[idx][1]
+            l1, l2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+            n1x, n1y = -dy1 / l1, dx1 / l1
+            n2x, n2y = -dy2 / l2, dx2 / l2
+            denom = 1.0 + n1x * n2x + n1y * n2y
+            ox = padded[idx][0] + offset_u * (n1x + n2x) / denom
+            oy = padded[idx][1] + offset_u * (n1y + n2y) / denom
+            shifted.append((round(ox, 2), round(oy, 2)))
+        return ui.band_edge(shifted, round(lead_y + offset_u, 2), round(trail_y + offset_u, 2))
 
-    top_width, bottom_width = 591.1, 334.8
+    top_accent_edge = offset_band_edge(top_points, top_lead_y, top_trail_y, 3.0)
+    bottom_accent_edge = offset_band_edge(bottom_points, bottom_lead_y, bottom_trail_y, -3.0)
+
+    def accent(ident: str, edge_points: list, from_trailing: bool) -> dict:
+        """An orange accent rail following the band's stepped 45-degree contour
+        3 u outside its edge. A full-height clip wipes from the leading or
+        trailing edge over a stationary view-wide stage so every bevel and notch
+        stays locked to the framing band as the line draws in and withdraws."""
+        anchor = {"right": ui.length(0)} if from_trailing else {"left": ui.length(0)}
+        art = ui.vector(f"{ident}-art", dict(ui.FULL), [
+            ui.path("glow", edge_points, closed=False,
+                    stroke=ui.stroke(ui.solid(rgb("#F27D0F", 0.28)), u(3.2), minimum=0, join="miter", cap="butt"),
+                    blend="additive"),
+            ui.path("line", edge_points, closed=False,
+                    stroke=ui.stroke(ui.solid(rgb("#F27D0F", 0.92)), u(1.2), minimum=1, join="miter", cap="butt")),
+        ])
+        stage = ui.group(f"{ident}-stage", {
+            "position": ui.keyword("absolute"), **anchor, "top": ui.length(0),
+            "width": ui.length(1280), "height": ui.length(100, "%"), "display": ui.keyword("block"),
+        }, [art])
+        doc.bind(f"{ident}-stage.width", f"{ident}-stage", "width", S("hud.width"))
+        children = [stage]
+        if from_trailing:
+            # RmlUi clips an overflow: hidden box only when content extends
+            # past its trailing or bottom edge; this strut keeps the trailing-
+            # anchored clip active on the leading side too.
+            children.append(ui.group(f"{ident}-strut", {
+                **ui.absolute(left=0, top=0, height=u(1)), "width": ui.length(200, "%"),
+                "display": ui.keyword("block"), "pointer-events": ui.keyword("none"),
+            }))
+        return ui.group(ident, {
+            "position": ui.keyword("absolute"), **anchor, "top": ui.length(0),
+            "width": ui.length(0, "%"), "height": ui.length(100, "%"),
+            "overflow": ui.keyword("hidden"), "display": ui.keyword("block"), "opacity": num(0),
+        }, children)
+
     band_top = ui.group("arena-band-top", {**ui.absolute(left=0, top=0), "width": ui.length(100, "%"), "height": ui.length(u(129)),
                                            "display": ui.keyword("block"), "transform": ui.transform()}, [
         ui.vector("arena-band-top-art", dict(ui.FULL),
                   ui.rim(top_edge) + [ui.path("band", [(ui.edge(1), -reach), (ui.edge(0), -reach)] + top_edge,
                                               fill=ui.solid([0, 0, 0, 1]))]),
-        # From the first flank to the riser's foot, under all three notches;
-        # it draws from the leading side.
-        accent("arena-accent-top", 120.3 - 77, 107.3 - 63, top_width, top_width - 12)])
+        # Follows the full top band silhouette, sweeping from the leading edge.
+        accent("arena-accent-top", top_accent_edge, from_trailing=False)])
     doc.bind("arena-band-top.top", "arena-band-top", "top", op("-", bar_h, u(34)))
     band_bottom = ui.group("arena-band-bottom", {**ui.absolute(left=0, top=0), "width": ui.length(100, "%"), "height": ui.length(u(129)),
                                                  "display": ui.keyword("block"), "transform": ui.transform()}, [
         ui.vector("arena-band-bottom-art", dict(ui.FULL),
                   ui.rim(bottom_edge) + [ui.path("band", bottom_edge + [(ui.edge(1), reach), (ui.edge(0), reach)],
                                                  fill=ui.solid([0, 0, 0, 1]))]),
-        # Along the raised section's flat, drawing from the trailing side.
-        accent("arena-accent-bottom", 739.9 - 26 - bottom_width, 43.9, bottom_width, 0)])
+        # Follows the full bottom band silhouette, sweeping from the trailing edge.
+        accent("arena-accent-bottom", bottom_accent_edge, from_trailing=True)])
     doc.bind("arena-band-bottom.top", "arena-band-bottom", "top", op("-", op("-", S("hud.height"), bar_h), u(60)))
 
     def card_text(ident, key, expr, size, colour, face, baseline, **kw):
@@ -2031,25 +2072,19 @@ def arena_presentation(doc: HudDocument) -> dict:
         return tracks
 
     def scan(keys):
-        """The accents draw along the flats: keys (ms, drawn 0 or 1[, easing]).
-        The top run slides in from the leading side, the bottom one from the
-        trailing side."""
+        """The accents wipe along the bands' contours: keys (ms, drawn 0 or 1[, easing]).
+        The top rail sweeps from the leading edge, the bottom one from the trailing edge."""
         tracks = []
-        for node, width, sign in (("arena-accent-top", top_width, -1), ("arena-accent-bottom", bottom_width, 1)):
-            values = [keyed(key[0], transform_value(0 if key[1] else sign * u(width), 0), key) for key in keys]
-            tracks.append(tr(f"{node}-run", "transform", values))
+        for node in ("arena-accent-top", "arena-accent-bottom"):
+            values = [keyed(key[0], ui.length(100 if key[1] else 0, "%"), key) for key in keys]
+            tracks.append(tr(node, "width", values))
         return tracks
-
-    def heads(keys):
-        # Each head shows while its line travels.
-        return [fade("arena-accent-top-head", keys), fade("arena-accent-bottom-head", keys)]
 
     def accents(keys):
         return [fade("arena-accent-top", keys), fade("arena-accent-bottom", keys)]
 
     def draw_accents(at: int) -> list:
-        return [*scan([(0, 0), (at, 0, ease_out), (at + 450, 1)]),
-                *heads([(0, 0), (at, 0), (at + 1, 1), (at + 390, 1), (at + 450, 0)])]
+        return scan([(0, 0), (at, 0, ease_out), (at + 450, 1)])
 
     def entrance_copy():
         return [fade("arena-e-kicker", [(0, 0), (220, 0), (540, 1), (3100, 1), (3450, 0)]),
@@ -2061,7 +2096,6 @@ def arena_presentation(doc: HudDocument) -> dict:
         """The copy fades, the accents draw back into the bands, then the bands
         sweep out on the countdown's last beat."""
         return [*scan([(0, 0), (250, 0, ease_out), (700, 1), (3150, 1, ease_in), (3450, 0)]),
-                *heads([(0, 0), (250, 0), (251, 1), (640, 1), (700, 0), (3150, 0), (3151, 1), (3420, 1), (3450, 0)]),
                 *accents([(0, 1), (3500, 1), (3800, 0)]),
                 *entrance_copy()]
     doc.timeline("arena-entrance-run", 4000, [

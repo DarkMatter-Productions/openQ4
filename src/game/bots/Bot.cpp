@@ -10438,6 +10438,7 @@ rvBotManager::rvBotManager( void ) {
 	probeKnockback	= 0;
 	probeArmor		= -1;
 	probeKick.Zero();
+	serverRunId			= -1;
 	navBuilt			= false;
 	navFailed			= false;
 	nextMinPlayerCheck	= 0;
@@ -10482,6 +10483,7 @@ void rvBotManager::Init( void ) {
 	// for a roster that was reloaded out from under them.
 	botCharacterManager.ReleaseAllCharacters();
 
+	serverRunId			= -1;
 	navBuilt			= false;
 	navFailed			= false;
 	nextMinPlayerCheck	= 0;
@@ -10524,6 +10526,34 @@ rvBotManager::Shutdown
 void rvBotManager::Shutdown( void ) {
 	Init();
 	navMesh.Clear();
+}
+
+/*
+================
+rvBotManager::OnMapStart
+================
+*/
+void rvBotManager::OnMapStart( void ) {
+	if ( !gameLocal.isMultiplayer || !gameLocal.isServer ) {
+		if ( NumBots() > 0 || serverRunId != -1 ) {
+			Init();
+			navMesh.Clear();
+		}
+		return;
+	}
+
+	const int currentRunId = cvarSystem->GetCVarInteger( "net_serverRunId" );
+	if ( serverRunId != currentRunId ) {
+		// A new server started without unloading game_mp (for example, an Arena
+		// campaign launching its next match, or killServer followed by
+		// spawnServer). idAsyncServer::Kill tears down the previous server's
+		// client slots after MapShutdown without calling ServerClientDisconnect,
+		// so any bots kept across MapShutdown belong to the dead server and
+		// must be released before new slots are allocated.
+		Init();
+		navMesh.Clear();
+		serverRunId = currentRunId;
+	}
 }
 
 /*

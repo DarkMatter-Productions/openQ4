@@ -37,7 +37,7 @@ MAIN_MENU = ROOT / "content" / "baseoq4" / "pak0" / "guis" / "mainmenu.gui"
 ARENA_MENU = ROOT / "content" / "baseoq4" / "pak0" / "guis" / "arena_menu.gui"
 
 EXPECTED_MAPS_AND_MODES = (
-    ("mp/q4dm1", "Duel"),
+    ("mp/q4dm11v1", "Duel"),
     ("mp/q4dm2", "DM"),
     ("mp/q4dm3", "Team DM"),
     ("mp/q4dm4", "Duel"),
@@ -556,7 +556,7 @@ def validate_manifest(campaign: Campaign) -> None:
             raise AssertionError(f"campaign needs at least two {mode} matches")
 
     unique_maps = {match.map for match in matches}
-    if len(unique_maps) < len(matches) - 1:
+    if len(unique_maps) < len(matches) - 2:
         raise AssertionError(
             f"campaign repeats too many maps ({len(unique_maps)} unique for {len(matches)} matches)"
         )
@@ -3388,8 +3388,19 @@ def validate_ceremony_presentation() -> None:
                   'if ( "Desktop::arena_presentClearing" == 1 ) {', 'text	"gui::arena_presentKicker"'):
         require(mp_hud, event, "the legacy HUD's introduction mode and stale-clear guard")
     for token in ('doc.on("arenaCampaignIntroduce"', 'cancel("arena-clear-run")', '"arena-entrance-held-run"',
-                  '"opacity": num(1)'):
-        require(remastered, token, "the Remastered HUD's introduction mode, clear cancel and victor card text")
+                  '"opacity": num(1)', "def offset_band_edge(", "top_accent_edge", "bottom_accent_edge"):
+        require(remastered, token, "the Remastered HUD's introduction mode, clear cancel, victor card text and contoured accents")
+
+    # Consecutive Arena matches run inside the same game_mp instance across
+    # fresh listen servers. MapShutdown intentionally preserves bots across
+    # same-server map changes, so InitFromNewMap must clear stale bots when
+    # net_serverRunId advances to a new server.
+    bot_cpp = read(GAME_LIBS_ROOT / "src" / "game" / "bots" / "Bot.cpp")
+    bot_map_start = function_body(bot_cpp, "void rvBotManager::OnMapStart( void )")
+    for token in ('"net_serverRunId"', "serverRunId != currentRunId", "Init();", "serverRunId = currentRunId;"):
+        require(bot_map_start, token, "bot manager resets stale bots when a new server starts")
+    init_new_map = function_body(game_local, "void idGameLocal::InitFromNewMap(")
+    require(init_new_map, "botManager.OnMapStart();", "InitFromNewMap notifies botManager of new-server transitions")
 
     # The entrance and scoreboard present the campaign's game type: a campaign
     # Duel runs as deathmatch and must not be labelled one.

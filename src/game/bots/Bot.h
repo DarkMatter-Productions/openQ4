@@ -634,6 +634,7 @@ public:
 	// Lifecycle hooks.
 	void					OnSpawnPlayer( int clientNum, bool isBot, const char *botName );
 	void					OnClientDisconnect( int clientNum );
+	void					OnMapStart( void );
 	void					OnMapShutdown( void );
 	void					OnMapRestart( int instance );
 	// Called from idPlayer::SpawnToPoint for every spawn, including the
@@ -754,6 +755,7 @@ private:
 	void					UpdateProfile( double thinkTicks );
 
 	rvBot					bots[MAX_CLIENTS];
+	int						serverRunId;
 	bool					navBuilt;
 	bool					navFailed;
 	int						nextMinPlayerCheck;
