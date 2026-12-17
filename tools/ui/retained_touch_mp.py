@@ -306,7 +306,9 @@ def _mp_action_card(doc: Document, ident: str, key: str, event: str, steps: list
 
 
 def _touch_server_info(doc: Document) -> list:
-    """Shared Server Info tab body for Welcome & Escape touch overlays."""
+    """Shared Server Info tab body for Welcome & Escape touch overlays:
+    server header, rules, and interactive map rotation / cycle list with
+    mode/preset badges, NEXT marker, tap-to-queue, and live player queue."""
     from retained_mp_menus import ROTATION_SLOTS, RULES
     theme = MARINE_THEME
     doc.state.update({
@@ -315,9 +317,19 @@ def _touch_server_info(doc: Document) -> list:
         "mp.server.message": {"type": "string", "initial": ""},
         **{f"mp.rule{r}": {"type": "string", "initial": ""} for r in range(len(RULES))},
         **{f"mp.rotation{s}": {"type": "string", "initial": ""} for s in range(ROTATION_SLOTS)},
+        **{f"mp.rotation{s}.meta": {"type": "string", "initial": ""} for s in range(ROTATION_SLOTS)},
+        **{f"mp.rotation{s}.next": {"type": "boolean", "initial": False} for s in range(ROTATION_SLOTS)},
         "mp.rotation_count": {"type": "number", "initial": 0},
         "mp.rotation_current": {"type": "number", "initial": -1},
+        "mp.queue.enabled": {"type": "boolean", "initial": False},
+        "mp.queue.count": {"type": "number", "initial": 0},
+        "mp.queue.summary": {"type": "string", "initial": ""},
+        "mp.queue.mine": {"type": "string", "initial": ""},
+        "card.queue_slot": {"type": "number", "initial": -1},
     })
+    doc.session("mpQueueMap", "mpQueueMap")
+    doc.session("mpQueueClear", "mpQueueClear")
+
     name = _bound_label(doc, "server-name", "mp.server.name", face="marine", size=18, line=24, tint=list(theme.text), margin_bottom=4)
     addr = _kv_row(doc, "server-addr", "#str_231030", "mp.server.address", theme, val_color=rgb(VALUE))
     msg = _bound_label(doc, "server-message", "mp.server.message", size=14, line=19, tint=rgb("#FFFF8D"), margin_bottom=4)
@@ -326,25 +338,83 @@ def _touch_server_info(doc: Document) -> list:
     rule_rows = [_kv_row(doc, f"server-rule-{i}", key, f"mp.rule{i}", theme) for i, key in enumerate(RULES)]
     rules_card = touch_card("server-rules-card", theme, rule_rows, margin_bottom=10)
 
-    rot_head = heading(Sizes(None), "server-rot-head", "#str_231029", theme=theme, size=14)
+    queue_on = _s("mp.queue.enabled")
+    has_queue = {"op": ">", "args": [_s("mp.queue.count"), 0]}
+    has_mine = _ne(_s("mp.queue.mine"), "")
+    sizes = Sizes(None)
+    tl = doc.timelines.items
+
+    rot_head = heading(sizes, "server-rot-head", "#str_231029", theme=theme, size=14)
+    q_hint = label("server-queue-hint", "#str_234344", {
+        "position": keyword("relative"), "display": keyword("none"), "width": length(100, "%"),
+        **typeface("lowpixel", 12, 16, list(theme.text_dim)), "margin-bottom": length(6),
+    })
+    doc.bind("server-queue-hint.display", "server-queue-hint", "display",
+             _sel(_and(queue_on, _not(has_queue)), "block", "none"))
+
+    q_tag = label("server-queue-tag", "#str_234306", {
+        "position": keyword("relative"), "display": keyword("block"), "flex-shrink": number(0),
+        "padding-left": length(5), "padding-right": length(5), "margin-right": length(6),
+        "background-color": colour(rgb(ORANGE, 0.9)),
+        **typeface("marine", 10.5, 16, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+    })
+    q_sum = _bound_label(doc, "server-queue-summary", "mp.queue.summary", size=12.5, line=18, tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+    q_sum["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0)})
+    q_clr = touch_chip(doc, "server-queue-clear", "#str_234284", {"action": "mpQueueClear"}, theme=theme,
+                       font_size=11.5, min_h=32.0, margin_right=0.0, margin_bottom=0.0)
+    q_clr["properties"].update({"display": keyword("none"), "margin-left": length(6)})
+    doc.bind("server-queue-clear.display", "server-queue-clear", "display", _sel(has_mine, "block", "none"))
+    q_bar = group("server-queue-bar", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
+    }, [q_tag, q_sum, q_clr])
+    doc.bind("server-queue-bar.display", "server-queue-bar", "display", _sel(has_queue, "flex", "none"))
+
     rot_items = []
+    hot = rgb(ORANGE)
     for slot in range(ROTATION_SLOTS):
-        lbl = _bound_label(doc, f"server-rotation-{slot}", f"mp.rotation{slot}", size=13, line=18,
-                           tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
-        lbl["properties"].update({
-            "display": keyword("none"), "width": keyword("auto"), "margin-right": length(10), "margin-bottom": length(4),
-        })
-        doc.bind(f"server-rotation-{slot}.display", f"server-rotation-{slot}", "display",
-                 _sel({"op": "<", "args": [slot, _s("mp.rotation_count")]}, "block", "none"))
-        hot = rgb(ORANGE)
+        vis = {"op": "<", "args": [slot, _s("mp.rotation_count")]}
+        cur = _eq(_s("mp.rotation_current"), slot)
+        nxt = _s(f"mp.rotation{slot}.next")
+        has_meta = _ne(_s(f"mp.rotation{slot}.meta"), "")
+
+        lbl = _bound_label(doc, f"server-rotation-{slot}", f"mp.rotation{slot}", size=13.5, line=18,
+                           tint=list(theme.text), nowrap=True, margin_bottom=0)
+        lbl["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0)})
         doc.bind(f"server-rotation-{slot}.color", f"server-rotation-{slot}", "color",
-                 [_sel(_eq(_s("mp.rotation_current"), slot), hot[c], [1, 1, 1, 0.72][c]) for c in range(4)])
-        rot_items.append(lbl)
+                 [_sel(cur, hot[c], [1, 1, 1, 0.84][c]) for c in range(4)])
+
+        nxt_b = label(f"server-rotation-chip-{slot}-next", "#str_234305", {
+            "position": keyword("relative"), "display": keyword("none"), "flex-shrink": number(0), "margin-left": length(6),
+            "padding-left": length(4), "padding-right": length(4), "background-color": colour(rgb(OLIVE, 0.72)),
+            **typeface("marine", 9.5, 14, [1, 1, 1, 0.96]), "white-space": keyword("nowrap"),
+        })
+        doc.bind(f"server-rotation-chip-{slot}-next.display", f"server-rotation-chip-{slot}-next", "display", _sel(nxt, "block", "none"))
+
+        top_r = group(f"server-rotation-chip-{slot}-top", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"), "pointer-events": keyword("none"),
+        }, [lbl, nxt_b])
+        meta_l = _bound_label(doc, f"server-rotation-chip-{slot}-meta", f"mp.rotation{slot}.meta", size=11, line=14,
+                              tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+        meta_l["properties"]["display"] = keyword("none")
+        doc.bind(f"server-rotation-chip-{slot}-meta.display", f"server-rotation-chip-{slot}-meta", "display", _sel(has_meta, "block", "none"))
+
+        ev = f"serverQueue{slot}"
+        doc.events[ev] = [
+            {"op": "if", "condition": queue_on,
+             "then": [{"op": "setState", "values": {"card.queue_slot": slot}}, {"op": "action", "action": "mpQueueMap"}]},
+        ]
+        chip = touch_list_card(doc, f"server-rotation-chip-{slot}", PLACEHOLDER, {"event": ev}, [top_r, meta_l],
+                               theme=theme, selected=cur, min_h=44, margin_bottom=6)
+        doc.bind(f"server-rotation-chip-{slot}.display", f"server-rotation-chip-{slot}", "display", _sel(vis, "block", "none"))
+        rot_items.append(chip)
+
     rot_flow = group("server-rot-flow", {
-        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
-        "flex-wrap": keyword("wrap"), "width": length(100, "%"),
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "width": length(100, "%"),
     }, rot_items)
-    rot_card = touch_card("server-rot-card", theme, [rot_head, rot_flow], display="none", margin_bottom=0)
+    rot_card = touch_card("server-rot-card", theme, [rot_head, q_hint, q_bar, rot_flow], display="none", margin_bottom=0)
     doc.bind("server-rot-card.display", "server-rot-card", "display", _sel({"op": ">", "args": [_s("mp.rotation_count"), 0]}, "block", "none"))
     return [head_card, rules_card, rot_card]
 
@@ -689,11 +759,14 @@ def touch_createserver() -> dict:
     footer (Reset icon + Ban List icon + 1-word START), and touch Ban List &
     Reset modals."""
     from retained_create_server import (
-        CAPTURE_TYPES, CHOICES, CONTROL_TYPES, CREATE_TABS, DUEL_TYPES,
-        FRAG_TYPES, HEADINGS, MAP_ROWS, MAPCYCLE_BYTES, MOTD_BYTES,
-        NAME_BYTES, PASSWORDS, ROUND_TYPES, SETTINGS, TEAM_TYPES,
-        TOURNEY_TYPES, WAVE_TYPES, _icon_ban_shield, _icon_reset_centered,
-        among, link_row, lock_unless, password_row, revert_mark,
+        CAPTURE_TYPES, CHOICES, CONTROL_TYPES, CREATE_TABS, CYCLE_PRESETS,
+        CYCLE_ROWS, DUEL_TYPES, FRAG_TYPES, HEADINGS, MAP_ROWS,
+        MAPCYCLE_BYTES, MOTD_BYTES, NAME_BYTES, PASSWORDS, ROUND_TYPES,
+        SETTINGS, TEAM_TYPES, TOURNEY_TYPES, WAVE_TYPES, _cycle_state_and_actions,
+        _cycle_step_choice_entries, _icon_all_modes, _icon_arrow_down,
+        _icon_arrow_up, _icon_ban_shield, _icon_duplicate, _icon_plus,
+        _icon_reset_centered, _icon_save, _icon_shuffle, _icon_sliders,
+        _icon_trash, among, link_row, lock_unless, password_row, revert_mark,
         setting_action, show_when, text_row,
     )
     from retained_join_game import (
@@ -709,14 +782,17 @@ def touch_createserver() -> dict:
                       ("createResetDefaults", "createResetDefaults"), ("mapsNewer", "createMapsNewer"),
                       ("mapsOlder", "createMapsOlder"), ("createMotd", "createMotd"),
                       ("createMapCycle", "createMapCycle"), ("createBanList", "createBanList"),
-                      ("createMapSearch", "createMapSearch"), ("createMapSearchClear", "createMapSearchClear")):
+                      ("createMapSearch", "createMapSearch"), ("createMapSearchClear", "createMapSearchClear"),
+                      ("createMapAllModes", "createMapAllModes")):
         doc.session(verb, cmd)
+    _cycle_state_and_actions(doc)
     doc.actions["createMapViewList"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 0}}
     doc.actions["createMapViewTiles"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 1}}
     doc.state.update({
         b.ASPECT_STATE: {"type": "number", "initial": 0.5625, "view": "aspect"},
         "create.tab": {"type": "number", "initial": 0},
         "create.map_view": {"type": "number", "initial": 1, "cvar": "ui_createMapView"},
+        "create.map_all_modes": {"type": "boolean", "initial": False},
         "create.gametype": {"type": "number", "initial": 0},
         "create.map_count": {"type": "number", "initial": 0},
         "create.map_total": {"type": "number", "initial": 0},
@@ -740,7 +816,7 @@ def touch_createserver() -> dict:
     doc.events["onBack"] = [{"op": "action", "action": "back"}]
     doc.events["mapSearchEntered"] = [{"op": "action", "action": "createMapSearch"}]
 
-    tab_defs = [("maps", "#str_234289"), *[(n, k) for n, k, _ in CREATE_TABS]]
+    tab_defs = [("maps", "#str_234289"), ("cycle", "#str_234300"), *[(n, k) for n, k, _ in CREATE_TABS]]
     for t_idx, (t_name, _t_key) in enumerate(tab_defs):
         doc.events[f"tab_{t_name}"] = [{"op": "setState", "values": {"create.tab": t_idx}}]
     doc.events["onActivate"] = [
@@ -803,19 +879,26 @@ def touch_createserver() -> dict:
     h_players = _bound_label(doc, "create-hero-players", "create.summary_players", size=11.5, line=15, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
     h_players["properties"].update({"width": keyword("auto"), "margin-right": length(8), "flex-shrink": number(0), "overflow": keyword("visible")})
     h_limits = _bound_label(doc, "create-hero-limits", "create.summary_limits", size=11.5, line=15, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
-    h_limits["properties"].update({"width": keyword("auto"), "flex-shrink": number(0), "overflow": keyword("visible")})
+    h_limits["properties"].update({"width": keyword("auto"), "margin-right": length(8), "flex-shrink": number(0), "overflow": keyword("visible")})
+    h_cycle = _bound_label(doc, "create-hero-cycle", "create.cycle.summary", size=11.5, line=15, tint=rgb(ORANGE), nowrap=True, margin_bottom=0)
+    h_cycle["properties"].update({"width": keyword("auto"), "display": keyword("none"), "flex-shrink": number(0), "overflow": keyword("visible")})
+    doc.bind("create-hero-cycle.display", "create-hero-cycle", "display",
+             _sel({"op": ">", "args": [_s("create.cycle.count"), 0]}, "block", "none"))
     h_pills = group("create-hero-pills", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "flex-wrap": keyword("wrap"), "align-items": keyword("center"), "width": length(100, "%"),
-    }, [h_mode, h_players, h_limits])
+    }, [h_mode, h_players, h_limits, h_cycle])
     h_meta = group("create-hero-meta", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
         "justify-content": keyword("center"), "flex-grow": number(1), "min-width": length(0),
     }, [h_name, h_pills])
+    h_add = t_icon_btn("create_hero_cycle_add", "#str_234330", _icon_plus([1, 1, 1, 0.92], 5.0),
+                       action="createCycleAddSelected", w=42, h=42)
+    h_add["properties"]["margin-left"] = length(8)
     hero_strip = touch_card("create-hero", theme, [group("create-hero-row", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("center"), "width": length(100, "%"),
-    }, [hero_shot, h_meta])], pad_x=10, pad_y=8, margin_bottom=8)
+    }, [hero_shot, h_meta, h_add])], pad_x=10, pad_y=8, margin_bottom=8)
 
     # --- Top Scrollable Tab Strip (MAPS / MATCH / RULES / MODIFIERS / SERVER) ---
     tab_chips = [
@@ -885,10 +968,16 @@ def touch_createserver() -> dict:
     s_clear = t_icon_btn("create_map_search_clear", "#str_234284", _icon_cross(rgb(VALUE), 4.5), action="createMapSearchClear", w=38, h=42)
     s_clear["properties"].update({"display": keyword("none"), "margin-left": length(4)})
     doc.bind("create_map_search_clear.display", "create_map_search_clear", "display", _sel(has_q, "flex", "none"))
+
+    v_all = t_icon_btn("create_map_all_modes", "#str_234309", _icon_all_modes([1, 1, 1, 0.72]),
+                       paths_active=_icon_all_modes([1, 1, 1, 1]), action="createMapAllModes",
+                       active=_s("create.map_all_modes"), w=42, h=42)
+    v_all["properties"]["margin-left"] = length(6)
+
     v_list = t_icon_btn("create_map_view_list", "#str_234291", _icon_view_list([1, 1, 1, 0.72]),
                         paths_active=_icon_view_list([1, 1, 1, 1]), action="createMapViewList",
                         active=_eq(_s("create.map_view"), 0), w=42, h=42)
-    v_list["properties"]["margin-left"] = length(6)
+    v_list["properties"]["margin-left"] = length(4)
     v_tiles = t_icon_btn("create_map_view_tiles", "#str_234290", _icon_view_tiles([1, 1, 1, 0.72]),
                          paths_active=_icon_view_tiles([1, 1, 1, 1]), action="createMapViewTiles",
                          active=is_tile, w=42, h=42)
@@ -896,7 +985,7 @@ def touch_createserver() -> dict:
     map_bar = group("create-map-bar", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(10),
-    }, [s_field, s_clear, v_list, v_tiles])
+    }, [s_field, s_clear, v_all, v_list, v_tiles])
 
     m_newer = button(sizes, tl, "maps-newer", "#str_231127", {"action": "mapsNewer"}, theme=theme, font_size=14, pad_y=12)
     m_newer["properties"]["display"] = keyword("none")
@@ -908,22 +997,33 @@ def touch_createserver() -> dict:
         doc.state[key] = {"type": "string", "initial": ""}
         doc.state[f"{key}.path"] = {"type": "string", "initial": ""}
         doc.state[f"{key}.shot"] = {"type": "string", "initial": ""}
+        doc.state[f"{key}.cycle"] = {"type": "string", "initial": ""}
         chosen = {"op": "+", "args": [_s("create.map_first"), idx]}
         vis = {"op": "<", "args": [chosen, _s("create.map_count")]}
         sel = _eq(_s("create.map_selected"), chosen)
+        in_cycle = _ne(_s(f"{key}.cycle"), "")
         ev = f"mapRow{idx}"
         doc.events[ev] = [
             {"op": "if", "condition": sel,
              "then": [{"op": "focus", "control": "create_start"}],
              "else": [{"op": "setState", "values": {"create.pick": idx}}, {"op": "action", "action": "createMap"}]}
         ]
-        # Tile view hero art + scrim
+        # Tile view hero art + scrim + cycle step badge
         t_shot = picture(f"{ident}-tshot", "", {**FULL, "pointer-events": keyword("none")}, fit="cover")
         doc.bind(f"{ident}-tshot.image", f"{ident}-tshot", "image", _s(f"{key}.shot"))
         t_scrim = vector(f"{ident}-tscrim", {**FULL, "pointer-events": keyword("none")}, [
             path("g", [(0, 0), (_f(1), 0), (_f(1), _f(1)), (0, _f(1))],
                  fill=linear((0, 0), (0, _f(1)), [(0, [0, 0, 0, 0.14]), (0.55, [0, 0, 0, 0.35]), (1, [0, 0, 0, 0.92])])),
         ])
+        t_cb_txt = _bound_label(doc, f"{ident}-tcy-txt", f"{key}.cycle", face="marine", size=10.5, line=16,
+                                tint=[0.04, 0.05, 0.03, 1], nowrap=True, margin_bottom=0)
+        t_cb_txt["properties"]["width"] = keyword("auto")
+        t_cb = group(f"{ident}-tcy", {
+            **absolute(top=6, right=6), "display": keyword("none"),
+            "padding-left": length(5), "padding-right": length(5),
+            "background-color": colour(rgb(ORANGE, 0.95)), "pointer-events": keyword("none"),
+        }, [t_cb_txt])
+        doc.bind(f"{ident}-tcy.display", f"{ident}-tcy", "display", _sel(in_cycle, "block", "none"))
         t_nm = _bound_label(doc, f"{ident}-tname", key, face="marine", size=14, line=18, tint=[1, 1, 1, 0.96], nowrap=True, margin_bottom=0)
         t_cd = _bound_label(doc, f"{ident}-tcode", f"{key}.path", size=11.5, line=15, tint=[0.76, 0.82, 0.62, 0.88], nowrap=True, margin_bottom=0)
         t_foot = group(f"{ident}-tfoot", {
@@ -932,7 +1032,7 @@ def touch_createserver() -> dict:
         t_hero = group(f"{ident}-hero", {
             "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
             "height": length(108), "overflow": keyword("hidden"), "pointer-events": keyword("none"),
-        }, [t_shot, t_scrim, t_foot])
+        }, [t_shot, t_scrim, t_cb, t_foot])
         doc.bind(f"{ident}-hero.display", f"{ident}-hero", "display", _sel(is_tile, "block", "none"))
 
         # Compact List view row
@@ -943,6 +1043,15 @@ def touch_createserver() -> dict:
         doc.bind(f"{ident}-lshot.image", f"{ident}-lshot", "image", _s(f"{key}.shot"))
         l_nm = _bound_label(doc, f"{ident}-name", key, size=14.5, line=19, tint=list(theme.text), nowrap=True, margin_bottom=0)
         l_nm["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0), "margin-right": length(8)})
+        l_cb_txt = _bound_label(doc, f"{ident}-lcy-txt", f"{key}.cycle", face="marine", size=10.5, line=16,
+                                tint=[0.04, 0.05, 0.03, 1], nowrap=True, margin_bottom=0)
+        l_cb_txt["properties"]["width"] = keyword("auto")
+        l_cb = group(f"{ident}-lcy", {
+            "position": keyword("relative"), "display": keyword("none"), "flex-shrink": number(0),
+            "padding-left": length(5), "padding-right": length(5), "margin-right": length(6),
+            "background-color": colour(rgb(ORANGE, 0.94)), "pointer-events": keyword("none"),
+        }, [l_cb_txt])
+        doc.bind(f"{ident}-lcy.display", f"{ident}-lcy", "display", _sel(in_cycle, "block", "none"))
         l_cd = _bound_label(doc, f"{ident}-code", f"{key}.path", size=12, line=16, tint=list(theme.text_dim), nowrap=True, margin_bottom=0)
         l_cd["properties"].update({"width": keyword("auto"), "flex-shrink": number(0)})
         l_row = group(f"{ident}-lrow", {
@@ -950,7 +1059,7 @@ def touch_createserver() -> dict:
             "align-items": keyword("center"), "width": length(100, "%"), "padding-left": length(8), "padding-right": length(8),
             "padding-top": length(6), "padding-bottom": length(6), "box-sizing": keyword("border-box"),
             "pointer-events": keyword("none"),
-        }, [l_shot, l_nm, l_cd])
+        }, [l_shot, l_nm, l_cb, l_cd])
         doc.bind(f"{ident}-lrow.display", f"{ident}-lrow", "display", _sel(is_tile, "none", "flex"))
 
         mc = touch_list_card(doc, ident, PLACEHOLDER, {"event": ev}, [t_hero, l_row], theme=theme,
@@ -995,7 +1104,48 @@ def touch_createserver() -> dict:
     }, [map_bar, m_newer, maps_grid, m_empty, m_older])
     doc.bind("create-panel-maps.display", "create-panel-maps", "display", _sel(_eq(_s("create.tab"), 0), "block", "none"))
 
-    # --- Tabs 1..4: MATCH, RULES, MODIFIERS, SERVER ---
+    # --- Tab 1: CYCLE (Touch Map Cycle Builder) ---
+    has_cycle = {"op": ">", "args": [_s("create.cycle.count"), 0]}
+    can_shuf = {"op": ">=", "args": [_s("create.cycle.count"), 2]}
+    cy_title = label("create-cycle-title", "#str_234316", {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        **typeface("marine", 16.0, 26, list(theme.text)), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
+    })
+    cy_cnt_txt = _bound_label(doc, "create-cycle-hdr-count-text", "create.cycle.count_text", face="marine", size=11, line=16,
+                              tint=[0.04, 0.05, 0.03, 1], nowrap=True, margin_bottom=0)
+    cy_cnt_txt["properties"]["width"] = keyword("auto")
+    cy_cnt = group("create-cycle-hdr-count", {
+        "position": keyword("relative"), "display": keyword("none"), "padding-left": length(6), "padding-right": length(6),
+        "margin-right": length(6), "background-color": colour(rgb(ORANGE, 0.94)), "flex-shrink": number(0),
+    }, [cy_cnt_txt])
+    doc.bind("create-cycle-hdr-count.display", "create-cycle-hdr-count", "display", _sel(has_cycle, "block", "none"))
+    cy_add = t_icon_btn("create_cycle_add", "#str_234304", _icon_plus([1, 1, 1, 0.92], 4.5), action="createCycleAddSelected", w=42, h=38)
+    cy_shuf = t_icon_btn("create_cycle_shuffle", "#str_201044", _icon_shuffle([1, 1, 1, 0.88]), action="createCycleShuffle", w=42, h=38)
+    doc.bind("create_cycle_shuffle.enabled", "create_cycle_shuffle", "enabled", can_shuf)
+    cy_save = t_icon_btn("create_cycle_save_btn", "#str_234302", _icon_save([1, 1, 1, 0.88]), event="cycleSaveModalShow", w=42, h=38)
+    doc.bind("create_cycle_save_btn.enabled", "create_cycle_save_btn", "enabled", has_cycle)
+    cy_del = t_icon_btn("create_cycle_delete_btn", "#str_234347", _icon_trash(rgb(ERROR)), event="cycleDeleteModalShow", w=42, h=38)
+    cy_del["properties"]["display"] = keyword("none")
+    doc.bind("create_cycle_delete_btn.display", "create_cycle_delete_btn", "display", _sel(_s("create.cycle.can_delete"), "flex", "none"))
+    cy_clr = t_icon_btn("create_cycle_clear", "#str_234284", _icon_cross([1, 1, 1, 0.88], 4.5), action="createCycleClear", w=42, h=38)
+    doc.bind("create_cycle_clear.enabled", "create_cycle_clear", "enabled", has_cycle)
+    for idx_tb, tb in enumerate((cy_add, cy_shuf, cy_save, cy_del, cy_clr)):
+        tb["properties"]["flex-grow"] = number(1)
+        tb["properties"]["margin-right"] = length(0 if idx_tb == 4 else 6)
+    cy_hdr_top = group("create-cycle-header-top", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
+    }, [cy_title, cy_cnt])
+    cy_hdr_bar = group("create-cycle-header-bar", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"),
+    }, [cy_add, cy_shuf, cy_save, cy_del, cy_clr])
+    cy_hdr = group("create-cycle-header", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "width": length(100, "%"), "margin-bottom": length(8),
+    }, [cy_hdr_top, cy_hdr_bar])
+
+    # Tabs 2..5: MATCH, RULES, MODIFIERS, SERVER (built first so createMapRotation/Queue/Pick actions exist)
     width, value_x, row_h = ROW_W_DP, 146.0, ROW_H_DP
     by_id = {}
     by_state = {}
@@ -1041,6 +1191,51 @@ def touch_createserver() -> dict:
         doc.events["banListOpen"] = [{"op": "action", "action": "createBanList"}, {"op": "call", "event": "banModalShow"}]
         by_id["create-banlist"] = link_row(doc, "create-banlist", "#str_233845", width, row_h, "banListOpen")
 
+        # Cycle controls using touch_geometry()
+        cy_preset_entries = [(_s(f"create.cycle.preset{i}"), i) for i in range(CYCLE_PRESETS)]
+        cy_preset_row = value_row(doc, "create-cycle-preset", "#str_231976", "choice", width, value_x,
+                                  value=_s("create.cycle.preset_index"), action="createCyclePreset",
+                                  entries=cy_preset_entries, count=_s("create.cycle.preset_count"),
+                                  row_h=row_h, placement="screen", wrap=True)
+        cy_preset_row["properties"].update({"width": length(100, "%"), "margin-bottom": length(6)})
+        rot_names, rot_vals = CHOICES["maprotation"]
+        cy_rot_row = value_row(doc, "create-cycle-rot", "#str_232600", "choice", width, value_x,
+                               value=_s("create.maprotation"), action="createMapRotation",
+                               entries=[((rot_names, i), v) for i, v in enumerate(rot_vals)],
+                               row_h=row_h, placement="screen", wrap=True)
+        cy_rot_row["properties"].update({"width": length(100, "%"), "margin-bottom": length(8)})
+
+        step_entries = _cycle_step_choice_entries()
+        cy_step_rows = [
+            value_row(doc, "cycle-edit-enabled", "#str_234321", "toggle", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_enabled"), action="createCycleStepEnabled",
+                      row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-gametype", "#str_233800", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_gametype"), action="createCycleStepGameType",
+                      entries=step_entries["gametype"], row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-preset", "#str_231976", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_preset"), action="createCycleStepPreset",
+                      entries=step_entries["preset"], row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-score", "#str_234322", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_scorelimit"), action="createCycleStepScoreLimit",
+                      entries=step_entries["score"], row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-time", "#str_234323", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_timelimit"), action="createCycleStepTimeLimit",
+                      entries=step_entries["time"], row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-minp", "#str_234324", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_minplayers"), action="createCycleStepMinPlayers",
+                      entries=step_entries["minp"], row_h=row_h, placement="screen", wrap=True),
+            value_row(doc, "cycle-edit-maxp", "#str_234325", "choice", CARD_ROW_W_DP, 148.0,
+                      value=_s("create.cycle.edit_maxplayers"), action="createCycleStepMaxPlayers",
+                      entries=step_entries["maxp"], row_h=row_h, placement="screen", wrap=True),
+        ]
+        for sr in cy_step_rows:
+            sr["properties"].update({"width": length(100, "%"), "margin-bottom": length(6)})
+        doc.events["cycleSaveEntered"] = [{"op": "call", "event": "cycleSaveConfirmed"}]
+        cy_save_input = text_row(doc, "cycle-save-name", "#str_234319", CARD_ROW_W_DP, 16.0, "create.cycle.save_name",
+                                 "cycleSaveEntered", 40, row_h, allow_empty=False, caption=False)
+        cy_save_input["properties"].update({"width": length(100, "%"), "margin-bottom": length(10)})
+
         team, tourney = among(TEAM_TYPES), among(TOURNEY_TYPES)
         for state, types in (("fraglimit", FRAG_TYPES), ("capturelimit", CAPTURE_TYPES), ("controltime", CONTROL_TYPES)):
             show_when(doc, by_state[state], among(types))
@@ -1078,8 +1273,136 @@ def touch_createserver() -> dict:
             lock_unless(doc, ident, not_ig)
         lock_unless(doc, "create-quadhog", _and(not_ig, _eq(_s("create.gametype"), 0)))
 
+    def t_toggle_chip(ident: str, label_key: str, state_key: str, verb: str) -> dict:
+        is_on = _s(state_key)
+        shape = chamfer_outline(cut_tl=5.0)
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.75), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid([0.04, 0.055, 0.035, 0.9])),
+            path("r", chamfer_outline(cut_tl=5.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.58)), 1.0)),
+        ])
+        lit = vector(f"{ident}-lit", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid(rgb(OLIVE, 0.44))),
+            path("r", chamfer_outline(cut_tl=5.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE, 0.92)), 1.3)),
+        ])
+        doc.bind(f"{ident}-lit.display", f"{ident}-lit", "display", _sel(is_on, "block", "none"))
+        dot = vector(f"{ident}-dot", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(7), "height": length(7),
+            "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, [path("d", [(0, 0), (7, 0), (7, 7), (0, 7)], fill=solid(rgb(OLIVE, 0.5)))])
+        dot_on = vector(f"{ident}-dot-on", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(7), "height": length(7),
+            "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, [path("d", [(0, 0), (7, 0), (7, 7), (0, 7)], fill=solid(rgb(ORANGE)))])
+        doc.bind(f"{ident}-dot.display", f"{ident}-dot", "display", _sel(is_on, "none", "block"))
+        lbl = label(f"{ident}-lbl", label_key, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 12.0, 34, list(theme.text)), "white-space": keyword("nowrap"), "pointer-events": keyword("none"),
+        })
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.75))],
+            "hover": [(f"{ident}-bg", "opacity", number(1))],
+            "focus": [(f"{ident}-bg", "opacity", number(1))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.3))],
+        })
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "flex-grow": number(1), "min-height": length(36), "margin-right": length(6),
+        }, [bg, lit, dot, dot_on, lbl], control={
+            "role": "toggle", "label": label_key, "action": verb,
+            "value": is_on, "parts": {"checked": f"{ident}-dot-on"}, "states": ids,
+        })
+
+    cy_chips = group("create-cycle-chips", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "width": length(100, "%"), "margin-bottom": length(10),
+    }, [
+        t_toggle_chip("cycle_chip_bounds", "#str_234307", "create.cycle.bounds", "createCycleBounds"),
+        t_toggle_chip("cycle_chip_queue", "#str_234306", "create.mapqueue", "createMapQueue"),
+        t_toggle_chip("cycle_chip_pick", "#str_234308", "create.mappick", "createMapPick"),
+    ])
+    cy_chips["children"][-1]["properties"]["margin-right"] = length(0)
+
+    cy_rows = []
+    for idx in range(CYCLE_ROWS):
+        rk = f"create.cycle.row{idx}"
+        rid = f"cycle-row-{idx}"
+        vis = {"op": "<", "args": [idx, _s("create.cycle.count")]}
+        sel_r = _eq(_s("create.cycle.selected"), idx)
+        num_l = _bound_label(doc, f"{rid}-num", f"{rk}.num", face="marine", size=12.5, line=20, tint=rgb(ORANGE), nowrap=True, margin_bottom=0)
+        num_l["properties"].update({"width": length(26), "flex-shrink": number(0), "margin-right": length(6)})
+        sh = picture(f"{rid}-shot", "", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(50), "height": length(32),
+            "margin-right": length(8), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, fit="cover")
+        doc.bind(f"{rid}-shot.image", f"{rid}-shot", "image", _s(f"{rk}.shot"))
+        nm = _bound_label(doc, f"{rid}-name", f"{rk}.name", size=14, line=18, tint=list(theme.text), nowrap=True, margin_bottom=0)
+        mt = _bound_label(doc, f"{rid}-meta", f"{rk}.meta", size=11.5, line=15, tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+        tc = group(f"{rid}-txt", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+            "flex-grow": number(1), "min-width": length(0), "pointer-events": keyword("none"),
+        }, [nm, mt])
+        pick_ev = f"cyclePick{idx}"
+        doc.events[pick_ev] = [
+            {"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleSelect"},
+            {"op": "call", "event": "cycleStepModalShow"},
+        ]
+        main_btn = touch_list_card(doc, f"cycle-pick-{idx}", PLACEHOLDER, {"event": pick_ev}, [
+            group(f"{rid}-in", {
+                "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+                "align-items": keyword("center"), "width": length(100, "%"), "pointer-events": keyword("none"),
+            }, [num_l, sh, tc]),
+        ], theme=theme, selected=sel_r, min_h=50, display="block", margin_bottom=4)
+        main_btn["properties"]["width"] = length(100, "%")
+
+        up_ev, dn_ev, ed_ev, rm_ev = f"cycleUp{idx}", f"cycleDn{idx}", f"cycleEd{idx}", f"cycleRm{idx}"
+        doc.events[up_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleMoveUp"}]
+        doc.events[dn_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleMoveDown"}]
+        doc.events[ed_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleSelect"},
+                             {"op": "call", "event": "cycleStepModalShow"}]
+        doc.events[rm_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleRemove"}]
+        b_up = t_icon_btn(f"cycle-up-{idx}", "#str_234331", _icon_arrow_up([1, 1, 1, 0.85]), event=up_ev, w=44, h=34)
+        b_dn = t_icon_btn(f"cycle-dn-{idx}", "#str_234332", _icon_arrow_down([1, 1, 1, 0.85]), event=dn_ev, w=44, h=34)
+        b_ed = t_icon_btn(f"cycle-ed-{idx}", "#str_234333", _icon_sliders(rgb(VALUE)), event=ed_ev, w=44, h=34)
+        b_rm = t_icon_btn(f"cycle-rm-{idx}", "#str_234334", _icon_cross(rgb(ERROR), 4.0), event=rm_ev, w=44, h=34)
+        for j_tb, tb in enumerate((b_up, b_dn, b_ed, b_rm)):
+            tb["properties"]["flex-grow"] = number(1)
+            tb["properties"]["margin-right"] = length(0 if j_tb == 3 else 6)
+        if idx == 0:
+            doc.bind(f"cycle-up-{idx}.enabled", f"cycle-up-{idx}", "enabled", False)
+        doc.bind(f"cycle-dn-{idx}.enabled", f"cycle-dn-{idx}", "enabled", {"op": "<", "args": [idx + 1, _s("create.cycle.count")]})
+        act_bar = group(f"{rid}-acts", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"),
+        }, [b_up, b_dn, b_ed, b_rm])
+        row = group(rid, {
+            "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("column"),
+            "width": length(100, "%"), "margin-bottom": length(10), "opacity": number(1),
+        }, [main_btn, act_bar])
+        doc.bind(f"{rid}.display", rid, "display", _sel(vis, "flex", "none"))
+        doc.bind(f"{rid}.opacity", rid, "opacity", _sel(_s(f"{rk}.enabled"), 1.0, 0.48))
+        cy_rows.append(row)
+
+    cy_empty_fill = button(sizes, tl, "cycle_empty_fill", "#str_234303", {"action": "createCycleFillMode"}, theme=theme, primary=True, margin_bottom=6)
+    cy_empty_add = button(sizes, tl, "cycle_empty_add", "#str_234304", {"action": "createCycleAddSelected"}, theme=theme, margin_bottom=0)
+    cy_empty = touch_card("cycle-empty", theme, [
+        label("cycle-empty-text", "#str_234320", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+            **typeface("lowpixel", 14, 19, list(theme.text_dim)), "margin-bottom": length(10),
+        }),
+        cy_empty_fill, cy_empty_add,
+    ], display="block")
+    doc.bind("cycle-empty.display", "cycle-empty", "display", _sel(has_cycle, "none", "block"))
+
+    cycle_panel = group("create-panel-cycle", {
+        "position": keyword("relative"), "display": keyword("none"), "width": length(100, "%"),
+    }, [touch_card("create-cycle-top", theme, [cy_hdr, cy_preset_row, cy_rot_row, cy_chips], pad_x=10, pad_y=10, margin_bottom=8),
+        cy_empty, *cy_rows])
+    doc.bind("create-panel-cycle.display", "create-panel-cycle", "display", _sel(_eq(_s("create.tab"), 1), "block", "none"))
+
     setting_panels = []
-    for t_idx, (tab_name, _tab_key, idents) in enumerate(CREATE_TABS, start=1):
+    for t_idx, (tab_name, _tab_key, idents) in enumerate(CREATE_TABS, start=2):
         items = []
         for ident in idents:
             if ident in HEADINGS:
@@ -1143,9 +1466,40 @@ def touch_createserver() -> dict:
         "op": "if", "condition": _not(_s("create.any_modified")), "then": [{"op": "focus", "control": "create_start"}],
     })
 
+    # Touch STEP RULES / SAVE CYCLE / DELETE CYCLE modals
+    st_shot = picture("cycle-step-shot", "", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(56), "height": length(36),
+        "margin-right": length(8), "flex-shrink": number(0), "background-color": colour([0, 0, 0, 0.7]),
+    }, fit="cover")
+    doc.bind("cycle-step-shot.image", "cycle-step-shot", "image", _s("create.cycle.edit_shot"))
+    st_t = _bound_label(doc, "cycle-step-title", "create.cycle.edit_title", face="marine", size=14.5, line=18, tint=list(theme.text), nowrap=True, margin_bottom=0)
+    st_c = _bound_label(doc, "cycle-step-code", "create.cycle.edit_code", size=11.5, line=15, tint=rgb(VALUE), nowrap=True, margin_bottom=0)
+    st_m = group("cycle-step-meta", {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+                                     "flex-grow": number(1), "min-width": length(0)}, [st_t, st_c])
+    st_dup = t_icon_btn("cycle_step_dup", "#str_234335", _icon_duplicate([1, 1, 1, 0.9]), action="createCycleDuplicate", w=38, h=38)
+    st_rst = t_icon_btn("cycle_step_reset", "#str_234336", _icon_reset_centered([1, 1, 1, 0.9]), action="createCycleResetStep", w=38, h=38)
+    st_rst["properties"]["margin-left"] = length(4)
+    st_hdr = group("cycle-step-hdr", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
+    }, [st_shot, st_m, st_dup, st_rst])
+    st_scroll = group("cycle-step-rows", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+        "max-height": length(260), "overflow": keyword("auto"), "margin-bottom": length(10),
+    }, cy_step_rows)
+    step_modal = touch_modal(doc, "cycleStepModal", "#str_234317", extra_contents=[st_hdr, st_scroll],
+                             yes_key="#str_234147", yes_event="cycleStepModalHide", no_key="#str_200168", theme=theme)
+
+    doc.events["cycleSaveConfirmed"] = [{"op": "action", "action": "createCycleSave"}, {"op": "call", "event": "cycleSaveModalHide"}]
+    save_modal = touch_modal(doc, "cycleSaveModal", "#str_234318", extra_contents=[cy_save_input],
+                             yes_key="#str_234302", yes_event="cycleSaveConfirmed", no_key="#str_200168", theme=theme)
+    doc.events["cycleDeleteConfirmed"] = [{"op": "call", "event": "cycleDeleteModalHide"}, {"op": "action", "action": "createCycleDeleteSaved"}]
+    del_modal = touch_modal(doc, "cycleDeleteModal", "#str_234347", body_key="#str_234346",
+                            yes_key="#str_234347", yes_event="cycleDeleteConfirmed", no_key="#str_200168", theme=theme)
+
     header = touch_header(doc, "create_back", "#str_200026", back_event="onBack", theme=theme)
-    return dedupe_symbols(_page_shell(doc, "create", theme, header, [hero_strip, tab_bar, maps_panel, *setting_panels],
-                                      footer=[footer], overlays=[bans, reset_modal], max_width=760))
+    return dedupe_symbols(_page_shell(doc, "create", theme, header, [hero_strip, tab_bar, maps_panel, cycle_panel, *setting_panels],
+                                      footer=[footer], overlays=[bans, reset_modal, step_modal, save_modal, del_modal], max_width=760))
 
 
 # ----------------------------------------------------------- 2. MP Welcome
@@ -1496,7 +1850,7 @@ def touch_mp_escape() -> dict:
     for verb in ("mpClose", "mpMainMenu", "mpDisconnect", "mpStockPage", "mpTeamAction",
                  "mpVoteYes", "mpVoteNo", "mpCallVote", "mpMatch", "mpMatchSelect", "mpRefereeLogin",
                  "mpSettingsName", "mpSettingsClan", "mpSettingsPreferences",
-                 "mpAdminPass", "mpAdminBans", "mpAdminConsole", ADMIN_APPLY[1],
+                 "mpAdminPass", "mpAdminBans", "mpAdminConsole", "mpAdminNextMap", ADMIN_APPLY[1],
                  "mpAdminBanPick", "mpAdminUnban", *(v for v, _ in SETTINGS_PLATES)):
         doc.session(verb, verb)
     for verb in ("mpAdminSelect", *(v for _n, v in ADMIN_ACTIONS)):
@@ -2234,6 +2588,7 @@ def touch_mp_escape() -> dict:
                       [a_cmd_tab, a_cmd_send])
     a_apply = _mp_action_card(doc, "admin-apply", f"mp.admin.{ADMIN_APPLY[0]}", "admin_apply",
                               [{"op": "action", "action": ADMIN_APPLY[1]}], primary=True)
+    a_nextmap = button(sizes, tl, "admin-nextmap", "#str_234345", {"action": "mpAdminNextMap"}, theme=theme, margin_bottom=8)
     a_con_lines = []
     for i in range(CONSOLE_LINES):
         ln = _bound_label(doc, f"admin-console-{i}", f"mp.admin.console{i}", size=12, line=16, tint=list(theme.text), margin_bottom=2)
@@ -2244,7 +2599,7 @@ def touch_mp_escape() -> dict:
 
     a_secs = []
     for pos, (sec, body) in enumerate((("players", [*a_plist, *a_act_cards, a_bans_btn, *a_ban_rows]),
-                                       ("server", [*a_srv_rows, a_apply]), ("console", [a_con_card]))):
+                                       ("server", [*a_srv_rows, a_apply, a_nextmap]), ("console", [a_con_card]))):
         grp = group(f"admin-section-{sec}", {"position": keyword("relative"), "display": keyword("block" if pos == 0 else "none"),
                                              "width": length(100, "%")}, body)
         doc.bind(f"admin-section-{sec}.display", f"admin-section-{sec}", "display", _sel(_eq(_s("card.admin_section"), pos), "block", "none"))
@@ -2560,7 +2915,14 @@ def touch_mp_summary() -> dict:
     })
     doc.session("mpClose", "mpClose")
     doc.session("mpSummaryChat", "mpSummaryChat")
+    doc.session("mpSummaryPick", "mpSummaryPick")
     doc.events["summary_chat"] = [{"op": "action", "action": "mpSummaryChat"}]
+    doc.state.update({
+        "mp.summary.pick_open": {"type": "boolean", "initial": False},
+        "mp.summary.pick_count": {"type": "number", "initial": 0},
+        "mp.summary.pick_mine": {"type": "number", "initial": -1},
+        "card.summary_pick": {"type": "number", "initial": -1},
+    })
 
     sizes = Sizes(None)
     tl = doc.timelines.items
@@ -2780,7 +3142,53 @@ def touch_mp_summary() -> dict:
     doc.bind("sum-chat-bar.display", "sum-chat-bar", "display", _sel(typing, "none", "flex"))
     chat_nodes += [live_bar, chat_input, chat_bar]
     chat_card = touch_card("summary-chat-card", theme, chat_nodes, margin_bottom=0)
-    page_summary = [*stand_nodes, chat_card]
+
+    # Touch VOTE NEXT MAP 3-card strip (g_mapPick 1)
+    pick_cards = []
+    for idx in range(3):
+        pk = f"mp.summary.pick{idx}"
+        cid = f"summary-pick-{idx}"
+        doc.state.update({
+            f"{pk}.name": {"type": "string", "initial": ""},
+            f"{pk}.path": {"type": "string", "initial": ""},
+            f"{pk}.shot": {"type": "string", "initial": ""},
+            f"{pk}.votes": {"type": "number", "initial": 0},
+        })
+        vis = {"op": "<", "args": [idx, _s("mp.summary.pick_count")]}
+        mine = _eq(_s("mp.summary.pick_mine"), idx)
+        has_v = {"op": ">", "args": [_s(f"{pk}.votes"), 0]}
+        p_shot = picture(f"{cid}-shot", "", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(64), "height": length(40),
+            "margin-right": length(10), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, fit="cover")
+        doc.bind(f"{cid}-shot.image", f"{cid}-shot", "image", _s(f"{pk}.shot"))
+        p_nm = _bound_label(doc, f"{cid}-name", f"{pk}.name", face="marine", size=14.5, line=20, tint=list(theme.text), nowrap=True, margin_bottom=0)
+        p_nm["properties"].update({"width": keyword("auto"), "flex-grow": number(1), "min-width": length(0)})
+        p_vt = label(f"{cid}-votes-txt", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 12.0, 18, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+        })
+        doc.bind(f"{cid}-votes-txt.text", f"{cid}-votes-txt", "text", {"op": "numberText", "args": [_s(f"{pk}.votes")], "decimals": 0})
+        p_vp = group(f"{cid}-votes", {
+            "position": keyword("relative"), "display": keyword("none"), "padding-left": length(6), "padding-right": length(6),
+            "margin-left": length(8), "background-color": colour(rgb(ORANGE, 0.94)), "flex-shrink": number(0),
+        }, [p_vt])
+        doc.bind(f"{cid}-votes.display", f"{cid}-votes", "display", _sel(has_v, "block", "none"))
+        p_row = group(f"{cid}-row", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"), "pointer-events": keyword("none"),
+        }, [p_shot, p_nm, p_vp])
+        ev = f"summaryPick{idx}"
+        doc.events[ev] = [{"op": "setState", "values": {"card.summary_pick": idx}}, {"op": "action", "action": "mpSummaryPick"}]
+        pc = touch_list_card(doc, cid, PLACEHOLDER, {"event": ev}, [p_row], theme=theme, selected=mine, min_h=52, margin_bottom=6)
+        doc.bind(f"{cid}.display", cid, "display", _sel(vis, "block", "none"))
+        pick_cards.append(pc)
+    pick_card = touch_card("summary-pick-card", theme, [
+        heading(sizes, "sum-pick-h", "#str_234343", theme=theme, size=14), *pick_cards,
+    ], display="none", margin_bottom=10)
+    doc.bind("summary-pick-card.display", "summary-pick-card", "display", _sel(_s("mp.summary.pick_open"), "block", "none"))
+
+    page_summary = [*stand_nodes, pick_card, chat_card]
 
     # --- Tab 1: STATISTICS ---
     st_roster, st_focus = _touch_player_roster(doc, "statistics", interactive=True)

@@ -57,6 +57,10 @@ SUPPORT = r'''
 #include <string>
 #include <vector>
 #include "src/ui/retained/PlayerSetupRequest.h"
+#include "src/idlib/MapCycle.h"
+static const int RETAINED_CREATE_CYCLE_ROWS = 32;
+static const int RETAINED_CREATE_CYCLE_PRESETS = 24;
+static const int RETAINED_CREATE_CYCLE_BUILTIN_COUNT = 6;
 static int checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "check failed line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 #define ID_TIME_T long long
@@ -94,9 +98,21 @@ struct idStr : std::string {
         assign(out);
     }
     void StripTrailingWhitespace() { while (!empty() && std::isspace(static_cast<unsigned char>(back()))) pop_back(); }
+    void StripLeadingWhitespace() { while (!empty() && std::isspace(static_cast<unsigned char>(front()))) erase(begin()); }
     void StripFileExtension() { const auto dot=find_last_of('.'); if(dot!=npos) erase(dot); }
+    void StripPath() { const auto slash = find_last_of("/\\"); if (slash != npos) erase(0, slash + 1); }
     void CapLength(int length) { if (length < Length()) resize(length); }
+    void Fill(char c, int length) { assign(length > 0 ? static_cast<size_t>(length) : 0, c); }
     void Append(const char* text, int length) { append(text, length); }
+    void Append(const char* text) { if (text) append(text); }
+    void Append(const idStr& text) { append(text); }
+    static void Copynz(char* dest, const char* src, int destsize) {
+        if (!dest || destsize <= 0) return;
+        if (!src) { dest[0] = '\0'; return; }
+        const size_t n = std::min(std::strlen(src), static_cast<size_t>(destsize - 1));
+        if (n > 0) std::memcpy(dest, src, n);
+        dest[n] = '\0';
+    }
     int Icmp(const char* other) const { return Icmp(c_str(), other); }
     int Cmp(const char* other) const { return std::strcmp(c_str(), other); }
     void ToLower() { for (char& c : *this) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
@@ -154,7 +170,15 @@ struct idCampaignContentInfo { bool ready = true, present = true; idStr missing;
 static const int MAX_ASYNC_CLIENTS = 32;
 #define BASE_GAMEDIR "q4base"
 #define OPENQ4_GAMEDIR "baseoq4"
-struct idFile {};
+struct idFile {
+    std::string* target = nullptr;
+    int Length() const { return 0; }
+    int Read(void*, int) { return 0; }
+    int Write(const void* buf, int len) {
+        if (target && buf && len > 0) target->append(static_cast<const char*>(buf), static_cast<size_t>(len));
+        return len;
+    }
+};
 struct idModInfo { idStr directory, displayName, version, releaseDate, website, author, requiredopenQ4Version, listLabel, campaign; };
 struct idKeyValue { idStr key, value; const idStr& GetKey() const { return key; } const idStr& GetValue() const { return value; } };
 struct idDict {
@@ -213,14 +237,58 @@ static struct { bool GetBool() const { return true; } } vr_separateConfig;
 struct FileSystem {
     std::set<std::string> files;
     std::map<std::string, std::set<std::string>> gameDirFiles; // what each game directory itself supplies
-    idFile file; int opens = 0, closes = 0;
+    idFile file, writeFile; int opens = 0, closes = 0;
     idFile* OpenFileRead(const char* path, bool, const char* gameDir) {
         ++opens; const auto found = gameDirFiles.find(gameDir ? gameDir : "");
         return found != gameDirFiles.end() && found->second.count(path) ? &file : nullptr;
     }
-    void CloseFile(idFile* opened) { if (opened == &file) ++closes; }
+    idFile* OpenFileWrite(const char* path, const char* = "fs_savepath") {
+        if (!path) return nullptr;
+        ++opens; textFiles[path].clear(); writeFile.target = &textFiles[path]; return &writeFile;
+    }
+    void CloseFile(idFile* opened) { if (opened == &file || opened == &writeFile) { ++closes; writeFile.target = nullptr; } }
     std::map<std::string, std::string> screenshots; // a map's own levelshot; the stock search ends at the generic .tga
-    int ReadFile(const char* path, void**, ID_TIME_T*) { return files.count(path) ? 64 : -1; }
+    std::map<std::string, std::string> textFiles;
+    idFile* OpenExplicitFileRead(const char*) { return nullptr; }
+    const char* RelativePathToOSPath(const char*, const char* = "fs_basepath") { return ""; }
+    int ReadFile(const char* path, void** buffer = nullptr, ID_TIME_T* = nullptr) {
+        const auto tf = textFiles.find(path ? path : "");
+        if (tf != textFiles.end()) {
+            const int len = static_cast<int>(tf->second.size());
+            if (buffer) {
+                char* copy = static_cast<char*>(std::malloc(static_cast<size_t>(len + 1)));
+                if (len > 0) std::memcpy(copy, tf->second.data(), static_cast<size_t>(len));
+                copy[len] = '\0';
+                *buffer = copy;
+            }
+            return len;
+        }
+        return files.count(path ? path : "") ? 64 : -1;
+    }
+    void FreeFile(void* buffer) { std::free(buffer); }
+    int WriteFile(const char* path, const void* buffer, int size, const char* = "fs_savepath") {
+        if (!path) return -1;
+        textFiles[path] = buffer && size > 0 ? std::string(static_cast<const char*>(buffer), static_cast<size_t>(size)) : std::string();
+        return size;
+    }
+    void RemoveFile(const char* path) { if (path) textFiles.erase(path); }
+    struct FileList {
+        std::vector<std::string> list;
+        int GetNumFiles() const { return static_cast<int>(list.size()); }
+        const char* GetFile(int index) const { return list[index].c_str(); }
+    };
+    FileList* ListFiles(const char* dir, const char* ext, bool = false, bool = false, const char* = nullptr) {
+        auto* fl = new FileList();
+        const std::string prefix = dir && *dir ? std::string(dir) + "/" : std::string();
+        const std::string suffix = ext ? std::string(ext) : std::string();
+        for (const auto& [k, _v] : textFiles) {
+            if (!prefix.empty() && k.rfind(prefix, 0) != 0) continue;
+            if (!suffix.empty() && (k.size() < suffix.size() || k.compare(k.size() - suffix.size(), suffix.size(), suffix) != 0)) continue;
+            fl->list.push_back(k.substr(prefix.size()));
+        }
+        return fl;
+    }
+    void FreeFileList(FileList* fl) { delete fl; }
     void FindMapScreenshot(const char* map, char* buffer, int length) {
         const auto found = screenshots.find(map);
         std::snprintf(buffer, length, "%s", found == screenshots.end() ? "gfx/guis/loadscreens/generic.tga" : found->second.c_str());
@@ -249,6 +317,7 @@ struct FileSystem {
 // fs_awakeningActive as filesystem startup sets it (FileSystem.h).
 bool FS_AwakeningActive() { return fileSystemObject.activeGameDir == "q4xbase" || fileSystemObject.awakeningBase == "q4xbase"; }
 using idModList = FileSystem::ModList;
+using idFileList = FileSystem::FileList;
 struct ArenaCampaign {
     int selectors = 0; void OpenSelector() { ++selectors; }
     std::vector<std::string> commands; bool HandleGuiCommand(const char* command) { commands.push_back(command); return true; }
@@ -811,11 +880,19 @@ public:
     idUserInterface* guiRetainedCreate = nullptr; idList<int> retainedCreateMaps;
     int retainedCreateMapFirst = 0, retainedCreateMapSelected = -1, retainedCreateMapTotal = 0;
     idStr retainedCreateMapSearch;
+    bool retainedCreateMapAllModes = false;
+    mpMapCycle retainedCreateCycle;
+    idStr retainedCreateCycleSlug;
+    int retainedCreateCycleSelected = -1;
+    int retainedCreateCyclePresetIdx = 0;
+    idStrList retainedCreateCycleSavedSlugs, retainedCreateCycleSavedTitles;
     struct retainedLevelshot_t { idStr name; bool map = false, material = false; };
     idList<retainedLevelshot_t> retainedLevelshots; int retainedLevelshotsFrom = 0; void PrecacheRetainedLevelshots(bool, bool = true);
     void QueueRetainedLevelshot(const char*, bool);
     idUserInterface* RetainedCreateServerPage(); void OpenRetainedCreateServer(); void PublishRetainedCreateServer(idUserInterface*);
     void PublishRetainedCreateMaps(idUserInterface*, bool); void HandleRetainedCreateServerRequest(idUserInterface*, const char*);
+    void LoadRetainedCreateCycle(); void ScanRetainedCreateCyclePresets(); bool SaveRetainedCreateCycle(const char*);
+    void PublishRetainedCreateCycle(idUserInterface*); void HandleRetainedCreateCycleRequest(idUserInterface*, const char*);
     idStrList retainedCreateBanGuids; int retainedCreateBanSelected = -1; void PublishRetainedCreateBans(idUserInterface*);
     // Its Join Game sub-page and the servers it lists.
     // The settings screen's AUDIO page, and the screen and handler it returns to.
@@ -1868,6 +1945,32 @@ int main() {
         CHECK(cvarSystemObject.strings.count("net_serverRemoteConsolePassword") == 1 && cvarSystemObject.strings["net_serverRemoteConsolePassword"].empty());
         create->state["create.rconpassword"] = "letmein"; s.HandleRetainedSessionRequest(create, "createRconPassword");
         CHECK(cvarSystemObject.strings["net_serverRemoteConsolePassword"] == "letmein" && create->state["create.rconpassword"] == "letmein");
+        // Advanced Map Cycle Builder: add/reorder/edit step rules/save/load/delete/all-modes.
+        s.HandleRetainedSessionRequest(create, "createCycleClear");
+        CHECK(create->state["create.cycle.count"] == "0" && create->state["create.map0.cycle"].empty());
+        s.HandleRetainedSessionRequest(create, "createCycleAddSelected");
+        CHECK(create->state["create.cycle.count"] == "1" && create->state["create.cycle.selected"] == "0" &&
+              create->state["create.cycle.row0.num"] == "01" && cvarSystemObject.strings["g_mapCycleFile"] == "_active");
+        s.HandleRetainedSessionRequest(create, "createCycleStepGameType 4");
+        s.HandleRetainedSessionRequest(create, "createCycleStepPreset 2");
+        s.HandleRetainedSessionRequest(create, "createCycleStepScoreLimit 15");
+        CHECK(create->state["create.cycle.edit_gametype"] == "4" && create->state["create.cycle.edit_preset"] == "2" &&
+              create->state["create.cycle.edit_scorelimit"] == "15" && create->state["create.cycle.row0.customized"] == "1");
+        s.HandleRetainedSessionRequest(create, "createCycleDuplicate");
+        CHECK(create->state["create.cycle.count"] == "2" && create->state["create.cycle.selected"] == "1");
+        create->state["create.cycle.pick"] = "1"; s.HandleRetainedSessionRequest(create, "createCycleMoveUp");
+        CHECK(create->state["create.cycle.selected"] == "0");
+        create->state["create.cycle.save_name"] = "Friday Night";
+        s.HandleRetainedSessionRequest(create, "createCycleSave");
+        CHECK(cvarSystemObject.strings["g_mapCycleFile"] == "friday_night" && create->state["create.cycle.can_delete"] == "1" &&
+              fileSystemObject.textFiles.count("mapcycles/friday_night.cycle") == 1);
+        s.HandleRetainedSessionRequest(create, "createCycleDeleteSaved");
+        CHECK(fileSystemObject.textFiles.count("mapcycles/friday_night.cycle") == 0 && create->state["create.cycle.can_delete"] == "0");
+        s.HandleRetainedSessionRequest(create, "createMapAllModes");
+        CHECK(create->state["create.map_all_modes"] == "1" && create->state["create.map_count"] == "3");
+        s.HandleRetainedSessionRequest(create, "createMapAllModes");
+        CHECK(create->state["create.map_all_modes"] == "0");
+        s.HandleRetainedSessionRequest(create, "createCycleClear");
         // Persistence, modified flags, per-row revert and full reset: regular
         // Start Server settings archive; private credentials never do.
         CHECK(cvarSystemObject.archived.count("si_fragLimit") == 1 && cvarSystemObject.archived.count("gui_createServerGameType") == 1 &&
@@ -3657,6 +3760,11 @@ int main() {
               gameObject.guiCommands.back() == "retained adminConsole");
         s.HandleRetainedSessionRequest(card, "mpAdminConsole"); CHECK(gameObject.guiCommands.back() == "retained adminConsole" &&
                                                                      gameObject.guiCommands.size() == administered + 1);
+        s.HandleRetainedSessionRequest(card, "mpAdminNextMap"); CHECK(gameObject.guiCommands.back() == "retained adminNextMap");
+        card->state["card.queue_slot"] = "2"; s.HandleRetainedSessionRequest(card, "mpQueueMap");
+        CHECK(gameObject.guiCommands.back() == "retained queueMap 2");
+        s.HandleRetainedSessionRequest(card, "mpQueueClear");
+        CHECK(gameObject.guiCommands.back() == "retained queueClear");
         card->state["card.referee_credential"] = "whistle"; s.HandleRetainedSessionRequest(card, "mpRefereeLogin");
         CHECK(mpMenu.state["match_referee_credential"] == "whistle" && card->state["card.referee_credential"].empty() &&
               gameObject.guiCommands.back() == "matchControl referee_login");
@@ -3688,6 +3796,8 @@ int main() {
         gameObject.answer = [](const char*) -> const char* { return "continue"; };
         sheet->state["card.client"] = "0"; s.HandleRetainedSessionRequest(sheet, "mpSelectPlayer 3 8195");
         CHECK(gameObject.guiCommands.back() == "retained select 3 8195" && s.guiRetainedMultiplayer == sheet);
+        sheet->state["card.summary_pick"] = "1"; s.HandleRetainedSessionRequest(sheet, "mpSummaryPick");
+        CHECK(gameObject.guiCommands.back() == "retained summaryPick 1" && s.guiRetainedMultiplayer == sheet);
         s.guiActive = &mpMenu; s.UpdateRetainedMultiplayer(); s.UpdateRetainedMultiplayer();
         CHECK(s.guiRetainedMultiplayer == card && !s.retainedMultiplayerSummary && !s.retainedSummaryTyping && !sheet->active);
         s.guiActive = &summary; s.UpdateRetainedMultiplayer(); CHECK(s.guiRetainedMultiplayer == sheet);
@@ -5357,12 +5467,18 @@ def check_create_server(menu: str) -> None:
     # The adapter takes exactly the page's verbs.
     adapter = (ROOT / 'src/ui/UserInterfaceRetained.cpp').read_text(encoding='utf-8', errors='replace')
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuValueCommand(') if verb.startswith('create')} == \
-        {'createGameType'} | {verb for verb, *_rest in rows}
+        {'createGameType', 'createCycleBounds', 'createCyclePreset',
+         'createCycleStepEnabled', 'createCycleStepGameType', 'createCycleStepPreset',
+         'createCycleStepScoreLimit', 'createCycleStepTimeLimit', 'createCycleStepMinPlayers',
+         'createCycleStepMaxPlayers'} | {verb for verb, *_rest in rows}
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuCommand(') if verb.startswith('create')} == \
         {'createBack', 'createMap', 'createStart', 'createName', 'createMapCycle', 'createPassword', 'createRconPassword',
          'createMapsNewer', 'createMapsOlder', 'createBanList', 'createBanPick', 'createBanRemove', 'createMotd',
          'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults',
-         'createMapSearch', 'createMapSearchClear'}
+         'createMapSearch', 'createMapSearchClear', 'createMapAllModes',
+         'createCycleAddSelected', 'createCycleAddRow', 'createCycleSelect', 'createCycleMoveUp', 'createCycleMoveDown',
+         'createCycleRemove', 'createCycleDuplicate', 'createCycleResetStep', 'createCycleShuffle', 'createCycleClear',
+         'createCycleFillMode', 'createCycleSave', 'createCycleDeleteSaved'}
     # The text fields against the generator: the name, the map cycle and the
     # two passwords, each capped at its stock field's length.
     texts = re.findall(r'\{ "(create[A-Za-z]+)",\s+"(create\.[a-z]+)",\s+"([A-Za-z_]+)",\s+(\d+) \}',
@@ -5402,7 +5518,7 @@ def check_create_server(menu: str) -> None:
               for ident, control in controls.items() if control['role'] == 'text'}
     assert policy == {'create-name': (False, False, 25), 'create-mapcycle': (False, True, 200),
                       'create-password': (True, True, 16), 'create-rconpassword': (True, True, 16),
-                      'create-map-search': (False, True, 31),
+                      'create-map-search': (False, True, 31), 'cycle-save-name': (False, False, 40),
                       # the Create Server audit (30 November 2026)
                       'create-motd': (False, True, 256), 'create-adminpassword': (True, True, 64),
                       'create-refpassword': (True, True, 64)}, policy
@@ -6583,6 +6699,13 @@ def main() -> int:
         'idUserInterface *idSessionLocal::RetainedCreateServerPage(', 'void idSessionLocal::OpenRetainedCreateServer(',
         'void idSessionLocal::PublishRetainedCreateServer(', 'void idSessionLocal::PublishRetainedCreateMaps(',
         'static bool Session_BanListRow(', 'void idSessionLocal::PublishRetainedCreateBans(',
+        'static bool Session_ReadCycleFileText(', 'static const idDict *Session_FindMapDeclByPath(',
+        'static idStr Session_MapDisplayName(', 'static int Session_CycleGameTypeIndex(',
+        'static int Session_CyclePresetIndex(', 'static idStr Session_LocalizedGameTypeShort(',
+        'static idStr Session_LocalizedPresetLabel(', 'static void Session_BuildCycleTemplate(',
+        'void idSessionLocal::ScanRetainedCreateCyclePresets(', 'void idSessionLocal::LoadRetainedCreateCycle(',
+        'bool idSessionLocal::SaveRetainedCreateCycle(', 'void idSessionLocal::PublishRetainedCreateCycle(',
+        'void idSessionLocal::HandleRetainedCreateCycleRequest(',
         'void idSessionLocal::HandleRetainedCreateServerRequest(', 'static void Session_ScanServers(',
         'idUserInterface *idSessionLocal::RetainedJoinGamePage(', 'void idSessionLocal::OpenRetainedJoinGame(',
         'static int Session_NetworkQualityBars(', 'static const char *Session_JoinSortLabel(', 'static idStr Session_JoinModBadge(',
@@ -6627,7 +6750,8 @@ def main() -> int:
         source = Path(directory) / 'gate.cpp'
         binary = Path(directory) / 'gate.exe'
         source.write_text(SUPPORT + '\n'.join(bodies) + MAIN, encoding='utf-8')
-        subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Wno-unused-function', '-I', str(ROOT), str(source), '-o', str(binary)], check=True)
+        subprocess.run([compiler, '-std=c++20', '-DMP_MAP_CYCLE_STANDALONE_TEST', '-Wall', '-Wextra', '-Wno-unused-function',
+                        '-I', str(ROOT), str(source), str(ROOT / 'src/idlib/MapCycle.cpp'), '-o', str(binary)], check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)

@@ -266,6 +266,8 @@ static const char *ARENA_SAVED_CVARS[] = {
 	"net_serverReloadEngine",
 	"si_map",
 	"si_mapCycle",
+	"g_mapCycleFile",
+	"g_mapPick",
 	"si_gameType",
 	"si_pure",
 	"si_maxPlayers",
@@ -2629,6 +2631,8 @@ bool idArenaCampaign::PrepareServer() {
 	cvarSystem->SetCVarInteger( "net_serverReloadEngine", 0 );
 	cvarSystem->SetCVarString( "si_map", match->map );
 	cvarSystem->SetCVarString( "si_mapCycle", "" );
+	cvarSystem->SetCVarString( "g_mapCycleFile", "" );
+	cvarSystem->SetCVarBool( "g_mapPick", false );
 	cvarSystem->SetCVarString( "si_gameType", ArenaEffectiveGameType( match->gameType ) );
 	cvarSystem->SetCVarBool( "si_pure", false );
 	ArenaSetMatchCVar( "si_maxPlayers", match->bots.Num() + 1 );

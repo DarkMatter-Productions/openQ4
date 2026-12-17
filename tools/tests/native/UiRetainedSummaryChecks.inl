@@ -113,6 +113,18 @@ static void CheckSummary(ScreenHost& host, const char* path) {
 		error,2.9),"typing stops");
 	runtime.Frame(viewport,3);
 	Check(text("prompts","display") == "flex" && text("prompts-typing","display") == "none","the card's own prompts return");
+	// Intermission VOTE NEXT MAP strip (g_mapPick 1): 3 levelshot cards with live vote tallies and click-to-vote.
+	Check(runtime.SetState({{"mp.summary.pick_open",true},{"mp.summary.pick_count",3.0},{"mp.summary.pick_mine",1.0},
+		{"mp.summary.pick0.name",std::string("The Edge")},{"mp.summary.pick0.votes",1.0},
+		{"mp.summary.pick1.name",std::string("The Fragging Yard")},{"mp.summary.pick1.votes",3.0},
+		{"mp.summary.pick2.name",std::string("Lost Fleet")},{"mp.summary.pick2.votes",0.0}},error,3.02),"publish intermission map pick");
+	runtime.Frame(viewport,3.05);
+	Check(text("summary-pick-strip","display") == "block" && text("summary-pick-1-sel","display") == "block" &&
+		text("summary-pick-0-sel","display") == "none" && text("summary-pick-1-votes","display") == "block" &&
+		text("summary-pick-2-votes","display") == "none" && text("summary-pick-1-votes-txt","text") == "3",
+		"intermission VOTE NEXT MAP strip displays 3 candidates, active pick ring, and live vote counts");
+	Check(runtime.RunEvent("summaryPick2",3.06,effects,error) && asked("mpSummaryPick"),"clicking a map pick card fires mpSummaryPick");
+	Check(runtime.SetState({{"mp.summary.pick_open",false}},error,3.07),"close map pick strip");
 	// Deathmatch: places, the stock's first three tints, no bands.
 	Check(runtime.SetState({{"mp.summary.teams",false},{"mp.summary.result",std::string("Anderson wins!")},{"mp.summary.result_color",3.0},
 		{"mp.summary.result_detail",std::string("2ND OF 4")},{"mp.summary.p0.band",false},{"mp.summary.p0.count",4.0},{"mp.summary.p1.shown",false},

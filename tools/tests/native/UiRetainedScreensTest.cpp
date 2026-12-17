@@ -297,8 +297,10 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"arenaTierPrevious","arenaTierNext","arenaEasier","arenaHarder","arenaStart","arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
 	"multiplayerJoin","multiplayerCreate","multiplayerDemos","multiplayerSetup","multiplayerPreferences","multiplayerBack","playerSetupClose","mpPrefsBack",
 	"createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword","createMapsNewer",
-	"createMapsOlder","createMapSearch","createMapSearchClear","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
+	"createMapsOlder","createMapSearch","createMapSearchClear","createMapAllModes","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
 	"createRevert","createResetDefaults",
+	"createCycleAddSelected","createCycleAddRow","createCycleSelect","createCycleMoveUp","createCycleMoveDown","createCycleRemove",
+	"createCycleDuplicate","createCycleResetStep","createCycleShuffle","createCycleClear","createCycleFillMode","createCycleSave","createCycleDeleteSaved",
 	"joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet","joinSourceLan","joinSourceFavorites",
 	"joinClearSort","joinSortReverse","joinCopyIp","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers","joinSortGameType","joinSortMap",
 	"joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext","joinFilterFull","joinFilterEmpty","joinFilterPassword","joinGameTypePrevious","joinGameTypeNext","joinClearFilters","noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","vrProfileCopyDesktop","vrProfileReset",
@@ -308,7 +310,7 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"mpVoteYes","mpVoteNo","mpCallVote","mpRail","mpSettingsControls","mpSettingsGame","mpSettingsSystem","mpSettingsAudio","mpSettingsPreferences","weaponOrderOpen","weaponOrderPick",
 		"weaponOrderReset","mpMatch","mpMatchSelect",
 	"mpSummaryChat","mpAdminPass","mpAdminSelect","mpAdminKick","mpAdminBan","mpAdminSwitch","mpAdminBans","mpAdminBanPick","mpAdminUnban",
-	"mpAdminApply","mpAdminConsole","mpRefereeLogin","mpSettingsName","mpSettingsClan","mpBuy"};
+	"mpAdminApply","mpAdminConsole","mpAdminNextMap","mpQueueMap","mpQueueClear","mpSummaryPick","mpRefereeLogin","mpSettingsName","mpSettingsClan","mpBuy"};
 // The value controls' verbs, which carry the control's new value.
 static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGameType","mpVoteTimeLimit","mpVoteFragLimit",
 	"mpVoteCaptureLimit","mpVoteTourneyLimit","mpVoteControlTime","mpVoteBalance","mpVoteShuffle","mpVoteRestart","mpVoteBuying","mpVoteKick","mpVoteNextMap","mpVoteRandomMap","mpVoteRoundLimit","mpVoteOvertime","mpVoteRuleset",
@@ -325,6 +327,7 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 	"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
+	"createCycleBounds","createCyclePreset","createCycleStepEnabled","createCycleStepGameType","createCycleStepPreset","createCycleStepScoreLimit","createCycleStepTimeLimit","createCycleStepMinPlayers","createCycleStepMaxPlayers",
 	"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 	"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage","storageScreenshotMode","storageVideoMode",
 	"mpPrefsAnnouncerVolume","mpPrefsAmbientVolume","mpPrefsVoiceVolume","mpPrefsAutoDemo","mpPrefsAutoScreenshot","mpPrefsAutoStats",
@@ -775,6 +778,17 @@ static void CheckEscape(ScreenHost& host, const char* path) {
 	Check(text("server-rotation-2","display") == "block" && text("server-rotation-3","display") == "none","only the rotation's maps show");
 	const auto message = bounds("server-message"), rules = bounds("server-rule-0");
 	Check(message.y+message.height <= rules.y+.5f,"the message stays above the rules");
+	// Advanced cycle metadata, NEXT marker, click-to-queue and live queue bar.
+	Check(runtime.SetState({{"mp.rotation1.meta",std::string("CTF · Instagib")},{"mp.rotation2.next",true},
+		{"mp.queue.enabled",true},{"mp.queue.count",1.0},{"mp.queue.summary",std::string("1. Bloodwork")},
+		{"mp.queue.mine",std::string("Bloodwork")}},error,6.92),"publish Server queue and cycle metadata");
+	runtime.Frame(viewport,6.95);
+	Check(text("server-rotation-chip-1-meta","display") == "block" && text("server-rotation-chip-2-next","display") == "block" &&
+		text("server-queue-bar","display") == "flex" && text("server-queue-clear","display") == "flex",
+		"Server tab shows step metadata, NEXT tag, and live player queue controls");
+	Check(runtime.RunEvent("serverQueue2",6.96,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "mpQueueMap",
+		"clicking a rotation chip queues that map");
+	Check(runtime.SetState({{"mp.queue.enabled",false},{"mp.queue.count",0.0},{"mp.queue.mine",std::string("")}},error,6.97),"reset queue state");
 	// A long map name clips before the header's trailing texts.
 	Check(runtime.SetState({{"mp.title",std::string(60,'W')},{"mp.mode",std::string("Team Deathmatch")},{"mp.clock",std::string("9:48")},
 		{"mp.score",std::string("MARINES 0 - 0 STROGG")}},error,7),"publish the header");
@@ -6196,7 +6210,29 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	runtime.Frame(viewport,2.4);
 	Check(text("create-gametype_marked","display") == "block" && text("create-preset_marked","display") == "none" && runtime.FocusedControl() == "create_start",
 		"an arrival shows MATCH");
-	Check(runtime.RunEvent("onBack",2.5,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
+	// Map Cycle Builder toggle, playlist step cards, and STEP RULES modal.
+	Check(runtime.SetState({{"create.cycle.count",2.0},{"create.cycle.count_text",std::string("2")},
+		{"create.cycle.summary",std::string("CYCLE 2")},{"create.cycle.selected",0.0},
+		{"create.cycle.row0.num",std::string("01")},{"create.cycle.row0.name",std::string("The Fragging Yard")},
+		{"create.cycle.row0.meta",std::string("DM · 25")},{"create.cycle.row0.customized",true},
+		{"create.cycle.row1.num",std::string("02")},{"create.cycle.row1.name",std::string("Lost Fleet")},
+		{"create.cycle.row1.meta",std::string("CTF · Instagib")},{"create.cycle.row1.customized",true},
+		{"create.map0.cycle",std::string("#1")}},error,2.42),"publish active map cycle");
+	Check(runtime.RunEvent("toggle_cycle_tab",2.43,effects,error),"open Map Cycle Builder");
+	runtime.Frame(viewport,2.44);
+	Check(text("create-cycle-panel","display") == "flex" && text("create-options-wrap","display") == "none" &&
+		text("cycle-row-0","display") == "flex" && text("cycle-row-2","display") == "none" &&
+		text("create-pill-cycle","display") == "block" && text("create_cycle_quick-badge","display") == "block",
+		"Map Cycle Builder opens in the right pane with live count badge and step cards");
+	Check(runtime.RunEvent("cycleStepModalShow",2.45,effects,error),"open STEP RULES modal");
+	runtime.Frame(viewport,2.46);
+	Check(text("cycleStepModal","display") == "block","STEP RULES modal presents");
+	Check(runtime.RunEvent("cycleStepModalHide",2.47,effects,error),"close STEP RULES modal");
+	Check(runtime.RunEvent("toggle_cycle_tab",2.48,effects,error),"return to settings tabs");
+	runtime.Frame(viewport,2.90);
+	Check(text("create-cycle-panel","display") == "none" && text("create-options-wrap","display") == "flex" &&
+		text("cycleStepModal","display") == "none","toggling Map Cycle Builder back restores the settings tabs");
+	Check(runtime.RunEvent("onBack",2.95,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
 	// Back: the title drops at once and the band steps back while the crumb
 	// holds; the crumb returns over the last 150 ms; the page sweeps out.
 	Check(runtime.RunEvent("subpageLeave",3,effects,error),"Back climbs one level");

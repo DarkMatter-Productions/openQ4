@@ -2656,8 +2656,10 @@ void idGameLocal::MapRestart( int instance ) {
 			MPModFloodReset( modChatFlood[ slot ] );
 		}
 
-		if ( mpGame.PickMap( "", true ) ) {
-			common->Warning( "map %s and gametype %s are incompatible, aborting map change", si_map.GetString(), si_gameType.GetString() );
+		const char *pendingCycleType = mpMapHost.PendingGameType();
+		if ( mpGame.PickMap( pendingCycleType != NULL ? pendingCycleType : "", true ) ) {
+			common->Warning( "map %s and gametype %s are incompatible, aborting map change", si_map.GetString(),
+				pendingCycleType != NULL ? pendingCycleType : si_gameType.GetString() );
 			// openQ4: the restart a rules change queued is not going to happen; its
 			// latch stayed set and later modifier changes never restarted the match
 			mpGame.RulesRestartRefused();
@@ -2712,7 +2714,7 @@ void idGameLocal::MapRestart( int instance ) {
 
 		mpGame.isBuyingAllowedRightNow = false;
 
-		if ( i != newInfo.GetNumKeyVals() || rulesetChanged ) {
+		if ( i != newInfo.GetNumKeyVals() || rulesetChanged || mpMapHost.HasPendingCycleChange() ) {
 			gameLocal.sessionCommand = "nextMap";
 		} else {
 			outMsg.Init( msgBuf, sizeof( msgBuf ) );
@@ -11035,8 +11037,9 @@ bool idGameLocal::ValidateServerSettings( const char* map, const char* gametype 
 	// PickMap uses si_map directly
 	// PickMap returns wether we would have to change the maps, which means settings are invalid
 	assert( !idStr::Icmp( si_map.GetString(), map ) );
-	if ( mpGame.PickMap( gametype, true ) ) {
-		common->Printf( "map '%s' and gametype '%s' are not compatible\n", map, gametype );
+	const char *effectiveGameType = ( IsMultiplayerMode() && si_gameType.GetString()[ 0 ] != '\0' ) ? si_gameType.GetString() : gametype;
+	if ( mpGame.PickMap( effectiveGameType, true ) ) {
+		common->Printf( "map '%s' and gametype '%s' are not compatible\n", map, effectiveGameType );
 		return false;
 	}
 	return true;

@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "NativeInputPublications.h"
 #include "PresentationPacing.h"
 #include "LoadingFramePacer.h"
+#include "../idlib/MapCycle.h"
 
 /*
 
@@ -520,6 +521,11 @@ public:
 	void				PublishRetainedCreateServer( idUserInterface *gui );
 	void				PublishRetainedCreateMaps( idUserInterface *gui, bool rescan );
 	void				PublishRetainedCreateBans( idUserInterface *gui );
+	void				LoadRetainedCreateCycle( void );
+	void				ScanRetainedCreateCyclePresets( void );
+	bool				SaveRetainedCreateCycle( const char *slug );
+	void				PublishRetainedCreateCycle( idUserInterface *gui );
+	void				HandleRetainedCreateCycleRequest( idUserInterface *gui, const char *request );
 	void				HandleRetainedCreateServerRequest( idUserInterface *gui, const char *request );
 	bool				StartMenuServer();
 	// The retained Join Game sub-page (guis/menu/joingame.rui), which JOIN
@@ -1001,6 +1007,13 @@ public:
 	int					retainedCreateMapSelected;	// the chosen one among them (-1: none)
 	int					retainedCreateMapTotal;	// maps matching the chosen game type before search filtering
 	idStr				retainedCreateMapSearch;	// live case-insensitive filter for Create Server maps
+	bool				retainedCreateMapAllModes;	// true: show all MP maps when curating a multi-mode cycle
+	mpMapCycle			retainedCreateCycle;		// active UI-driven advanced map cycle playlist
+	idStr				retainedCreateCycleSlug;	// saved slug ("_active" or named preset; empty = none)
+	int					retainedCreateCycleSelected;	// selected step index (-1: none)
+	int					retainedCreateCyclePresetIdx;	// active dropdown index (0 custom, 1..6 templates, 7.. saved)
+	idStrList			retainedCreateCycleSavedSlugs;	// discovered mapcycles/*.cycle slugs (excluding _active)
+	idStrList			retainedCreateCycleSavedTitles;	// matching display titles
 	idStrList			retainedCreateBanGuids;		// PLAYER BAN LIST's rows' GUIDs, in list order
 	int					retainedCreateBanSelected;	// the chosen row (-1: none)
 	idUserInterface *	guiRetainedJoin;		// the retained Join Game sub-page (NULL until it loads)

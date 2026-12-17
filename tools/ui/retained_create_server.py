@@ -55,6 +55,12 @@ GAMETYPES = ("DM", "Tourney", "Team DM", "CTF", "Arena CTF", "DeadZone", "Duel",
              "One Flag CTF", "Arena One Flag CTF", "Horde")
 GAMETYPE_NAMES = "#str_200929"
 MAP_ROWS = 64                             # RETAINED_CREATE_MAP_ROWS in the session
+CYCLE_ROWS = 32                           # RETAINED_CREATE_CYCLE_ROWS in the session
+CYCLE_PRESETS = 24                        # RETAINED_CREATE_CYCLE_PRESETS in the session
+CYCLE_SCORE_VALUES = (-1, 0, 3, 5, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100)
+CYCLE_TIME_VALUES = (-1, 0, 5, 10, 15, 20, 30, 45, 60)
+CYCLE_MINP_VALUES = (0, 2, 3, 4, 6, 8, 10, 12)
+CYCLE_MAXP_VALUES = (0, 2, 4, 6, 8, 10, 12, 16)
 
 # Section 9, measured from the stock p_mp_create (source units).
 # mp_create_header stood from 37 u, under the stepped top band and over the
@@ -924,19 +930,31 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float, mod
 
     from retained_mp_menus import tab_strip
     shows = lambda tab: {"op": "==", "args": [{"state": "create.tab"}, tab]}  # noqa: E731
-    count = len(CREATE_TABS)
-    focus_shown = [{"op": "if", "condition": shows(tab), "then": [{"op": "focus", "control": f"tab-{name}"}]}
-                   for tab, (name, _key, _idents) in enumerate(CREATE_TABS)]
+    total_tabs = len(CREATE_TABS) + 1
+    focus_shown = [
+        *[{"op": "if", "condition": shows(tab), "then": [{"op": "focus", "control": f"tab-{name}"}]}
+          for tab, (name, _key, _idents) in enumerate(CREATE_TABS)],
+        {"op": "if", "condition": shows(len(CREATE_TABS)), "then": [{"op": "focus", "control": "create_cycle_back"}]},
+    ]
     doc.timelines.add("create-tab-enter", TAB_ENTER_MS, [
         track("create-options", "opacity", [(0, number(0)), (1, number(0), PAGE_ENTER_EASE), (TAB_ENTER_MS, number(1))])])
     enter = {"op": "playTimeline", "timeline": "create-tab-enter"}
     for tab, (name, _key, _idents) in enumerate(CREATE_TABS):
         doc.events[f"tab_{name}"] = [{"op": "if", "condition": {"op": "!=", "args": [{"state": "create.tab"}, tab]},
                                       "then": [{"op": "setState", "values": {"create.tab": tab}}, enter]}]
+    doc.events["tab_cycle"] = [{"op": "setState", "values": {"create.tab": len(CREATE_TABS)}}]
+    doc.events["toggle_cycle_tab"] = [
+        {"op": "if", "condition": shows(len(CREATE_TABS)),
+         "then": [{"op": "setState", "values": {"create.tab": 0}}, enter],
+         "else": [{"op": "setState", "values": {"create.tab": len(CREATE_TABS)}}]},
+    ]
     for event, step in (("onTabNext", 1), ("onTabPrevious", -1)):
-        target = (count - 1 + step) % count
-        for tab in reversed(range(count - 1)):
-            target = {"op": "select", "args": [shows(tab), (tab + step) % count, target]}
+        # Cycle the 4 visible settings tabs (MATCH..SERVER); when on the Map
+        # Cycle Builder drawer (tab 4), Q returns to SERVER and E to MATCH.
+        n_settings = len(CREATE_TABS)
+        target = 0 if step > 0 else n_settings - 1
+        for tab in reversed(range(n_settings)):
+            target = {"op": "select", "args": [shows(tab), (tab + step) % n_settings, target]}
         doc.events[event] = [{"op": "if", "condition": {"op": "!", "args": [modal_open]},
                               "then": [{"op": "setState", "values": {"create.tab": target}}, enter, *focus_shown]}]
     strip = tab_strip(doc, width, [(name, key, None) for name, key, _idents in CREATE_TABS], top=0, state="create.tab")
@@ -1026,6 +1044,107 @@ def _icon_reset_centered(tint: list) -> list:
     ]
 
 
+def _icon_cycle_list(tint: list) -> list:
+    """Centered map-cycle playlist icon: three ordered bars with a play triangle."""
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("b0", [(f(0.5, -6.5), f(0.5, -4.5)), (f(0.5, 6.5), f(0.5, -4.5))], closed=False, stroke=stroke(solid(tint), 1.6)),
+        path("b1", [(f(0.5, -6.5), f(0.5, 0.0)), (f(0.5, 1.5), f(0.5, 0.0))], closed=False, stroke=stroke(solid(tint), 1.6)),
+        path("b2", [(f(0.5, -6.5), f(0.5, 4.5)), (f(0.5, 1.5), f(0.5, 4.5))], closed=False, stroke=stroke(solid(tint), 1.6)),
+        path("tri", [(f(0.5, 3.2), f(0.5, -0.8)), (f(0.5, 7.2), f(0.5, 2.2)), (f(0.5, 3.2), f(0.5, 5.2))], fill=solid(tint)),
+    ]
+
+
+def _icon_plus(tint: list, half: float = 5.0) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("h", [(f(0.5, -half), f(0.5, 0)), (f(0.5, half), f(0.5, 0))], closed=False, stroke=stroke(solid(tint), 1.8)),
+        path("v", [(f(0.5, 0), f(0.5, -half)), (f(0.5, 0), f(0.5, half))], closed=False, stroke=stroke(solid(tint), 1.8)),
+    ]
+
+
+def _icon_arrow_up(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [path("u", [(f(0.5, -4.5), f(0.5, 2.0)), (f(0.5, 0), f(0.5, -2.5)), (f(0.5, 4.5), f(0.5, 2.0))],
+                 closed=False, stroke=stroke(solid(tint), 1.7))]
+
+
+def _icon_arrow_down(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [path("d", [(f(0.5, -4.5), f(0.5, -2.0)), (f(0.5, 0), f(0.5, 2.5)), (f(0.5, 4.5), f(0.5, -2.0))],
+                 closed=False, stroke=stroke(solid(tint), 1.7))]
+
+
+def _icon_back_chevron(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [path("b", [(f(0.5, 2.5), f(0.5, -5.0)), (f(0.5, -2.5), f(0.5, 0)), (f(0.5, 2.5), f(0.5, 5.0))],
+                 closed=False, stroke=stroke(solid(tint), 1.8))]
+
+
+def _icon_sliders(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("t1", [(f(0.5, -5.5), f(0.5, -2.8)), (f(0.5, 5.5), f(0.5, -2.8))], closed=False, stroke=stroke(solid(tint), 1.4)),
+        path("k1", [(f(0.5, -2.5), f(0.5, -5.0)), (f(0.5, 0.5), f(0.5, -5.0)), (f(0.5, 0.5), f(0.5, -0.6)), (f(0.5, -2.5), f(0.5, -0.6))], fill=solid(tint)),
+        path("t2", [(f(0.5, -5.5), f(0.5, 2.8)), (f(0.5, 5.5), f(0.5, 2.8))], closed=False, stroke=stroke(solid(tint), 1.4)),
+        path("k2", [(f(0.5, 0.5), f(0.5, 0.6)), (f(0.5, 3.5), f(0.5, 0.6)), (f(0.5, 3.5), f(0.5, 5.0)), (f(0.5, 0.5), f(0.5, 5.0))], fill=solid(tint)),
+    ]
+
+
+def _icon_shuffle(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("s1", [(f(0.5, -6), f(0.5, -3.5)), (f(0.5, -2), f(0.5, -3.5)), (f(0.5, 2), f(0.5, 3.5)), (f(0.5, 6), f(0.5, 3.5))],
+             closed=False, stroke=stroke(solid(tint), 1.5)),
+        path("s2", [(f(0.5, -6), f(0.5, 3.5)), (f(0.5, -2), f(0.5, 3.5)), (f(0.5, 2), f(0.5, -3.5)), (f(0.5, 6), f(0.5, -3.5))],
+             closed=False, stroke=stroke(solid(tint), 1.5)),
+        path("a1", [(f(0.5, 3.5), f(0.5, -5.8)), (f(0.5, 6.2), f(0.5, -3.5)), (f(0.5, 3.5), f(0.5, -1.2))], fill=solid(tint)),
+        path("a2", [(f(0.5, 3.5), f(0.5, 1.2)), (f(0.5, 6.2), f(0.5, 3.5)), (f(0.5, 3.5), f(0.5, 5.8))], fill=solid(tint)),
+    ]
+
+
+def _icon_save(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("body", [(f(0.5, -5.5), f(0.5, -5.5)), (f(0.5, 3.0), f(0.5, -5.5)), (f(0.5, 5.5), f(0.5, -3.0)),
+                      (f(0.5, 5.5), f(0.5, 5.5)), (f(0.5, -5.5), f(0.5, 5.5))], stroke=stroke(solid(tint), 1.4)),
+        path("top", [(f(0.5, -2.5), f(0.5, -5.5)), (f(0.5, -2.5), f(0.5, -1.5)), (f(0.5, 2.0), f(0.5, -1.5)), (f(0.5, 2.0), f(0.5, -5.5))],
+             closed=False, stroke=stroke(solid(tint), 1.2)),
+        path("bot", [(f(0.5, -3.0), f(0.5, 1.5)), (f(0.5, 3.0), f(0.5, 1.5)), (f(0.5, 3.0), f(0.5, 5.5)), (f(0.5, -3.0), f(0.5, 5.5))],
+             closed=False, stroke=stroke(solid(tint), 1.2)),
+    ]
+
+
+def _icon_trash(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("lid", [(f(0.5, -5.5), f(0.5, -3.5)), (f(0.5, 5.5), f(0.5, -3.5))], closed=False, stroke=stroke(solid(tint), 1.5)),
+        path("cap", [(f(0.5, -2.0), f(0.5, -5.5)), (f(0.5, 2.0), f(0.5, -5.5))], closed=False, stroke=stroke(solid(tint), 1.5)),
+        path("box", [(f(0.5, -4.2), f(0.5, -3.5)), (f(0.5, -3.5), f(0.5, 5.5)), (f(0.5, 3.5), f(0.5, 5.5)), (f(0.5, 4.2), f(0.5, -3.5))],
+             closed=False, stroke=stroke(solid(tint), 1.4)),
+    ]
+
+
+def _icon_duplicate(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("back", [(f(0.5, -5.0), f(0.5, 2.5)), (f(0.5, -5.0), f(0.5, -5.0)), (f(0.5, 2.5), f(0.5, -5.0))],
+             closed=False, stroke=stroke(solid(tint), 1.4)),
+        path("front", [(f(0.5, -2.0), f(0.5, -2.0)), (f(0.5, 5.0), f(0.5, -2.0)), (f(0.5, 5.0), f(0.5, 5.0)), (f(0.5, -2.0), f(0.5, 5.0))],
+             stroke=stroke(solid(tint), 1.4)),
+    ]
+
+
+def _icon_all_modes(tint: list) -> list:
+    f = lambda frac, dp=0.0: {"fraction": frac, "dp": dp}  # noqa: E731
+    return [
+        path("outer", [(f(0.5, 0), f(0.5, -6.0)), (f(0.5, 6.0), f(0.5, 0)), (f(0.5, 0), f(0.5, 6.0)), (f(0.5, -6.0), f(0.5, 0))],
+             stroke=stroke(solid(tint), 1.4)),
+        path("ch", [(f(0.5, -5.5), f(0.5, 0)), (f(0.5, 5.5), f(0.5, 0))], closed=False, stroke=stroke(solid(tint), 1.1)),
+        path("cv", [(f(0.5, 0), f(0.5, -5.5)), (f(0.5, 0), f(0.5, 5.5))], closed=False, stroke=stroke(solid(tint), 1.1)),
+    ]
+
+
 def _map_search_bar(doc: Document, vr_cond: dict) -> dict:
     """Recessed inline map search bar + 2-way Compact List / Graphical Map Grid
     view switcher icons (persisted in ui_createMapView)."""
@@ -1110,15 +1229,22 @@ def _map_search_bar(doc: Document, vr_cond: dict) -> dict:
     doc.bind("create_map_search_clear.display", "create_map_search_clear", "display",
              {"op": "select", "args": [has_q, "flex", "none"]})
 
-    # 2-Way Map View Switcher (0 = Compact Media List, 1 = Graphical Map Tiles)
+    # All-Modes filter toggle + 2-Way Map View Switcher (0 = List, 1 = Tiles)
+    doc.state["create.map_all_modes"] = {"type": "boolean", "initial": False}
+    doc.session("createMapAllModes", "createMapAllModes")
     doc.actions["createMapViewList"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 0}}
     doc.actions["createMapViewTiles"] = {"operation": "settings.player.set", "arguments": {"cvar": "ui_createMapView", "value": 1}}
+    all_modes_btn = icon_button(doc, "create_map_all_modes", "#str_234309", tooltip_key="#str_234341",
+                                paths_rest=_icon_all_modes([1, 1, 1, 0.72]), paths_active=_icon_all_modes([1, 1, 1, 1]),
+                                action="createMapAllModes", active={"state": "create.map_all_modes"},
+                                width=32.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    all_modes_btn["properties"]["margin-left"] = length(6)
     is_list = {"op": "==", "args": [{"state": "create.map_view"}, 0]}
     is_tile = {"op": "!=", "args": [{"state": "create.map_view"}, 0]}
     v_list = icon_button(doc, "create_map_view_list", "#str_234291", tooltip_key="#str_234291",
                          paths_rest=_icon_view_list([1, 1, 1, 0.72]), paths_active=_icon_view_list([1, 1, 1, 1]),
                          action="createMapViewList", active=is_list, width=32.0, height=30.0, vr_cond=vr_cond, cut=5.0)
-    v_list["properties"]["margin-left"] = length(8)
+    v_list["properties"]["margin-left"] = length(4)
     v_tiles = icon_button(doc, "create_map_view_tiles", "#str_234290", tooltip_key="#str_234290",
                           paths_rest=_icon_view_tiles([1, 1, 1, 0.72]), paths_active=_icon_view_tiles([1, 1, 1, 1]),
                           action="createMapViewTiles", active=is_tile, width=32.0, height=30.0, vr_cond=vr_cond, cut=5.0)
@@ -1128,7 +1254,7 @@ def _map_search_bar(doc: Document, vr_cond: dict) -> dict:
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
         "flex-shrink": number(0),
-    }, [field, clear_btn, v_list, v_tiles])
+    }, [field, clear_btn, all_modes_btn, v_list, v_tiles])
 
 
 def _hero_map_card(doc: Document, portrait: dict, vr_cond: dict) -> dict:
@@ -1220,6 +1346,13 @@ def _hero_map_card(doc: Document, portrait: dict, vr_cond: dict) -> dict:
             "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
         }, [bg, txt])
 
+    from retained_join_game import _f, chamfer_outline, icon_button
+
+    pills_cycle = telemetry_pill("create-pill-cycle", "create.cycle.summary", accent=True)
+    pills_cycle["properties"]["display"] = keyword("none")
+    doc.bind("create-pill-cycle.display", "create-pill-cycle", "display",
+             {"op": "select", "args": [{"op": ">", "args": [{"state": "create.cycle.count"}, 0]}, "block", "none"]})
+
     pills = group("create-hero-pills", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("center"), "flex-wrap": keyword("nowrap"), "width": length(100, "%"),
@@ -1228,7 +1361,13 @@ def _hero_map_card(doc: Document, portrait: dict, vr_cond: dict) -> dict:
         telemetry_pill("create-pill-mode", "create.summary_mode", accent=True),
         telemetry_pill("create-pill-players", "create.summary_players"),
         telemetry_pill("create-pill-limits", "create.summary_limits"),
+        pills_cycle,
     ])
+
+    hero_add = icon_button(doc, "create_hero_cycle_add", "#str_234304", tooltip_key="#str_234330",
+                           paths_rest=_icon_plus([1, 1, 1, 0.92], 4.5), action="createCycleAddSelected",
+                           width=26.0, height=26.0, vr_cond=vr_cond, cut=5.0)
+    hero_add["properties"].update({**absolute(top=8, right=10), "pointer-events": keyword("auto")})
 
     overlay = group("create-hero-overlay", {
         **FULL, "display": keyword("flex"), "flex-direction": keyword("column"),
@@ -1244,7 +1383,7 @@ def _hero_map_card(doc: Document, portrait: dict, vr_cond: dict) -> dict:
         "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
         "height": length(118), "margin-bottom": length(8), "overflow": keyword("hidden"),
         "background-color": colour([0, 0, 0, 0.8]), "flex-shrink": number(0),
-    }, [shot, scrim, overlay, frame])
+    }, [shot, scrim, overlay, frame, hero_add])
     doc.bind("layout.create-shot-back.height", "create-shot-back", "height",
              {"op": "select", "args": [portrait, 96.0, {"op": "select", "args": [vr_cond, 134.0, 118.0]}]})
     return hero
@@ -1262,9 +1401,11 @@ def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict
     name_key = f"create.map{index}"
     path_key = f"create.map{index}.path"
     shot_key = f"create.map{index}.shot"
+    cycle_key = f"create.map{index}.cycle"
     doc.state[name_key] = {"type": "string", "initial": ""}
     doc.state[path_key] = {"type": "string", "initial": ""}
     doc.state[shot_key] = {"type": "string", "initial": ""}
+    doc.state[cycle_key] = {"type": "string", "initial": ""}
 
     chosen = {"op": "+", "args": [{"state": "create.map_first"}, index]}
     visible = {"op": "<", "args": [chosen, {"state": "create.map_count"}]}
@@ -1311,6 +1452,23 @@ def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict
         path("ring", chamfer_outline(cut_tl=8.0, cut_br=10.0, inset=0.75), stroke=stroke(solid(rgb(ORANGE)), 2.0)),
     ])
 
+    # Cycle step badge (#1, x2) shown whenever this map is in the active map cycle
+    cycle_badge_lbl = label(f"{ident}-cycle-text", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 10.5, 14, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind(f"{ident}-cycle-text.text", f"{ident}-cycle-text", "text", {"state": cycle_key})
+    cycle_badge = group(f"{ident}-cycle-badge", {
+        **absolute(top=6, left=6), "display": keyword("none"),
+        "padding-left": length(5), "padding-right": length(5),
+        "padding-top": length(1), "padding-bottom": length(1),
+        "background-color": colour(rgb(ORANGE, 0.94)),
+        "pointer-events": keyword("none"),
+    }, [cycle_badge_lbl])
+    doc.bind(f"{ident}-cycle-badge.display", f"{ident}-cycle-badge", "display",
+             {"op": "select", "args": [{"op": "&&", "args": [is_tile, {"op": "!=", "args": [{"state": cycle_key}, ""]}]}, "block", "none"]})
+
     # Shared title & code overlay (bottom-anchored in tile mode; top-right frosted code badge in tile mode,
     # inline right-aligned code beside mini thumb in compact list mode so tile names get 100% width!)
     code_badge_lbl = label(f"{ident}-badge-code", PLACEHOLDER, {
@@ -1336,6 +1494,16 @@ def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict
         "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
     })
     doc.bind(f"{ident}-name.text", f"{ident}-name", "text", {"state": name_key})
+    list_cycle_lbl = label(f"{ident}-list-cycle", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("none"), "margin-left": length(6),
+        "padding-left": length(4), "padding-right": length(4), "flex-shrink": number(0),
+        "background-color": colour(rgb(ORANGE, 0.9)),
+        **typeface("marine", 10.5, 15, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind(f"{ident}-list-cycle.text", f"{ident}-list-cycle", "text", {"state": cycle_key})
+    doc.bind(f"{ident}-list-cycle.display", f"{ident}-list-cycle", "display",
+             {"op": "select", "args": [{"op": "&&", "args": [{"op": "!", "args": [is_tile]}, {"op": "!=", "args": [{"state": cycle_key}, ""]}]}, "block", "none"]})
     code_lbl = label(f"{ident}-code", PLACEHOLDER, {
         "position": keyword("relative"), "display": keyword("none"), "margin-left": length(6), "flex-shrink": number(0),
         **typeface("lowpixel", 11.0, 16, [0.76, 0.82, 0.62, 0.84]), "white-space": keyword("nowrap"),
@@ -1349,7 +1517,7 @@ def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict
         **absolute(left=8, right=8, bottom=6), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("baseline"), "justify-content": keyword("space-between"),
         "pointer-events": keyword("none"),
-    }, [name_lbl, code_lbl])
+    }, [name_lbl, list_cycle_lbl, code_lbl])
     doc.bind(f"{ident}-meta.left", f"{ident}-meta", "left", {"op": "select", "args": [is_tile, 8.0, 64.0]})
     doc.bind(f"{ident}-meta.bottom", f"{ident}-meta", "bottom", {"op": "select", "args": [is_tile, 6.0, 8.0]})
 
@@ -1357,13 +1525,17 @@ def _adaptive_map_card(doc: Document, index: int, is_tile: dict, tile_3col: dict
         "position": keyword("relative"), "display": keyword("block"),
         "width": length(100, "%"), "height": length(100, "%"), "overflow": keyword("hidden"),
         "pointer-events": keyword("none"),
-    }, [plate, tile_shot, tile_scrim, list_shot, hover, sel_node, focus_rail, code_badge, meta])
+    }, [plate, tile_shot, tile_scrim, list_shot, hover, sel_node, focus_rail, cycle_badge, code_badge, meta])
 
     event = f"mapRow{index}"
     doc.events[event] = [
-        {"op": "if", "condition": selected,
-         "then": [{"op": "focus", "control": "create_start"}],
-         "else": [{"op": "setState", "values": {"create.pick": index}}, {"op": "action", "action": "createMap"}]}
+        {"op": "if", "condition": {"op": "==", "args": [{"state": "create.tab"}, len(CREATE_TABS)]},
+         "then": [{"op": "setState", "values": {"create.pick": index}}, {"op": "action", "action": "createCycleAddRow"}],
+         "else": [
+             {"op": "if", "condition": selected,
+              "then": [{"op": "focus", "control": "create_start"}],
+              "else": [{"op": "setState", "values": {"create.pick": index}}, {"op": "action", "action": "createMap"}]}
+         ]}
     ]
     ids = doc.states(ident, {
         "default": [(f"{ident}-hover", "opacity", number(0)), (f"{ident}-focus", "opacity", number(0)),
@@ -1420,10 +1592,33 @@ def _launch_footer(doc: Document, vr_cond: dict) -> dict:
                           event="banListOpen", width=40.0, height=38.0, vr_cond=vr_cond, cut=6.0)
     ban_btn["properties"]["margin-left"] = length(6)
 
+    # Iconic Map Cycle Builder toggle button with glowing step-count badge
+    cycle_active = {"op": "==", "args": [{"state": "create.tab"}, len(CREATE_TABS)]}
+    cycle_badge_txt = label("create_cycle_quick-count", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 9.5, 13, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+        "pointer-events": keyword("none"),
+    })
+    doc.bind("create_cycle_quick-count.text", "create_cycle_quick-count", "text", {"state": "create.cycle.count_text"})
+    cycle_badge = group("create_cycle_quick-badge", {
+        **absolute(top=2, right=2), "display": keyword("none"),
+        "padding-left": length(3), "padding-right": length(3),
+        "background-color": colour(rgb(ORANGE, 0.96)), "pointer-events": keyword("none"),
+    }, [cycle_badge_txt])
+    doc.bind("create_cycle_quick-badge.display", "create_cycle_quick-badge", "display",
+             {"op": "select", "args": [{"op": ">", "args": [{"state": "create.cycle.count"}, 0]}, "block", "none"]})
+    cycle_btn = icon_button(doc, "create_cycle_quick", "#str_234300", tooltip_key="#str_234342",
+                            paths_rest=_icon_cycle_list([1, 1, 1, 0.85]),
+                            paths_active=_icon_cycle_list([1, 1, 1, 1]),
+                            event="toggle_cycle_tab", active=cycle_active,
+                            width=40.0, height=38.0, vr_cond=vr_cond, cut=6.0,
+                            extra_children=[cycle_badge])
+    cycle_btn["properties"]["margin-left"] = length(6)
+
     util_group = group("create-footer-utils", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "align-items": keyword("center"),
-    }, [reset_btn, ban_btn])
+    }, [reset_btn, ban_btn, cycle_btn])
 
     # Concise 1-word primary START plate (Quake 4 45-degree open cut primary button)
     start_shape = chamfer_outline(cut_bl=14.0)
@@ -1478,6 +1673,541 @@ def _launch_footer(doc: Document, vr_cond: dict) -> dict:
     }, [util_group, start_btn])
     doc.bind("vr.create-footer.height", "create-footer", "height", {"op": "select", "args": [vr_cond, 58.0, 52.0]})
     return footer
+
+
+def _cycle_state_and_actions(doc: Document) -> None:
+    """Declares all create.cycle.* state keys and session actions (shared by
+    desktop createserver.rui and touch/createserver.rui)."""
+    for verb in (
+        "createCycleAddSelected", "createCycleAddRow", "createCycleSelect",
+        "createCycleMoveUp", "createCycleMoveDown", "createCycleRemove",
+        "createCycleDuplicate", "createCycleResetStep", "createCycleShuffle",
+        "createCycleClear", "createCycleFillMode", "createCycleSave",
+        "createCycleDeleteSaved",
+    ):
+        doc.session(verb, verb)
+    for verb, kind in (
+        ("createCycleBounds", "boolean"),
+        ("createCyclePreset", "number"),
+        ("createCycleStepEnabled", "boolean"),
+        ("createCycleStepGameType", "number"),
+        ("createCycleStepPreset", "number"),
+        ("createCycleStepScoreLimit", "number"),
+        ("createCycleStepTimeLimit", "number"),
+        ("createCycleStepMinPlayers", "number"),
+        ("createCycleStepMaxPlayers", "number"),
+    ):
+        doc.actions[verb] = {
+            "operation": "session.menuValue", "input": kind,
+            "arguments": {"command": verb, "value": {"input": "value"}},
+        }
+    doc.state.update({
+        "create.cycle.count": {"type": "number", "initial": 0},
+        "create.cycle.enabled_count": {"type": "number", "initial": 0},
+        "create.cycle.selected": {"type": "number", "initial": -1},
+        "create.cycle.pick": {"type": "number", "initial": -1},
+        "create.cycle.title": {"type": "string", "initial": ""},
+        "create.cycle.slug": {"type": "string", "initial": ""},
+        "create.cycle.can_delete": {"type": "boolean", "initial": False},
+        "create.cycle.bounds": {"type": "boolean", "initial": True},
+        "create.cycle.summary": {"type": "string", "initial": ""},
+        "create.cycle.count_text": {"type": "string", "initial": ""},
+        "create.cycle.save_name": {"type": "string", "initial": ""},
+        "create.cycle.preset_count": {"type": "number", "initial": 7},
+        "create.cycle.preset_index": {"type": "number", "initial": 0},
+        **{f"create.cycle.preset{i}": {"type": "string", "initial": ""} for i in range(CYCLE_PRESETS)},
+        "create.cycle.edit_title": {"type": "string", "initial": ""},
+        "create.cycle.edit_code": {"type": "string", "initial": ""},
+        "create.cycle.edit_shot": {"type": "string", "initial": ""},
+        "create.cycle.edit_enabled": {"type": "boolean", "initial": True},
+        "create.cycle.edit_gametype": {"type": "number", "initial": 0},
+        "create.cycle.edit_preset": {"type": "number", "initial": 0},
+        "create.cycle.edit_scorelimit": {"type": "number", "initial": -1},
+        "create.cycle.edit_timelimit": {"type": "number", "initial": -1},
+        "create.cycle.edit_minplayers": {"type": "number", "initial": 0},
+        "create.cycle.edit_maxplayers": {"type": "number", "initial": 0},
+    })
+    for i in range(CYCLE_ROWS):
+        doc.state.update({
+            f"create.cycle.row{i}.num": {"type": "string", "initial": ""},
+            f"create.cycle.row{i}.name": {"type": "string", "initial": ""},
+            f"create.cycle.row{i}.meta": {"type": "string", "initial": ""},
+            f"create.cycle.row{i}.shot": {"type": "string", "initial": ""},
+            f"create.cycle.row{i}.enabled": {"type": "boolean", "initial": True},
+            f"create.cycle.row{i}.customized": {"type": "boolean", "initial": False},
+        })
+
+
+def _cycle_step_choice_entries() -> dict:
+    """Shared choice entry tables for the per-step rule override editor."""
+    gametypes = [("#str_234301", 0)] + [(("#str_200929", i), i + 1) for i in range(len(GAMETYPES))]
+    preset_keys = ("#str_231980", "#str_231960", "#str_231962", "#str_231964", "#str_231966",
+                   "#str_231981", "#str_231982", "#str_231983", "#str_231988", "#str_231984",
+                   "#str_231985", "#str_41308", "#str_41467")
+    presets = [("#str_234301", 0)] + [(k, i + 1) for i, k in enumerate(preset_keys)]
+    scores = [(("#str_234326", i), v) for i, v in enumerate(CYCLE_SCORE_VALUES)]
+    times = [(("#str_234327", i), v) for i, v in enumerate(CYCLE_TIME_VALUES)]
+    minps = [(("#str_234328", i), v) for i, v in enumerate(CYCLE_MINP_VALUES)]
+    maxps = [(("#str_234329", i), v) for i, v in enumerate(CYCLE_MAXP_VALUES)]
+    return {"gametype": gametypes, "preset": presets, "score": scores, "time": times, "minp": minps, "maxp": maxps}
+
+
+def _cycle_builder_panel(doc: Document, width: float, vr_cond: dict) -> tuple[dict, list]:
+    """Full-height Map Cycle Builder panel inside the right pane when create.tab == 4:
+    header bar with iconic playlist actions, preset/template & playback controls,
+    compact toggle chips (BOUNDS / QUEUE / PICK), and 32 sleek ordered step cards."""
+    from build_retained_screens import picture
+    from retained_join_game import _f, _icon_cross, chamfer_outline, icon_button
+
+    has_entries = {"op": ">", "args": [{"state": "create.cycle.count"}, 0]}
+    can_shuffle = {"op": ">=", "args": [{"state": "create.cycle.count"}, 2]}
+
+    # Header bar: < Back to Settings | MAP CYCLE [count] | + 🔀 💾 🗑 ✕
+    back_btn = icon_button(doc, "create_cycle_back", "#str_200150", tooltip_key="#str_231004",
+                           paths_rest=_icon_back_chevron([1, 1, 1, 0.85]),
+                           event="tab_match", width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    hdr_title = label("create-cycle-title", "#str_234316", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "margin-left": length(8), "flex-shrink": number(0),
+        **typeface("marine", 16.5, 28, [1, 1, 1, 0.96]), "white-space": keyword("nowrap"),
+    })
+    cnt_txt = label("create-cycle-hdr-count-text", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 11.0, 16, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+    })
+    doc.bind("create-cycle-hdr-count-text.text", "create-cycle-hdr-count-text", "text", {"state": "create.cycle.count_text"})
+    cnt_pill = group("create-cycle-hdr-count", {
+        "position": keyword("relative"), "display": keyword("none"), "margin-left": length(8),
+        "padding-left": length(6), "padding-right": length(6),
+        "background-color": colour(rgb(ORANGE, 0.92)), "flex-shrink": number(0),
+    }, [cnt_txt])
+    doc.bind("create-cycle-hdr-count.display", "create-cycle-hdr-count", "display",
+             {"op": "select", "args": [has_entries, "block", "none"]})
+
+    spacer = group("create-cycle-hdr-gap", {"position": keyword("relative"), "flex-grow": number(1), "min-width": length(0)})
+
+    add_btn = icon_button(doc, "create_cycle_add", "#str_234304", tooltip_key="#str_234330",
+                          paths_rest=_icon_plus([1, 1, 1, 0.9], 4.5), action="createCycleAddSelected",
+                          width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    shuf_btn = icon_button(doc, "create_cycle_shuffle", "#str_201044", tooltip_key="#str_234337",
+                           paths_rest=_icon_shuffle([1, 1, 1, 0.85]), action="createCycleShuffle",
+                           width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    shuf_btn["properties"]["margin-left"] = length(4)
+    doc.bind("create_cycle_shuffle.enabled", "create_cycle_shuffle", "enabled", can_shuffle)
+
+    save_btn = icon_button(doc, "create_cycle_save_btn", "#str_234302", tooltip_key="#str_234339",
+                           paths_rest=_icon_save([1, 1, 1, 0.85]), event="cycleSaveModalShow",
+                           width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    save_btn["properties"]["margin-left"] = length(4)
+    doc.bind("create_cycle_save_btn.enabled", "create_cycle_save_btn", "enabled", has_entries)
+
+    del_btn = icon_button(doc, "create_cycle_delete_btn", "#str_234347", tooltip_key="#str_234340",
+                          paths_rest=_icon_trash(rgb(ERROR)), event="cycleDeleteModalShow",
+                          width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    del_btn["properties"].update({"margin-left": length(4), "display": keyword("none")})
+    doc.bind("create_cycle_delete_btn.display", "create_cycle_delete_btn", "display",
+             {"op": "select", "args": [{"state": "create.cycle.can_delete"}, "flex", "none"]})
+
+    clr_btn = icon_button(doc, "create_cycle_clear", "#str_234284", tooltip_key="#str_234338",
+                          paths_rest=_icon_cross([1, 1, 1, 0.85], 4.5), action="createCycleClear",
+                          width=30.0, height=30.0, vr_cond=vr_cond, cut=5.0)
+    clr_btn["properties"]["margin-left"] = length(4)
+    doc.bind("create_cycle_clear.enabled", "create_cycle_clear", "enabled", has_entries)
+
+    hdr = group("create-cycle-header", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "height": length(36),
+        "padding-bottom": length(6), "margin-bottom": length(6),
+        "border-bottom-width": length(1), "border-bottom-color": colour(rgb(OLIVE, 0.4)),
+        "box-sizing": keyword("border-box"), "flex-shrink": number(0),
+    }, [back_btn, hdr_title, cnt_pill, spacer, add_btn, shuf_btn, save_btn, del_btn, clr_btn])
+
+    # Preset selector row + Playback mode row (compact, scales cleanly at 150%-200% text scale)
+    from build_retained_screens import LARGER, text_times
+    preset_entries = [({"state": f"create.cycle.preset{i}"}, i) for i in range(CYCLE_PRESETS)]
+    preset_row = value_row(doc, "create-cycle-preset", "#str_231976", "choice", width + 14, 185.0,
+                           value={"state": "create.cycle.preset_index"}, action="createCyclePreset",
+                           entries=preset_entries, count={"state": "create.cycle.preset_count"},
+                           row_h=34.0, placement="screen", wrap=True)
+    preset_row["properties"]["width"] = length(100, "%")
+    preset_row["properties"]["margin-bottom"] = length(4)
+
+    rot_names, rot_vals = CHOICES["maprotation"]
+    rot_entries = [((rot_names, idx), val) for idx, val in enumerate(rot_vals)]
+    rot_row = value_row(doc, "create-cycle-rot", "#str_232600", "choice", width + 14, 185.0,
+                        value={"state": "create.maprotation"}, action="createMapRotation",
+                        entries=rot_entries, row_h=34.0, placement="screen", wrap=True)
+    rot_row["properties"]["width"] = length(100, "%")
+    rot_row["properties"]["margin-bottom"] = length(6)
+    for row_node in (preset_row, rot_row):
+        rid_r = row_node["id"]
+        doc.bind(f"text.{rid_r}.height", rid_r, "height",
+                 {"op": "select", "args": [LARGER, text_times(34.0), 34.0]})
+        for ch in row_node.get("children", ()):
+            ch_props = ch.get("properties", {})
+            if ch.get("type") == "text":
+                ch_props["white-space"] = keyword("nowrap")
+                ch_props["overflow"] = keyword("hidden")
+                ch_props["text-overflow"] = keyword("ellipsis")
+            if ch_props.get("height") == length(34.0):
+                doc.bind(f"text.{ch['id']}.height", ch["id"], "height",
+                         {"op": "select", "args": [LARGER, text_times(34.0), 34.0]})
+
+    # Compact 3-pill rule strip: BOUNDS | QUEUE | PICK
+    def micro_toggle_chip(ident: str, label_key: str, state_key: str, verb: str, tooltip_key: str) -> dict:
+        is_on = {"state": state_key}
+        shape = chamfer_outline(cut_tl=5.0)
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.7), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid([0.04, 0.055, 0.035, 0.86])),
+            path("r", chamfer_outline(cut_tl=5.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.52)), 1.0)),
+        ])
+        lit = vector(f"{ident}-lit", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+            path("f", shape, fill=solid(rgb(OLIVE, 0.42))),
+            path("r", chamfer_outline(cut_tl=5.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE, 0.9)), 1.2)),
+        ])
+        doc.bind(f"{ident}-lit.display", f"{ident}-lit", "display", {"op": "select", "args": [is_on, "block", "none"]})
+        dot = vector(f"{ident}-dot", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(6), "height": length(6),
+            "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, [path("d", [(0, 0), (6, 0), (6, 6), (0, 6)], fill=solid(rgb(OLIVE, 0.5)))])
+        dot_on = vector(f"{ident}-dot-on", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(6), "height": length(6),
+            "margin-right": length(6), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, [path("d", [(0, 0), (6, 0), (6, 6), (0, 6)], fill=solid(rgb(ORANGE)))])
+        doc.bind(f"{ident}-dot.display", f"{ident}-dot", "display", {"op": "select", "args": [is_on, "none", "block"]})
+        txt = label(f"{ident}-lbl", label_key, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 12.0, 24, [1, 1, 1, 0.85]), "white-space": keyword("nowrap"),
+            "pointer-events": keyword("none"),
+        })
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.7)), (f"{ident}-lbl", "color", colour([1, 1, 1, 0.85]))],
+            "hover": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour(rgb(ORANGE)))],
+            "focus": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour(rgb(ORANGE)))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour([1, 1, 1, 1]))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.3)), (f"{ident}-lbl", "color", colour([1, 1, 1, 0.35]))],
+        })
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "flex-grow": number(1), "height": length(26), "margin-right": length(5),
+        }, [bg, lit, dot, dot_on, txt], control={
+            "role": "toggle", "label": label_key, "tooltip": tooltip_key, "action": verb,
+            "value": is_on, "parts": {"checked": f"{ident}-dot-on"}, "states": ids,
+        })
+
+    c_bounds = micro_toggle_chip("cycle_chip_bounds", "#str_234307", "create.cycle.bounds", "createCycleBounds", "#str_234348")
+    c_queue = micro_toggle_chip("cycle_chip_queue", "#str_234306", "create.mapqueue", "createMapQueue", "#str_233920")
+    c_pick = micro_toggle_chip("cycle_chip_pick", "#str_234308", "create.mappick", "createMapPick", "#str_233921")
+    c_pick["properties"]["margin-right"] = length(0)
+    chips_row = group("create-cycle-chips", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "width": length(100, "%"), "margin-bottom": length(8),
+        "flex-shrink": number(0),
+    }, [c_bounds, c_queue, c_pick])
+
+    # 32 ordered playlist step cards
+    step_rows = []
+    for idx in range(CYCLE_ROWS):
+        rk = f"create.cycle.row{idx}"
+        rid = f"cycle-row-{idx}"
+        shown_row = {"op": "<", "args": [idx, {"state": "create.cycle.count"}]}
+        selected_row = {"op": "==", "args": [{"state": "create.cycle.selected"}, idx]}
+        enabled_row = {"state": f"{rk}.enabled"}
+
+        row_shape = chamfer_outline(cut_tl=6.0)
+        r_bg = vector(f"{rid}-bg", {**FULL, "pointer-events": keyword("none")}, [
+            path("f", row_shape, fill=solid([0.04, 0.055, 0.035, 0.86])),
+            path("r", chamfer_outline(cut_tl=6.0, inset=0.5), stroke=stroke(solid(rgb(OLIVE, 0.36)), 1.0)),
+        ])
+        r_sel = vector(f"{rid}-sel", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+            path("f", row_shape, fill=solid(rgb(ORANGE, 0.16))),
+            path("r", chamfer_outline(cut_tl=6.0, inset=0.6), stroke=stroke(solid(rgb(ORANGE, 0.92)), 1.4)),
+        ])
+        doc.bind(f"{rid}-sel.display", f"{rid}-sel", "display", {"op": "select", "args": [selected_row, "block", "none"]})
+
+        # Main clickable step card area (selects step; double-click opens STEP RULES editor)
+        pick_id = f"cycle-pick-{idx}"
+        pick_ev = f"cyclePick{idx}"
+        doc.events[pick_ev] = [
+            {"op": "if", "condition": selected_row,
+             "then": [{"op": "call", "event": "cycleStepModalShow"}],
+             "else": [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleSelect"}]}
+        ]
+        p_hover = vector(f"{pick_id}-hover", {**FULL, "opacity": number(0), "pointer-events": keyword("none")}, [
+            path("h", row_shape, fill=solid(rgb(ORANGE, 0.10))),
+        ])
+        num_lbl = label(f"{rid}-num", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(26),
+            "text-align": keyword("center"), "flex-shrink": number(0), "margin-right": length(6),
+            **typeface("marine", 12.5, 32, rgb(ORANGE)), "white-space": keyword("nowrap"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{rid}-num.text", f"{rid}-num", "text", {"state": f"{rk}.num"})
+        thumb = picture(f"{rid}-shot", "", {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(46), "height": length(30),
+            "margin-right": length(8), "flex-shrink": number(0), "pointer-events": keyword("none"),
+        }, fit="cover")
+        doc.bind(f"{rid}-shot.image", f"{rid}-shot", "image", {"state": f"{rk}.shot"})
+        name_lbl = label(f"{rid}-name", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+            **typeface("lowpixel", 13.5, 17, [1, 1, 1, 0.94]), "white-space": keyword("nowrap"),
+            "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{rid}-name.text", f"{rid}-name", "text", {"state": f"{rk}.name"})
+        meta_lbl = label(f"{rid}-meta", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+            **typeface("lowpixel", 11.0, 15, [0.76, 0.82, 0.62, 0.85]), "white-space": keyword("nowrap"),
+            "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{rid}-meta.text", f"{rid}-meta", "text", {"state": f"{rk}.meta"})
+        doc.bind(f"{rid}-meta.color", f"{rid}-meta", "color", [
+            {"op": "select", "args": [{"state": f"{rk}.customized"}, rgb(VALUE, 0.96)[c], [0.72, 0.78, 0.60, 0.78][c]]}
+            for c in range(4)
+        ])
+        txt_col = group(f"{rid}-txt", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+            "justify-content": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+            "pointer-events": keyword("none"),
+        }, [name_lbl, meta_lbl])
+
+        p_ids = doc.states(pick_id, {
+            "default": [(f"{pick_id}-hover", "opacity", number(0)), (f"{rid}-name", "color", colour([1, 1, 1, 0.94]))],
+            "hover": [(f"{pick_id}-hover", "opacity", number(1)), (f"{rid}-name", "color", colour(rgb(ORANGE)))],
+            "focus": [(f"{pick_id}-hover", "opacity", number(1)), (f"{rid}-name", "color", colour(rgb(ORANGE)))],
+            "pressed": [(f"{pick_id}-hover", "opacity", number(1)), (f"{rid}-name", "color", colour([1, 1, 1, 1]))],
+            "disabled": [(f"{pick_id}-hover", "opacity", number(0)), (f"{rid}-name", "color", colour([1, 1, 1, 0.35]))],
+        })
+        pick_btn = group(pick_id, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+            "height": length(100, "%"), "padding-left": length(6), "padding-right": length(6),
+            "box-sizing": keyword("border-box"),
+        }, [p_hover, num_lbl, thumb, txt_col], control={
+            "role": "button", "label": PLACEHOLDER, "event": pick_ev, "states": p_ids,
+        })
+
+        # Trailing compact iconic actions: ↑ ↓ ✎ ✕
+        up_ev = f"cycleUp{idx}"
+        dn_ev = f"cycleDn{idx}"
+        ed_ev = f"cycleEd{idx}"
+        rm_ev = f"cycleRm{idx}"
+        doc.events[up_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleMoveUp"}]
+        doc.events[dn_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleMoveDown"}]
+        doc.events[ed_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleSelect"},
+                             {"op": "call", "event": "cycleStepModalShow"}]
+        doc.events[rm_ev] = [{"op": "setState", "values": {"create.cycle.pick": idx}}, {"op": "action", "action": "createCycleRemove"}]
+
+        b_up = icon_button(doc, f"cycle-up-{idx}", "#str_234331", tooltip_key="#str_234331",
+                           paths_rest=_icon_arrow_up([1, 1, 1, 0.78]), event=up_ev,
+                           width=24.0, height=26.0, vr_cond=vr_cond, cut=3.0)
+        b_dn = icon_button(doc, f"cycle-dn-{idx}", "#str_234332", tooltip_key="#str_234332",
+                           paths_rest=_icon_arrow_down([1, 1, 1, 0.78]), event=dn_ev,
+                           width=24.0, height=26.0, vr_cond=vr_cond, cut=3.0)
+        b_ed = icon_button(doc, f"cycle-ed-{idx}", "#str_234333", tooltip_key="#str_234333",
+                           paths_rest=_icon_sliders(rgb(VALUE, 0.92)), event=ed_ev,
+                           width=24.0, height=26.0, vr_cond=vr_cond, cut=3.0)
+        b_rm = icon_button(doc, f"cycle-rm-{idx}", "#str_234334", tooltip_key="#str_234334",
+                           paths_rest=_icon_cross(rgb(ERROR), 3.6), event=rm_ev,
+                           width=24.0, height=26.0, vr_cond=vr_cond, cut=3.0)
+        for btn in (b_up, b_dn, b_ed, b_rm):
+            btn["properties"]["margin-left"] = length(3)
+        if idx == 0:
+            doc.bind(f"cycle-up-{idx}.enabled", f"cycle-up-{idx}", "enabled", False)
+        doc.bind(f"cycle-dn-{idx}.enabled", f"cycle-dn-{idx}", "enabled",
+                 {"op": "<", "args": [idx + 1, {"state": "create.cycle.count"}]})
+
+        acts = group(f"{rid}-acts", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "padding-right": length(6), "flex-shrink": number(0),
+        }, [b_up, b_dn, b_ed, b_rm])
+
+        row = group(rid, {
+            "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"), "height": length(48),
+            "margin-bottom": length(4), "flex-shrink": number(0), "opacity": number(1),
+        }, [r_bg, r_sel, pick_btn, acts])
+        doc.bind(f"{rid}.display", rid, "display", {"op": "select", "args": [shown_row, "flex", "none"]})
+        doc.bind(f"{rid}.opacity", rid, "opacity", {"op": "select", "args": [enabled_row, 1.0, 0.48]})
+        doc.bind(f"vr.{rid}.height", rid, "height", {"op": "select", "args": [vr_cond, 54.0, 48.0]})
+        step_rows.append(row)
+
+    # Empty state with concise FILL and ADD plates
+    def empty_btn(ident: str, key: str, action: str, primary: bool = False) -> dict:
+        bg = vector(f"{ident}-bg", {**FULL, "opacity": number(0.84), "pointer-events": keyword("none")}, [
+            path("p", chamfer_outline(cut_bl=7.0),
+                 fill=solid(rgb(OLIVE, 0.42) if primary else [0.04, 0.06, 0.04, 0.88]),
+                 stroke=stroke(solid(rgb(ORANGE if primary else OLIVE, 0.85)), 1.2)),
+        ])
+        lbl = label(f"{ident}-lbl", key, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 14.0, 26, [1, 1, 1, 0.94]), "white-space": keyword("nowrap"),
+            "pointer-events": keyword("none"),
+        })
+        ids = doc.states(ident, {
+            "default": [(f"{ident}-bg", "opacity", number(0.84)), (f"{ident}-lbl", "color", colour([1, 1, 1, 0.94]))],
+            "hover": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour(rgb(ORANGE)))],
+            "focus": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour(rgb(ORANGE)))],
+            "pressed": [(f"{ident}-bg", "opacity", number(1)), (f"{ident}-lbl", "color", colour([1, 1, 1, 1]))],
+            "disabled": [(f"{ident}-bg", "opacity", number(0.3)), (f"{ident}-lbl", "color", colour([1, 1, 1, 0.35]))],
+        })
+        return group(ident, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "justify-content": keyword("center"),
+            "height": length(34), "padding-left": length(18), "padding-right": length(18), "margin-right": length(8),
+        }, [bg, lbl], control={"role": "button", "label": key, "action": action, "states": ids})
+
+    empty_acts = group("cycle-empty-acts", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("center"), "margin-top": length(12),
+    }, [empty_btn("cycle_empty_fill", "#str_234303", "createCycleFillMode", primary=True),
+        empty_btn("cycle_empty_add", "#str_234304", "createCycleAddSelected", primary=False)])
+    empty_acts["children"][1]["properties"]["margin-right"] = length(0)
+
+    cycle_empty = group("cycle-empty", {
+        **FULL, "display": keyword("flex"), "flex-direction": keyword("column"),
+        "align-items": keyword("center"), "justify-content": keyword("center"),
+        "padding-left": length(20), "padding-right": length(20), "box-sizing": keyword("border-box"),
+    }, [
+        label("cycle-empty-text", "#str_234320", {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("lowpixel", 14.5, 20, [1, 1, 1, 0.68]), "text-align": keyword("center"),
+            "white-space": keyword("normal"),
+        }),
+        empty_acts,
+    ])
+    doc.bind("cycle-empty.display", "cycle-empty", "display",
+             {"op": "select", "args": [has_entries, "none", "flex"]})
+
+    cycle_col = group("create-cycle-col", {"position": keyword("relative"), "display": keyword("block"), "width": length(100, "%")}, step_rows)
+    cycle_vp = group("create-cycle-list", {
+        "position": keyword("relative"), "display": keyword("block"),
+        "flex-grow": number(1), "min-width": length(0), "height": length(100, "%"), "overflow": keyword("auto"),
+    }, [cycle_col])
+    cycle_scroll = objectives_scrollbar(doc, "cycle_scroll", "create-cycle-list", OLIVE, ORANGE, 0, 0, 100,
+                                        line_step=52.0, key="#str_234316")
+    cycle_scroll["properties"] = {
+        "position": keyword("relative"), "display": keyword("block"),
+        "width": length(12), "height": length(100, "%"), "margin-left": length(2), "flex-shrink": number(0),
+    }
+    list_wrap = group("create-cycle-list-wrap", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-grow": number(1), "min-height": length(0), "width": length(100, "%"),
+    }, [cycle_vp, cycle_scroll, cycle_empty])
+
+    panel = group("create-cycle-panel", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("column"),
+        "align-items": keyword("stretch"), "width": length(100, "%"),
+        "flex-grow": number(1), "min-height": length(0), "overflow": keyword("hidden"),
+    }, [hdr, preset_row, rot_row, chips_row, list_wrap])
+    on_cycle = {"op": "==", "args": [{"state": "create.tab"}, len(CREATE_TABS)]}
+    doc.bind("create-cycle-panel.display", "create-cycle-panel", "display",
+             {"op": "select", "args": [on_cycle, "flex", "none"]})
+    return panel, [hdr, chips_row, cycle_scroll, cycle_empty]
+
+
+def _cycle_modals(doc: Document, vr_cond: dict) -> tuple[list, list]:
+    """The three sleek Map Cycle modals: STEP RULES editor, SAVE MAP CYCLE, and DELETE CYCLE."""
+    from build_retained_screens import picture
+    from retained_join_game import icon_button
+
+    entries = _cycle_step_choice_entries()
+    modal_w = 540.0
+    inner_l = 24.0
+    inner_w = modal_w - 2 * inner_l
+    val_x = 200.0
+    row_h = 33.0
+
+    # 1. STEP RULES modal (cycleStepModal)
+    step_shot = picture("cycle-step-shot", "", {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(64), "height": length(40),
+        "margin-right": length(10), "flex-shrink": number(0), "background-color": colour([0, 0, 0, 0.7]),
+    }, fit="cover")
+    doc.bind("cycle-step-shot.image", "cycle-step-shot", "image", {"state": "create.cycle.edit_shot"})
+    step_title = label("cycle-step-title", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+        **typeface("marine", 16.0, 20, [1, 1, 1, 0.96]), "white-space": keyword("nowrap"),
+        "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"),
+    })
+    doc.bind("cycle-step-title.text", "cycle-step-title", "text", {"state": "create.cycle.edit_title"})
+    step_code = label("cycle-step-code", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"), "width": length(100, "%"),
+        **typeface("lowpixel", 12.0, 16, rgb(VALUE, 0.85)), "white-space": keyword("nowrap"),
+    })
+    doc.bind("cycle-step-code.text", "cycle-step-code", "text", {"state": "create.cycle.edit_code"})
+    step_meta = group("cycle-step-meta", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+        "justify-content": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+    }, [step_title, step_code])
+    dup_btn = icon_button(doc, "cycle_step_dup", "#str_234335", tooltip_key="#str_234335",
+                          paths_rest=_icon_duplicate([1, 1, 1, 0.88]), action="createCycleDuplicate",
+                          width=32.0, height=32.0, vr_cond=vr_cond, cut=5.0)
+    rst_btn = icon_button(doc, "cycle_step_reset", "#str_234336", tooltip_key="#str_234336",
+                          paths_rest=_icon_reset_centered([1, 1, 1, 0.88]), action="createCycleResetStep",
+                          width=32.0, height=32.0, vr_cond=vr_cond, cut=5.0)
+    rst_btn["properties"]["margin-left"] = length(6)
+    step_hdr = group("cycle-step-hdr", {
+        **absolute(left=inner_l, top=26, width=inner_w, height=44),
+        "display": keyword("flex"), "flex-direction": keyword("row"), "align-items": keyword("center"),
+    }, [step_shot, step_meta, dup_btn, rst_btn])
+
+    step_rows = [
+        value_row(doc, "cycle-edit-enabled", "#str_234321", "toggle", inner_w, val_x,
+                  value={"state": "create.cycle.edit_enabled"}, action="createCycleStepEnabled",
+                  row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-gametype", "#str_233800", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_gametype"}, action="createCycleStepGameType",
+                  entries=entries["gametype"], row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-preset", "#str_231976", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_preset"}, action="createCycleStepPreset",
+                  entries=entries["preset"], row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-score", "#str_234322", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_scorelimit"}, action="createCycleStepScoreLimit",
+                  entries=entries["score"], row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-time", "#str_234323", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_timelimit"}, action="createCycleStepTimeLimit",
+                  entries=entries["time"], row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-minp", "#str_234324", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_minplayers"}, action="createCycleStepMinPlayers",
+                  entries=entries["minp"], row_h=row_h, placement="screen", wrap=True),
+        value_row(doc, "cycle-edit-maxp", "#str_234325", "choice", inner_w, val_x,
+                  value={"state": "create.cycle.edit_maxplayers"}, action="createCycleStepMaxPlayers",
+                  entries=entries["maxp"], row_h=row_h, placement="screen", wrap=True),
+    ]
+    for r in step_rows:
+        r["properties"]["margin-bottom"] = length(3)
+    step_list = group("cycle-step-rows", {
+        **absolute(left=inner_l, top=78, width=inner_w, height=264),
+        "display": keyword("block"), "overflow": keyword("auto"),
+    }, step_rows)
+    step_modal = confirmation(doc, "cycleStepModal", "#str_234317", PLACEHOLDER, None,
+                              close_key="#str_234147", wide_title=True,
+                              height_u=280.0, top_u=82.0, actions_u=238.0,
+                              width_dp=modal_w, contents=[step_hdr, step_list])
+
+    # 2. SAVE MAP CYCLE modal (cycleSaveModal)
+    doc.events["cycleSaveEntered"] = [{"op": "call", "event": "cycleSaveConfirmed"}]
+    save_field = text_row(doc, "cycle-save-name", "#str_234319", 432.0, 24.0, "create.cycle.save_name",
+                          "cycleSaveEntered", 40, 38.0, allow_empty=False, caption=False)
+    save_field["properties"].update(absolute(left=24, top=54, width=432, height=38))
+    save_modal = confirmation(doc, "cycleSaveModal", "#str_234318", PLACEHOLDER, None,
+                              yes_event="cycleSaveConfirmed", wide_title=True,
+                              height_u=136.0, top_u=155.0, actions_u=96.0,
+                              yes_key="#str_234302", no_key="#str_200168",
+                              contents=[save_field])
+    doc.events["cycleSaveConfirmed"] = [
+        {"op": "action", "action": "createCycleSave"},
+        {"op": "call", "event": "cycleSaveModalHide"},
+    ]
+
+    # 3. DELETE CYCLE confirmation modal (cycleDeleteModal)
+    del_modal = confirmation(doc, "cycleDeleteModal", "#str_234347", "#str_234346", None,
+                             yes_event="cycleDeleteConfirmed")
+    doc.events["cycleDeleteConfirmed"] = [
+        {"op": "call", "event": "cycleDeleteModalHide"},
+        {"op": "action", "action": "createCycleDeleteSaved"},
+    ]
+
+    return [step_modal, save_modal, del_modal], [step_hdr]
 
 
 def _subpage_frame(doc: Document, stage: dict, back_bar: dict, overlays: list, activate: list) -> dict:
@@ -1587,6 +2317,7 @@ def create_server_document() -> dict:
     doc.session("createResetDefaults", "createResetDefaults")
     doc.session("mapsNewer", "createMapsNewer")
     doc.session("mapsOlder", "createMapsOlder")
+    _cycle_state_and_actions(doc)
     doc.events["onBack"] = [{"op": "action", "action": "back"}]
     doc.state.update({
         ASPECT_STATE: {"type": "number", "initial": 1.7778, "view": "aspect"},
@@ -1619,7 +2350,11 @@ def create_server_document() -> dict:
         {"op": "||", "args": [ultrawide, portrait]},
         {"op": "&&", "args": [{"op": "!", "args": [vr_cond]}, {"op": "!", "args": [LARGER]}]},
     ]}
-    modal_open = {"op": "||", "args": [{"state": "banModal.visible"}, {"state": "resetModal.visible"}]}
+    modal_open = {"op": "||", "args": [
+        {"op": "||", "args": [{"state": "banModal.visible"}, {"state": "resetModal.visible"}]},
+        {"op": "||", "args": [{"state": "cycleStepModal.visible"},
+                              {"op": "||", "args": [{"state": "cycleSaveModal.visible"}, {"state": "cycleDeleteModal.visible"}]}]},
+    ]}
 
     # --- Left Pane: Hero Map Briefing + Inline Map Search + Graphical Map Gallery ---
     hero = _hero_map_card(doc, portrait, vr_cond)
@@ -1725,17 +2460,21 @@ def create_server_document() -> dict:
     doc.bind("layout.maps-pane.margin-right", "create-maps-pane", "margin-right", {"op": "select", "args": [portrait, 0.0, 12.0]})
     doc.bind("layout.maps-pane.margin-bottom", "create-maps-pane", "margin-bottom", {"op": "select", "args": [portrait, 12.0, 0.0]})
 
-    # --- Right Pane: Tabbed Match Configuration + Pinned Launch Footer ---
+    # --- Right Pane: Tabbed Match Configuration + Map Cycle Builder + Pinned Launch Footer ---
     options_w = U * OPTIONS[2]
     strip, column, options_scroll = settings_tabs(doc, options_w, U * VALUE_X, U * ROW_PITCH, modal_open)
+    on_settings = {"op": "<", "args": [{"state": "create.tab"}, len(CREATE_TABS)]}
     tabs = group("create-tabs", {
         "position": keyword("relative"), "display": keyword("block"),
         "width": length(options_w), "height": length(U * (OPTIONS[1] - TABS_TOP)), "flex-shrink": number(0),
     }, strip)
+    doc.bind("create-tabs.display", "create-tabs", "display", {"op": "select", "args": [on_settings, "block", "none"]})
     options_wrap = group("create-options-wrap", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
         "flex-grow": number(1), "min-height": length(0), "width": length(options_w + 14), "overflow": keyword("hidden"),
     }, [column, options_scroll])
+    doc.bind("create-options-wrap.display", "create-options-wrap", "display", {"op": "select", "args": [on_settings, "flex", "none"]})
+    cycle_panel, cycle_fixed = _cycle_builder_panel(doc, options_w, vr_cond)
     footer = _launch_footer(doc, vr_cond)
 
     settings_frame = vector("create-settings-frame", {**FULL, "pointer-events": keyword("none")}, [
@@ -1747,7 +2486,7 @@ def create_server_document() -> dict:
         "align-items": keyword("center"), "width": length(100, "%"), "flex-grow": number(1), "min-height": length(0),
         "padding-left": length(10), "padding-right": length(10), "padding-top": length(8), "padding-bottom": length(4),
         "box-sizing": keyword("border-box"), "overflow": keyword("hidden"),
-    }, [tabs, options_wrap, footer])
+    }, [tabs, options_wrap, cycle_panel, footer])
 
     settings_pane = group("create-settings-pane", {
         "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
@@ -1813,10 +2552,11 @@ def create_server_document() -> dict:
     grow_rows(doc, ban_nodes["ban-column"])
     for ident in ("ban-head-name", "ban-head-guid"):
         fixed_text(doc, ban_nodes[ident])
+    cycle_modals, cycle_modal_fixed = _cycle_modals(doc, vr_cond)
 
     # Furniture keeps its size at 150%/200% text while setting rows & map list rows reflow cleanly.
-    for node in (hero, map_bar, maps_scroll, options_scroll, tabs, footer, maps_empty):
+    for node in (hero, map_bar, maps_scroll, options_scroll, tabs, footer, maps_empty, *cycle_fixed, *cycle_modal_fixed):
         fixed_text(doc, node)
 
     activate = [{"op": "setState", "values": {"create.tab": 0}}, {"op": "focus", "control": "create_start"}]
-    return _subpage_frame(doc, stage, back, [bans, reset_modal], activate=activate)
+    return _subpage_frame(doc, stage, back, [bans, reset_modal, *cycle_modals], activate=activate)

@@ -11073,8 +11073,11 @@ void idSessionLocal::OpenRetainedCreateServer() {
 	// never loads one.
 	PrecacheRetainedLevelshots( true );
 	retainedCreateMapSearch.Clear();
+	retainedCreateMapAllModes = false;
+	LoadRetainedCreateCycle();
 	PublishRetainedCreateServer( page );
 	PublishRetainedCreateMaps( page, true );
+	PublishRetainedCreateCycle( page );
 	SetGUI( page, NULL );
 #endif
 }
@@ -11211,7 +11214,7 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 		const char *gametype = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
 		const int count = fileSystem->GetNumMaps();
 		idList<int> allMaps;
-		for ( int pass = 0; pass < 2 && allMaps.Num() == 0; ++pass ) {
+		for ( int pass = retainedCreateMapAllModes ? 1 : 0; pass < 2 && allMaps.Num() == 0; ++pass ) {
 			for ( int i = 0; i < count; ++i ) {
 				const idDict *dict = fileSystem->GetMapDecl( i );
 				if ( pass == 0 ? MapSupportsStartServerGameType( dict, gametype ) : MapSupportsAnyMPGameType( dict ) ) {
@@ -11251,7 +11254,7 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	}
 	for ( int row = 0; row < RETAINED_CREATE_MAP_ROWS; ++row ) {
 		const int index = retainedCreateMapFirst + row;
-		idStr name, shortPath, rowShot;
+		idStr name, shortPath, rowShot, cycleBadge;
 		if ( index < retainedCreateMaps.Num() ) {
 			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ index ] );
 			const char *path = dict->GetString( "path" );
@@ -11261,10 +11264,18 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 			shortPath = path;
 			shortPath.StripLeadingOnce( "mp/" );
 			rowShot = RetainedPauseShot( path );
+			int firstStep = -1;
+			const int occ = retainedCreateCycle.CountOccurrences( path, &firstStep );
+			if ( occ == 1 ) {
+				cycleBadge = va( "#%d", firstStep + 1 );
+			} else if ( occ > 1 ) {
+				cycleBadge = va( "x%d", occ );
+			}
 		}
 		gui->SetStateString( va( "create.map%d", row ), name.c_str() );
 		gui->SetStateString( va( "create.map%d.path", row ), shortPath.c_str() );
 		gui->SetStateString( va( "create.map%d.shot", row ), rowShot.c_str() );
+		gui->SetStateString( va( "create.map%d.cycle", row ), cycleBadge.c_str() );
 	}
 	idStr shot = RETAINED_LOAD_GENERIC_SHOT;
 	idStr selectedName, selectedPath;
@@ -11304,6 +11315,7 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	gui->SetStateInt( "create.map_first", retainedCreateMapFirst );
 	gui->SetStateInt( "create.map_selected", retainedCreateMapSelected );
 	gui->SetStateString( "create.map_search", retainedCreateMapSearch.c_str() );
+	gui->SetStateBool( "create.map_all_modes", retainedCreateMapAllModes );
 	gui->SetStateString( "create.selected_name", selectedName.c_str() );
 	gui->SetStateString( "create.selected_path", selectedPath.c_str() );
 	gui->SetStateString( "create.shot", shot.c_str() );
@@ -11345,6 +11357,845 @@ void idSessionLocal::PublishRetainedCreateBans( idUserInterface *gui ) {
 #endif
 }
 
+static const int RETAINED_CREATE_CYCLE_ROWS = 32;
+static const int RETAINED_CREATE_CYCLE_PRESETS = 24;
+static const int RETAINED_CREATE_CYCLE_BUILTIN_COUNT = 6;
+
+#ifndef ID_DEDICATED
+static bool Session_ReadCycleFileText( const char *slug, idStr &text ) {
+	text.Clear();
+	if ( !mpMapCycle::IsSafeSlug( slug ) ) {
+		return false;
+	}
+	const idStr relPath = va( "%s/%s%s", MP_MAPCYCLE_DIR, slug, MP_MAPCYCLE_EXT );
+	static const char *const roots[] = { "fs_savepath", "fs_devpath", "fs_basepath", "fs_cdpath" };
+	for ( int r = 0; r < 4; ++r ) {
+		if ( cvarSystem->GetCVarString( roots[ r ] )[ 0 ] == '\0' ) {
+			continue;
+		}
+		idFile *file = fileSystem->OpenExplicitFileRead( fileSystem->RelativePathToOSPath( relPath.c_str(), roots[ r ] ) );
+		if ( file == NULL ) {
+			continue;
+		}
+		const int len = file->Length();
+		bool ok = len >= 0 && len <= MP_MAPCYCLE_MAX_TEXT_BYTES;
+		if ( ok && len > 0 ) {
+			text.Fill( ' ', len );
+			ok = file->Read( &text[ 0 ], len ) == len;
+		}
+		fileSystem->CloseFile( file );
+		if ( ok ) {
+			return true;
+		}
+		text.Clear();
+		return false;
+	}
+	void *buf = NULL;
+	const int len = fileSystem->ReadFile( relPath.c_str(), &buf );
+	if ( len < 0 || buf == NULL ) {
+		return false;
+	}
+	if ( len <= MP_MAPCYCLE_MAX_TEXT_BYTES ) {
+		text.Append( static_cast<const char *>( buf ), len );
+	}
+	fileSystem->FreeFile( buf );
+	return len <= MP_MAPCYCLE_MAX_TEXT_BYTES;
+}
+
+static const idDict *Session_FindMapDeclByPath( const char *mapPath ) {
+	if ( mapPath == NULL || mapPath[ 0 ] == '\0' ) {
+		return NULL;
+	}
+	char target[ MP_MAPCYCLE_TOKEN_BYTES ];
+	if ( !mpMapCycle::NormalizeMapToken( mapPath, target ) ) {
+		return NULL;
+	}
+	const int count = fileSystem->GetNumMaps();
+	for ( int i = 0; i < count; ++i ) {
+		const idDict *dict = fileSystem->GetMapDecl( i );
+		if ( dict == NULL ) {
+			continue;
+		}
+		char cand[ MP_MAPCYCLE_TOKEN_BYTES ];
+		if ( mpMapCycle::NormalizeMapToken( dict->GetString( "path" ), cand ) && idStr::Icmp( cand, target ) == 0 ) {
+			return dict;
+		}
+	}
+	return NULL;
+}
+
+static idStr Session_MapDisplayName( const char *mapPath ) {
+	const idDict *dict = Session_FindMapDeclByPath( mapPath );
+	if ( dict != NULL ) {
+		const char *key = dict->GetString( "name" );
+		if ( key != NULL && key[ 0 ] != '\0' ) {
+			idStr name = common->GetLanguageDict()->GetString( key );
+			name.RemoveColors();
+			if ( !name.IsEmpty() ) {
+				return name;
+			}
+		}
+	}
+	idStr fallback = mapPath != NULL ? mapPath : "";
+	fallback.StripLeadingOnce( "mp/" );
+	return fallback;
+}
+
+static int Session_CycleGameTypeIndex( const char *gameType ) {
+	if ( gameType == NULL || gameType[ 0 ] == '\0' ) {
+		return 0;
+	}
+	for ( int i = 0; i < RETAINED_CREATE_GAMETYPE_COUNT; ++i ) {
+		if ( !idStr::Icmp( gameType, RETAINED_CREATE_GAMETYPES[ i ] ) ) {
+			return i + 1;
+		}
+	}
+	return 0;
+}
+
+static int Session_CyclePresetIndex( const char *preset ) {
+	if ( preset == NULL || preset[ 0 ] == '\0' ) {
+		return 0;
+	}
+	for ( int i = 0; i < RETAINED_CREATE_PRESET_COUNT; ++i ) {
+		if ( !idStr::Icmp( preset, RETAINED_CREATE_PRESETS[ i ].name ) ) {
+			return i + 1;
+		}
+	}
+	return 0;
+}
+
+static idStr Session_LocalizedGameTypeShort( int modeIndex ) {
+	if ( modeIndex < 0 || modeIndex >= RETAINED_CREATE_GAMETYPE_COUNT ) {
+		return "";
+	}
+	const char *modesList = common->GetLanguageDict()->GetString( "#str_200929" );
+	if ( modesList != NULL && modesList[ 0 ] != '\0' && idStr::Cmp( modesList, "#str_200929" ) != 0 ) {
+		const char *p = modesList;
+		int idx = 0;
+		while ( p != NULL && *p != '\0' ) {
+			const char *semi = strchr( p, ';' );
+			if ( idx == modeIndex ) {
+				idStr out;
+				if ( semi != NULL ) {
+					out.Append( p, static_cast<int>( semi - p ) );
+				} else {
+					out = p;
+				}
+				return out;
+			}
+			p = semi != NULL ? semi + 1 : NULL;
+			++idx;
+		}
+	}
+	return RETAINED_CREATE_GAMETYPES[ modeIndex ];
+}
+
+static idStr Session_LocalizedPresetLabel( const char *presetName ) {
+	if ( presetName == NULL || presetName[ 0 ] == '\0' ) {
+		return "";
+	}
+	static const char *const keys[] = {
+		"#str_231980", "#str_231960", "#str_231962", "#str_231964", "#str_231966",
+		"#str_231981", "#str_231982", "#str_231983", "#str_231988", "#str_231984",
+		"#str_231985", "#str_41308", "#str_41467"
+	};
+	for ( int i = 0; i < RETAINED_CREATE_PRESET_COUNT && i < static_cast<int>( sizeof( keys ) / sizeof( keys[ 0 ] ) ); ++i ) {
+		if ( !idStr::Icmp( presetName, RETAINED_CREATE_PRESETS[ i ].name ) ) {
+			return common->GetLanguageDict()->GetString( keys[ i ] );
+		}
+	}
+	return presetName;
+}
+
+static void Session_BuildCycleTemplate( int templateIndex, mpMapCycle &cycle ) {
+	cycle.Clear();
+	const auto addIfInstalled = [&]( const char *mapPath, const char *mode, const char *preset, int scoreLim, int timeLim, int minP, int maxP ) {
+		if ( Session_FindMapDeclByPath( mapPath ) == NULL ) {
+			return;
+		}
+		mpMapCycleEntry e;
+		e.Clear();
+		if ( !mpMapCycle::NormalizeMapToken( mapPath, e.map ) ) {
+			return;
+		}
+		if ( mode != NULL && mode[ 0 ] != '\0' ) {
+			idStr::Copynz( e.gameType, mode, sizeof( e.gameType ) );
+		}
+		if ( preset != NULL && preset[ 0 ] != '\0' ) {
+			idStr::Copynz( e.preset, preset, sizeof( e.preset ) );
+		}
+		e.scoreLimit = scoreLim;
+		e.timeLimit = timeLim;
+		e.minPlayers = minP;
+		e.maxPlayers = maxP;
+		cycle.Append( e );
+	};
+
+	if ( templateIndex == 1 ) {
+		// All installed maps supporting the currently selected game type.
+		const char *gametype = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234310" ) );
+		const int count = fileSystem->GetNumMaps();
+		for ( int i = 0; i < count && cycle.Count() < MP_MAPCYCLE_MAX_ENTRIES; ++i ) {
+			const idDict *dict = fileSystem->GetMapDecl( i );
+			if ( MapSupportsStartServerGameType( dict, gametype ) ) {
+				cycle.AppendMap( dict->GetString( "path" ) );
+			}
+		}
+	} else if ( templateIndex == 2 ) {
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234311" ) );
+		addIfInstalled( "mp/q4dm1", "DM", "", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm3", "DM", "", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm5", "Team DM", "", 50, 12, 0, 0 );
+		addIfInstalled( "mp/q4ctf1", "CTF", "", 8, 15, 0, 0 );
+		addIfInstalled( "mp/q4dm7", "DM", "", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4ctf4", "Arena CTF", "", 8, 15, 0, 0 );
+	} else if ( templateIndex == 3 ) {
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234312" ) );
+		addIfInstalled( "mp/q4dm1", "DM", "instagib", 30, 10, 0, 0 );
+		addIfInstalled( "mp/q4ctf1", "CTF", "instactf", 8, 12, 0, 0 );
+		addIfInstalled( "mp/q4dm3", "DM", "instagib", 30, 10, 0, 0 );
+		addIfInstalled( "mp/q4ctf4", "CTF", "instactf", 8, 12, 0, 0 );
+		addIfInstalled( "mp/q4dm5", "Team DM", "instagib", 50, 10, 0, 0 );
+	} else if ( templateIndex == 4 ) {
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234313" ) );
+		addIfInstalled( "mp/q4dm1", "DM", "quadhog", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm3", "DM", "rocketarena", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm5", "DM", "railarena", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm7", "DM", "vampiric", 25, 10, 0, 0 );
+		addIfInstalled( "mp/q4dm8", "DM", "frenzy", 30, 10, 0, 0 );
+		addIfInstalled( "mp/q4ctf1", "CTF", "classicctf", 8, 15, 0, 0 );
+	} else if ( templateIndex == 5 ) {
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234314" ) );
+		addIfInstalled( "mp/q4ctf1", "CTF", "", 8, 15, 0, 0 );
+		addIfInstalled( "mp/q4dm3", "Team DM", "", 50, 12, 0, 0 );
+		addIfInstalled( "mp/q4dm5", "Freeze Tag", "", 8, 15, 0, 0 );
+		addIfInstalled( "mp/q4ctf4", "Arena CTF", "", 8, 15, 0, 0 );
+		addIfInstalled( "mp/q4dm7", "Clan Arena", "", 8, 15, 0, 0 );
+		addIfInstalled( "mp/q4dz1", "DeadZone", "", 180, 15, 0, 0 );
+	} else if ( templateIndex == 6 ) {
+		cycle.SetTitle( common->GetLanguageDict()->GetString( "#str_234315" ) );
+		addIfInstalled( "mp/q4tourney1", "Duel", "", 0, 10, 2, 4 );
+		addIfInstalled( "mp/q4dm11v1", "Duel", "", 0, 10, 2, 4 );
+		addIfInstalled( "mp/q4dm1", "Duel", "", 0, 10, 2, 4 );
+		addIfInstalled( "mp/q4dm7", "Duel", "", 0, 10, 2, 4 );
+		addIfInstalled( "mp/q4dm8", "Duel", "", 0, 10, 2, 4 );
+	}
+}
+#endif
+
+/*
+===============
+idSessionLocal::ScanRetainedCreateCyclePresets
+
+Discovers user-saved .cycle playlists under mapcycles/ (excluding _active).
+===============
+*/
+void idSessionLocal::ScanRetainedCreateCyclePresets( void ) {
+#ifndef ID_DEDICATED
+	retainedCreateCycleSavedSlugs.Clear();
+	retainedCreateCycleSavedTitles.Clear();
+	idFileList *files = fileSystem->ListFiles( MP_MAPCYCLE_DIR, MP_MAPCYCLE_EXT );
+	if ( files == NULL ) {
+		return;
+	}
+	const int maxSaved = RETAINED_CREATE_CYCLE_PRESETS - ( 1 + RETAINED_CREATE_CYCLE_BUILTIN_COUNT );
+	for ( int i = 0; i < files->GetNumFiles() && retainedCreateCycleSavedSlugs.Num() < maxSaved; ++i ) {
+		idStr slug = files->GetFile( i );
+		slug.StripPath();
+		slug.StripFileExtension();
+		if ( !mpMapCycle::IsSafeSlug( slug.c_str() ) || !slug.Icmp( MP_MAPCYCLE_ACTIVE_SLUG ) ) {
+			continue;
+		}
+		bool dup = false;
+		for ( int j = 0; j < retainedCreateCycleSavedSlugs.Num(); ++j ) {
+			if ( !retainedCreateCycleSavedSlugs[ j ].Icmp( slug ) ) {
+				dup = true;
+				break;
+			}
+		}
+		if ( dup ) {
+			continue;
+		}
+		idStr title = slug;
+		idStr text;
+		if ( Session_ReadCycleFileText( slug.c_str(), text ) ) {
+			mpMapCycle parsed;
+			mpMapCycleReport report;
+			if ( parsed.Parse( text.c_str(), text.Length(), report ) && parsed.Title()[ 0 ] != '\0' ) {
+				title = parsed.Title();
+			}
+		}
+		retainedCreateCycleSavedSlugs.Append( slug );
+		retainedCreateCycleSavedTitles.Append( title );
+	}
+	fileSystem->FreeFileList( files );
+#endif
+}
+
+/*
+===============
+idSessionLocal::LoadRetainedCreateCycle
+
+Loads the active structured map cycle from g_mapCycleFile, or imports an
+existing si_mapCycle list so console and UI stay seamlessly in sync.
+===============
+*/
+void idSessionLocal::LoadRetainedCreateCycle( void ) {
+#ifndef ID_DEDICATED
+	ScanRetainedCreateCyclePresets();
+	retainedCreateCycle.Clear();
+	retainedCreateCycleSlug.Clear();
+	retainedCreateCycleSelected = -1;
+	retainedCreateCyclePresetIdx = 0;
+
+	const char *slug = cvarSystem->GetCVarString( "g_mapCycleFile" );
+	if ( slug != NULL && slug[ 0 ] != '\0' && mpMapCycle::IsSafeSlug( slug ) ) {
+		idStr text;
+		if ( Session_ReadCycleFileText( slug, text ) ) {
+			mpMapCycleReport report;
+			if ( retainedCreateCycle.Parse( text.c_str(), text.Length(), report ) ) {
+				retainedCreateCycleSlug = slug;
+				for ( int i = 0; i < retainedCreateCycleSavedSlugs.Num(); ++i ) {
+					if ( !retainedCreateCycleSavedSlugs[ i ].Icmp( slug ) ) {
+						retainedCreateCyclePresetIdx = 1 + RETAINED_CREATE_CYCLE_BUILTIN_COUNT + i;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if ( retainedCreateCycle.Count() == 0 ) {
+		const char *legacy = cvarSystem->GetCVarString( "si_mapCycle" );
+		if ( legacy != NULL && legacy[ 0 ] != '\0' ) {
+			retainedCreateCycle.ImportLegacyList( legacy );
+		}
+	}
+	if ( retainedCreateCycle.Count() > 0 ) {
+		retainedCreateCycleSelected = 0;
+	}
+#endif
+}
+
+/*
+===============
+idSessionLocal::SaveRetainedCreateCycle
+
+Persists the active cycle to mapcycles/<slug>.cycle and keeps g_mapCycleFile
+and si_mapCycle synchronized cleanly for listen and dedicated servers.
+===============
+*/
+bool idSessionLocal::SaveRetainedCreateCycle( const char *slug ) {
+#ifndef ID_DEDICATED
+	if ( retainedCreateCycle.Count() == 0 ) {
+		retainedCreateCycleSlug.Clear();
+		cvarSystem->SetCVarString( "g_mapCycleFile", "", CVAR_ARCHIVE );
+		cvarSystem->SetCVarString( "si_mapCycle", "", CVAR_ARCHIVE );
+		return true;
+	}
+	const char *targetSlug = ( slug != NULL && slug[ 0 ] != '\0' ) ? slug :
+		( !retainedCreateCycleSlug.IsEmpty() ? retainedCreateCycleSlug.c_str() : MP_MAPCYCLE_ACTIVE_SLUG );
+	if ( !mpMapCycle::IsSafeSlug( targetSlug ) ) {
+		return false;
+	}
+	char *buf = new char[ MP_MAPCYCLE_MAX_TEXT_BYTES ];
+	const int bytes = retainedCreateCycle.Serialize( buf, MP_MAPCYCLE_MAX_TEXT_BYTES );
+	bool ok = false;
+	if ( bytes > 0 ) {
+		const idStr relPath = va( "%s/%s%s", MP_MAPCYCLE_DIR, targetSlug, MP_MAPCYCLE_EXT );
+		idFile *file = fileSystem->OpenFileWrite( relPath.c_str(), "fs_savepath" );
+		if ( file != NULL ) {
+			ok = ( file->Write( buf, bytes ) == bytes );
+			fileSystem->CloseFile( file );
+		}
+	}
+	delete[] buf;
+	if ( !ok ) {
+		common->Warning( "retained UI: failed to write map cycle '%s'", targetSlug );
+		return false;
+	}
+	retainedCreateCycleSlug = targetSlug;
+	cvarSystem->SetCVarString( "g_mapCycleFile", targetSlug, CVAR_ARCHIVE );
+
+	char legacyBuf[ 2048 ];
+	if ( retainedCreateCycle.ExportLegacyList( legacyBuf, sizeof( legacyBuf ) ) >= 0 ) {
+		cvarSystem->SetCVarString( "si_mapCycle", legacyBuf, CVAR_ARCHIVE );
+	}
+	return true;
+#else
+	(void)slug;
+	return false;
+#endif
+}
+
+/*
+===============
+idSessionLocal::PublishRetainedCreateCycle
+
+Publishes the active cycle playlist, preset choices, step editor state, and
+map-tile cycle badges to createserver.rui.
+===============
+*/
+void idSessionLocal::PublishRetainedCreateCycle( idUserInterface *gui ) {
+#ifndef ID_DEDICATED
+	if ( gui == NULL ) {
+		return;
+	}
+	const int count = retainedCreateCycle.Count();
+	if ( count == 0 ) {
+		retainedCreateCycleSelected = -1;
+	} else if ( retainedCreateCycleSelected < 0 || retainedCreateCycleSelected >= count ) {
+		retainedCreateCycleSelected = 0;
+	}
+
+	const int enabledCount = retainedCreateCycle.EnabledCount();
+	const bool namedSaved = !retainedCreateCycleSlug.IsEmpty() && retainedCreateCycleSlug.Icmp( MP_MAPCYCLE_ACTIVE_SLUG ) != 0;
+	const char *defaultLabel = common->GetLanguageDict()->GetString( "#str_234301" );
+	idStr title = retainedCreateCycle.Title();
+	if ( title.IsEmpty() ) {
+		title = count > 0 ? common->GetLanguageDict()->GetString( "#str_231977" ) : defaultLabel;
+	}
+
+	gui->SetStateInt( "create.cycle.count", count );
+	gui->SetStateInt( "create.cycle.enabled_count", enabledCount );
+	gui->SetStateInt( "create.cycle.selected", retainedCreateCycleSelected );
+	gui->SetStateString( "create.cycle.title", title.c_str() );
+	gui->SetStateString( "create.cycle.slug", retainedCreateCycleSlug.c_str() );
+	gui->SetStateBool( "create.cycle.can_delete", namedSaved );
+	gui->SetStateBool( "create.cycle.bounds", retainedCreateCycle.RespectPlayerBounds() );
+	gui->SetStateString( "create.cycle.summary", count > 0 ? va( "%s %d", common->GetLanguageDict()->GetString( "#str_234300" ), count ) : "" );
+	gui->SetStateString( "create.cycle.count_text", count > 0 ? va( "%d", count ) : "" );
+	gui->SetStateString( "create.cycle.save_name", namedSaved ? title.c_str() : "" );
+
+	// Preset choices: 0 = Custom, 1..6 = Built-in templates, 7.. = User saved .cycle files.
+	static const char *const builtinKeys[ RETAINED_CREATE_CYCLE_BUILTIN_COUNT ] = {
+		"#str_234310", "#str_234311", "#str_234312", "#str_234313", "#str_234314", "#str_234315"
+	};
+	int presetTotal = 1 + RETAINED_CREATE_CYCLE_BUILTIN_COUNT + retainedCreateCycleSavedSlugs.Num();
+	if ( presetTotal > RETAINED_CREATE_CYCLE_PRESETS ) {
+		presetTotal = RETAINED_CREATE_CYCLE_PRESETS;
+	}
+	if ( retainedCreateCyclePresetIdx < 0 || retainedCreateCyclePresetIdx >= presetTotal ) {
+		retainedCreateCyclePresetIdx = 0;
+	}
+	gui->SetStateInt( "create.cycle.preset_count", presetTotal );
+	gui->SetStateInt( "create.cycle.preset_index", retainedCreateCyclePresetIdx );
+	for ( int i = 0; i < RETAINED_CREATE_CYCLE_PRESETS; ++i ) {
+		idStr labelText;
+		if ( i == 0 ) {
+			labelText = common->GetLanguageDict()->GetString( "#str_231977" );
+		} else if ( i <= RETAINED_CREATE_CYCLE_BUILTIN_COUNT ) {
+			labelText = common->GetLanguageDict()->GetString( builtinKeys[ i - 1 ] );
+		} else if ( i - 1 - RETAINED_CREATE_CYCLE_BUILTIN_COUNT < retainedCreateCycleSavedTitles.Num() ) {
+			labelText = retainedCreateCycleSavedTitles[ i - 1 - RETAINED_CREATE_CYCLE_BUILTIN_COUNT ];
+		}
+		gui->SetStateString( va( "create.cycle.preset%d", i ), labelText.c_str() );
+	}
+
+	// Visible playlist rows (up to RETAINED_CREATE_CYCLE_ROWS).
+	for ( int i = 0; i < RETAINED_CREATE_CYCLE_ROWS; ++i ) {
+		const mpMapCycleEntry *entry = retainedCreateCycle.Entry( i );
+		if ( entry != NULL ) {
+			const idStr mapName = Session_MapDisplayName( entry->map );
+			const idStr shot = RetainedPauseShot( entry->map );
+			idStr meta;
+			if ( entry->gameType[ 0 ] != '\0' ) {
+				const int mIdx = Session_CycleGameTypeIndex( entry->gameType ) - 1;
+				meta = mIdx >= 0 ? Session_LocalizedGameTypeShort( mIdx ) : idStr( entry->gameType );
+			}
+			if ( entry->preset[ 0 ] != '\0' ) {
+				meta += meta.Length() > 0 ? " · " : "";
+				meta += Session_LocalizedPresetLabel( entry->preset );
+			}
+			if ( entry->scoreLimit >= 0 ) {
+				meta += meta.Length() > 0 ? " · " : "";
+				meta += entry->scoreLimit == 0 ? "∞" : va( "%d", entry->scoreLimit );
+			}
+			if ( entry->timeLimit >= 0 ) {
+				meta += meta.Length() > 0 ? " · " : "";
+				meta += entry->timeLimit == 0 ? "∞m" : va( "%dm", entry->timeLimit );
+			}
+			if ( entry->minPlayers > 0 || entry->maxPlayers > 0 ) {
+				meta += meta.Length() > 0 ? " · " : "";
+				if ( entry->minPlayers > 0 && entry->maxPlayers > 0 ) {
+					meta += va( "%d-%dP", entry->minPlayers, entry->maxPlayers );
+				} else if ( entry->minPlayers > 0 ) {
+					meta += va( "%d+P", entry->minPlayers );
+				} else {
+					meta += va( "1-%dP", entry->maxPlayers );
+				}
+			}
+			if ( meta.IsEmpty() ) {
+				meta = defaultLabel;
+			}
+			gui->SetStateString( va( "create.cycle.row%d.num", i ), va( "%02d", i + 1 ) );
+			gui->SetStateString( va( "create.cycle.row%d.name", i ), mapName.c_str() );
+			gui->SetStateString( va( "create.cycle.row%d.meta", i ), meta.c_str() );
+			gui->SetStateString( va( "create.cycle.row%d.shot", i ), shot.c_str() );
+			gui->SetStateBool( va( "create.cycle.row%d.enabled", i ), entry->enabled );
+			gui->SetStateBool( va( "create.cycle.row%d.customized", i ), entry->HasOverrides() );
+		} else {
+			gui->SetStateString( va( "create.cycle.row%d.num", i ), "" );
+			gui->SetStateString( va( "create.cycle.row%d.name", i ), "" );
+			gui->SetStateString( va( "create.cycle.row%d.meta", i ), "" );
+			gui->SetStateString( va( "create.cycle.row%d.shot", i ), "" );
+			gui->SetStateBool( va( "create.cycle.row%d.enabled", i ), true );
+			gui->SetStateBool( va( "create.cycle.row%d.customized", i ), false );
+		}
+	}
+
+	// Step editor modal bindings for the selected step.
+	const mpMapCycleEntry *sel = retainedCreateCycle.Entry( retainedCreateCycleSelected );
+	if ( sel != NULL ) {
+		idStr code = sel->map;
+		code.StripLeadingOnce( "mp/" );
+		gui->SetStateString( "create.cycle.edit_title", va( "#%d · %s", retainedCreateCycleSelected + 1, Session_MapDisplayName( sel->map ).c_str() ) );
+		gui->SetStateString( "create.cycle.edit_code", code.c_str() );
+		gui->SetStateString( "create.cycle.edit_shot", RetainedPauseShot( sel->map ).c_str() );
+		gui->SetStateBool( "create.cycle.edit_enabled", sel->enabled );
+		gui->SetStateInt( "create.cycle.edit_gametype", Session_CycleGameTypeIndex( sel->gameType ) );
+		gui->SetStateInt( "create.cycle.edit_preset", Session_CyclePresetIndex( sel->preset ) );
+		gui->SetStateInt( "create.cycle.edit_scorelimit", sel->scoreLimit );
+		gui->SetStateInt( "create.cycle.edit_timelimit", sel->timeLimit );
+		gui->SetStateInt( "create.cycle.edit_minplayers", sel->minPlayers );
+		gui->SetStateInt( "create.cycle.edit_maxplayers", sel->maxPlayers );
+	} else {
+		gui->SetStateString( "create.cycle.edit_title", "" );
+		gui->SetStateString( "create.cycle.edit_code", "" );
+		gui->SetStateString( "create.cycle.edit_shot", RETAINED_LOAD_GENERIC_SHOT );
+		gui->SetStateBool( "create.cycle.edit_enabled", true );
+		gui->SetStateInt( "create.cycle.edit_gametype", 0 );
+		gui->SetStateInt( "create.cycle.edit_preset", 0 );
+		gui->SetStateInt( "create.cycle.edit_scorelimit", -1 );
+		gui->SetStateInt( "create.cycle.edit_timelimit", -1 );
+		gui->SetStateInt( "create.cycle.edit_minplayers", 0 );
+		gui->SetStateInt( "create.cycle.edit_maxplayers", 0 );
+	}
+
+	// Refresh cycle step badges on currently displayed map tiles/rows.
+	for ( int row = 0; row < RETAINED_CREATE_MAP_ROWS; ++row ) {
+		const int index = retainedCreateMapFirst + row;
+		idStr cycleBadge;
+		if ( index < retainedCreateMaps.Num() ) {
+			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ index ] );
+			if ( dict != NULL ) {
+				int firstStep = -1;
+				const int occ = retainedCreateCycle.CountOccurrences( dict->GetString( "path" ), &firstStep );
+				if ( occ == 1 ) {
+					cycleBadge = va( "#%d", firstStep + 1 );
+				} else if ( occ > 1 ) {
+					cycleBadge = va( "x%d", occ );
+				}
+			}
+		}
+		gui->SetStateString( va( "create.map%d.cycle", row ), cycleBadge.c_str() );
+	}
+	gui->StateChanged( common->GetPresentationTime() );
+#endif
+}
+
+/*
+===============
+idSessionLocal::HandleRetainedCreateCycleRequest
+
+Handles all Start Server Map Cycle Builder commands: adding maps, reordering,
+duplicating, removing, shuffling, preset templates, saving/deleting named
+.cycle files, and editing per-step overrides.
+===============
+*/
+void idSessionLocal::HandleRetainedCreateCycleRequest( idUserInterface *gui, const char *request ) {
+#ifndef ID_DEDICATED
+	const auto commitCycle = [&]( bool markCustom ) {
+		if ( markCustom ) {
+			retainedCreateCyclePresetIdx = 0;
+			if ( retainedCreateCycleSlug.IsEmpty() ) {
+				retainedCreateCycleSlug = MP_MAPCYCLE_ACTIVE_SLUG;
+			}
+		}
+		if ( retainedCreateCycle.Count() > 0 && cvarSystem->GetCVarInteger( "g_mapRotation" ) == 0 ) {
+			// Enabling a custom cycle automatically switches Same Map -> In Order so it plays!
+			cvarSystem->SetCVarInteger( "g_mapRotation", 1, CVAR_ARCHIVE );
+		}
+		SaveRetainedCreateCycle( retainedCreateCycleSlug.c_str() );
+		PublishRetainedCreateServer( gui );
+		PublishRetainedCreateCycle( gui );
+	};
+
+	if ( !idStr::Icmp( request, "createCycleAddSelected" ) || !idStr::Icmp( request, "createCycleAddRow" ) ) {
+		int targetIdx = retainedCreateMapSelected;
+		if ( !idStr::Icmp( request, "createCycleAddRow" ) ) {
+			const int row = gui->State().GetInt( "create.pick", "-1" );
+			targetIdx = ( row >= 0 && row < RETAINED_CREATE_MAP_ROWS ) ? ( retainedCreateMapFirst + row ) : -1;
+		}
+		if ( targetIdx >= 0 && targetIdx < retainedCreateMaps.Num() ) {
+			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ targetIdx ] );
+			if ( dict != NULL ) {
+				const char *mapPath = dict->GetString( "path" );
+				const char *baseType = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
+				const char *stepMode = "";
+				// If adding a map that doesn't support the server's base mode (via All Maps filter),
+				// automatically assign its first supported MP mode so the step is immediately playable!
+				if ( !MapSupportsStartServerGameType( dict, baseType ) ) {
+					for ( int m = 0; m < RETAINED_CREATE_GAMETYPE_COUNT; ++m ) {
+						if ( MapSupportsStartServerGameType( dict, RETAINED_CREATE_GAMETYPES[ m ] ) ) {
+							stepMode = RETAINED_CREATE_GAMETYPES[ m ];
+							break;
+						}
+					}
+				}
+				const int added = retainedCreateCycle.AppendMap( mapPath, stepMode );
+				if ( added >= 0 ) {
+					retainedCreateCycleSelected = added;
+					commitCycle( true );
+				}
+			}
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleSelect" ) ) {
+		const int row = gui->State().GetInt( "create.cycle.pick", "-1" );
+		if ( row >= 0 && row < retainedCreateCycle.Count() ) {
+			retainedCreateCycleSelected = row;
+			const mpMapCycleEntry *step = retainedCreateCycle.Entry( row );
+			if ( step != NULL ) {
+				// Preview the selected step's map in the Hero Banner & map gallery if listed.
+				for ( int i = 0; i < retainedCreateMaps.Num(); ++i ) {
+					const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ i ] );
+					if ( dict != NULL && !idStr::Icmp( dict->GetString( "path" ), step->map ) ) {
+						retainedCreateMapSelected = i;
+						PublishRetainedCreateMaps( gui, false );
+						break;
+					}
+				}
+			}
+			PublishRetainedCreateCycle( gui );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleMoveUp" ) ) {
+		const int row = gui->State().GetInt( "create.cycle.pick", "-1" );
+		const int target = ( row >= 0 && row < retainedCreateCycle.Count() ) ? row : retainedCreateCycleSelected;
+		if ( target > 0 && retainedCreateCycle.Move( target, target - 1 ) ) {
+			retainedCreateCycleSelected = target - 1;
+			commitCycle( true );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleMoveDown" ) ) {
+		const int row = gui->State().GetInt( "create.cycle.pick", "-1" );
+		const int target = ( row >= 0 && row < retainedCreateCycle.Count() ) ? row : retainedCreateCycleSelected;
+		if ( target >= 0 && target + 1 < retainedCreateCycle.Count() && retainedCreateCycle.Move( target, target + 1 ) ) {
+			retainedCreateCycleSelected = target + 1;
+			commitCycle( true );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleRemove" ) ) {
+		const int row = gui->State().GetInt( "create.cycle.pick", "-1" );
+		const int target = ( row >= 0 && row < retainedCreateCycle.Count() ) ? row : retainedCreateCycleSelected;
+		if ( target >= 0 && retainedCreateCycle.Remove( target ) ) {
+			if ( retainedCreateCycleSelected >= retainedCreateCycle.Count() ) {
+				retainedCreateCycleSelected = retainedCreateCycle.Count() - 1;
+			}
+			commitCycle( true );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleDuplicate" ) ) {
+		if ( retainedCreateCycleSelected >= 0 ) {
+			const int dup = retainedCreateCycle.Duplicate( retainedCreateCycleSelected );
+			if ( dup >= 0 ) {
+				retainedCreateCycleSelected = dup;
+				commitCycle( true );
+			}
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleResetStep" ) ) {
+		mpMapCycleEntry *step = retainedCreateCycle.EntryMutable( retainedCreateCycleSelected );
+		if ( step != NULL ) {
+			step->gameType[ 0 ] = '\0';
+			step->preset[ 0 ] = '\0';
+			step->scoreLimit = -1;
+			step->timeLimit = -1;
+			step->minPlayers = 0;
+			step->maxPlayers = 0;
+			step->enabled = true;
+			step->ClearCustomSettings();
+			commitCycle( true );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleShuffle" ) ) {
+		if ( retainedCreateCycle.Count() >= 2 ) {
+			const uint32_t seed = static_cast<uint32_t>( Sys_Milliseconds() ^ ( retainedCreateCycle.Revision() * 2654435761u ) );
+			retainedCreateCycle.Shuffle( seed );
+			retainedCreateCycleSelected = 0;
+			commitCycle( true );
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleClear" ) ) {
+		retainedCreateCycle.Clear();
+		retainedCreateCycleSlug.Clear();
+		retainedCreateCycleSelected = -1;
+		retainedCreateCyclePresetIdx = 0;
+		SaveRetainedCreateCycle( "" );
+		PublishRetainedCreateServer( gui );
+		PublishRetainedCreateCycle( gui );
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleFillMode" ) ) {
+		Session_BuildCycleTemplate( 1, retainedCreateCycle );
+		retainedCreateCycleSlug = MP_MAPCYCLE_ACTIVE_SLUG;
+		retainedCreateCyclePresetIdx = 1;
+		retainedCreateCycleSelected = retainedCreateCycle.Count() > 0 ? 0 : -1;
+		commitCycle( false );
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleSave" ) ) {
+		const idStr rawName = Session_RetainedCreateText( gui, "create.cycle.save_name", MP_MAPCYCLE_NAME_BYTES - 1 );
+		char slug[ MP_MAPCYCLE_NAME_BYTES ];
+		if ( retainedCreateCycle.Count() > 0 && mpMapCycle::SanitizeSlug( rawName.c_str(), slug ) &&
+			idStr::Icmp( slug, MP_MAPCYCLE_ACTIVE_SLUG ) != 0 ) {
+			retainedCreateCycle.SetTitle( rawName.c_str() );
+			if ( SaveRetainedCreateCycle( slug ) ) {
+				ScanRetainedCreateCyclePresets();
+				retainedCreateCyclePresetIdx = 0;
+				for ( int i = 0; i < retainedCreateCycleSavedSlugs.Num(); ++i ) {
+					if ( !retainedCreateCycleSavedSlugs[ i ].Icmp( slug ) ) {
+						retainedCreateCyclePresetIdx = 1 + RETAINED_CREATE_CYCLE_BUILTIN_COUNT + i;
+						break;
+					}
+				}
+				PublishRetainedCreateCycle( gui );
+			}
+		}
+		return;
+	}
+	if ( !idStr::Icmp( request, "createCycleDeleteSaved" ) ) {
+		if ( !retainedCreateCycleSlug.IsEmpty() && retainedCreateCycleSlug.Icmp( MP_MAPCYCLE_ACTIVE_SLUG ) != 0 &&
+			mpMapCycle::IsSafeSlug( retainedCreateCycleSlug.c_str() ) ) {
+			const idStr relPath = va( "%s/%s%s", MP_MAPCYCLE_DIR, retainedCreateCycleSlug.c_str(), MP_MAPCYCLE_EXT );
+			fileSystem->RemoveFile( relPath.c_str() );
+			retainedCreateCycleSlug = retainedCreateCycle.Count() > 0 ? MP_MAPCYCLE_ACTIVE_SLUG : "";
+			retainedCreateCyclePresetIdx = 0;
+			ScanRetainedCreateCyclePresets();
+			SaveRetainedCreateCycle( retainedCreateCycleSlug.c_str() );
+			PublishRetainedCreateCycle( gui );
+		}
+		return;
+	}
+
+	static const char *const valueVerbs[] = {
+		"createCycleBounds", "createCyclePreset",
+		"createCycleStepEnabled", "createCycleStepGameType", "createCycleStepPreset",
+		"createCycleStepScoreLimit", "createCycleStepTimeLimit",
+		"createCycleStepMinPlayers", "createCycleStepMaxPlayers"
+	};
+	int field = -1, value = 0;
+	if ( Session_RetainedValueRequest( request, valueVerbs, static_cast<int>( sizeof( valueVerbs ) / sizeof( valueVerbs[ 0 ] ) ), field, value ) ) {
+		if ( field == 0 ) {
+			retainedCreateCycle.SetRespectPlayerBounds( value != 0 );
+			commitCycle( false );
+		} else if ( field == 1 ) {
+			if ( value == 0 ) {
+				retainedCreateCyclePresetIdx = 0;
+				PublishRetainedCreateCycle( gui );
+			} else if ( value >= 1 && value <= RETAINED_CREATE_CYCLE_BUILTIN_COUNT ) {
+				Session_BuildCycleTemplate( value, retainedCreateCycle );
+				retainedCreateCycleSlug = MP_MAPCYCLE_ACTIVE_SLUG;
+				retainedCreateCyclePresetIdx = value;
+				retainedCreateCycleSelected = retainedCreateCycle.Count() > 0 ? 0 : -1;
+				// Preview step #1 map immediately.
+				if ( const mpMapCycleEntry *first = retainedCreateCycle.Entry( 0 ) ) {
+					cvarSystem->SetCVarString( "si_map", first->map, CVAR_ARCHIVE );
+				}
+				commitCycle( false );
+				PublishRetainedCreateMaps( gui, true );
+				PublishRetainedCreateCycle( gui );
+			} else {
+				const int savedIdx = value - 1 - RETAINED_CREATE_CYCLE_BUILTIN_COUNT;
+				if ( savedIdx >= 0 && savedIdx < retainedCreateCycleSavedSlugs.Num() ) {
+					const char *slug = retainedCreateCycleSavedSlugs[ savedIdx ].c_str();
+					idStr text;
+					mpMapCycle parsed;
+					mpMapCycleReport report;
+					if ( Session_ReadCycleFileText( slug, text ) && parsed.Parse( text.c_str(), text.Length(), report ) ) {
+						retainedCreateCycle = parsed;
+						retainedCreateCycleSlug = slug;
+						retainedCreateCyclePresetIdx = value;
+						retainedCreateCycleSelected = retainedCreateCycle.Count() > 0 ? 0 : -1;
+						if ( const mpMapCycleEntry *first = retainedCreateCycle.Entry( 0 ) ) {
+							cvarSystem->SetCVarString( "si_map", first->map, CVAR_ARCHIVE );
+						}
+						commitCycle( false );
+						PublishRetainedCreateMaps( gui, true );
+						PublishRetainedCreateCycle( gui );
+					}
+				}
+			}
+		} else {
+			mpMapCycleEntry *step = retainedCreateCycle.EntryMutable( retainedCreateCycleSelected );
+			if ( step == NULL ) {
+				return;
+			}
+			switch ( field ) {
+				case 2: // enabled
+					step->enabled = ( value != 0 );
+					break;
+				case 3: // gametype
+					if ( value == 0 ) {
+						step->gameType[ 0 ] = '\0';
+					} else if ( value >= 1 && value <= RETAINED_CREATE_GAMETYPE_COUNT ) {
+						idStr::Copynz( step->gameType, RETAINED_CREATE_GAMETYPES[ value - 1 ], sizeof( step->gameType ) );
+					}
+					break;
+				case 4: // preset
+					if ( value == 0 ) {
+						step->preset[ 0 ] = '\0';
+					} else if ( value >= 1 && value <= RETAINED_CREATE_PRESET_COUNT ) {
+						idStr::Copynz( step->preset, RETAINED_CREATE_PRESETS[ value - 1 ].name, sizeof( step->preset ) );
+					}
+					break;
+				case 5: // scoreLimit
+					if ( value >= -1 && value <= MP_MAPCYCLE_MAX_SCORE_LIMIT ) {
+						step->scoreLimit = value;
+					}
+					break;
+				case 6: // timeLimit
+					if ( value >= -1 && value <= MP_MAPCYCLE_MAX_TIME_LIMIT ) {
+						step->timeLimit = value;
+					}
+					break;
+				case 7: // minPlayers
+					if ( value >= 0 && value <= MP_MAPCYCLE_MAX_PLAYERS ) {
+						step->minPlayers = value;
+						if ( step->maxPlayers > 0 && step->maxPlayers < step->minPlayers ) {
+							step->maxPlayers = step->minPlayers;
+						}
+					}
+					break;
+				case 8: // maxPlayers
+					if ( value >= 0 && value <= MP_MAPCYCLE_MAX_PLAYERS ) {
+						step->maxPlayers = value;
+						if ( step->maxPlayers > 0 && step->minPlayers > step->maxPlayers ) {
+							step->minPlayers = step->maxPlayers;
+						}
+					}
+					break;
+				default:
+					return;
+			}
+			commitCycle( true );
+		}
+		return;
+	}
+	common->Warning( "retained UI: unhandled Create Server cycle request '%s'", request );
+#endif
+}
+
 /*
 ===============
 idSessionLocal::HandleRetainedCreateServerRequest
@@ -11374,16 +12225,45 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 	if ( !idStr::Icmp( request, "createStart" ) ) {
 		Session_SyncRetainedCreateProfile();
 		cvarSystem->SetCVarString( "si_gameType", RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ], CVAR_ARCHIVE );
+		const int rotMode = cvarSystem->GetCVarInteger( "g_mapRotation" );
+		if ( retainedCreateCycle.EnabledCount() > 0 && ( rotMode == 1 || rotMode == 2 ) ) {
+			SaveRetainedCreateCycle( retainedCreateCycleSlug.c_str() );
+			// If the currently highlighted start map is not in the active cycle, start on the first enabled cycle step.
+			const char *currentMap = cvarSystem->GetCVarString( "si_map" );
+			bool inCycle = false;
+			const mpMapCycleEntry *firstEnabled = NULL;
+			for ( int i = 0; i < retainedCreateCycle.Count(); ++i ) {
+				const mpMapCycleEntry *step = retainedCreateCycle.Entry( i );
+				if ( step == NULL || !step->enabled ) {
+					continue;
+				}
+				if ( firstEnabled == NULL ) {
+					firstEnabled = step;
+				}
+				if ( currentMap != NULL && !idStr::Icmp( step->map, currentMap ) ) {
+					inCycle = true;
+				}
+			}
+			if ( !inCycle && firstEnabled != NULL ) {
+				cvarSystem->SetCVarString( "si_map", firstEnabled->map, CVAR_ARCHIVE );
+			}
+		}
 		StartMenuServer();
 		return;
 	}
 	if ( !idStr::Icmp( request, "createResetDefaults" ) ) {
 		bool gameTypeChanged = false;
 		Session_ResetRetainedCreateDefaults( gameTypeChanged );
+		retainedCreateCycle.Clear();
+		retainedCreateCycleSlug.Clear();
+		retainedCreateCycleSelected = -1;
+		retainedCreateCyclePresetIdx = 0;
+		SaveRetainedCreateCycle( "" );
 		PublishRetainedCreateServer( gui );
 		if ( gameTypeChanged ) {
 			PublishRetainedCreateMaps( gui, true );
 		}
+		PublishRetainedCreateCycle( gui );
 		return;
 	}
 	if ( !idStr::Icmp( request, "createRevert" ) ) {
@@ -11430,6 +12310,15 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 	if ( !idStr::Icmp( request, "createMapSearchClear" ) ) {
 		retainedCreateMapSearch.Clear();
 		PublishRetainedCreateMaps( gui, true );
+		return;
+	}
+	if ( !idStr::Icmp( request, "createMapAllModes" ) ) {
+		retainedCreateMapAllModes = !retainedCreateMapAllModes;
+		PublishRetainedCreateMaps( gui, true );
+		return;
+	}
+	if ( !idStr::Icmpn( request, "createCycle", 11 ) ) {
+		HandleRetainedCreateCycleRequest( gui, request );
 		return;
 	}
 	if ( !idStr::Icmp( request, "createBanList" ) ) {
@@ -14770,6 +15659,29 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		// Apply closes the menu where it changes the server, as the stock
 		// page's did.
 		command = "retained adminApply";
+	} else if ( !idStr::Icmp( request, "mpAdminNextMap" ) ) {
+		command = "retained adminNextMap";
+	} else if ( !idStr::Icmp( request, "mpQueueMap" ) ) {
+		const int slot = gui->State().GetInt( "card.queue_slot", "-1" );
+		if ( slot < 0 || slot >= 16 ) {
+			common->Warning( "retained UI: the multiplayer card asked for queue slot %d", slot );
+			return;
+		}
+		gameCommand = va( "retained queueMap %d", slot );
+		command = gameCommand.c_str();
+	} else if ( !idStr::Icmp( request, "mpQueueClear" ) ) {
+		command = "retained queueClear";
+	} else if ( !idStr::Icmp( request, "mpSummaryPick" ) ) {
+		if ( !RetainedSummaryCovers() ) {
+			return;
+		}
+		const int choice = gui->State().GetInt( "card.summary_pick", "-1" );
+		if ( choice < 0 || choice >= 3 ) {
+			common->Warning( "retained UI: the match summary asked for pick choice %d", choice );
+			return;
+		}
+		gameCommand = va( "retained summaryPick %d", choice );
+		command = gameCommand.c_str();
 	} else if ( Session_RetainedValueRequest( request, RETAINED_MP_ADMIN_FIELDS,
 		static_cast<int>( sizeof( RETAINED_MP_ADMIN_FIELDS ) / sizeof( RETAINED_MP_ADMIN_FIELDS[0] ) ), voteField, voteValue ) ) {
 		// A drafted server setting changes, and the menu stays open.

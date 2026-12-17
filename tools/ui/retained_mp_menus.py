@@ -1436,8 +1436,9 @@ def server_page(doc: Document, index: int, ident: str, width: float, height: flo
     """The Server page (section 14.18): the name and address, the server's
     message in #FFFF8D, the rules in two columns (mode, map, limits, players,
     friendly fire, balance, next map, and the ruleset with the modifiers) and
-    the map rotation, the current map in orange, its heading only where the
-    server lists one. It has no actions; its tab keeps the focus."""
+    the interactive map rotation / cycle list (showing per-step mode/preset
+    overrides, current map in orange, NEXT marker, click-to-queue when
+    g_mapQueue is enabled, and the live player queue strip)."""
     page_width = width - 2 * INSET
     doc.state.update({
         "mp.server.name": {"type": "string", "initial": ""},
@@ -1445,18 +1446,29 @@ def server_page(doc: Document, index: int, ident: str, width: float, height: flo
         "mp.server.message": {"type": "string", "initial": ""},
         **{f"mp.rule{rule}": {"type": "string", "initial": ""} for rule in range(len(RULES))},
         **{f"mp.rotation{slot}": {"type": "string", "initial": ""} for slot in range(ROTATION_SLOTS)},
+        **{f"mp.rotation{slot}.meta": {"type": "string", "initial": ""} for slot in range(ROTATION_SLOTS)},
+        **{f"mp.rotation{slot}.next": {"type": "boolean", "initial": False} for slot in range(ROTATION_SLOTS)},
         "mp.rotation_count": {"type": "number", "initial": 0},
         "mp.rotation_current": {"type": "number", "initial": -1},
+        "mp.queue.enabled": {"type": "boolean", "initial": False},
+        "mp.queue.count": {"type": "number", "initial": 0},
+        "mp.queue.summary": {"type": "string", "initial": ""},
+        "mp.queue.mine": {"type": "string", "initial": ""},
+        "card.queue_slot": {"type": "number", "initial": -1},
     })
-    name = label("server-name", PLACEHOLDER, {**absolute(left=0, top=0, width=page_width, height=28),
-                 **typeface("marine", 20, 28, [1, 1, 1, 0.9]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")})
+    doc.session("mpQueueMap", "mpQueueMap")
+    doc.session("mpQueueClear", "mpQueueClear")
+    on_tab = {"op": "==", "args": [{"state": "card.tab"}, index]}
+
+    name = label("server-name", PLACEHOLDER, {**absolute(left=0, top=0, width=page_width, height=26),
+                 **typeface("marine", 20, 26, [1, 1, 1, 0.9]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")})
     addr_w = math.ceil(max(b.text_width("lowpixel", text, 14) for text in any_text("#str_231030").values())) + 8
-    address_label = label("server-address-label", "#str_231030", {**absolute(left=0, top=30, width=addr_w, height=20),
-                          **typeface("lowpixel", 14, 20, HEADING), "white-space": keyword("nowrap")})
-    address = label("server-address", PLACEHOLDER, {**absolute(left=addr_w + 6, top=30, width=page_width - addr_w - 6, height=20),
-                    **typeface("profont", 15, 20, [1, 1, 1, 0.75]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")})
-    message = label("server-message", PLACEHOLDER, {**absolute(left=0, top=56, width=page_width, height=60),
-                    **typeface("lowpixel", 17, 20, b.rgb("#FFFF8D")), "white-space": keyword("pre-line"), "overflow": keyword("hidden")})
+    address_label = label("server-address-label", "#str_231030", {**absolute(left=0, top=28, width=addr_w, height=19),
+                          **typeface("lowpixel", 14, 19, HEADING), "white-space": keyword("nowrap")})
+    address = label("server-address", PLACEHOLDER, {**absolute(left=addr_w + 6, top=28, width=page_width - addr_w - 6, height=19),
+                    **typeface("profont", 15, 19, [1, 1, 1, 0.75]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")})
+    message = label("server-message", PLACEHOLDER, {**absolute(left=0, top=51, width=page_width, height=44),
+                    **typeface("lowpixel", 16, 19, b.rgb("#FFFF8D")), "white-space": keyword("pre-line"), "overflow": keyword("hidden")})
     for node, state in (("server-name", "mp.server.name"), ("server-address", "mp.server.address"), ("server-message", "mp.server.message")):
         doc.bind(f"{node}.text", node, "text", {"state": state})
     # Two columns of rules, the left one wider for the limits; each column's
@@ -1469,34 +1481,177 @@ def server_page(doc: Document, index: int, ident: str, width: float, height: flo
                for start, stop in ((0, 4), (4, len(RULES)))]
     for rule, key in enumerate(RULES):
         side = 0 if rule < 4 else 1
-        left, top = columns_x[side], 124 + 24 * (rule % 4)
-        rules.append(label(f"server-rule-{rule}-label", key, {**absolute(left=left, top=top, width=round(label_w[side], 3), height=22),
-                           **typeface("lowpixel", 14, 22, HEADING), "white-space": keyword("nowrap")}))
+        left, top = columns_x[side], 100 + 22 * (rule % 4)
+        rules.append(label(f"server-rule-{rule}-label", key, {**absolute(left=left, top=top, width=round(label_w[side], 3), height=20),
+                           **typeface("lowpixel", 14, 20, HEADING), "white-space": keyword("nowrap")}))
         value_left = round(left + label_w[side] + 6, 3)
         value = label(f"server-rule-{rule}", PLACEHOLDER, {**absolute(left=value_left, top=top, width=round(columns_w[side] - label_w[side] - 6, 3),
-                      height=22), **typeface("lowpixel", 15, 22, [1, 1, 1, 0.85]), "white-space": keyword("nowrap"), "overflow": keyword("hidden")})
+                      height=20), **typeface("lowpixel", 15, 20, [1, 1, 1, 0.85]), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
+                      "text-overflow": keyword("ellipsis")})
         doc.bind(f"server-rule-{rule}.text", f"server-rule-{rule}", "text", {"state": f"mp.rule{rule}"})
         rules.append(value)
-    heading = label("server-rotation-label", "#str_231029", {**absolute(left=0, top=228, width=page_width, height=20),
-                    **typeface("lowpixel", 14, 20, HEADING), "white-space": keyword("nowrap"), "display": keyword("none")})
+
+    has_rot = {"op": ">", "args": [{"state": "mp.rotation_count"}, 0]}
+    queue_on = {"state": "mp.queue.enabled"}
+    has_queue = {"op": ">", "args": [{"state": "mp.queue.count"}, 0]}
+    has_mine = {"op": "!=", "args": [{"state": "mp.queue.mine"}, ""]}
+
+    heading = label("server-rotation-label", "#str_231029", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-shrink": number(0), "margin-right": length(10),
+        **typeface("lowpixel", 14, 22, HEADING), "white-space": keyword("nowrap"),
+    })
     doc.bind("server-rotation-label.display", "server-rotation-label", "display",
-             {"op": "select", "args": [{"op": ">", "args": [{"state": "mp.rotation_count"}, 0]}, "block", "none"]})
+             {"op": "select", "args": [has_rot, "block", "none"]})
+
+    q_hint = label("server-queue-hint", "#str_234344", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-grow": number(1), "min-width": length(0),
+        **typeface("lowpixel", 12, 22, [1, 1, 1, 0.48]), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
+        "text-overflow": keyword("ellipsis"),
+    })
+    doc.bind("server-queue-hint.display", "server-queue-hint", "display",
+             {"op": "select", "args": [{"op": "&&", "args": [has_rot, {"op": "&&", "args": [queue_on, {"op": "!", "args": [has_queue]}]}]}, "block", "none"]})
+
+    q_tag = label("server-queue-tag", "#str_234306", {
+        "position": keyword("relative"), "display": keyword("block"), "flex-shrink": number(0),
+        "padding-left": length(5), "padding-right": length(5), "margin-right": length(6),
+        "background-color": colour(rgb(ORANGE, 0.88)),
+        **typeface("marine", 10.5, 16, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+    })
+    q_sum = label("server-queue-summary", PLACEHOLDER, {
+        "position": keyword("relative"), "display": keyword("block"), "flex-grow": number(1), "min-width": length(0),
+        **typeface("lowpixel", 12.5, 20, rgb(VALUE)), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
+        "text-overflow": keyword("ellipsis"),
+    })
+    doc.bind("server-queue-summary.text", "server-queue-summary", "text", {"state": "mp.queue.summary"})
+
+    clr_bg = vector("server-queue-clear-bg", {**FULL, "opacity": number(0.8), "pointer-events": keyword("none")}, [
+        path("p", [(4, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1}), (0, 4)],
+             fill=solid([0.05, 0.07, 0.045, 0.9]), stroke=stroke(solid(rgb(OLIVE, 0.7)), 1.0)),
+    ])
+    clr_lbl = label("server-queue-clear-lbl", "#str_234284", {
+        "position": keyword("relative"), "display": keyword("block"),
+        **typeface("marine", 10.5, 18, [1, 1, 1, 0.9]), "white-space": keyword("nowrap"), "pointer-events": keyword("none"),
+    })
+    clr_ids = doc.states("server-queue-clear", {
+        "default": [("server-queue-clear-bg", "opacity", number(0.8)), ("server-queue-clear-lbl", "color", colour([1, 1, 1, 0.9]))],
+        "hover": [("server-queue-clear-bg", "opacity", number(1)), ("server-queue-clear-lbl", "color", colour(rgb(ORANGE)))],
+        "focus": [("server-queue-clear-bg", "opacity", number(1)), ("server-queue-clear-lbl", "color", colour(rgb(ORANGE)))],
+        "pressed": [("server-queue-clear-bg", "opacity", number(1)), ("server-queue-clear-lbl", "color", colour([1, 1, 1, 1]))],
+        "disabled": [("server-queue-clear-bg", "opacity", number(0.35)), ("server-queue-clear-lbl", "color", colour([1, 1, 1, 0.4]))],
+    })
+    q_clear = group("server-queue-clear", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "justify-content": keyword("center"),
+        "height": length(19), "padding-left": length(8), "padding-right": length(8), "margin-left": length(8),
+        "flex-shrink": number(0),
+    }, [clr_bg, clr_lbl], control={"role": "button", "label": "#str_234284", "action": "mpQueueClear", "states": clr_ids})
+    doc.bind("server-queue-clear.display", "server-queue-clear", "display", {"op": "select", "args": [has_mine, "flex", "none"]})
+    doc.bind("server-queue-clear.enabled", "server-queue-clear", "enabled", {"op": "&&", "args": [on_tab, has_mine]})
+
+    q_bar = group("server-queue-bar", {
+        "position": keyword("relative"), "display": keyword("none"), "flex-direction": keyword("row"),
+        "align-items": keyword("center"), "flex-grow": number(1), "min-width": length(0),
+    }, [q_tag, q_sum, q_clear])
+    doc.bind("server-queue-bar.display", "server-queue-bar", "display", {"op": "select", "args": [has_queue, "flex", "none"]})
+
+    rot_header = group("server-rotation-header", {
+        **absolute(left=0, top=194, width=page_width, height=22),
+        "display": keyword("flex"), "flex-direction": keyword("row"), "align-items": keyword("center"),
+    }, [heading, q_hint, q_bar])
+
     rotation = []
-    columns, pitch_x = 4, page_width / 4
+    columns = 4 if page_width >= 700 else 3
+    col_pct = round(100.0 / columns, 3)
+    hot = rgb(ORANGE)
     for slot in range(ROTATION_SLOTS):
         node = f"server-rotation-{slot}"
-        rotation.append(label(node, PLACEHOLDER, {**absolute(left=pitch_x * (slot % columns), top=250 + 19 * (slot // columns),
-                                                            width=pitch_x - 8, height=19),
-                              **typeface("lowpixel", 15, 19, [1, 1, 1, 0.7]), "white-space": keyword("nowrap"), "overflow": keyword("hidden"),
-                              "display": keyword("none")}))
-        doc.bind(f"{node}.text", node, "text", {"state": f"mp.rotation{slot}"})
-        doc.bind(f"{node}.display", node, "display",
-                 {"op": "select", "args": [{"op": "<", "args": [slot, {"state": "mp.rotation_count"}]}, "block", "none"]})
+        chip = f"server-rotation-chip-{slot}"
+        vis = {"op": "<", "args": [slot, {"state": "mp.rotation_count"}]}
         current = {"op": "==", "args": [{"state": "mp.rotation_current"}, slot]}
-        hot = rgb(ORANGE)
+        is_next = {"state": f"mp.rotation{slot}.next"}
+        has_meta = {"op": "!=", "args": [{"state": f"mp.rotation{slot}.meta"}, ""]}
+
+        c_bg = vector(f"{chip}-bg", {**FULL, "opacity": number(0.76), "pointer-events": keyword("none")}, [
+            path("f", [(5, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1}), (0, 5)],
+                 fill=solid([0.04, 0.055, 0.035, 0.78]), stroke=stroke(solid(rgb(OLIVE, 0.34)), 1.0)),
+        ])
+        c_cur = vector(f"{chip}-cur", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+            path("f", [(5, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1}), (0, 5)],
+                 fill=solid(rgb(ORANGE, 0.16)), stroke=stroke(solid(rgb(ORANGE, 0.9)), 1.2)),
+        ])
+        doc.bind(f"{chip}-cur.display", f"{chip}-cur", "display", {"op": "select", "args": [current, "block", "none"]})
+
+        c_nxt = label(f"{chip}-next", "#str_234305", {
+            "position": keyword("relative"), "display": keyword("none"), "flex-shrink": number(0), "margin-left": length(4),
+            "padding-left": length(4), "padding-right": length(4), "background-color": colour(rgb(OLIVE, 0.7)),
+            **typeface("marine", 9.0, 13, [1, 1, 1, 0.95]), "white-space": keyword("nowrap"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{chip}-next.display", f"{chip}-next", "display", {"op": "select", "args": [is_next, "block", "none"]})
+
+        name_lbl = label(node, PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("none"), "flex-grow": number(1), "min-width": length(0),
+            **typeface("lowpixel", 13.5, 16, [1, 1, 1, 0.7]), "white-space": keyword("nowrap"),
+            "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{node}.text", node, "text", {"state": f"mp.rotation{slot}"})
+        doc.bind(f"{node}.display", node, "display", {"op": "select", "args": [vis, "block", "none"]})
         doc.bind(f"{node}.color", node, "color", [{"op": "select", "args": [current, hot[channel], rest]}
                                                   for channel, rest in enumerate((1, 1, 1, 0.7))])
-    children = [name, address_label, address, message, *rules, heading, *rotation]
+
+        top_row = group(f"{chip}-top", {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+            "align-items": keyword("center"), "width": length(100, "%"), "pointer-events": keyword("none"),
+        }, [name_lbl, c_nxt])
+
+        meta_lbl = label(f"{chip}-meta", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(100, "%"),
+            **typeface("lowpixel", 10.5, 13, rgb(VALUE, 0.85)), "white-space": keyword("nowrap"),
+            "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{chip}-meta.text", f"{chip}-meta", "text", {"state": f"mp.rotation{slot}.meta"})
+        doc.bind(f"{chip}-meta.display", f"{chip}-meta", "display", {"op": "select", "args": [has_meta, "block", "none"]})
+
+        ev = f"serverQueue{slot}"
+        doc.events[ev] = [
+            {"op": "if", "condition": queue_on,
+             "then": [{"op": "setState", "values": {"card.queue_slot": slot}}, {"op": "action", "action": "mpQueueMap"}]},
+        ]
+        c_ids = doc.states(chip, {
+            "default": [(f"{chip}-bg", "opacity", number(0.76))],
+            "hover": [(f"{chip}-bg", "opacity", number(1.0))],
+            "focus": [(f"{chip}-bg", "opacity", number(1.0))],
+            "pressed": [(f"{chip}-bg", "opacity", number(1.0))],
+            "disabled": [(f"{chip}-bg", "opacity", number(0.76))],
+        })
+        card_btn = group(chip, {
+            "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("column"),
+            "justify-content": keyword("center"), "width": length(100, "%"), "height": length(32),
+            "padding-left": length(8), "padding-right": length(6), "box-sizing": keyword("border-box"),
+        }, [c_bg, c_cur, top_row, meta_lbl], control={
+            "role": "button", "label": PLACEHOLDER, "event": ev, "states": c_ids,
+        })
+        doc.bind(f"{chip}.enabled", chip, "enabled", {"op": "&&", "args": [on_tab, {"op": "&&", "args": [vis, queue_on]}]})
+
+        wrap = group(f"{chip}-wrap", {
+            "position": keyword("relative"), "display": keyword("none"), "width": length(col_pct, "%"),
+            "padding-right": length(5), "padding-bottom": length(5), "box-sizing": keyword("border-box"),
+            "flex-shrink": number(0),
+        }, [card_btn])
+        doc.bind(f"{chip}-wrap.display", f"{chip}-wrap", "display", {"op": "select", "args": [vis, "block", "none"]})
+        rotation.append(wrap)
+
+    rot_grid = group("server-rotation-grid", {
+        "position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
+        "flex-wrap": keyword("wrap"), "width": length(100, "%"),
+    }, rotation)
+    rot_scroll = group("server-rotation-list", {
+        **absolute(left=0, top=218, width=page_width, height=106),
+        "display": keyword("none"), "overflow": keyword("auto"),
+    }, [rot_grid])
+    doc.bind("server-rotation-list.display", "server-rotation-list", "display",
+             {"op": "select", "args": [has_rot, "block", "none"]})
+
+    children = [name, address_label, address, message, *rules, rot_header, rot_scroll]
     return page_group(doc, index, ident, width, height, children, []), f"tab-{ident}"
 
 

@@ -4474,6 +4474,13 @@ void idSessionLocal::Clear() {
 	retainedCreateMapSelected = -1;
 	retainedCreateMapTotal = 0;
 	retainedCreateMapSearch.Clear();
+	retainedCreateMapAllModes = false;
+	retainedCreateCycle.Clear();
+	retainedCreateCycleSlug.Clear();
+	retainedCreateCycleSelected = -1;
+	retainedCreateCyclePresetIdx = 0;
+	retainedCreateCycleSavedSlugs.Clear();
+	retainedCreateCycleSavedTitles.Clear();
 	retainedCreateBanGuids.Clear();
 	retainedCreateBanSelected = -1;
 	guiRetainedJoin = NULL;
@@ -12099,7 +12106,9 @@ void Session_DeclareMultiplayerMenuGameCVars( void ) {
 		{ "bot_minPlayers",			"0",	CVAR_INTEGER },
 		{ "bot_skill",				"3",	CVAR_INTEGER },
 		{ "g_mapRotation",			"1",	CVAR_INTEGER },
+		{ "g_mapCycleFile",			"",		0 },
 		{ "g_mapQueue",				"1",	CVAR_BOOL },
+		{ "g_mapPick",				"0",	CVAR_BOOL },
 		{ "si_itemTimers",			"1",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_timeouts",			"0",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_spectatorLock",		"0",	CVAR_INTEGER | CVAR_SERVERINFO },
