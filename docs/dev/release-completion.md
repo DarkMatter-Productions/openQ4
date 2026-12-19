@@ -12,6 +12,15 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## The Awakening’s Strogg chaingun turret, 19 December 2026
+
+- The turret in Stranarus Trench and the prison now shows its armour plates
+  and worn edges even in deep shadow. From the gunner’s seat you can see the
+  feed rails, brass cartridges and heat vents above the drum. The red sensor
+  sits inside its metal bezel.
+- Install the matching client and Awakening pack together. Your expansion
+  files, saves and controls stay as they are.
+
 ## UI-driven Advanced Map Cycles, In-Game Queue & Match Summary Map Pick, 17 December 2026
 
 - **Delivered full, seamless UI-driven multi-mode map cycle authoring, runtime execution, in-game click-to-queue / cycle advancement, and interactive end-of-match Map Pick voting across desktop, touch (phone & tablet), and VR (zero network wire or savegame format changes).**

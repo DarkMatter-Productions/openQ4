@@ -6,17 +6,36 @@ m01 and m04). The expansion's alpha shipped this model with grey
 ambient-occlusion bakes as its diffuse maps, a black specular map and a dotted
 placeholder in its drum, so it rendered as bare clay.
 
-The shipped result lives in `content/baseoq4/pak0`:
+The runtime files live in `content/baseoq4/pak3`.
 
 | File | What it is |
 |---|---|
 | `materials/00_awakening_turret_openq4.mtr` | The model's four materials, loaded ahead of the expansion's `q4x_mapobjects.mtr` |
-| `models/openq4/awakening/turret_strogg/turret_strogg0N_{d,s,glow}` | Colour, specular and glow maps |
+| `models/openq4/awakening/turret_strogg/turret_strogg0N_{d,s,h,glow}` | Colour, specular, height and glow maps |
 | `effects/openq4_awakening_turret_*.fx` | Muzzle flash, tracer and barrel smoke |
 | `def/vehicles/awakening_turret_openq4.def` | The turret weapon's `_q4x_openq4` definition and its tracer hitscan and casing defs |
 
-The materials keep the expansion's normal maps, which stay in the player's
-copy of The Awakening; openQ4 ships none of the expansion's files.
+The materials take their tangent-space normals from the player's copy of
+The Awakening. The gun, drum and mount add openQ4's own relief at load time
+with `addnormals` and `heightmap`. The height masters are 8-bit greyscale
+TGAs at the normal maps' native sizes (1024, 512 and 512 respectively).
+The rounds use the expansion's normal map directly. No expansion files ship.
+
+## Reading the model
+
+- **Gun and shield (01).** The shield unwrap runs from the front centre,
+  around one folded wing, to the back centre. Both wings share it. The
+  insignia spans that mirror join, four keepers straddle the seam and the
+  three pressed flutes repeat the gun's lower ribs. The sight glows inside
+  the circular boss. The feed vents sit in the pocket under the bridge.
+- **Drum (02) and ammunition (04).** The gunner looks across the second
+  rim strip. The bands and brass dogs follow the rails on both strips.
+  Both passes on the covers use the same window cut-outs. The painter
+  matches the signed slopes of one intact case rim against the disc to
+  locate all 224 heads, including incomplete circles at the perimeter.
+- **Mount (03).** Band placement follows the column's height in the bind
+  pose. The deck tread stops before the rim and fasteners. The two banks
+  of eight vents follow the rake and spacing of the slots in the casting.
 
 ## Rebuilding
 
@@ -30,29 +49,23 @@ python tools/assets/awakening_turret/build_skin.py --awakening "<path>/q4xbase" 
    and bakes, per material, UV coverage, ambient occlusion and object-space
    normals (both through the expansion's normal map, green flipped: id's
    tangent space has texture t growing downward) and object-space position.
-2. `paint.py` paints from those bakes: per-island roles (armour enamel,
-   gunmetal, blued steel, deck, drum), seam-free 3D noise, grime in cavities,
-   streaks on vertical faces, rust low and in creases, dust on top faces,
-   chipped edges with a primer ring, scratches, bullet strikes, heat tint and
-   soot at the muzzle, Strogg glyph and chevron stencils, amber vent and red
-   sensor glow, and brass rounds placed on the drum's normal-map rings. The
-   drum windows' outline is traced from the expansion's alpha channel so the
-   cut-outs line up with the model.
-   `details.py` adds the finishes on top: panel tones split along the normal
-   map's creases by a watershed from seed points (light brushed steel cover
-   plates, field-grey lower shield, bone blocks on the pedestal, oxblood plates
-   on the gun), worn-through edgings in patches, braided hoses with brass
-   ferrules and colour ID bands, a rubber sleeve, coloured wires, chrome column
-   bands and bearing rings, and brass or steel bolt heads. Hoses, wires and
-   rings are found in the height field integrated from the normal map; their
-   UV boxes, seeds and the bolt positions were measured on the model.
+2. `paint.py` assigns finishes by mesh island. `details.py` locates the
+   receiver panels, hoses, wires and fittings using the normal map's creases
+   and integrated height. `relief.py` defines the additional tooling in
+   master texels. It uses the same masks for the finish, bevels and exposed
+   edges. The painter adds grime, edge wear, stencils, oxidation and muzzle
+   heat tint. Only the drum windows' outline comes from the alpha channel
+   of the expansion's placeholder colour map.
 3. `--preview` renders a Cycles turnaround to `.tmp/awakening_turret/preview`.
-4. `--export` copies the masters into `content/baseoq4/pak0`.
+4. `--export` copies the masters into `content/baseoq4/pak3`. Rebuild and
+   stage the client with the pack so its expected checksum matches.
 
-A rebuild reproduces the shipped maps byte for byte: the bakes use a fixed
-Cycles seed, and the data bakes (coverage, normals, positions) take one sample
-per texel, because the GPU sums several samples in a varying order and the
-last-bit differences moved a few texels of the painter's noise. All bakes are
-written as Non-Color data; a float image left in linear colour space is saved
-through the sRGB curve, which corrupted the positions in the first version.
-Work files go to `.tmp/awakening_turret`.
+For paint iterations after baking, run `paint.py` with the same
+`--awakening` and `--work` paths. Use `--only 01 03` to work on the shield
+and mount. Check both the front and gunner views in Stranarus Trench and
+the prison. Cycles approximates the bump scale and specular response.
+
+The bakes use a fixed Cycles seed. Coverage, normal and position bakes take
+one sample per texel to avoid tiny differences in GPU summation moving the
+noise pattern. All bakes use Non-Color data to preserve the positions.
+Work files go to `.tmp/awakening_turret` by default.

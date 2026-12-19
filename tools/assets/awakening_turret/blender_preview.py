@@ -101,7 +101,16 @@ def make_material(shader):
             src = comb.outputs["Color"]
         nm = nt.nodes.new("ShaderNodeNormalMap")
         nt.links.new(src, nm.inputs["Color"])
-        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+        normal = nm.outputs["Normal"]
+        if "height" in t:
+            height = nt.nodes.new("ShaderNodeTexImage")
+            height.image = img(t["height"], False)
+            bump = nt.nodes.new("ShaderNodeBump")
+            bump.inputs["Distance"].default_value = t["distance"]
+            nt.links.new(height.outputs["Color"], bump.inputs["Height"])
+            nt.links.new(normal, bump.inputs["Normal"])
+            normal = bump.outputs["Normal"]
+        nt.links.new(normal, bsdf.inputs["Normal"])
     if "specular" in t:
         n = nt.nodes.new("ShaderNodeTexImage")
         n.image = img(t["specular"], False)
@@ -198,8 +207,8 @@ def add_light(name, kind, loc, energy, colour=(1, 1, 1), size=None):
     ld = bpy.data.lights.new(name, kind)
     ld.energy = energy
     ld.color = colour
-    if size is not None and hasattr(ld, "shadow_soft_size"):
-        ld.shadow_soft_size = size
+    if size is not None:
+        ld.size = size
     lo_ = bpy.data.objects.new(name, ld)
     lo_.location = loc
     scene.collection.objects.link(lo_)
@@ -211,10 +220,16 @@ def add_light(name, kind, loc, energy, colour=(1, 1, 1), size=None):
     return lo_
 
 
+# Broad reflections let the same view show both plate bevels and changes
+# in finish. Tiny lights disappear almost entirely on the polished parts.
 r = radius * 3
-add_light("key", "AREA", centre + mathutils.Vector((r, -r * 0.6, r * 0.9)), 9000 * (radius / 50) ** 2 * 12, (1.0, 0.92, 0.82), None)
-add_light("fill", "AREA", centre + mathutils.Vector((-r, -r * 0.5, r * 0.3)), 2500 * (radius / 50) ** 2 * 12, (0.75, 0.85, 1.0))
-add_light("rim", "AREA", centre + mathutils.Vector((-r * 0.2, r, r * 0.6)), 6000 * (radius / 50) ** 2 * 12, (1.0, 0.8, 0.6))
+power = (radius / 50) ** 2
+add_light("key", "AREA", centre + mathutils.Vector((r, -r * 0.8, r * 0.9)), 310000 * power,
+          (1.0, 0.92, 0.82), 1.6 * radius)
+add_light("fill", "AREA", centre + mathutils.Vector((-r, -r * 0.5, r * 0.3)), 97000 * power,
+          (0.67, 0.80, 1.0), 1.9 * radius)
+add_light("rim", "AREA", centre + mathutils.Vector((-r * 0.2, r, r * 0.6)), 245000 * power,
+          (1.0, 0.8, 0.6), radius)
 
 cam_data = bpy.data.cameras.new("cam")
 cam_data.lens = 50

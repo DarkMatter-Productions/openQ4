@@ -201,6 +201,14 @@ Completion substeps must keep three forms of evidence distinct:
   cycle (overheat after 5.3 s of fire, 2.0 s vent), the 40/15/20 damage, one
   hot-gun save/reload and both HUD layouts; a sustained wave defence and
   audio listening remain.
+  Turret art, 19 December. The [skin builder](../../../tools/assets/awakening_turret/README.md)
+  follows the folded shield, receiver, drum and pedestal. The three height
+  maps combine with the installed normals. M01 on OpenGL and M04 on Vulkan
+  show the final skin from eight exterior angles per map, from the gunner’s
+  seat and during a short burst of fire.
+  The 24 drum openings retain their original cut-outs. The skin contract
+  checks the material inputs, height sizes and drum alpha tests.
+
   Arena was covered only as `game_mp` on `baseoq4`, not as a switch from the
   Awakening menu. Full playthroughs remain.
   M01/M02 scrutiny, 4 November: fire volumes now use projectile/touch collision

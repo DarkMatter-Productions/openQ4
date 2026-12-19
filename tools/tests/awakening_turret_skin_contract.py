@@ -3,9 +3,8 @@
 the effects its alpha content left out (docs/user/awakening.md).
 
 - openQ4's materials for model common_turret_strogg load ahead of the
-  expansion's q4x_mapobjects.mtr, use openQ4's own colour, specular and glow
-  maps (all present in pak3, the Awakening's pack), and keep the expansion's normal maps, which
-  openQ4 never ships.
+  expansion's q4x_mapobjects.mtr, use openQ4's own colour, specular, height
+  and glow maps in pak3 and retain the expansion's local normals as inputs.
 - Under q4xbase idGameLocal::FindEntityDef finds "<name>_q4x_openq4" first;
   the turret's weapon definition inherits the expansion's, keeps its rate of
   fire and 40 damage a round, and adds presentation (muzzle flash and light,
@@ -135,15 +134,32 @@ def check_content() -> None:
     for name in TURRET_MATERIALS:
         assert name in materials, f"{name} is re-declared"
         body = materials[name]
-        bump = re.search(r"bumpmap\s+(\S+)", body)
-        assert bump and bump.group(1) == name + "_local.tga", f"{name} keeps the expansion's normal map"
+        local = name + "_local.tga"
+        assert not (PAK3 / local).exists(), "local normals stay in the player's copy"
+        bump = re.search(r"bumpmap\s+([^\n]+)", body)
+        assert bump, f"missing bump map for {name}"
+        expected = local
+        if name != TURRET_MATERIALS[3]:
+            height = f"models/openq4/awakening/turret_strogg/turret_strogg{name[-2:]}_h.tga"
+            scale = 4 if name == TURRET_MATERIALS[0] else 3
+            expected = f"addnormals({local},heightmap({height},{scale}))"
+            data = (PAK3 / height).read_bytes()
+            size = 1024 if name == TURRET_MATERIALS[0] else 512
+            assert data[2] == 3 and data[16] == 8, "uncompressed greyscale height"
+            assert data[12:16] == size.to_bytes(2, "little") * 2, "height matches normal resolution"
+            assert len(set(data[18:18 + size * size])) > 32, "missing surface relief"
+        assert re.sub(r"\s+", "", bump.group(1)) == expected, f"{name} keeps the expansion's normal map"
         for image in re.findall(r"(models/openq4/awakening/\S+\.(?:jpg|tga))", body):
             assert (PAK3 / image).is_file(), f"{name} names a missing image {image}"
         assert re.search(r"diffusemap|blend\s+diffusemap", body) and "specularmap" in body
-    assert "alphatest" in materials[TURRET_MATERIALS[1]], "the drum's windows stay cut out"
+    drum = materials[TURRET_MATERIALS[1]]
+    covers = [stage for stage in re.findall(r"\{([^{}]+)\}", drum) if "turret_strogg02_d.tga" in stage]
+    assert covers and all(re.search(r"alphatest\s+0\.5", stage) for stage in covers), \
+        "the drum's windows stay cut out in every pass"
     assert "twoSided" in materials[TURRET_MATERIALS[3]], "the rounds show through the front windows too"
     for index in (0, 2):
-        assert "blend\t\tadd" in materials[TURRET_MATERIALS[index]], "sensor lens and vent glow stages"
+        assert re.search(r"blend\s+add\s+map\s+\S+_glow\.jpg", materials[TURRET_MATERIALS[index]]), \
+            "sensor lens and vent glow stages"
 
     defs = decl_bodies(read(PAK3 / DEF_FILE))
     weapon = defs.get("vehicle_chaingun_weapon_q4x_openq4")

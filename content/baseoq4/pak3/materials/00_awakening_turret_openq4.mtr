@@ -8,8 +8,9 @@
 	game it rendered as untextured clay. These declarations load ahead of the
 	expansion's materials/q4x_mapobjects.mtr ("00_" sorts first), so they are
 	the ones used. The colour, specular and glow maps are openQ4's own; the
-	surface detail still comes from the expansion's normal maps, read from the
-	player's copy of The Awakening. Outside The Awakening nothing uses them.
+	new tooling adds relief to the normal maps in the player's copy of The
+	Awakening. A small, steady diffuse contribution keeps the gun legible in
+	the trench's unlit areas, independent of the pulsing lens and vents.
 */
 
 // gun body, barrel and the two-panel gun shield
@@ -17,10 +18,15 @@ models/mapobjects/q4x/common_turret_strogg/common_turret_strogg01
 {
 	noselfshadow
 	diffusemap		models/openq4/awakening/turret_strogg/turret_strogg01_d.jpg
-	bumpmap			models/mapobjects/q4x/common_turret_strogg/common_turret_strogg01_local.tga
+	bumpmap			addnormals( models/mapobjects/q4x/common_turret_strogg/common_turret_strogg01_local.tga, heightmap( models/openq4/awakening/turret_strogg/turret_strogg01_h.tga, 4 ) )
 	specularmap		models/openq4/awakening/turret_strogg/turret_strogg01_s.jpg
 	{
-		// sensor lens on the receiver
+		blend		add
+		map			models/openq4/awakening/turret_strogg/turret_strogg01_d.jpg
+		rgb			0.16
+	}
+	{
+		// sensor lens and recessed heat slots on the receiver
 		blend		add
 		map			models/openq4/awakening/turret_strogg/turret_strogg01_glow.jpg
 		rgb			0.85 + 0.15 * sintable[ time * 0.7 ]
@@ -36,8 +42,14 @@ models/mapobjects/q4x/common_turret_strogg/common_turret_strogg02
 		map			models/openq4/awakening/turret_strogg/turret_strogg02_d.tga
 		alphatest	0.5
 	}
-	bumpmap			models/mapobjects/q4x/common_turret_strogg/common_turret_strogg02_local.tga
+	bumpmap			addnormals( models/mapobjects/q4x/common_turret_strogg/common_turret_strogg02_local.tga, heightmap( models/openq4/awakening/turret_strogg/turret_strogg02_h.tga, 3 ) )
 	specularmap		models/openq4/awakening/turret_strogg/turret_strogg02_s.jpg
+	{
+		blend		add
+		map			models/openq4/awakening/turret_strogg/turret_strogg02_d.tga
+		alphatest	0.5
+		rgb			0.12
+	}
 }
 
 // pedestal, deck, column and yoke
@@ -45,8 +57,13 @@ models/mapobjects/q4x/common_turret_strogg/common_turret_strogg03
 {
 	noselfshadow
 	diffusemap		models/openq4/awakening/turret_strogg/turret_strogg03_d.jpg
-	bumpmap			models/mapobjects/q4x/common_turret_strogg/common_turret_strogg03_local.tga
+	bumpmap			addnormals( models/mapobjects/q4x/common_turret_strogg/common_turret_strogg03_local.tga, heightmap( models/openq4/awakening/turret_strogg/turret_strogg03_h.tga, 3 ) )
 	specularmap		models/openq4/awakening/turret_strogg/turret_strogg03_s.jpg
+	{
+		blend		add
+		map			models/openq4/awakening/turret_strogg/turret_strogg03_d.jpg
+		rgb			0.16
+	}
 	{
 		// vent slots in the pedestal housing, breathing like retail's Strogg machines
 		blend		add
@@ -64,4 +81,9 @@ models/mapobjects/q4x/common_turret_strogg/common_turret_strogg04
 	diffusemap		models/openq4/awakening/turret_strogg/turret_strogg04_d.jpg
 	bumpmap			models/mapobjects/q4x/common_turret_strogg/common_turret_strogg04_local.tga
 	specularmap		models/openq4/awakening/turret_strogg/turret_strogg04_s.jpg
+	{
+		blend		add
+		map			models/openq4/awakening/turret_strogg/turret_strogg04_d.jpg
+		rgb			0.18
+	}
 }
