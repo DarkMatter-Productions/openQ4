@@ -627,6 +627,31 @@ int main() {
 	Require( llIntegrated.hasLowLatency2 && llIntegrated.hasPresentId && llIntegrated.hasTimelineSemaphore && !llIntegrated.hasAntiLag,
 		"integrated GPU Reflex / timelineSemaphore probe mismatch" );
 	++passed;
+
+	Reset( "diagnostic checkpoint and pipeline executable extensions probed without affecting device selection order" );
+	devices[0].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+	devices[0].localBytes = 2ull * 1024 * 1024 * 1024;
+	devices[1].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+	devices[1].localBytes = 8ull * 1024 * 1024 * 1024;
+	{
+		VkExtensionProperties nvCp = {};
+		std::strcpy( nvCp.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME );
+		VkExtensionProperties pipeExec = {};
+		std::strcpy( pipeExec.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME );
+		devices[0].extensions.push_back( nvCp );
+		devices[0].extensions.push_back( pipeExec );
+		devices[1].extensions.push_back( pipeExec );
+	}
+	const auto diagProbe = Probe( 0, true, 0 );
+	Require( diagProbe.hasDiagnosticCheckpoints && diagProbe.hasPipelineExecutableProperties,
+		"probe device diagnostic extension report mismatch" );
+	const auto diagDiscrete = Select( 1 );
+	Require( !diagDiscrete.hasDiagnosticCheckpoints && diagDiscrete.hasPipelineExecutableProperties,
+		"discrete GPU diagnostic extension probe mismatch" );
+	const auto diagIntegrated = Select( 0, 0 );
+	Require( diagIntegrated.hasDiagnosticCheckpoints && diagIntegrated.hasPipelineExecutableProperties,
+		"integrated GPU diagnostic extension probe mismatch" );
+	++passed;
 	const int probeCases = passed - rendererCases;
 
 	Reset( "present modes use the queried device", 1 );

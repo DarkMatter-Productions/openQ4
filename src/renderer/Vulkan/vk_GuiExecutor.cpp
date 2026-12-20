@@ -2274,6 +2274,93 @@ static VkBlendFactor VK_BlendFactorFromGLSDst( int bits ) {
 // attachment but masks every channel (GLS_COLORMASK|GLS_ALPHAMASK for the
 // stencil shadow volumes) — the write mask is not dynamic without EDS3, so
 // it is a pipeline-level variant
+static void VK_Exec_DescribePipeline( VkShaderModule vertModule, VkShaderModule fragModule,
+		int blendBits, bool depthOnly, bool colorWriteOff, const vkPipelineTarget_t &target,
+		char *out, size_t outSize ) {
+	const char *base = NULL;
+	char famBuf[ 48 ];
+	if ( fragModule == vkExec.fragModule ) base = "gui";
+	else if ( fragModule == vkExec.screenFragModule ) base = "screen";
+	else if ( fragModule == vkExec.skyFragModule ) base = "sky";
+	else if ( fragModule == vkExec.envFragModule ) base = "environment";
+	else if ( fragModule == vkExec.bumpyEnvFragModule ) base = "bumpy_env";
+	else if ( fragModule == vkExec.heatHazeFragModule ) base = "heathaze";
+	else if ( fragModule == vkExec.heatHazeMaskFragModule ) base = "heathaze_mask";
+	else if ( fragModule == vkExec.heatHazeMaskVertexFragModule ) base = "heathaze_vtx";
+	else if ( fragModule == vkExec.monochromeFragModule ) base = "monochrome";
+	else if ( fragModule == vkExec.glassWarpFragModule ) base = "glass_warp";
+	else if ( fragModule == vkExec.refractiveGlassFragModule ) base = "refractive_glass";
+	else if ( fragModule == vkExec.interactionFragModule ) base = "interaction";
+	else if ( fragModule == vkExec.probeEnvironmentFragModule ) base = "probe_env";
+	else if ( fragModule == vkExec.bakedEnvironmentFragModule ) base = "baked_env";
+	else if ( fragModule == vkExec.bakedProbeEnvironmentFragModule ) base = "baked_probe_env";
+	else if ( fragModule == vkExec.interactionShadowFragModule ) base = "interaction_shadow";
+	else if ( fragModule == vkExec.interactionShadowPointFragModule ) base = "interaction_shadow_point";
+	else if ( fragModule == vkExec.casterFragModule ) base = "shadow_caster";
+	else if ( fragModule == vkExec.pointCasterFragModule ) {
+		base = ( vertModule == vkExec.pointCasterLayeredVertModule )
+				? "shadow_point_caster_layered" : "shadow_point_caster";
+	}
+	else if ( fragModule == vkExec.momentCasterFragModule ) base = "shadow_moment_caster";
+	else if ( fragModule == vkExec.pointMomentCasterFragModule ) base = "shadow_point_moment_caster";
+	else if ( fragModule == vkExec.stencilShadowFragModule ) base = "stencil_shadow";
+	else if ( fragModule == vkExec.shadowOverlayFragModule ) base = "shadow_overlay";
+	else if ( fragModule == vkExec.shadowOverlayPointFragModule ) base = "shadow_overlay_point";
+	else if ( fragModule == vkExec.shadowOverlayTextFragModule ) base = "shadow_overlay_text";
+	else if ( fragModule == vkExec.fogFragModule ) base = "fog";
+	else if ( fragModule == vkExec.blendLightFragModule ) base = "blend_light";
+	else if ( fragModule == vkExec.softParticleFragModule ) base = "soft_particle";
+	else if ( fragModule == vkExec.temporalResolveFragModule ) base = "temporal_resolve";
+	else if ( fragModule == vkExec.sceneScaleFragModule ) base = "scene_scale";
+	else if ( fragModule == vkExec.colorResolveFragModule ) base = "color_resolve";
+	else if ( fragModule == vkExec.displayColorFragModule ) base = "display_color";
+	else {
+		for ( int f = 0; f < VK_GLSL_PROGRAM_FAMILY_COUNT; ++f ) {
+			if ( fragModule != VK_NULL_HANDLE && fragModule == vkExec.glslMaterialFragModules[ f ] ) {
+				switch ( f ) {
+					case VK_GLSL_PROGRAM_FAMILY_DISPLACEMENT: base = "mat_displacement"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DISPLACEMENT_TWO_STAGE: base = "mat_displacement_2stage"; break;
+					case VK_GLSL_PROGRAM_FAMILY_GHOST_PULLING: base = "mat_ghost_pulling"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DISPLACEMENT2: base = "mat_displacement2"; break;
+					case VK_GLSL_PROGRAM_FAMILY_MULTIPLY_BLEND: base = "mat_multiply_blend"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DISPLACEMENT_CUBE: base = "mat_displacement_cube"; break;
+					case VK_GLSL_PROGRAM_FAMILY_SNIPER_STRETCH2: base = "mat_sniper_stretch2"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DEPTH_TEXTURE: base = "mat_depth_texture"; break;
+					case VK_GLSL_PROGRAM_FAMILY_BLUR: base = "mat_blur"; break;
+					case VK_GLSL_PROGRAM_FAMILY_MEDLABS: base = "mat_medlabs"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DEPTH_TEXTURE2: base = "mat_depth_texture2"; break;
+					case VK_GLSL_PROGRAM_FAMILY_AL: base = "mat_al"; break;
+					case VK_GLSL_PROGRAM_FAMILY_WATER: base = "mat_water"; break;
+					case VK_GLSL_PROGRAM_FAMILY_DEPTH_AWARE_BLUR: base = "mat_depth_aware_blur"; break;
+					case VK_GLSL_PROGRAM_FAMILY_SMAA_EDGE: base = "smaa_edge"; break;
+					case VK_GLSL_PROGRAM_FAMILY_SMAA_WEIGHTS: base = "smaa_weights"; break;
+					case VK_GLSL_PROGRAM_FAMILY_SMAA_BLEND: base = "smaa_blend"; break;
+					default:
+						idStr::snPrintf( famBuf, sizeof( famBuf ), "material_family_%d", f );
+						base = famBuf;
+						break;
+				}
+				break;
+			}
+		}
+	}
+	if ( base == NULL ) {
+		if ( vertModule == vkExec.interactionShadowVertModule ) base = "interaction_shadow_hdr_or_pbr";
+		else if ( vertModule == vkExec.interactionShadowPointVertModule ) base = "interaction_shadow_point_hdr_or_pbr";
+		else if ( vertModule == vkExec.interactionVertModule ) base = "interaction_hdr_or_pbr";
+		else if ( vertModule == vkExec.temporalResolveVertModule ) base = "post_or_hdr_output";
+		else if ( vertModule == vkExec.vertModule ) base = "gui_hdr_or_custom";
+		else base = "custom_material";
+	}
+	const char *qual = depthOnly ? ",depth" : ( colorWriteOff ? ",nowrite" : ( target.hdrAccumulation ? ",hdr" : "" ) );
+	const int msaa = static_cast<int>( target.samples );
+	if ( msaa > 1 ) {
+		idStr::snPrintf( out, static_cast<int>( outSize ), "gfx/%s[b=0x%x,msaa%d%s]", base, blendBits, msaa, qual );
+	} else {
+		idStr::snPrintf( out, static_cast<int>( outSize ), "gfx/%s[b=0x%x%s]", base, blendBits, qual );
+	}
+}
+
 static VkPipeline VK_Exec_CreatePipeline( VkShaderModule vertModule, VkShaderModule fragModule,
 		const VkPipelineVertexInputStateCreateInfo *vertexInput, int blendBits, VkPipelineLayout layout,
 		bool depthOnly, bool colorWriteOff, const vkPipelineTarget_t &target,
@@ -2445,6 +2532,9 @@ static VkPipeline VK_Exec_CreatePipeline( VkShaderModule vertModule, VkShaderMod
 	memset( &gpci, 0, sizeof( gpci ) );
 	gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
 	gpci.pNext = &rendering;
+	const bool isWarmup = overrideCache != VK_NULL_HANDLE;
+	const VkPipelineCreateFlags diagFlags = VK_PipelineExec_CreateFlags( isWarmup );
+	gpci.flags = diagFlags;
 	gpci.stageCount = 2;
 	gpci.pStages = stages;
 	gpci.pVertexInputState = vertexInput;
@@ -2458,20 +2548,28 @@ static VkPipeline VK_Exec_CreatePipeline( VkShaderModule vertModule, VkShaderMod
 	gpci.layout = layout;
 
 	VkPipeline pipeline = VK_NULL_HANDLE;
-	const VkPipelineCache cacheHandle = overrideCache != VK_NULL_HANDLE ? overrideCache : vkCtx.pipelineCache;
+	const VkPipelineCache cacheHandle = isWarmup ? overrideCache
+			: ( VK_PipelineExec_ShouldBypassCache() ? VK_NULL_HANDLE : vkCtx.pipelineCache );
 	const std::chrono::steady_clock::time_point createStart = std::chrono::steady_clock::now();
 	const VkResult createResult = vkCreateGraphicsPipelines( vkCtx.device, cacheHandle,
 			1, &gpci, NULL, &pipeline );
-	if ( overrideCache == VK_NULL_HANDLE ) {
-		VK_Device_RecordPipelineCreation( static_cast<uint64>(
-				std::chrono::duration_cast<std::chrono::microseconds>(
-					std::chrono::steady_clock::now() - createStart ).count() ) );
+	const uint64 createUs = static_cast<uint64>(
+			std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - createStart ).count() );
+	if ( !isWarmup ) {
+		VK_Device_RecordPipelineCreation( createUs );
 	}
 	if ( createResult != VK_SUCCESS ) {
-		if ( overrideCache == VK_NULL_HANDLE ) {
+		if ( !isWarmup ) {
 			common->Warning( "Vulkan: pipeline creation failed (blend 0x%x)", blendBits );
 		}
 		return VK_NULL_HANDLE;
+	}
+	if ( !isWarmup && ( vkCtx.debugUtilsEnabled || diagFlags != 0 ) ) {
+		char pipeName[ 128 ];
+		VK_Exec_DescribePipeline( vertModule, fragModule, blendBits, depthOnly, colorWriteOff,
+				target, pipeName, sizeof( pipeName ) );
+		VK_PipelineExec_Capture( pipeline, pipeName, false, createUs, diagFlags );
 	}
 	return pipeline;
 }
@@ -5204,19 +5302,24 @@ static bool VK_GpuSkinning_InitResources( void ) {
 	VkComputePipelineCreateInfo cpci;
 	memset( &cpci, 0, sizeof( cpci ) );
 	cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+	const VkPipelineCreateFlags skinDiagFlags = VK_PipelineExec_CreateFlags( false );
+	cpci.flags = skinDiagFlags;
 	cpci.stage = stage;
 	cpci.layout = vkExec.gpuSkinningPipelineLayout;
+	const VkPipelineCache skinCache = VK_PipelineExec_ShouldBypassCache() ? VK_NULL_HANDLE : vkCtx.pipelineCache;
 	const std::chrono::steady_clock::time_point createStart = std::chrono::steady_clock::now();
-	const VkResult createResult = vkCreateComputePipelines( vkCtx.device, vkCtx.pipelineCache,
+	const VkResult createResult = vkCreateComputePipelines( vkCtx.device, skinCache,
 			1, &cpci, NULL, &vkExec.gpuSkinningPipeline );
-	VK_Device_RecordPipelineCreation( static_cast<uint64>(
+	const uint64 skinCreateUs = static_cast<uint64>(
 			std::chrono::duration_cast<std::chrono::microseconds>(
-				std::chrono::steady_clock::now() - createStart ).count() ) );
+				std::chrono::steady_clock::now() - createStart ).count() );
+	VK_Device_RecordPipelineCreation( skinCreateUs );
 	if ( createResult != VK_SUCCESS ) {
 		common->Warning( "Vulkan: GPU skinning compute pipeline creation failed" );
 		VK_GpuSkinning_DestroyResources();
 		return false;
 	}
+	VK_PipelineExec_Capture( vkExec.gpuSkinningPipeline, "comp/gpu_skinning", true, skinCreateUs, skinDiagFlags );
 
 	for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT; ++slot ) {
 		VkDescriptorSetAllocateInfo dsai;
@@ -7370,6 +7473,7 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 	// The slot fence above is the sole retirement wait. Timestamp results are
 	// polled here without VK_QUERY_RESULT_WAIT_BIT before this slot is reset.
 	VK_GpuFrameTiming_BeginFrame( cmd, slot, backEnd.frameCount );
+	VK_Checkpoint_Set( cmd, "frame.begin", false );
 
 	VkImageMemoryBarrier2 toAttachment[ 2 ];
 	memset( toAttachment, 0, sizeof( toAttachment ) );
@@ -12167,6 +12271,7 @@ static bool VK_GuiExecutor_SubmitFrame( bool present ) {
 		vkCmdPipelineBarrier2( cmd, &dep );
 	}
 
+	VK_Checkpoint_Set( cmd, "frame.end", true );
 	VK_GpuFrameTiming_EndFrame( cmd, slot );
 	VK_Debug_CloseOpenLabels( cmd );
 	const VkResult ended = vkEndCommandBuffer( cmd );

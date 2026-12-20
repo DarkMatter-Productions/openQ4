@@ -333,6 +333,9 @@ static void VK_Bringup_ReportDevice( const vkDeviceProbeInfo_t &info, VkResult q
 				info.hasDescriptorIndexing ? 1 : 0, info.hasBufferDeviceAddress ? 1 : 0, info.hasSamplerAnisotropy ? 1 : 0,
 				info.hasTextureCompressionBC ? 1 : 0, info.hasDepthBounds ? 1 : 0,
 				info.meetsRequirements ? "SUITABLE" : "unsuitable" );
+		VK_Printf( "  diagnostics: checkpoints=%d pipelineExecutableProps=%d\n",
+				info.hasDiagnosticCheckpoints ? 1 : 0,
+				info.hasPipelineExecutableProperties ? 1 : 0 );
 		if ( queryResult == VK_SUCCESS ) {
 			VK_Bringup_ReportPortability( info.physicalDevice, info );
 			VK_Bringup_ReportFormatSupport( info.physicalDevice, true );

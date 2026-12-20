@@ -7092,6 +7092,8 @@ void R_InitCommands( void ) {
 	extern void R_RendererVulkanPresentTiming_f( const idCmdArgs &args );
 	extern void R_RendererVulkanRTInfo_f( const idCmdArgs &args );
 	extern void R_RTResetAccumulation_f( const idCmdArgs &args );
+	extern void R_RendererVulkanCheckpoints_f( const idCmdArgs &args );
+	extern void R_RendererVulkanPipelineStats_f( const idCmdArgs &args );
 	cmdSystem->AddCommand( "rendererPresentTiming", R_RendererVulkanPresentTiming_f,
 			CMD_FL_RENDERER, "when frames reached the display since the last 'rendererPresentTiming reset' (r_vkPresentTiming 1, VK_KHR_present_wait)" );
 	cmdSystem->AddCommand( "rendererVulkanTemporalMotionSelfTest", R_RendererVulkanTemporalMotionSelfTest_f,
@@ -7102,6 +7104,10 @@ void R_InitCommands( void ) {
 			CMD_FL_RENDERER, "report Vulkan hardware ray tracing availability, mode, BLAS/TLAS counts, memory, and calibration" );
 	cmdSystem->AddCommand( "rtResetAccumulation", R_RTResetAccumulation_f,
 			CMD_FL_RENDERER, "reset Vulkan ray tracing temporal history and converged reference accumulation" );
+	cmdSystem->AddCommand( "rendererVulkanCheckpoints", R_RendererVulkanCheckpoints_f,
+			CMD_FL_RENDERER, "report VK_NV_device_diagnostic_checkpoints status, active queue checkpoints and recent breadcrumbs [count]" );
+	cmdSystem->AddCommand( "rendererVulkanPipelineStats", R_RendererVulkanPipelineStats_f,
+			CMD_FL_RENDERER, "report VK_KHR_pipeline_executable_properties shader statistics [filter | dump [filter] | reset]" );
 	cmdSystem->AddCommand( "rendererVulkanHDRSelfTest", R_RendererVulkanHDRSelfTest_f,
 			CMD_FL_RENDERER, "test Vulkan floating-point scenes and exposure on the active GPU" );
 	cmdSystem->AddCommand( "rendererVulkanHDRInfo", R_RendererVulkanHDRInfo_f,

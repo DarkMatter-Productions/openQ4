@@ -695,10 +695,14 @@ All off (`0`) or neutral by default; changes apply on the next frame across Open
 | `r_vkRenderThread` | `0` | Experimental Vulkan render thread mode (`0` to `2`). |
 | `r_vkStaticGeometry` | `1` | Vulkan keeps level geometry on the graphics card instead of copying it every frame. `0` copies every frame, as before; the picture is the same either way. |
 | `r_vkStaticGeometryMegs` | `96` | MiB set aside for that geometry (8 to 512). Applies after **Restart Renderer** or `vid_restart`. |
+| `r_vkDiagnosticCheckpoints` | `0` | Diagnostic (Vulkan, NVIDIA `VK_NV_device_diagnostic_checkpoints`, after 0.15.0): `1` records command-buffer breadcrumbs and automatically dumps active GPU queue checkpoints on `VK_ERROR_DEVICE_LOST`. Applies on `vid_restart`. |
+| `r_vkPipelineExecutableInfo` | `0` | Diagnostic (Vulkan, `VK_KHR_pipeline_executable_properties`, after 0.15.0): `1` captures driver shader statistics (registers, spills, instructions, subgroup size); `2` also captures internal representations / ISA text. Pauses disk pipeline cache writes while non-zero (`vid_restart` to recapture existing pipelines). |
 | `rendererDevices` | | Lists graphics cards and their IDs. |
 | `gfxInfo` | | Prints the renderer, graphics card, anti-aliasing state and any fallback reason. |
 | `rendererMotionBlurStatus` | | Prints what motion blur did and why any views were skipped; `reset` clears the counts. |
 | `renderThreadStats` | | Reports render-thread overlap. |
+| `rendererVulkanCheckpoints` | | Prints `VK_NV_device_diagnostic_checkpoints` status, live queue checkpoints and recent command-buffer breadcrumbs (`rendererVulkanCheckpoints [count]`). |
+| `rendererVulkanPipelineStats` | | Prints `VK_KHR_pipeline_executable_properties` shader statistics (`rendererVulkanPipelineStats [filter]`), dumps captured text IR to `logs/` (`dump [filter]`), or clears snapshots (`reset`). |
 
 `r_renderApi` values:
 

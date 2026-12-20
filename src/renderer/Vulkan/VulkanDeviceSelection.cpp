@@ -134,6 +134,8 @@ VkResult CheckCandidate( const vkDeviceSelectionApi_t &api, VkSurfaceKHR surface
 		if ( std::strcmp( extension.extensionName, VK_KHR_PRESENT_WAIT_EXTENSION_NAME ) == 0 ) { candidate.hasPresentWait = true; }
 		if ( std::strcmp( extension.extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME ) == 0 ) { candidate.hasLowLatency2 = true; }
 		if ( std::strcmp( extension.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME ) == 0 ) { candidate.hasAntiLag = true; }
+		if ( std::strcmp( extension.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME ) == 0 ) { candidate.hasDiagnosticCheckpoints = true; }
+		if ( std::strcmp( extension.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME ) == 0 ) { candidate.hasPipelineExecutableProperties = true; }
 		if ( std::strcmp( extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME ) == 0 ) { candidate.hasMemoryBudget = true; }
 		if ( std::strcmp( extension.extensionName, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME ) == 0 ) { candidate.hasShaderViewportIndexLayer = true; }
 		// Spelled out: the name is declared only by the Win32 platform header.
@@ -262,6 +264,8 @@ VkResult QueryProbeDevice( const vkDeviceSelectionApi_t &api, vkDeviceProbeInfo_
 		if ( std::strcmp( extension.extensionName, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME ) == 0 ) { info.hasPortabilitySubset = true; }
 		if ( std::strcmp( extension.extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME ) == 0 ) { info.hasLowLatency2 = true; }
 		if ( std::strcmp( extension.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME ) == 0 ) { info.hasAntiLag = true; }
+		if ( std::strcmp( extension.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME ) == 0 ) { info.hasDiagnosticCheckpoints = true; }
+		if ( std::strcmp( extension.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME ) == 0 ) { info.hasPipelineExecutableProperties = true; }
 	}
 	const char *reason = nullptr;
 	info.meetsRequirements = CheckDeviceLimits( info.props, reason ) == VK_SUCCESS

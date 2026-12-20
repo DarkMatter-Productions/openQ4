@@ -2108,6 +2108,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	VK_Device_PrintSwapchainInfo();
 	VK_LowLatency_PrintInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Diagnostics_PrintSummary();
 }
 
 void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
@@ -2117,7 +2118,32 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintPipelineInfo();
 	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Diagnostics_PrintSummary();
 	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
+}
+
+void R_RendererVulkanCheckpoints_f( const idCmdArgs &args ) {
+	int recentCount = 16;
+	if ( args.Argc() > 1 ) {
+		recentCount = atoi( args.Argv( 1 ) );
+	}
+	VK_Checkpoint_PrintInfo( recentCount );
+}
+
+void R_RendererVulkanPipelineStats_f( const idCmdArgs &args ) {
+	if ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 ) {
+		R_RenderThread_Sync( "vulkan pipeline stats reset" );
+		VK_PipelineExec_Reset();
+		common->Printf( "Vulkan pipeline executable snapshots cleared.\n" );
+		return;
+	}
+	if ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "dump" ) == 0 ) {
+		const char *filter = args.Argc() > 2 ? args.Argv( 2 ) : NULL;
+		VK_PipelineExec_PrintStats( filter, true );
+		return;
+	}
+	const char *filter = args.Argc() > 1 ? args.Argv( 1 ) : NULL;
+	VK_PipelineExec_PrintStats( filter, false );
 }
 
 void R_RendererVulkanRTInfo_f( const idCmdArgs &args ) {

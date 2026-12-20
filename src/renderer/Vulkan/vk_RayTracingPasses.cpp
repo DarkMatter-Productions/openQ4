@@ -1007,7 +1007,8 @@ static VkShaderModule VK_RT_CreateShaderModule( const unsigned char *spv, unsign
 	return mod;
 }
 
-static VkPipeline VK_RT_CreateComputePipeline( VkShaderModule mod, const uint32_t *specVal = NULL,
+static VkPipeline VK_RT_CreateComputePipeline( VkShaderModule mod, const char *debugName,
+		const uint32_t *specVal = NULL,
 		const uint32_t *specVal1 = NULL, const uint32_t *specVal2 = NULL ) {
 	if ( mod == VK_NULL_HANDLE || vkRTPass.compPipelineLayout == VK_NULL_HANDLE ) {
 		return VK_NULL_HANDLE;
@@ -1031,6 +1032,8 @@ static VkPipeline VK_RT_CreateComputePipeline( VkShaderModule mod, const uint32_
 
 	VkComputePipelineCreateInfo ci = {};
 	ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+	const VkPipelineCreateFlags diagFlags = VK_PipelineExec_CreateFlags( false );
+	ci.flags = diagFlags;
 	ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 	ci.stage.module = mod;
@@ -1038,11 +1041,17 @@ static VkPipeline VK_RT_CreateComputePipeline( VkShaderModule mod, const uint32_
 	ci.stage.pSpecializationInfo = specInfo.mapEntryCount > 0u ? &specInfo : NULL;
 	ci.layout = vkRTPass.compPipelineLayout;
 	VkPipeline pipe = VK_NULL_HANDLE;
+	const VkPipelineCache cacheHandle = VK_PipelineExec_ShouldBypassCache() ? VK_NULL_HANDLE : vkCtx.pipelineCache;
 	const auto t0 = std::chrono::steady_clock::now();
-	const VkResult r = vkCreateComputePipelines( vkCtx.device, vkCtx.pipelineCache, 1, &ci, NULL, &pipe );
-	VK_Device_RecordPipelineCreation( static_cast<uint64>(
-		std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - t0 ).count() ) );
-	return r == VK_SUCCESS ? pipe : VK_NULL_HANDLE;
+	const VkResult r = vkCreateComputePipelines( vkCtx.device, cacheHandle, 1, &ci, NULL, &pipe );
+	const uint64 createUs = static_cast<uint64>(
+		std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - t0 ).count() );
+	VK_Device_RecordPipelineCreation( createUs );
+	if ( r == VK_SUCCESS ) {
+		VK_PipelineExec_Capture( pipe, debugName != NULL ? debugName : "rt/compute", true, createUs, diagFlags );
+		return pipe;
+	}
+	return VK_NULL_HANDLE;
 }
 
 static VkPipeline VK_RT_CreateGBufferPipeline( bool withPrevPos ) {
@@ -1155,6 +1164,8 @@ static VkPipeline VK_RT_CreateGBufferPipeline( bool withPrevPos ) {
 	VkGraphicsPipelineCreateInfo gpci = {};
 	gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
 	gpci.pNext = &rend;
+	const VkPipelineCreateFlags diagFlags = VK_PipelineExec_CreateFlags( false );
+	gpci.flags = diagFlags;
 	gpci.stageCount = 2;
 	gpci.pStages = stages;
 	gpci.pVertexInputState = &vi;
@@ -1168,11 +1179,17 @@ static VkPipeline VK_RT_CreateGBufferPipeline( bool withPrevPos ) {
 	gpci.layout = VK_Exec_InteractionPipelineLayout();
 
 	VkPipeline pipe = VK_NULL_HANDLE;
+	const VkPipelineCache cacheHandle = VK_PipelineExec_ShouldBypassCache() ? VK_NULL_HANDLE : vkCtx.pipelineCache;
 	const auto t0 = std::chrono::steady_clock::now();
-	const VkResult r = vkCreateGraphicsPipelines( vkCtx.device, vkCtx.pipelineCache, 1, &gpci, NULL, &pipe );
-	VK_Device_RecordPipelineCreation( static_cast<uint64>(
-		std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - t0 ).count() ) );
-	return r == VK_SUCCESS ? pipe : VK_NULL_HANDLE;
+	const VkResult r = vkCreateGraphicsPipelines( vkCtx.device, cacheHandle, 1, &gpci, NULL, &pipe );
+	const uint64 createUs = static_cast<uint64>(
+		std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - t0 ).count() );
+	VK_Device_RecordPipelineCreation( createUs );
+	if ( r == VK_SUCCESS ) {
+		VK_PipelineExec_Capture( pipe, withPrevPos ? "rt/gbuffer_prevpos" : "rt/gbuffer", false, createUs, diagFlags );
+		return pipe;
+	}
+	return VK_NULL_HANDLE;
 }
 
 bool VK_RT_InitPasses( void ) {
@@ -1452,18 +1469,23 @@ bool VK_RT_InitPasses( void ) {
 		}
 		VkComputePipelineCreateInfo cpci = {};
 		cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+		const VkPipelineCreateFlags skinPackDiagFlags = VK_PipelineExec_CreateFlags( false );
+		cpci.flags = skinPackDiagFlags;
 		cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 		cpci.stage.module = vkRTPass.skinPackCompMod;
 		cpci.stage.pName = "main";
 		cpci.layout = vkRTPass.skinPackPipeLayout;
+		const VkPipelineCache skinPackCache = VK_PipelineExec_ShouldBypassCache() ? VK_NULL_HANDLE : vkCtx.pipelineCache;
 		const auto skinPackStart = std::chrono::steady_clock::now();
-		const VkResult skinPackRes = vkCreateComputePipelines( vkCtx.device, vkCtx.pipelineCache, 1, &cpci, NULL, &vkRTPass.skinPackPipe );
-		VK_Device_RecordPipelineCreation( static_cast<uint64>(
-			std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - skinPackStart ).count() ) );
+		const VkResult skinPackRes = vkCreateComputePipelines( vkCtx.device, skinPackCache, 1, &cpci, NULL, &vkRTPass.skinPackPipe );
+		const uint64 skinPackCreateUs = static_cast<uint64>(
+			std::chrono::duration_cast<std::chrono::microseconds>( std::chrono::steady_clock::now() - skinPackStart ).count() );
+		VK_Device_RecordPipelineCreation( skinPackCreateUs );
 		if ( skinPackRes != VK_SUCCESS ) {
 			return failPasses( "failed to create RT skin pack compute pipeline" );
 		}
+		VK_PipelineExec_Capture( vkRTPass.skinPackPipe, "rt/skin_pack", true, skinPackCreateUs, skinPackDiagFlags );
 	}
 
 	// Build compute pipelines & G-buffer pipelines (with P3 specialization splits)
@@ -1473,24 +1495,24 @@ bool VK_RT_InitPasses( void ) {
 	vkRTPass.gbufPipeline           = VK_RT_CreateGBufferPipeline( false );
 	vkRTPass.gbufPrevPipeline       = VK_RT_CreateGBufferPipeline( true );
 	vkRTPass.lightGridPipe          = ( vkRTPass.lightGridCompMod != VK_NULL_HANDLE )
-		? VK_RT_CreateComputePipeline( vkRTPass.lightGridCompMod ) : VK_NULL_HANDLE;
-	vkRTPass.irradCachePipe         = VK_RT_CreateComputePipeline( vkRTPass.irradCacheCompMod );
-	vkRTPass.aoPipeOnly             = VK_RT_CreateComputePipeline( vkRTPass.aoCompMod, &spec0 );
-	vkRTPass.aoPipeWithGI           = VK_RT_CreateComputePipeline( vkRTPass.aoCompMod, &spec1 );
-	vkRTPass.reflPipe               = VK_RT_CreateComputePipeline( vkRTPass.reflCompMod );
-	vkRTPass.restirPipeStage0            = VK_RT_CreateComputePipeline( vkRTPass.restirCompMod, &spec0 );
-	vkRTPass.restirPipeStage1            = VK_RT_CreateComputePipeline( vkRTPass.restirCompMod, &spec1 );
-	vkRTPass.pathtracePipeFast1SppReSTIR = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, &spec0, &spec1, &spec1 );
-	vkRTPass.pathtracePipeFast1Spp       = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, &spec0, &spec1, &spec0 );
-	vkRTPass.pathtracePipeFastMulti      = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, &spec0, &spec0, &spec0 );
-	vkRTPass.pathtracePipeGeneral        = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, &spec1, &spec0, &spec0 );
-	vkRTPass.temporalGradPipe            = VK_RT_CreateComputePipeline( vkRTPass.temporalGradCompMod );
-	vkRTPass.temporalPipe                = VK_RT_CreateComputePipeline( vkRTPass.temporalCompMod );
-	vkRTPass.atrousPipeStep1             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, &spec0 );
-	vkRTPass.atrousPipeStep2             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, &spec1 );
-	vkRTPass.atrousPipeStepN             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, &spec2 );
-	vkRTPass.compositePipe               = VK_RT_CreateComputePipeline( vkRTPass.compositeCompMod );
-	vkRTPass.upscalePipe                 = VK_RT_CreateComputePipeline( vkRTPass.upscaleCompMod );
+		? VK_RT_CreateComputePipeline( vkRTPass.lightGridCompMod, "rt/light_grid" ) : VK_NULL_HANDLE;
+	vkRTPass.irradCachePipe         = VK_RT_CreateComputePipeline( vkRTPass.irradCacheCompMod, "rt/irrad_cache" );
+	vkRTPass.aoPipeOnly             = VK_RT_CreateComputePipeline( vkRTPass.aoCompMod, "rt/ao_only", &spec0 );
+	vkRTPass.aoPipeWithGI           = VK_RT_CreateComputePipeline( vkRTPass.aoCompMod, "rt/ao_gi", &spec1 );
+	vkRTPass.reflPipe               = VK_RT_CreateComputePipeline( vkRTPass.reflCompMod, "rt/reflections" );
+	vkRTPass.restirPipeStage0            = VK_RT_CreateComputePipeline( vkRTPass.restirCompMod, "rt/restir_stage0", &spec0 );
+	vkRTPass.restirPipeStage1            = VK_RT_CreateComputePipeline( vkRTPass.restirCompMod, "rt/restir_stage1", &spec1 );
+	vkRTPass.pathtracePipeFast1SppReSTIR = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, "rt/pathtrace_fast1spp_restir", &spec0, &spec1, &spec1 );
+	vkRTPass.pathtracePipeFast1Spp       = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, "rt/pathtrace_fast1spp", &spec0, &spec1, &spec0 );
+	vkRTPass.pathtracePipeFastMulti      = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, "rt/pathtrace_fast_multi", &spec0, &spec0, &spec0 );
+	vkRTPass.pathtracePipeGeneral        = VK_RT_CreateComputePipeline( vkRTPass.pathtraceCompMod, "rt/pathtrace_general", &spec1, &spec0, &spec0 );
+	vkRTPass.temporalGradPipe            = VK_RT_CreateComputePipeline( vkRTPass.temporalGradCompMod, "rt/svgf_temporal_grad" );
+	vkRTPass.temporalPipe                = VK_RT_CreateComputePipeline( vkRTPass.temporalCompMod, "rt/svgf_temporal" );
+	vkRTPass.atrousPipeStep1             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, "rt/svgf_atrous_step1", &spec0 );
+	vkRTPass.atrousPipeStep2             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, "rt/svgf_atrous_step2", &spec1 );
+	vkRTPass.atrousPipeStepN             = VK_RT_CreateComputePipeline( vkRTPass.atrousCompMod, "rt/svgf_atrous_stepN", &spec2 );
+	vkRTPass.compositePipe               = VK_RT_CreateComputePipeline( vkRTPass.compositeCompMod, "rt/composite" );
+	vkRTPass.upscalePipe                 = VK_RT_CreateComputePipeline( vkRTPass.upscaleCompMod, "rt/upscale" );
 
 	if ( vkRTPass.gbufPipeline == VK_NULL_HANDLE || vkRTPass.gbufPrevPipeline == VK_NULL_HANDLE
 			|| vkRTPass.aoPipeOnly == VK_NULL_HANDLE || vkRTPass.aoPipeWithGI == VK_NULL_HANDLE

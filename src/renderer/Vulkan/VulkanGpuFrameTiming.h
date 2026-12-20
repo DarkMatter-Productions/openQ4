@@ -54,6 +54,7 @@ enum vkGpuPhase_t {
 bool VK_GpuPhaseTiming_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase );
 void VK_GpuPhaseTiming_End( VkCommandBuffer commandBuffer, vkGpuPhase_t phase );
 bool VK_GpuPhaseLabel_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase );
+bool VK_GpuPhaseCheckpoint_Set( VkCommandBuffer commandBuffer, vkGpuPhase_t phase, bool isEnd );
 
 // One selected projected-atlas or cascade span per profiled main view.
 // Begin/end stay in the same rendering scope; counters retire with the existing
@@ -78,9 +79,14 @@ public:
 	vkGpuPhaseScope( VkCommandBuffer buffer, vkGpuPhase_t phase, bool enabled = true )
 		: buffer( buffer ), phase( phase ),
 		  timingActive( enabled && VK_GpuPhaseTiming_Begin( buffer, phase ) ),
-		  labelActive( enabled && vkCtx.debugUtilsEnabled && VK_GpuPhaseLabel_Begin( buffer, phase ) ) {}
+		  labelActive( enabled && vkCtx.debugUtilsEnabled && VK_GpuPhaseLabel_Begin( buffer, phase ) ),
+		  checkpointActive( enabled && vkCtx.diagnosticCheckpointsEnabled && VK_GpuPhaseCheckpoint_Set( buffer, phase, false ) ) {}
 	~vkGpuPhaseScope() { End(); }
 	void End() {
+		if ( checkpointActive ) {
+			VK_GpuPhaseCheckpoint_Set( buffer, phase, true );
+			checkpointActive = false;
+		}
 		if ( labelActive ) {
 			VK_Debug_EndLabel( buffer );
 			labelActive = false;
@@ -97,6 +103,7 @@ private:
 	vkGpuPhase_t phase;
 	bool timingActive;
 	bool labelActive;
+	bool checkpointActive;
 };
 
 #endif /* !__VULKAN_GPU_FRAME_TIMING_H__ */

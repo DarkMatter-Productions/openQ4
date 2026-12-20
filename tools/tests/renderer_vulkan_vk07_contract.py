@@ -138,6 +138,19 @@ def test_static_contracts() -> None:
     require(draw2d_body, "RB_ShowOverdraw();", "VK_GuiExecutor_Draw2DView RB_ShowOverdraw parity")
     require(draw3d_body, "RB_ShowOverdraw();", "VK_GuiExecutor_Draw3DView RB_ShowOverdraw parity")
 
+    # 7. Opt-in diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) and
+    #    pipeline executable introspection (VK_KHR_pipeline_executable_properties).
+    require(device_cpp, 'static idCVar r_vkDiagnosticCheckpoints( "r_vkDiagnosticCheckpoints", "0",', "r_vkDiagnosticCheckpoints opt-in default 0")
+    require(device_cpp, 'static idCVar r_vkPipelineExecutableInfo( "r_vkPipelineExecutableInfo", "0",', "r_vkPipelineExecutableInfo opt-in default 0")
+    block_body = function_body(device_cpp, "void VK_Device_BlockPresentation( renderDisplayOutcome_t outcome, VkResult error, const char *operation )")
+    require(block_body, "if ( error == VK_ERROR_DEVICE_LOST )", "device-lost automatic checkpoint dump gate")
+    require(block_body, "VK_Checkpoint_DumpQueues( operation );", "device-lost automatic checkpoint dump call")
+    save_cache_body = function_body(device_cpp, "static void VK_Device_SavePipelineCache( void )")
+    require(save_cache_body, "if ( VK_PipelineExec_ShouldBypassCache() )", "pipeline cache write protection during executable capture")
+    require(exec_cpp, "const VkPipelineCreateFlags diagFlags = VK_PipelineExec_CreateFlags( isWarmup );", "warmup pipelines excluded from executable capture")
+    rt_cpp = read("src/renderer/Vulkan/vk_RayTracingPasses.cpp")
+    require(rt_cpp, "VK_PipelineExec_Capture(", "RT pipelines wired into executable capture")
+
 
 def test_color_resolve_math() -> None:
     """Verify color_resolve.frag float32 quantization matches downward halfway-tie across 1..16x MSAA."""

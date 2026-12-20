@@ -63,6 +63,10 @@ struct vkDeviceSelection_t {
 	// not to take exclusive control of a window that covers the display
 	bool hasFullScreenExclusive;
 	bool hasHdrMetadata;
+	// VK_NV_device_diagnostic_checkpoints and VK_KHR_pipeline_executable_properties:
+	// strictly optional diagnostic extensions, never affect admission or ranking.
+	bool hasDiagnosticCheckpoints;
+	bool hasPipelineExecutableProperties;
 	// Vulkan ray tracing (RT-01/RT-02): strictly optional at device admission,
 	// never changes physical device selection for r_rayTracing 0.
 	bool hasBufferDeviceAddress;
@@ -124,6 +128,8 @@ struct vkDeviceProbeInfo_t {
 	bool hasPortabilitySubset;
 	bool hasLowLatency2;
 	bool hasAntiLag;
+	bool hasDiagnosticCheckpoints;
+	bool hasPipelineExecutableProperties;
 	bool hasDynamicRendering;
 	bool hasSynchronization2;
 	bool hasTimelineSemaphore;

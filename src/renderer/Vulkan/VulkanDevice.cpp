@@ -34,11 +34,14 @@
 #define UINT_MAX	0xffffffffu
 #endif
 #include <cstdio>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 #if defined( MACOS_X )
 #include <dlfcn.h>
 #endif
@@ -46,6 +49,7 @@
 #include "vk_mem_alloc.h"
 
 #include "VulkanDevice.h"
+#include "VulkanDiagnosticTelemetry.h"
 #include "vk_ExecutorHooks.h"
 #include "../RendererMetrics.h"
 #include "../RendererModule.h"
@@ -78,6 +82,10 @@ static idCVar r_vkGpuPipelineStatistics( "r_vkGpuPipelineStatistics", "0", CVAR_
 	"enable optional projected-shadow pipeline counters in r_vkGpuPhaseProfile; set before renderer startup" );
 static idCVar r_vkDedicatedTransferQueue( "r_vkDedicatedTransferQueue", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
 	"opt-in: submit Vulkan whole-texture uploads on a dedicated DMA transfer queue when the GPU exposes one (0 uses the graphics queue, faster during idle-GPU level loads; applies on renderer restart)" );
+static idCVar r_vkDiagnosticCheckpoints( "r_vkDiagnosticCheckpoints", "0", CVAR_RENDERER | CVAR_BOOL,
+	"diagnostic: record GPU command-buffer breadcrumbs (VK_NV_device_diagnostic_checkpoints) and dump active queue checkpoints on VK_ERROR_DEVICE_LOST; applies on Vulkan device restart (vid_restart)" );
+static idCVar r_vkPipelineExecutableInfo( "r_vkPipelineExecutableInfo", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"diagnostic: capture Vulkan pipeline executable statistics (VK_KHR_pipeline_executable_properties): 0 off, 1 statistics only, 2 statistics + internal representations/ISA; bypasses disk pipeline cache writes while non-zero (vid_restart to recapture existing pipelines)", 0, 2 );
 
 // Keep overflow outside the memset-reset device context. Resources referenced
 // by the command buffer still being recorded cannot be retired by wait-idle.
@@ -93,6 +101,9 @@ void VK_Device_BlockPresentation( renderDisplayOutcome_t outcome, VkResult error
 	R_DisplayPresentationFailed( outcome, static_cast<int32_t>( error ) );
 	R_DisplayPresentationShutdown();
 	common->Warning( "Vulkan: %s failed (%d); presentation requires a full device restart", operation, (int)error );
+	if ( error == VK_ERROR_DEVICE_LOST ) {
+		VK_Checkpoint_DumpQueues( operation );
+	}
 }
 
 // A latched device (device loss, or a submit/present/record failure that
@@ -2455,6 +2466,9 @@ static void VK_Device_SavePipelineCache( void ) {
 	if ( vkCtx.device == VK_NULL_HANDLE || vkCtx.pipelineCache == VK_NULL_HANDLE ) {
 		return;
 	}
+	if ( VK_PipelineExec_ShouldBypassCache() ) {
+		return;	// never pollute the shipping pipeline cache with diagnostic capture metadata
+	}
 	size_t blobBytes = 0;
 	if ( vkGetPipelineCacheData( vkCtx.device, vkCtx.pipelineCache, &blobBytes, NULL ) != VK_SUCCESS
 			|| blobBytes < (size_t)VK_PIPELINE_CACHE_HEADER_BYTES ) {
@@ -2547,12 +2561,14 @@ void VK_Device_CheckpointPipelineCache( void ) {
 }
 
 void VK_Device_PrintPipelineInfo( void ) {
+	const bool cacheBypassed = VK_PipelineExec_ShouldBypassCache();
 	common->Printf( "Vulkan pipelines: created=%d totalMs=%.1f maxMs=%.1f slow=%d sincePersist=%d cache=%s (%llu KiB)\n",
 		vkCtx.pipelineCreations,
 		static_cast<double>( vkCtx.pipelineCreateMicroseconds ) / 1000.0,
 		static_cast<double>( vkCtx.pipelineCreateMaxMicroseconds ) / 1000.0,
 		vkCtx.pipelineSlowCreations, vkCtx.pipelineCreationsSincePersist,
-		vkCtx.pipelineCache != VK_NULL_HANDLE ? "active" : "unavailable",
+		cacheBypassed ? "bypassed (r_vkPipelineExecutableInfo)"
+			: ( vkCtx.pipelineCache != VK_NULL_HANDLE ? "active" : "unavailable" ),
 		static_cast<unsigned long long>( vkCtx.pipelineCacheBytes / 1024 ) );
 }
 
@@ -3525,6 +3541,89 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		antiLagFeatures.pNext = tailPNext;
 		tailPNext = &antiLagFeatures;
 	}
+
+	// Optional GPU diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints):
+	// strictly opt-in (r_vkDiagnosticCheckpoints 1) to avoid driver overhead
+	// during normal play. Query per-queue-family stage masks so vkCmdSetCheckpointNV
+	// is only emitted on queue families that support it.
+	vkCtx.diagnosticCheckpointsSupported = selected.hasDiagnosticCheckpoints;
+	vkCtx.diagnosticCheckpointsEnabled = false;
+	vkCtx.graphicsCheckpointStageMask = 0;
+	vkCtx.transferCheckpointStageMask = 0;
+	bool enableDiagnosticCheckpoints = false;
+	if ( r_vkDiagnosticCheckpoints.GetBool() && vrDevice < 0 && selected.hasDiagnosticCheckpoints ) {
+		uint32_t qfCount = 0;
+		vkGetPhysicalDeviceQueueFamilyProperties2( vkCtx.physicalDevice, &qfCount, NULL );
+		if ( qfCount > 0 ) {
+			std::vector<VkQueueFamilyProperties2> qfProps2( qfCount );
+			std::vector<VkQueueFamilyCheckpointProperties2NV> cpProps2( qfCount );
+			for ( uint32_t i = 0; i < qfCount; ++i ) {
+				memset( &qfProps2[ i ], 0, sizeof( qfProps2[ i ] ) );
+				qfProps2[ i ].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+				memset( &cpProps2[ i ], 0, sizeof( cpProps2[ i ] ) );
+				cpProps2[ i ].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_CHECKPOINT_PROPERTIES_2_NV;
+				qfProps2[ i ].pNext = &cpProps2[ i ];
+			}
+			vkGetPhysicalDeviceQueueFamilyProperties2( vkCtx.physicalDevice, &qfCount, qfProps2.data() );
+			if ( vkCtx.graphicsQueueFamily < qfCount ) {
+				vkCtx.graphicsCheckpointStageMask = static_cast<uint64_t>(
+						cpProps2[ vkCtx.graphicsQueueFamily ].checkpointExecutionStageMask );
+			}
+			if ( wantDedicatedTransfer && selected.transferQueueFamily < qfCount ) {
+				vkCtx.transferCheckpointStageMask = static_cast<uint64_t>(
+						cpProps2[ selected.transferQueueFamily ].checkpointExecutionStageMask );
+			}
+			// Fallback to specVersion 1 VkQueueFamilyCheckpointPropertiesNV if sync2 stages were zero.
+			if ( vkCtx.graphicsCheckpointStageMask == 0 ) {
+				std::vector<VkQueueFamilyCheckpointPropertiesNV> cpProps1( qfCount );
+				for ( uint32_t i = 0; i < qfCount; ++i ) {
+					memset( &qfProps2[ i ], 0, sizeof( qfProps2[ i ] ) );
+					qfProps2[ i ].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+					memset( &cpProps1[ i ], 0, sizeof( cpProps1[ i ] ) );
+					cpProps1[ i ].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_CHECKPOINT_PROPERTIES_NV;
+					qfProps2[ i ].pNext = &cpProps1[ i ];
+				}
+				vkGetPhysicalDeviceQueueFamilyProperties2( vkCtx.physicalDevice, &qfCount, qfProps2.data() );
+				if ( vkCtx.graphicsQueueFamily < qfCount ) {
+					vkCtx.graphicsCheckpointStageMask = static_cast<uint64_t>(
+							cpProps1[ vkCtx.graphicsQueueFamily ].checkpointExecutionStageMask );
+				}
+				if ( wantDedicatedTransfer && selected.transferQueueFamily < qfCount ) {
+					vkCtx.transferCheckpointStageMask = static_cast<uint64_t>(
+							cpProps1[ selected.transferQueueFamily ].checkpointExecutionStageMask );
+				}
+			}
+		}
+		if ( vkCtx.graphicsCheckpointStageMask != 0 || ( wantDedicatedTransfer && vkCtx.transferCheckpointStageMask != 0 ) ) {
+			enableDiagnosticCheckpoints = true;
+			deviceExtensions[ deviceExtensionCount++ ] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
+		}
+	}
+
+	// Optional pipeline executable introspection (VK_KHR_pipeline_executable_properties):
+	// enabling the device feature has zero runtime cost unless pipelines request
+	// VK_PIPELINE_CREATE_CAPTURE_*_BIT_KHR (gated by r_vkPipelineExecutableInfo > 0).
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExecFeatures;
+	memset( &pipeExecFeatures, 0, sizeof( pipeExecFeatures ) );
+	pipeExecFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR;
+	bool enablePipelineExecProps = false;
+	vkCtx.pipelineExecutablePropertiesSupported = false;
+	vkCtx.pipelineExecutablePropertiesEnabled = false;
+	if ( vrDevice < 0 && selected.hasPipelineExecutableProperties ) {
+		VkPhysicalDeviceFeatures2 pipeExecQuery;
+		memset( &pipeExecQuery, 0, sizeof( pipeExecQuery ) );
+		pipeExecQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		pipeExecQuery.pNext = &pipeExecFeatures;
+		vkGetPhysicalDeviceFeatures2( vkCtx.physicalDevice, &pipeExecQuery );
+		pipeExecFeatures.pNext = NULL;
+		if ( pipeExecFeatures.pipelineExecutableInfo == VK_TRUE ) {
+			vkCtx.pipelineExecutablePropertiesSupported = true;
+			enablePipelineExecProps = true;
+			deviceExtensions[ deviceExtensionCount++ ] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+			pipeExecFeatures.pNext = tailPNext;
+			tailPNext = &pipeExecFeatures;
+		}
+	}
 	features13.pNext = tailPNext;
 	void *coreFeaturesChain = enableFeatures12 ? (void *)&features12 : (void *)&features13;
 	if ( vkCtx.portabilitySubset ) {
@@ -3706,6 +3805,31 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		common->Printf( "Vulkan: low latency ready (AMD Anti-Lag / VK_AMD_anti_lag)\n" );
 	} else {
 		common->Printf( "Vulkan: low latency unavailable (no VK_NV_low_latency2 or VK_AMD_anti_lag)\n" );
+	}
+	vkCtx.diagnosticCheckpointsEnabled = enableDiagnosticCheckpoints
+			&& vkCmdSetCheckpointNV != NULL
+			&& ( vkGetQueueCheckpointData2NV != NULL || vkGetQueueCheckpointDataNV != NULL );
+	if ( vkCtx.diagnosticCheckpointsEnabled ) {
+		char gfxStages[ 256 ];
+		VK_Checkpoint_StageFlags2ToString( vkCtx.graphicsCheckpointStageMask, gfxStages, sizeof( gfxStages ) );
+		common->Printf( "Vulkan: diagnostic checkpoints enabled (VK_NV_device_diagnostic_checkpoints, gfxStages=%s [0x%llx], xferStages=0x%llx)\n",
+				gfxStages,
+				static_cast<unsigned long long>( vkCtx.graphicsCheckpointStageMask ),
+				static_cast<unsigned long long>( vkCtx.transferCheckpointStageMask ) );
+	} else if ( r_vkDiagnosticCheckpoints.GetBool() ) {
+		common->Printf( "Vulkan: diagnostic checkpoints unavailable (%s)\n",
+				selected.hasDiagnosticCheckpoints
+					? "queue families reported zero checkpoint stage mask or missing entry points"
+					: "device lacks VK_NV_device_diagnostic_checkpoints" );
+	}
+	vkCtx.pipelineExecutablePropertiesEnabled = enablePipelineExecProps
+			&& vkGetPipelineExecutablePropertiesKHR != NULL
+			&& vkGetPipelineExecutableStatisticsKHR != NULL;
+	if ( vkCtx.pipelineExecutablePropertiesEnabled && r_vkPipelineExecutableInfo.GetInteger() > 0 ) {
+		common->Printf( "Vulkan: pipeline executable introspection active (VK_KHR_pipeline_executable_properties, mode=%d, disk cache writes paused)\n",
+				r_vkPipelineExecutableInfo.GetInteger() );
+	} else if ( r_vkPipelineExecutableInfo.GetInteger() > 0 ) {
+		common->Printf( "Vulkan: pipeline executable introspection unavailable (device lacks VK_KHR_pipeline_executable_properties)\n" );
 	}
 	vkGetDeviceQueue( vkCtx.device, vkCtx.graphicsQueueFamily, 0, &vkCtx.graphicsQueue );
 	vkCtx.transferQueueFamily = wantDedicatedTransfer ? selected.transferQueueFamily : vkCtx.graphicsQueueFamily;
@@ -4031,6 +4155,11 @@ void VK_Device_Shutdown( void ) {
 		vkDestroyInstance( vkCtx.instance, NULL );
 	}
 	memset( &vkCtx, 0, sizeof( vkCtx ) );
+	VK_PipelineExec_Reset();
+	{
+		extern void VK_Checkpoint_ResetState( void );
+		VK_Checkpoint_ResetState();
+	}
 	VK_LowLatency_ResetPublishedCVars();
 	VK_LowLatency_PublishAvailabilityCVars();
 }
@@ -4195,6 +4324,7 @@ static bool VK_Device_EnsureOpenUploadSlot( void ) {
 		VK_Device_BlockPresentation( RDP_RECORD_FAILED, res, "upload command begin" );
 		return false;
 	}
+	VK_Checkpoint_Set( slot.commandBuffer, "upload.batch", false, -1, false );
 	slot.serial = nextBatch;
 	slot.ringUsed = 0;
 	slot.ringAllocs = 0;
@@ -4316,8 +4446,10 @@ void VK_Device_FlushUploadBatch( void ) {
 			return;
 		}
 	}
+	VK_Checkpoint_Set( slot.commandBuffer, "upload.batch", true, -1, false );
 	VkResult res = vkEndCommandBuffer( slot.commandBuffer );
 	if ( res == VK_SUCCESS && slot.transferUsed ) {
+		VK_Checkpoint_Set( slot.transferCommandBuffer, "transfer.batch", true, -1, true );
 		res = vkEndCommandBuffer( slot.transferCommandBuffer );
 	}
 	slot.open = false;
@@ -4447,6 +4579,7 @@ static bool VK_Device_EnsureOpenTransferCmd( vkUploadSlot_t &slot ) {
 		VK_Device_BlockPresentation( RDP_RECORD_FAILED, res, "transfer command begin" );
 		return false;
 	}
+	VK_Checkpoint_Set( slot.transferCommandBuffer, "transfer.batch", false, -1, true );
 	slot.transferUsed = true;
 	return true;
 }
@@ -4684,6 +4817,842 @@ void VK_Debug_CloseOpenLabels( VkCommandBuffer cmd ) {
 		vkCmdEndDebugUtilsLabelEXT( cmd );
 		--vkDebugLabelDepth;
 	}
+}
+
+/*
+===============================================================================
+
+	GPU diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints)
+
+	Fixed-capacity POD ring of recent breadcrumbs passed as marker pointers to
+	vkCmdSetCheckpointNV. Every marker returned by vkGetQueueCheckpointData2NV
+	or vkGetQueueCheckpointDataNV is bounds- and stride-checked against the ring
+	before dereferencing so a wrapped or corrupted driver pointer can never
+	crash the fault handler.
+
+===============================================================================
+*/
+
+static std::mutex vkCheckpointMutex;
+static std::mutex vkCheckpointDumpMutex;
+static vkCheckpointRing_t vkCheckpointRing;
+static bool vkCheckpointRingInitialized = false;
+
+static void VK_Checkpoint_EnsureRingInitLocked( void ) {
+	if ( !vkCheckpointRingInitialized ) {
+		VK_CheckpointRing_Reset( vkCheckpointRing );
+		vkCheckpointRingInitialized = true;
+	}
+}
+
+void VK_Checkpoint_ResetState( void ) {
+	std::lock_guard<std::mutex> lock( vkCheckpointMutex );
+	VK_CheckpointRing_Reset( vkCheckpointRing );
+	vkCheckpointRingInitialized = true;
+}
+
+void VK_Checkpoint_Set( VkCommandBuffer cmd, const char *label,
+		bool isEnd, int phase, bool isTransferQueue ) {
+	if ( !vkCtx.diagnosticCheckpointsEnabled || vkCtx.presentationBlocked
+			|| cmd == VK_NULL_HANDLE || vkCmdSetCheckpointNV == NULL ) {
+		return;
+	}
+	const uint64_t stageMask = isTransferQueue
+			? vkCtx.transferCheckpointStageMask
+			: vkCtx.graphicsCheckpointStageMask;
+	if ( stageMask == 0 ) {
+		return;
+	}
+	const vkCheckpointRecord_t *marker = NULL;
+	{
+		std::lock_guard<std::mutex> lock( vkCheckpointMutex );
+		VK_Checkpoint_EnsureRingInitLocked();
+		marker = VK_CheckpointRing_Push( vkCheckpointRing,
+				static_cast<int32_t>( backEnd.frameCount ),
+				label, isEnd, static_cast<int16_t>( phase ),
+				isTransferQueue ? VK_CHECKPOINT_QUEUE_TRANSFER : VK_CHECKPOINT_QUEUE_GRAPHICS );
+	}
+	if ( marker != NULL ) {
+		vkCmdSetCheckpointNV( cmd, marker );
+	}
+}
+
+static void VK_Checkpoint_DumpSingleQueue( const char *queueName, VkQueue queue, uint64_t stageMask, bool asWarning ) {
+	if ( queue == VK_NULL_HANDLE || stageMask == 0 ) {
+		return;
+	}
+	struct queriedMarker_t {
+		uint64_t stage;
+		const void *marker;
+	};
+	std::vector<queriedMarker_t> queried;
+	bool usedSync2 = false;
+	if ( vkGetQueueCheckpointData2NV != NULL ) {
+		usedSync2 = true;
+		uint32_t count = 0;
+		vkGetQueueCheckpointData2NV( queue, &count, NULL );
+		if ( count > 0 ) {
+			std::vector<VkCheckpointData2NV> data( count );
+			for ( uint32_t i = 0; i < count; ++i ) {
+				memset( &data[ i ], 0, sizeof( data[ i ] ) );
+				data[ i ].sType = VK_STRUCTURE_TYPE_CHECKPOINT_DATA_2_NV;
+			}
+			vkGetQueueCheckpointData2NV( queue, &count, data.data() );
+			queried.reserve( count );
+			for ( uint32_t i = 0; i < count; ++i ) {
+				queried.push_back( { static_cast<uint64_t>( data[ i ].stage ), data[ i ].pCheckpointMarker } );
+			}
+		}
+	} else if ( vkGetQueueCheckpointDataNV != NULL ) {
+		uint32_t count = 0;
+		vkGetQueueCheckpointDataNV( queue, &count, NULL );
+		if ( count > 0 ) {
+			std::vector<VkCheckpointDataNV> data( count );
+			for ( uint32_t i = 0; i < count; ++i ) {
+				memset( &data[ i ], 0, sizeof( data[ i ] ) );
+				data[ i ].sType = VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV;
+			}
+			vkGetQueueCheckpointDataNV( queue, &count, data.data() );
+			queried.reserve( count );
+			for ( uint32_t i = 0; i < count; ++i ) {
+				queried.push_back( { static_cast<uint64_t>( data[ i ].stage ), data[ i ].pCheckpointMarker } );
+			}
+		}
+	}
+
+	if ( queried.empty() ) {
+		if ( asWarning ) {
+			common->Warning( "Vulkan checkpoints [%s]: driver reported 0 active checkpoints (%s)",
+					queueName, usedSync2 ? "sync2" : "legacy" );
+		} else {
+			common->Printf( "  queue %s: 0 active checkpoints (%s)\n",
+					queueName, usedSync2 ? "sync2" : "legacy" );
+		}
+		return;
+	}
+
+	std::lock_guard<std::mutex> ringLock( vkCheckpointMutex );
+	VK_Checkpoint_EnsureRingInitLocked();
+	for ( size_t i = 0; i < queried.size(); ++i ) {
+		char stageBuf[ 128 ];
+		VK_Checkpoint_StageFlags2ToString( queried[ i ].stage, stageBuf, sizeof( stageBuf ) );
+		const vkCheckpointRecord_t *rec = VK_CheckpointRing_ResolveMarker( vkCheckpointRing, queried[ i ].marker );
+		if ( rec != NULL ) {
+			if ( asWarning ) {
+				common->Warning( "Vulkan checkpoint [%s #%u]: stage=%s seq=%llu frame=%d %s '%s'",
+						queueName, static_cast<unsigned int>( i ), stageBuf,
+						static_cast<unsigned long long>( rec->sequence ), rec->frameNumber,
+						rec->isEnd ? "END" : "BEGIN", rec->label );
+			} else {
+				common->Printf( "  queue %s [#%u]: stage=%s seq=%llu frame=%d %s '%s'\n",
+						queueName, static_cast<unsigned int>( i ), stageBuf,
+						static_cast<unsigned long long>( rec->sequence ), rec->frameNumber,
+						rec->isEnd ? "END" : "BEGIN", rec->label );
+			}
+		} else {
+			if ( asWarning ) {
+				common->Warning( "Vulkan checkpoint [%s #%u]: stage=%s marker=%p (untracked/wrapped)",
+						queueName, static_cast<unsigned int>( i ), stageBuf, queried[ i ].marker );
+			} else {
+				common->Printf( "  queue %s [#%u]: stage=%s marker=%p (untracked/wrapped)\n",
+						queueName, static_cast<unsigned int>( i ), stageBuf, queried[ i ].marker );
+			}
+		}
+	}
+}
+
+void VK_Checkpoint_DumpQueues( const char *reason ) {
+	if ( !vkCtx.diagnosticCheckpointsEnabled || vkCtx.device == VK_NULL_HANDLE ) {
+		return;
+	}
+	// External synchronization on VkQueue: join the render thread if called from main thread.
+	if ( !R_RenderThread_OnRenderThread() ) {
+		R_RenderThread_Sync( "vulkan checkpoints" );
+	}
+	std::lock_guard<std::mutex> dumpLock( vkCheckpointDumpMutex );
+	common->Warning( "Vulkan diagnostic checkpoints dump (reason: %s):",
+			( reason != NULL && reason[ 0 ] != '\0' ) ? reason : "device lost" );
+	VK_Checkpoint_DumpSingleQueue( "graphics", vkCtx.graphicsQueue, vkCtx.graphicsCheckpointStageMask, true );
+	if ( vkCtx.dedicatedTransferQueueActive && vkCtx.transferQueue != VK_NULL_HANDLE ) {
+		VK_Checkpoint_DumpSingleQueue( "transfer", vkCtx.transferQueue, vkCtx.transferCheckpointStageMask, true );
+	}
+	vkCheckpointRecord_t recent[ 16 ];
+	int count = 0;
+	{
+		std::lock_guard<std::mutex> ringLock( vkCheckpointMutex );
+		VK_Checkpoint_EnsureRingInitLocked();
+		count = VK_CheckpointRing_CopyRecent( vkCheckpointRing, recent, 16 );
+	}
+	common->Printf( "Vulkan diagnostic checkpoints: last %d recorded CPU-side breadcrumbs:\n", count );
+	for ( int i = 0; i < count; ++i ) {
+		common->Printf( "  #%llu frame=%d queue=%s %-5s %s\n",
+				static_cast<unsigned long long>( recent[ i ].sequence ),
+				recent[ i ].frameNumber,
+				recent[ i ].queueKind == VK_CHECKPOINT_QUEUE_TRANSFER ? "xfer" : "gfx",
+				recent[ i ].isEnd ? "END" : "BEGIN",
+				recent[ i ].label );
+	}
+}
+
+void VK_Checkpoint_PrintInfo( int recentCount ) {
+	if ( !R_RenderThread_OnRenderThread() ) {
+		R_RenderThread_Sync( "vulkan checkpoints" );
+	}
+	if ( recentCount < 1 ) recentCount = 1;
+	if ( recentCount > 128 ) recentCount = 128;
+
+	char gfxStages[ 256 ];
+	char xferStages[ 256 ];
+	VK_Checkpoint_StageFlags2ToString( vkCtx.graphicsCheckpointStageMask, gfxStages, sizeof( gfxStages ) );
+	VK_Checkpoint_StageFlags2ToString( vkCtx.transferCheckpointStageMask, xferStages, sizeof( xferStages ) );
+
+	uint64_t totalRecorded = 0;
+	vkCheckpointRecord_t recent[ 128 ];
+	int copied = 0;
+	{
+		std::lock_guard<std::mutex> ringLock( vkCheckpointMutex );
+		VK_Checkpoint_EnsureRingInitLocked();
+		totalRecorded = vkCheckpointRing.totalRecorded;
+		copied = VK_CheckpointRing_CopyRecent( vkCheckpointRing, recent, recentCount );
+	}
+
+	common->Printf( "Vulkan diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints): supported=%d enabled=%d r_vkDiagnosticCheckpoints=%d recorded=%llu\n",
+			vkCtx.diagnosticCheckpointsSupported ? 1 : 0,
+			vkCtx.diagnosticCheckpointsEnabled ? 1 : 0,
+			r_vkDiagnosticCheckpoints.GetBool() ? 1 : 0,
+			static_cast<unsigned long long>( totalRecorded ) );
+	if ( !vkCtx.diagnosticCheckpointsSupported ) {
+		common->Printf( "  Extension unavailable on this GPU/driver.\n" );
+		return;
+	}
+	if ( !vkCtx.diagnosticCheckpointsEnabled ) {
+		common->Printf( "  Disabled on active device. Set 'r_vkDiagnosticCheckpoints 1' and run 'vid_restart' to activate.\n" );
+		return;
+	}
+	common->Printf( "  gfxStages=%s (0x%llx) xferStages=%s (0x%llx)\n",
+			gfxStages, static_cast<unsigned long long>( vkCtx.graphicsCheckpointStageMask ),
+			xferStages, static_cast<unsigned long long>( vkCtx.transferCheckpointStageMask ) );
+	{
+		std::lock_guard<std::mutex> dumpLock( vkCheckpointDumpMutex );
+		VK_Checkpoint_DumpSingleQueue( "graphics", vkCtx.graphicsQueue, vkCtx.graphicsCheckpointStageMask, false );
+		if ( vkCtx.dedicatedTransferQueueActive && vkCtx.transferQueue != VK_NULL_HANDLE ) {
+			VK_Checkpoint_DumpSingleQueue( "transfer", vkCtx.transferQueue, vkCtx.transferCheckpointStageMask, false );
+		}
+	}
+	common->Printf( "  Recent recorded breadcrumbs (showing %d of %llu):\n",
+			copied, static_cast<unsigned long long>( totalRecorded ) );
+	for ( int i = 0; i < copied; ++i ) {
+		common->Printf( "    seq=%llu frame=%d queue=%s %-5s %s\n",
+				static_cast<unsigned long long>( recent[ i ].sequence ),
+				recent[ i ].frameNumber,
+				recent[ i ].queueKind == VK_CHECKPOINT_QUEUE_TRANSFER ? "xfer" : "gfx",
+				recent[ i ].isEnd ? "END" : "BEGIN",
+				recent[ i ].label );
+	}
+}
+
+/*
+===============================================================================
+
+	Pipeline executable properties (VK_KHR_pipeline_executable_properties)
+
+	Snapshots driver-reported executable stages, subgroup sizes, compiler
+	statistics (register usage, spills, instruction counts, occupancy), and
+	optional internal representations / ISA immediately at pipeline creation so
+	destroyed or recreated pipelines can never leave dangling handles.
+
+===============================================================================
+*/
+
+static const size_t VK_PIPE_EXEC_MAX_PIPELINES = 1024;
+static const size_t VK_PIPE_EXEC_MAX_IR_BYTES_PER_ENTRY = 256u * 1024u;
+static const size_t VK_PIPE_EXEC_MAX_IR_TOTAL_BYTES = 16u * 1024u * 1024u;
+
+struct vkPipeExecStatSnapshot_t {
+	std::string name;
+	std::string description;
+	vkPipelineExecStatFormat_t format;
+	uint32_t b32;
+	int64_t i64;
+	uint64_t u64;
+	double f64;
+};
+
+struct vkPipeExecIRSnapshot_t {
+	std::string name;
+	std::string description;
+	bool isText;
+	bool truncated;
+	size_t originalBytes;
+	std::string text;
+};
+
+struct vkPipeExecExecutableSnapshot_t {
+	std::string name;
+	std::string description;
+	uint32_t stages;
+	uint32_t subgroupSize;
+	std::vector<vkPipeExecStatSnapshot_t> stats;
+	std::vector<vkPipeExecIRSnapshot_t> irs;
+};
+
+struct vkPipeExecPipelineSnapshot_t {
+	std::string name;
+	bool isCompute;
+	uint64 createUs;
+	bool capturedIR;
+	std::vector<vkPipeExecExecutableSnapshot_t> executables;
+};
+
+static std::mutex vkPipelineExecMutex;
+static std::vector<vkPipeExecPipelineSnapshot_t> vkPipelineExecSnapshots;
+static size_t vkPipelineExecStoredIRBytes = 0;
+static uint32_t vkPipelineExecDroppedCount = 0;
+
+VkPipelineCreateFlags VK_PipelineExec_CreateFlags( bool isWarmup ) {
+	if ( isWarmup || !vkCtx.pipelineExecutablePropertiesEnabled ) {
+		return 0;
+	}
+	const int mode = r_vkPipelineExecutableInfo.GetInteger();
+	if ( mode <= 0 ) {
+		return 0;
+	}
+	VkPipelineCreateFlags flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	if ( mode >= 2 ) {
+		flags |= VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR;
+	}
+	return flags;
+}
+
+bool VK_PipelineExec_ShouldBypassCache( void ) {
+	return vkCtx.pipelineExecutablePropertiesEnabled && r_vkPipelineExecutableInfo.GetInteger() > 0;
+}
+
+void VK_PipelineExec_Reset( void ) {
+	std::lock_guard<std::mutex> lock( vkPipelineExecMutex );
+	vkPipelineExecSnapshots.clear();
+	vkPipelineExecStoredIRBytes = 0;
+	vkPipelineExecDroppedCount = 0;
+}
+
+void VK_PipelineExec_Capture( VkPipeline pipeline, const char *name,
+		bool isCompute, uint64 createUs, VkPipelineCreateFlags usedFlags ) {
+	if ( pipeline == VK_NULL_HANDLE || vkCtx.device == VK_NULL_HANDLE ) {
+		return;
+	}
+	if ( name != NULL && name[ 0 ] != '\0' ) {
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>( pipeline ), name );
+	}
+	if ( !vkCtx.pipelineExecutablePropertiesEnabled
+			|| ( usedFlags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ) == 0
+			|| vkGetPipelineExecutablePropertiesKHR == NULL ) {
+		return;
+	}
+
+	VkPipelineInfoKHR pipeInfo;
+	memset( &pipeInfo, 0, sizeof( pipeInfo ) );
+	pipeInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR;
+	pipeInfo.pipeline = pipeline;
+
+	uint32_t execCount = 0;
+	if ( vkGetPipelineExecutablePropertiesKHR( vkCtx.device, &pipeInfo, &execCount, NULL ) != VK_SUCCESS
+			|| execCount == 0 ) {
+		return;
+	}
+	std::vector<VkPipelineExecutablePropertiesKHR> props( execCount );
+	for ( uint32_t i = 0; i < execCount; ++i ) {
+		memset( &props[ i ], 0, sizeof( props[ i ] ) );
+		props[ i ].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+	}
+	const VkResult propRes = vkGetPipelineExecutablePropertiesKHR( vkCtx.device, &pipeInfo, &execCount, props.data() );
+	if ( propRes != VK_SUCCESS && propRes != VK_INCOMPLETE ) {
+		return;
+	}
+
+	const bool wantIR = ( ( usedFlags & VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR ) != 0 )
+			&& vkGetPipelineExecutableInternalRepresentationsKHR != NULL;
+
+	vkPipeExecPipelineSnapshot_t snap;
+	snap.name = ( name != NULL && name[ 0 ] != '\0' ) ? name : ( isCompute ? "comp/unnamed" : "gfx/unnamed" );
+	snap.isCompute = isCompute;
+	snap.createUs = createUs;
+	snap.capturedIR = wantIR;
+	snap.executables.reserve( execCount );
+
+	size_t localIRBudget = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkPipelineExecMutex );
+		if ( vkPipelineExecSnapshots.size() >= VK_PIPE_EXEC_MAX_PIPELINES ) {
+			++vkPipelineExecDroppedCount;
+			return;
+		}
+		if ( vkPipelineExecStoredIRBytes < VK_PIPE_EXEC_MAX_IR_TOTAL_BYTES ) {
+			localIRBudget = VK_PIPE_EXEC_MAX_IR_TOTAL_BYTES - vkPipelineExecStoredIRBytes;
+		}
+	}
+
+	size_t addedIRBytes = 0;
+	for ( uint32_t e = 0; e < execCount; ++e ) {
+		vkPipeExecExecutableSnapshot_t execSnap;
+		props[ e ].name[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+		props[ e ].description[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+		execSnap.name = props[ e ].name;
+		execSnap.description = props[ e ].description;
+		execSnap.stages = static_cast<uint32_t>( props[ e ].stages );
+		execSnap.subgroupSize = props[ e ].subgroupSize;
+
+		VkPipelineExecutableInfoKHR execInfo;
+		memset( &execInfo, 0, sizeof( execInfo ) );
+		execInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR;
+		execInfo.pipeline = pipeline;
+		execInfo.executableIndex = e;
+
+		if ( vkGetPipelineExecutableStatisticsKHR != NULL ) {
+			uint32_t statCount = 0;
+			if ( vkGetPipelineExecutableStatisticsKHR( vkCtx.device, &execInfo, &statCount, NULL ) == VK_SUCCESS
+					&& statCount > 0 ) {
+				std::vector<VkPipelineExecutableStatisticKHR> stats( statCount );
+				for ( uint32_t s = 0; s < statCount; ++s ) {
+					memset( &stats[ s ], 0, sizeof( stats[ s ] ) );
+					stats[ s ].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+				}
+				const VkResult statRes = vkGetPipelineExecutableStatisticsKHR(
+						vkCtx.device, &execInfo, &statCount, stats.data() );
+				if ( statRes == VK_SUCCESS || statRes == VK_INCOMPLETE ) {
+					execSnap.stats.reserve( statCount );
+					for ( uint32_t s = 0; s < statCount; ++s ) {
+						stats[ s ].name[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+						stats[ s ].description[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+						vkPipeExecStatSnapshot_t st = {};
+						st.name = stats[ s ].name;
+						st.description = stats[ s ].description;
+						st.format = static_cast<vkPipelineExecStatFormat_t>( stats[ s ].format );
+						switch ( stats[ s ].format ) {
+							case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
+								st.b32 = stats[ s ].value.b32;
+								break;
+							case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
+								st.i64 = stats[ s ].value.i64;
+								break;
+							case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
+								st.u64 = stats[ s ].value.u64;
+								break;
+							case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR:
+								st.f64 = stats[ s ].value.f64;
+								break;
+							default:
+								break;
+						}
+						execSnap.stats.push_back( std::move( st ) );
+					}
+				}
+			}
+		}
+
+		if ( wantIR ) {
+			uint32_t irCount = 0;
+			if ( vkGetPipelineExecutableInternalRepresentationsKHR( vkCtx.device, &execInfo, &irCount, NULL ) == VK_SUCCESS
+					&& irCount > 0 ) {
+				std::vector<VkPipelineExecutableInternalRepresentationKHR> irs( irCount );
+				for ( uint32_t r = 0; r < irCount; ++r ) {
+					memset( &irs[ r ], 0, sizeof( irs[ r ] ) );
+					irs[ r ].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR;
+				}
+				// Pass 1: query names, text flags, and required byte sizes (pData == NULL).
+				const VkResult metaRes = vkGetPipelineExecutableInternalRepresentationsKHR(
+						vkCtx.device, &execInfo, &irCount, irs.data() );
+				if ( metaRes == VK_SUCCESS || metaRes == VK_INCOMPLETE ) {
+					std::vector<std::string> textBuffers( irCount );
+					std::vector<size_t> origSizes( irCount, 0 );
+					std::vector<bool> truncatedFlags( irCount, false );
+					bool needPayloadFetch = false;
+					for ( uint32_t r = 0; r < irCount; ++r ) {
+						origSizes[ r ] = irs[ r ].dataSize;
+						irs[ r ].pData = NULL;
+						if ( irs[ r ].isText == VK_TRUE && origSizes[ r ] > 0 && addedIRBytes < localIRBudget ) {
+							const size_t remaining = localIRBudget - addedIRBytes;
+							size_t allocBytes = origSizes[ r ];
+							if ( allocBytes > VK_PIPE_EXEC_MAX_IR_BYTES_PER_ENTRY ) {
+								allocBytes = VK_PIPE_EXEC_MAX_IR_BYTES_PER_ENTRY;
+								truncatedFlags[ r ] = true;
+							}
+							if ( allocBytes > remaining ) {
+								allocBytes = remaining;
+								truncatedFlags[ r ] = true;
+							}
+							if ( allocBytes > 0 ) {
+								textBuffers[ r ].assign( allocBytes, '\0' );
+								irs[ r ].dataSize = allocBytes;
+								irs[ r ].pData = &textBuffers[ r ][ 0 ];
+								addedIRBytes += allocBytes;
+								needPayloadFetch = true;
+							} else {
+								irs[ r ].dataSize = 0;
+								truncatedFlags[ r ] = true;
+							}
+						} else {
+							irs[ r ].dataSize = 0;
+						}
+					}
+					if ( needPayloadFetch ) {
+						(void)vkGetPipelineExecutableInternalRepresentationsKHR(
+								vkCtx.device, &execInfo, &irCount, irs.data() );
+					}
+					execSnap.irs.reserve( irCount );
+					for ( uint32_t r = 0; r < irCount; ++r ) {
+						irs[ r ].name[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+						irs[ r ].description[ VK_MAX_DESCRIPTION_SIZE - 1 ] = '\0';
+						vkPipeExecIRSnapshot_t irSnap;
+						irSnap.name = irs[ r ].name;
+						irSnap.description = irs[ r ].description;
+						irSnap.isText = irs[ r ].isText == VK_TRUE;
+						irSnap.truncated = truncatedFlags[ r ];
+						irSnap.originalBytes = origSizes[ r ];
+						if ( !textBuffers[ r ].empty() ) {
+							const size_t validLen = irs[ r ].dataSize < textBuffers[ r ].size()
+									? irs[ r ].dataSize : textBuffers[ r ].size();
+							textBuffers[ r ].resize( validLen );
+							while ( !textBuffers[ r ].empty() && textBuffers[ r ].back() == '\0' ) {
+								textBuffers[ r ].pop_back();
+							}
+							irSnap.text = std::move( textBuffers[ r ] );
+						}
+						execSnap.irs.push_back( std::move( irSnap ) );
+					}
+				}
+			}
+		}
+
+		snap.executables.push_back( std::move( execSnap ) );
+	}
+
+	std::lock_guard<std::mutex> lock( vkPipelineExecMutex );
+	if ( vkPipelineExecSnapshots.size() < VK_PIPE_EXEC_MAX_PIPELINES ) {
+		vkPipelineExecSnapshots.push_back( std::move( snap ) );
+		vkPipelineExecStoredIRBytes += addedIRBytes;
+	} else {
+		++vkPipelineExecDroppedCount;
+	}
+}
+
+static bool VK_PipeExec_ContainsCaseInsensitive( const std::string &haystack, const char *needle ) {
+	if ( needle == NULL || needle[ 0 ] == '\0' ) {
+		return true;
+	}
+	return idStr::FindText( haystack.c_str(), needle, false ) >= 0;
+}
+
+static uint64_t VK_PipeExec_ExtractRegisterMetric( const vkPipeExecExecutableSnapshot_t &exec, std::string &outLabel ) {
+	for ( size_t i = 0; i < exec.stats.size(); ++i ) {
+		const vkPipeExecStatSnapshot_t &st = exec.stats[ i ];
+		if ( idStr::FindText( st.name.c_str(), "register", false ) >= 0
+				|| idStr::FindText( st.name.c_str(), "vgpr", false ) >= 0
+				|| idStr::FindText( st.name.c_str(), "grf", false ) >= 0 ) {
+			outLabel = st.name;
+			if ( st.format == VK_PIPE_STAT_UINT64 ) return st.u64;
+			if ( st.format == VK_PIPE_STAT_INT64 && st.i64 > 0 ) return static_cast<uint64_t>( st.i64 );
+		}
+	}
+	return 0;
+}
+
+static uint64_t VK_PipeExec_ExtractInstructionMetric( const vkPipeExecExecutableSnapshot_t &exec, std::string &outLabel ) {
+	for ( size_t i = 0; i < exec.stats.size(); ++i ) {
+		const vkPipeExecStatSnapshot_t &st = exec.stats[ i ];
+		if ( idStr::FindText( st.name.c_str(), "instruction", false ) >= 0 ) {
+			outLabel = st.name;
+			if ( st.format == VK_PIPE_STAT_UINT64 ) return st.u64;
+			if ( st.format == VK_PIPE_STAT_INT64 && st.i64 > 0 ) return static_cast<uint64_t>( st.i64 );
+		}
+	}
+	return 0;
+}
+
+void VK_PipelineExec_PrintStats( const char *filter, bool dumpIR ) {
+	if ( !R_RenderThread_OnRenderThread() ) {
+		R_RenderThread_Sync( "vulkan pipeline stats" );
+	}
+	std::vector<vkPipeExecPipelineSnapshot_t> snapshotCopy;
+	size_t storedIRBytes = 0;
+	uint32_t droppedCount = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkPipelineExecMutex );
+		snapshotCopy = vkPipelineExecSnapshots;
+		storedIRBytes = vkPipelineExecStoredIRBytes;
+		droppedCount = vkPipelineExecDroppedCount;
+	}
+
+	size_t totalExecs = 0;
+	for ( size_t i = 0; i < snapshotCopy.size(); ++i ) {
+		totalExecs += snapshotCopy[ i ].executables.size();
+	}
+
+	common->Printf( "Vulkan pipeline executables (VK_KHR_pipeline_executable_properties): supported=%d enabled=%d mode=%d pipelines=%u execs=%u irBytes=%llu KiB dropped=%u cache=%s\n",
+			vkCtx.pipelineExecutablePropertiesSupported ? 1 : 0,
+			vkCtx.pipelineExecutablePropertiesEnabled ? 1 : 0,
+			r_vkPipelineExecutableInfo.GetInteger(),
+			static_cast<unsigned int>( snapshotCopy.size() ),
+			static_cast<unsigned int>( totalExecs ),
+			static_cast<unsigned long long>( storedIRBytes / 1024u ),
+			droppedCount,
+			VK_PipelineExec_ShouldBypassCache() ? "bypassed" : "active" );
+
+	if ( !vkCtx.pipelineExecutablePropertiesSupported || !vkCtx.pipelineExecutablePropertiesEnabled ) {
+		common->Printf( "  Extension unavailable on this GPU/driver.\n" );
+		return;
+	}
+	if ( snapshotCopy.empty() ) {
+		if ( r_vkPipelineExecutableInfo.GetInteger() <= 0 ) {
+			common->Printf( "  Capture is off. Set 'r_vkPipelineExecutableInfo 1' (stats) or '2' (stats+IR) and run 'vid_restart' (or trigger new pipelines).\n" );
+		} else {
+			common->Printf( "  No pipelines captured yet. Run 'vid_restart' to recapture existing pipelines or load a map.\n" );
+		}
+		return;
+	}
+
+	const bool hasFilter = ( filter != NULL && filter[ 0 ] != '\0' );
+	std::vector<size_t> matched;
+	for ( size_t i = 0; i < snapshotCopy.size(); ++i ) {
+		if ( !hasFilter || VK_PipeExec_ContainsCaseInsensitive( snapshotCopy[ i ].name, filter ) ) {
+			matched.push_back( i );
+		}
+	}
+	if ( matched.empty() ) {
+		common->Printf( "  No captured pipelines match filter '%s'.\n", filter );
+		return;
+	}
+
+	if ( dumpIR ) {
+		std::string report;
+		size_t dumpedTextIRs = 0;
+		for ( size_t m = 0; m < matched.size(); ++m ) {
+			const vkPipeExecPipelineSnapshot_t &p = snapshotCopy[ matched[ m ] ];
+			char header[ 512 ];
+			std::snprintf( header, sizeof( header ), "================================================================\nPipeline: %s (%s, %.2f ms)\n================================================================\n",
+					p.name.c_str(), p.isCompute ? "compute" : "graphics",
+					static_cast<double>( p.createUs ) / 1000.0 );
+			report += header;
+			for ( size_t e = 0; e < p.executables.size(); ++e ) {
+				const vkPipeExecExecutableSnapshot_t &ex = p.executables[ e ];
+				char stageBuf[ 64 ];
+				VK_PipelineExec_ShaderStageFlagsToString( ex.stages, stageBuf, sizeof( stageBuf ) );
+				char exHdr[ 512 ];
+				std::snprintf( exHdr, sizeof( exHdr ), "--- Executable [%u] %s (stages=%s subgroup=%u) ---\n",
+						static_cast<unsigned int>( e ), ex.name.c_str(), stageBuf, ex.subgroupSize );
+				report += exHdr;
+				for ( size_t s = 0; s < ex.stats.size(); ++s ) {
+					char valBuf[ 64 ];
+					VK_PipelineExec_FormatStatValue( ex.stats[ s ].format, ex.stats[ s ].b32,
+							ex.stats[ s ].i64, ex.stats[ s ].u64, ex.stats[ s ].f64, valBuf, sizeof( valBuf ) );
+					char line[ 512 ];
+					std::snprintf( line, sizeof( line ), "  stat %-32s = %s\n", ex.stats[ s ].name.c_str(), valBuf );
+					report += line;
+				}
+				for ( size_t r = 0; r < ex.irs.size(); ++r ) {
+					const vkPipeExecIRSnapshot_t &ir = ex.irs[ r ];
+					char irHdr[ 512 ];
+					std::snprintf( irHdr, sizeof( irHdr ), "  [IR: %s (%s, %llu bytes%s)]\n",
+							ir.name.c_str(), ir.isText ? "text" : "binary",
+							static_cast<unsigned long long>( ir.originalBytes ),
+							ir.truncated ? ", truncated" : "" );
+					report += irHdr;
+					if ( ir.isText && !ir.text.empty() ) {
+						report += ir.text;
+						if ( report.back() != '\n' ) {
+							report.push_back( '\n' );
+						}
+						++dumpedTextIRs;
+					}
+				}
+			}
+		}
+		if ( dumpedTextIRs == 0 ) {
+			bool anyCapturedWithIRFlag = false;
+			for ( size_t m = 0; m < matched.size(); ++m ) {
+				if ( snapshotCopy[ matched[ m ] ].capturedIR ) {
+					anyCapturedWithIRFlag = true;
+					break;
+				}
+			}
+			if ( anyCapturedWithIRFlag ) {
+				common->Printf( "  Driver exposed 0 text internal representations for %u matched pipeline(s) (mode=2 active; some proprietary drivers only expose statistics).\n",
+						static_cast<unsigned int>( matched.size() ) );
+			} else {
+				common->Printf( "  No text internal representations captured for %u matched pipeline(s). Set 'r_vkPipelineExecutableInfo 2' and run 'vid_restart' first.\n",
+						static_cast<unsigned int>( matched.size() ) );
+			}
+			return;
+		}
+		char token[ 48 ];
+		VK_PipelineExec_SanitizeFileToken( hasFilter ? filter : "all", token, sizeof( token ) );
+		char relPath[ 128 ];
+		std::snprintf( relPath, sizeof( relPath ), "logs/vk_pipeline_ir_%s.txt", token );
+		const int written = fileSystem->WriteFile( relPath, report.data(), static_cast<int>( report.size() ), "fs_savepath" );
+		if ( written == static_cast<int>( report.size() ) ) {
+			common->Printf( "  Wrote %u text IR(s) across %u pipeline(s) (%llu KiB) to %s\n",
+					static_cast<unsigned int>( dumpedTextIRs ),
+					static_cast<unsigned int>( matched.size() ),
+					static_cast<unsigned long long>( ( report.size() + 1023u ) / 1024u ),
+					relPath );
+		} else {
+			common->Warning( "Vulkan pipeline stats: failed writing IR dump to %s", relPath );
+		}
+		return;
+	}
+
+	if ( hasFilter ) {
+		common->Printf( "  Detailed view for %u pipeline(s) matching '%s':\n",
+				static_cast<unsigned int>( matched.size() ), filter );
+		for ( size_t m = 0; m < matched.size(); ++m ) {
+			const vkPipeExecPipelineSnapshot_t &p = snapshotCopy[ matched[ m ] ];
+			common->Printf( "  [%u] %s (%s, %.2f ms, execs=%u)\n",
+					static_cast<unsigned int>( m ), p.name.c_str(),
+					p.isCompute ? "compute" : "graphics",
+					static_cast<double>( p.createUs ) / 1000.0,
+					static_cast<unsigned int>( p.executables.size() ) );
+			for ( size_t e = 0; e < p.executables.size(); ++e ) {
+				const vkPipeExecExecutableSnapshot_t &ex = p.executables[ e ];
+				char stageBuf[ 64 ];
+				VK_PipelineExec_ShaderStageFlagsToString( ex.stages, stageBuf, sizeof( stageBuf ) );
+				common->Printf( "    exec[%u] stages=%s subgroup=%u name='%s'\n",
+						static_cast<unsigned int>( e ), stageBuf, ex.subgroupSize, ex.name.c_str() );
+				for ( size_t s = 0; s < ex.stats.size(); ++s ) {
+					char valBuf[ 64 ];
+					VK_PipelineExec_FormatStatValue( ex.stats[ s ].format, ex.stats[ s ].b32,
+							ex.stats[ s ].i64, ex.stats[ s ].u64, ex.stats[ s ].f64, valBuf, sizeof( valBuf ) );
+					common->Printf( "      %-32s = %-12s (%s)\n",
+							ex.stats[ s ].name.c_str(), valBuf, ex.stats[ s ].description.c_str() );
+				}
+				for ( size_t r = 0; r < ex.irs.size(); ++r ) {
+					const vkPipeExecIRSnapshot_t &ir = ex.irs[ r ];
+					common->Printf( "      IR: %-28s type=%-6s bytes=%llu%s\n",
+							ir.name.c_str(), ir.isText ? "text" : "binary",
+							static_cast<unsigned long long>( ir.originalBytes ),
+							ir.truncated ? " (truncated)" : "" );
+				}
+			}
+		}
+		return;
+	}
+
+	// Compact overview of all captured pipelines + top pressure / compile-time summary.
+	struct pressureRow_t {
+		std::string pipeline;
+		std::string stage;
+		std::string statName;
+		uint64_t value;
+	};
+	std::vector<pressureRow_t> pressureRows;
+	std::vector<pressureRow_t> instructionRows;
+	std::vector<size_t> byCompileTime = matched;
+
+	for ( size_t m = 0; m < matched.size(); ++m ) {
+		const vkPipeExecPipelineSnapshot_t &p = snapshotCopy[ matched[ m ] ];
+		std::string summary;
+		for ( size_t e = 0; e < p.executables.size(); ++e ) {
+			const vkPipeExecExecutableSnapshot_t &ex = p.executables[ e ];
+			char stageBuf[ 64 ];
+			VK_PipelineExec_ShaderStageFlagsToString( ex.stages, stageBuf, sizeof( stageBuf ) );
+			if ( !summary.empty() ) summary += " | ";
+			summary += stageBuf;
+			char sgBuf[ 32 ];
+			std::snprintf( sgBuf, sizeof( sgBuf ), "(sg=%u", ex.subgroupSize );
+			summary += sgBuf;
+			const size_t maxInline = ex.stats.size() < 3u ? ex.stats.size() : 3u;
+			for ( size_t s = 0; s < maxInline; ++s ) {
+				char valBuf[ 64 ];
+				VK_PipelineExec_FormatStatValue( ex.stats[ s ].format, ex.stats[ s ].b32,
+						ex.stats[ s ].i64, ex.stats[ s ].u64, ex.stats[ s ].f64, valBuf, sizeof( valBuf ) );
+				summary += " ";
+				summary += ex.stats[ s ].name;
+				summary += "=";
+				summary += valBuf;
+			}
+			if ( !ex.irs.empty() ) {
+				char irBuf[ 32 ];
+				std::snprintf( irBuf, sizeof( irBuf ), " irs=%u", static_cast<unsigned int>( ex.irs.size() ) );
+				summary += irBuf;
+			}
+			summary += ")";
+
+			std::string regLabel;
+			const uint64_t regVal = VK_PipeExec_ExtractRegisterMetric( ex, regLabel );
+			if ( regVal > 0 ) {
+				pressureRows.push_back( { p.name, stageBuf, regLabel, regVal } );
+			}
+			std::string instLabel;
+			const uint64_t instVal = VK_PipeExec_ExtractInstructionMetric( ex, instLabel );
+			if ( instVal > 0 ) {
+				instructionRows.push_back( { p.name, stageBuf, instLabel, instVal } );
+			}
+		}
+		common->Printf( "  [%02u] %-40s %6.2f ms  %s\n",
+				static_cast<unsigned int>( m ), p.name.c_str(),
+				static_cast<double>( p.createUs ) / 1000.0, summary.c_str() );
+	}
+
+	if ( !pressureRows.empty() ) {
+		std::sort( pressureRows.begin(), pressureRows.end(),
+				[]( const pressureRow_t &a, const pressureRow_t &b ) { return a.value > b.value; } );
+		const size_t topN = pressureRows.size() < 5u ? pressureRows.size() : 5u;
+		common->Printf( "  Top register pressure:\n" );
+		for ( size_t i = 0; i < topN; ++i ) {
+			common->Printf( "    %u. %-40s [%s] %s=%llu\n",
+					static_cast<unsigned int>( i + 1u ), pressureRows[ i ].pipeline.c_str(),
+					pressureRows[ i ].stage.c_str(), pressureRows[ i ].statName.c_str(),
+					static_cast<unsigned long long>( pressureRows[ i ].value ) );
+		}
+	}
+	if ( !instructionRows.empty() ) {
+		std::sort( instructionRows.begin(), instructionRows.end(),
+				[]( const pressureRow_t &a, const pressureRow_t &b ) { return a.value > b.value; } );
+		const size_t topN = instructionRows.size() < 5u ? instructionRows.size() : 5u;
+		common->Printf( "  Top instruction count:\n" );
+		for ( size_t i = 0; i < topN; ++i ) {
+			common->Printf( "    %u. %-40s [%s] %s=%llu\n",
+					static_cast<unsigned int>( i + 1u ), instructionRows[ i ].pipeline.c_str(),
+					instructionRows[ i ].stage.c_str(), instructionRows[ i ].statName.c_str(),
+					static_cast<unsigned long long>( instructionRows[ i ].value ) );
+		}
+	}
+	std::sort( byCompileTime.begin(), byCompileTime.end(),
+			[&]( size_t a, size_t b ) { return snapshotCopy[ a ].createUs > snapshotCopy[ b ].createUs; } );
+	const size_t slowN = byCompileTime.size() < 5u ? byCompileTime.size() : 5u;
+	common->Printf( "  Slowest pipeline compiles:\n" );
+	for ( size_t i = 0; i < slowN; ++i ) {
+		const vkPipeExecPipelineSnapshot_t &p = snapshotCopy[ byCompileTime[ i ] ];
+		common->Printf( "    %u. %-40s %.2f ms (%s)\n",
+				static_cast<unsigned int>( i + 1u ), p.name.c_str(),
+				static_cast<double>( p.createUs ) / 1000.0,
+				p.isCompute ? "compute" : "graphics" );
+	}
+}
+
+void VK_Diagnostics_PrintSummary( void ) {
+	uint64_t recordedCheckpoints = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkCheckpointMutex );
+		VK_Checkpoint_EnsureRingInitLocked();
+		recordedCheckpoints = vkCheckpointRing.totalRecorded;
+	}
+	size_t pipeCount = 0;
+	size_t execCount = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkPipelineExecMutex );
+		pipeCount = vkPipelineExecSnapshots.size();
+		for ( size_t i = 0; i < pipeCount; ++i ) {
+			execCount += vkPipelineExecSnapshots[ i ].executables.size();
+		}
+	}
+	common->Printf( "Vulkan diagnostics: checkpoints=%s (cvar=%d, recorded=%llu) pipelineExecProps=%s (mode=%d, captured=%u pipelines / %u execs)\n",
+			vkCtx.diagnosticCheckpointsEnabled ? "enabled"
+				: ( vkCtx.diagnosticCheckpointsSupported ? "supported/off" : "unavailable" ),
+			r_vkDiagnosticCheckpoints.GetBool() ? 1 : 0,
+			static_cast<unsigned long long>( recordedCheckpoints ),
+			vkCtx.pipelineExecutablePropertiesEnabled ? "supported" : "unavailable",
+			r_vkPipelineExecutableInfo.GetInteger(),
+			static_cast<unsigned int>( pipeCount ),
+			static_cast<unsigned int>( execCount ) );
 }
 
 #endif /* OPENQ4_RENDERER_VK_MODULE */

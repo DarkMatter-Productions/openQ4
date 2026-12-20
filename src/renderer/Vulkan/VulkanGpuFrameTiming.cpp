@@ -379,6 +379,15 @@ bool VK_GpuPhaseLabel_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase )
 	return VK_Debug_BeginLabel( commandBuffer, vkGpuPhaseNames[ phase ], r, g, b, 1.0f );
 }
 
+bool VK_GpuPhaseCheckpoint_Set( VkCommandBuffer commandBuffer, vkGpuPhase_t phase, bool isEnd ) {
+	if ( !vkCtx.diagnosticCheckpointsEnabled || commandBuffer == VK_NULL_HANDLE
+			|| phase < 0 || phase >= VK_GPU_PHASE_COUNT ) {
+		return false;
+	}
+	VK_Checkpoint_Set( commandBuffer, vkGpuPhaseNames[ phase ], isEnd, static_cast<int>( phase ), false );
+	return true;
+}
+
 void VK_GpuFrameTiming_EndFrame( VkCommandBuffer commandBuffer, int frameSlot ) {
 	if ( vkGpuTimingQueryPool == VK_NULL_HANDLE || commandBuffer == VK_NULL_HANDLE
 			|| frameSlot < 0 || frameSlot >= VK_FRAMES_IN_FLIGHT ) {
