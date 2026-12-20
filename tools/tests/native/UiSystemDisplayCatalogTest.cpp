@@ -91,7 +91,7 @@ static void OneDisplay(View& v) {
  // Down wraps from the tab's last row, and Up climbs to the tab, past both.
  // The rate row sizes an exclusive fullscreen, so the draft asks for one.
  Draft(v,{{"r_fullscreen",true}});
- Check(v.runtime.FocusControl(Refresh,v.time),"focus the tab's last row");v.Frame();
+ Check(v.runtime.FocusControl("settings_low_latency",v.time),"focus the tab's last row");v.Frame();
  v.Key(MenuInput::Down);v.Frame();Check(v.runtime.FocusedControl()=="settings_window_mode","keyboard order passes over the hidden rows");
  v.Key(MenuInput::Up);v.Frame();Check(v.runtime.FocusedControl()=="tab-screen","Up from the first shown row reaches the tab past the hidden rows");
  // Window Mode answers a windowed draft as well as a fullscreen one.

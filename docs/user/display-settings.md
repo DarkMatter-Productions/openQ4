@@ -15,7 +15,7 @@ The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0
 | Tab | What it holds |
 |---|---|
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
-| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate |
+| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, Variable Refresh Rate (VRR), HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate, Low Latency (NVIDIA Reflex / AMD Anti-Lag on Vulkan) |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
 | **Effects** | Lighting: Shadows, character self-shadows, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
 | **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
@@ -236,7 +236,11 @@ Notes:
 
 **Settings → Display → Screen → V-Sync** locks frames to your display's refresh to stop tearing. It applies as soon as you press **Apply Changes**, with no restart and no keep-or-revert question.
 
-Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. With V-Sync on and a variable-refresh display (G-Sync, FreeSync), cap a few frames under the refresh rate, for example `com_maxfps 237` on a 240 Hz display, so frames never wait for the next refresh. A minimized or hidden window draws at most 60 frames a second.
+Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. A minimized or hidden window draws at most 60 frames a second.
+
+**Variable Refresh Rate (after 0.15.0):** turn on **Settings → Display → Screen → Variable Refresh Rate** (`r_vrr 1`) on G-SYNC, FreeSync and Adaptive-Sync monitors. It applies at once on both Vulkan and OpenGL: openQ4 keeps V-Sync enabled and automatically caps presentation slightly below your display's active refresh rate (for example 138 FPS at 144 Hz or 224 FPS at 240 Hz, unless you set a lower `com_maxfps`), eliminating tearing without hitting the fixed-refresh V-Sync latency wall.
+
+**Low Latency (after 0.15.0, Vulkan):** choose **Settings → Display → Screen → Low Latency** (`r_lowLatency`) to minimize the CPU-to-GPU render queue on supported GPUs. On NVIDIA GPUs (`VK_NV_low_latency2`, NVIDIA Reflex), **On** (`1`) aligns frame start just before GPU completion and **On + Boost** (`2`) also requests higher GPU clocks. On AMD GPUs (`VK_AMD_anti_lag`, AMD Anti-Lag), **On** (`1`) enables driver input-to-present pacing. Changes take effect immediately; run `rendererLowLatencyInfo` in the console (or set `r_lowLatencyStats 1` on NVIDIA Reflex) to inspect driver-reported pipeline timings.
 
 On a Steam Deck, openQ4 applies a Deck-friendly cap while `com_maxfps` is still at its default of 240; any other value you set is kept. See the [Steam Deck guide](steam-deck.md#performance).
 
@@ -612,6 +616,12 @@ Settings ("console variables") can be typed in the console or added to your conf
 | Setting | Default | What it does |
 |---|---:|---|
 | `r_swapInterval` | `0` | V-Sync: `0` off, `1` on. |
+| `r_vrr` | `0` | Variable refresh rate pacing (after 0.15.0): `1` keeps V-Sync on and caps just below the display's active refresh rate for G-SYNC, FreeSync and Adaptive-Sync displays. |
+| `r_lowLatency` | `0` | Vulkan low-latency frame pacing (after 0.15.0): `0` off, `1` on (NVIDIA Reflex / AMD Anti-Lag), `2` on + boost (NVIDIA Reflex higher GPU clocks; acts as `1` on AMD Anti-Lag). |
+| `r_lowLatencyStats` | `0` | Diagnostic (Vulkan NVIDIA Reflex): `1` logs periodic driver pipeline latency timings (works with `r_lowLatency 0` for A/B comparison). |
+| `r_lowLatencyAvailable` | (read-only) | `1` when the active Vulkan device supports `VK_NV_low_latency2` or `VK_AMD_anti_lag`. |
+| `r_lowLatencyStatus` | (read-only) | Low-latency capability token: `reflex`, `antilag`, `requires_vulkan` or `unsupported`. |
+| `rendererLowLatencyInfo` | | Prints VRR state, active Vulkan low-latency backend and the latest driver latency report. |
 | `com_maxfps` | `240` | Frame-rate cap; `0` removes it. |
 | `com_steamDeckAutoFrameCap` | `1` | On a Steam Deck, applies a Deck-friendly cap while `com_maxfps` is still `240`. `0` turns this off. |
 | `com_steamDeckFrameCap` | `0` | The Steam Deck cap; `0` uses the display's refresh rate within a Deck-friendly range. |

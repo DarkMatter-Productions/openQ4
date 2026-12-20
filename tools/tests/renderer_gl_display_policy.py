@@ -29,9 +29,9 @@ static bool R_ImagePolicyContentMutation(){return true;}
 struct Common {template<class... T> void Printf(const char*,T...){} template<class... T> void Warning(const char*,T...){} } commonObject,*common=&commonObject;
 struct Cvar {
     int value=0,writes=0;bool modified=false;
-    int GetInteger()const{return value;}bool IsModified()const{return modified;}
+    int GetInteger()const{return value;}bool GetBool()const{return value!=0;}bool IsModified()const{return modified;}
     void ClearModified(){modified=false;}void SetInteger(int v){value=v;modified=true;++writes;}
-} r_swapInterval,r_multiSamples,r_glCopyTargetState;
+} r_swapInterval,r_vrr,r_multiSamples,r_glCopyTargetState;
 using uint64=unsigned long long;using int64=long long;
 // idlib's idMath::INT_MAX: Math.h undefines the C macro to make room for it.
 #include <climits>

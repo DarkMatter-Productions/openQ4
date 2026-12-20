@@ -1070,18 +1070,20 @@ float SCR_DrawFramePacing( float y ) {
 	if ( stats.presentationCap > 0 ) {
 		SCR_DrawTextRightAlign(
 			y,
-			"frame pacing = %s (%s, r_swapInterval=%d, com_maxfps=%d)",
+			"frame pacing = %s (%s, r_swapInterval=%d, com_maxfps=%d%s)",
 			SCR_FramePacingBoundLabel( stats.boundMode ),
 			stats.multiplayer ? "MP" : "SP",
 			stats.swapInterval,
-			stats.presentationCap );
+			stats.presentationCap,
+			stats.vrrActive ? ", VRR" : "" );
 	} else {
 		SCR_DrawTextRightAlign(
 			y,
-			"frame pacing = %s (%s, r_swapInterval=%d)",
+			"frame pacing = %s (%s, r_swapInterval=%d%s)",
 			SCR_FramePacingBoundLabel( stats.boundMode ),
 			stats.multiplayer ? "MP" : "SP",
-			stats.swapInterval );
+			stats.swapInterval,
+			stats.vrrActive ? ", VRR" : "" );
 	}
 
 	SCR_DrawTextRightAlign(

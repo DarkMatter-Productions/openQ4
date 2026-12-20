@@ -620,6 +620,7 @@ static void VK_ResolveMaterialProgramFamilies( void );
 void VK_Backend_PrepareThreadedFrame( void ) {
 	VK_Device_ServicePresentationRecovery();
 	VK_RayTracing_PublishAvailabilityCVars();
+	VK_LowLatency_PublishAvailabilityCVars();
 	VK_RayTracing_SnapshotFrameState();
 	vkThreadedWindowInfoValid = VK_Backend_PollWindowState( vkThreadedWindowInfo );
 	VK_ResolveMaterialProgramFamilies();
@@ -630,6 +631,7 @@ void VK_Backend_CompleteThreadedFrame( void ) {
 	// a device the render thread latched queues its recovery restart here
 	VK_Device_ServicePresentationRecovery();
 	VK_RayTracing_PublishAvailabilityCVars();
+	VK_LowLatency_PublishAvailabilityCVars();
 }
 
 /*
@@ -2104,6 +2106,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
 	VK_Device_PrintSwapchainInfo();
+	VK_LowLatency_PrintInfo();
 	VK_RayTracing_PrintInfo();
 }
 

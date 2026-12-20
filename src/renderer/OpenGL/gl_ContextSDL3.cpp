@@ -74,9 +74,10 @@ static const renderWindowServices_t *s_glWindowServices = NULL;
 static bool s_strictSwapIntervalActive = false;
 static int s_strictSwapInterval = 0;
 static int s_strictSwapIntervalCvar = 0;
+static bool s_strictVrrCvar = false;
 
 static int SDL3_RequestedSwapInterval() {
-	if (s_strictSwapIntervalActive && r_swapInterval.GetInteger() != s_strictSwapIntervalCvar)
+	if (s_strictSwapIntervalActive && (r_swapInterval.GetInteger() != s_strictSwapIntervalCvar || r_vrr.GetBool() != s_strictVrrCvar))
 		s_strictSwapIntervalActive = false;
 	return s_strictSwapIntervalActive ? s_strictSwapInterval : R_GetEffectiveSwapInterval();
 }
@@ -116,6 +117,7 @@ static bool SDL3_ApplyStrictSwapInterval() {
 	} else {
 		s_strictSwapInterval = request->swapInterval;
 		s_strictSwapIntervalCvar = r_swapInterval.GetInteger();
+		s_strictVrrCvar = r_vrr.GetBool();
 		s_strictSwapIntervalActive = true;
 	}
 	return okay;

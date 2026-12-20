@@ -218,7 +218,7 @@ float Session_GetFramePacingPercentileMsec( const openq4FramePacingStats_t &stat
 
 static void Session_PrintFramePacingSummary( const openq4FramePacingStats_t &stats, const char *reason ) {
 	common->Printf(
-		"Frame pacing%s (%s): bound=%s, samples=%d, present=%.2f ms (%.1f Hz), p50=%.2f ms, p95=%.2f ms, p99=%.2f ms, max=%.2f ms, async=%.2f ms (%.1f Hz), ticDelta/frame=%.2f, gameTics/frame=%.2f, wait overshoot=%.2f ms, wake jitter=%.2f ms, swapInterval=%d, cap=%d, refresh=%.1f Hz\n",
+		"Frame pacing%s (%s): bound=%s, samples=%d, present=%.2f ms (%.1f Hz), p50=%.2f ms, p95=%.2f ms, p99=%.2f ms, max=%.2f ms, async=%.2f ms (%.1f Hz), ticDelta/frame=%.2f, gameTics/frame=%.2f, wait overshoot=%.2f ms, wake jitter=%.2f ms, swapInterval=%d, cap=%d, refresh=%.1f Hz%s\n",
 		reason != NULL ? reason : "",
 		stats.multiplayer ? "MP" : "SP",
 		Session_GetFramePacingBoundName( stats.boundMode ),
@@ -237,7 +237,8 @@ static void Session_PrintFramePacingSummary( const openq4FramePacingStats_t &sta
 		stats.avgWakeJitterMsec,
 		stats.swapInterval,
 		stats.presentationCap,
-		stats.refreshHz );
+		stats.refreshHz,
+		stats.vrrActive ? ", vrr=1" : "" );
 }
 
 #ifndef ID_DEDICATED
@@ -365,6 +366,7 @@ static openq4FramePacingBound_t Session_ClassifyFramePacing( const openq4FramePa
 	input.avgTicsPerFrame = stats.avgTicsPerFrame;
 	input.avgGameTicsPerFrame = stats.avgGameTicsPerFrame;
 	input.waitedForTic = stats.lastRequestedWaitMsec > 0;
+	input.vrrActive = stats.vrrActive;
 	switch ( openq4::ClassifyFramePacing( input ) ) {
 		case openq4::FramePacingBound::Simulation:
 			return OPENQ4_FRAME_BOUND_SIMULATION;
@@ -1823,7 +1825,9 @@ void idSessionLocal::UpdateFramePacingStats( int requestedWaitMsec, int actualWa
 	framePacingStats.avgWaitOvershootMsec = Session_UpdateMetricAverage( framePacingStats.avgWaitOvershootMsec, static_cast<float>( framePacingStats.lastWaitOvershootMsec ), sampleCount );
 	framePacingStats.avgWakeJitterMsec = Session_UpdateMetricAverage( framePacingStats.avgWakeJitterMsec, static_cast<float>( framePacingStats.lastWakeJitterMsec ), sampleCount );
 
-	framePacingStats.swapInterval = cvarSystem != NULL ? cvarSystem->GetCVarInteger( "r_swapInterval" ) : 0;
+	framePacingStats.vrrActive = cvarSystem != NULL && cvarSystem->GetCVarBool( "r_vrr" );
+	framePacingStats.swapInterval = framePacingStats.vrrActive
+		? 1 : ( cvarSystem != NULL ? cvarSystem->GetCVarInteger( "r_swapInterval" ) : 0 );
 	framePacingStats.presentationCap = Session_FindPresentationCap();
 #if defined( USE_SDL3 )
 	framePacingStats.refreshHz = Sys_SDL_GetWindowRefreshHz();

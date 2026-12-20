@@ -34,6 +34,7 @@
 #define UINT_MAX	0xffffffffu
 #endif
 #include <cstdio>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -156,6 +157,7 @@ static bool vkPresentTimingWaiting = false;		// the waiter is inside vkWaitForPr
 static VkDevice vkPresentTimingDevice = VK_NULL_HANDLE;
 static VkSwapchainKHR vkPresentTimingSwapchain = VK_NULL_HANDLE;
 static uint64_t vkPresentTimingNextId = 1;
+static uint64_t vkLastPresentedId = 0;
 static vkPresentTimingPending_t vkPresentTimingPending[ VK_PRESENT_TIMING_PENDING ];
 static int vkPresentTimingPendingFirst = 0;
 static int vkPresentTimingPendingCount = 0;
@@ -239,6 +241,7 @@ static void VK_PresentTiming_Start( VkDevice device ) {
 	vkPresentTimingPaused = true;
 	vkPresentTimingWaiting = false;
 	vkPresentTimingNextId = 1;
+	vkLastPresentedId = 0;
 	vkPresentTimingPendingFirst = 0;
 	vkPresentTimingPendingCount = 0;
 	vkPresentTimingLastPresentedMsec = -1.0;
@@ -268,6 +271,7 @@ static void VK_PresentTiming_Stop( void ) {
 // Before a swapchain is retired or destroyed: the waiter lets go of it.
 static void VK_PresentTiming_Quiesce( void ) {
 	std::unique_lock<std::mutex> lock( vkPresentTimingMutex );
+	vkLastPresentedId = 0;
 	if ( !vkPresentTimingRunning ) {
 		return;
 	}
@@ -286,12 +290,26 @@ static void VK_PresentTiming_Resume( VkSwapchainKHR swapchain ) {
 	vkPresentTimingPaused = swapchain == VK_NULL_HANDLE;
 }
 
-uint64_t VK_PresentTiming_NextId( void ) {
+static uint64_t VK_PresentId_Allocate( void ) {
 	std::lock_guard<std::mutex> lock( vkPresentTimingMutex );
-	if ( !vkPresentTimingRunning || vkPresentTimingPaused ) {
-		return 0;
-	}
 	return vkPresentTimingNextId++;
+}
+
+static uint64_t VK_LowLatency_CurrentPresentId( void );
+
+uint64_t VK_PresentTiming_NextId( void ) {
+	const uint64_t lowLatencyId = VK_LowLatency_CurrentPresentId();
+	std::lock_guard<std::mutex> lock( vkPresentTimingMutex );
+	uint64_t id = 0;
+	if ( lowLatencyId != 0 && lowLatencyId > vkLastPresentedId ) {
+		id = lowLatencyId;
+	} else if ( vkPresentTimingRunning && !vkPresentTimingPaused ) {
+		id = vkPresentTimingNextId++;
+	}
+	if ( id != 0 ) {
+		vkLastPresentedId = id;
+	}
+	return id;
 }
 
 void VK_PresentTiming_Presented( uint64_t id ) {
@@ -361,6 +379,544 @@ void R_RendererVulkanPresentTiming_f( const idCmdArgs &args ) {
 		VK_PresentTiming_Percentiles( vkPresentTimingInterval, count ).c_str(),
 		VK_PresentTiming_Percentiles( vkPresentTimingQueueWait, count ).c_str(),
 		vkPresentTimingReplaced, vkPresentTimingDropped );
+}
+
+/*
+===============================================================================
+
+	Low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag)
+
+	Strictly opt-in (r_lowLatency 0 default). On NVIDIA Reflex devices
+	(VK_NV_low_latency2), enabling r_lowLatency 1/2 (or r_lowLatencyStats 1)
+	recreates the swapchain with VkSwapchainLatencyCreateInfoNV, sleeps right
+	before Sys_GenerateEvents via vkLatencySleepNV + a Vulkan 1.2 timeline
+	semaphore, and stamps the full simulation/input/submit/present marker
+	pipeline with a monotonic presentID shared with VK_KHR_present_id.
+	On AMD Anti-Lag devices (VK_AMD_anti_lag), updates INPUT before event
+	polling and PRESENT right before vkQueuePresentKHR without recreating
+	the swapchain.
+
+===============================================================================
+*/
+
+struct vkLowLatencyTimingSample_t {
+	bool		valid;
+	uint64_t	presentId;
+	uint32_t	reportCount;
+	double		simMs;
+	double		submitMs;
+	double		presentMs;
+	double		driverMs;
+	double		osQueueMs;
+	double		gpuMs;
+	double		totalMs;
+};
+
+// Leaf mutex serializing host-synchronized VkSwapchainKHR operations across
+// the main thread (low-latency sleep/markers/timings) and the pipelined render
+// thread (acquire/present/markers). Never acquire any other lock while held.
+static std::mutex vkSwapchainUseMutex;
+
+void VK_Device_LockSwapchainUse( void ) {
+	vkSwapchainUseMutex.lock();
+}
+
+void VK_Device_UnlockSwapchainUse( void ) {
+	vkSwapchainUseMutex.unlock();
+}
+
+static std::mutex vkLowLatencyMutex;
+static uint64_t vkLowLatencySleepValue = 0;
+static uint64_t vkLowLatencySleepCount = 0;
+static uint64_t vkLowLatencyActiveSimId = 0;
+static bool vkLowLatencyActiveSimEnded = false;
+static uint64_t vkLowLatencySubmittedId = 0;
+static std::atomic<uint64_t> vkLowLatencyActivePresentId( 0 );
+static uint64_t vkAntiLagNextFrameIndex = 1;
+static uint64_t vkAntiLagActiveFrameIndex = 0;
+static uint64_t vkAntiLagSubmittedFrameIndex = 0;
+static uint64_t vkAntiLagFrameCount = 0;
+static int vkLowLatencyLastStatsPrintMs = 0;
+static vkLowLatencyTimingSample_t vkLowLatencyLastSample = {};
+static bool vkLowLatencyPublishedValid = false;
+static bool vkLowLatencyPublishedAvailable = false;
+static int vkLowLatencyPublishedStatusCode = -1;
+
+static const char *VK_LowLatency_ModeName( int mode ) {
+	if ( mode >= 2 ) return "on+boost";
+	if ( mode == 1 ) return "on";
+	return "off";
+}
+
+static bool VK_LowLatency_WantReflexSwapchain( bool offscreenFrames ) {
+	if ( !vkCtx.lowLatency2Supported || offscreenFrames || vkCtx.instanceFromVR || vkCtx.deviceFromVR ) {
+		return false;
+	}
+	return r_lowLatency.GetInteger() > 0 || r_lowLatencyStats.GetBool();
+}
+
+void VK_LowLatency_PublishAvailabilityCVars( void ) {
+	if ( R_RenderThread_OnRenderThread() || cvarSystem == NULL ) {
+		return;
+	}
+	const bool available = vkCtx.initialized && ( vkCtx.lowLatency2Supported || vkCtx.antiLagSupported );
+	const int statusCode = !vkCtx.initialized ? 0
+		: ( vkCtx.lowLatency2Supported ? 1 : ( vkCtx.antiLagSupported ? 2 : 3 ) );
+	if ( vkLowLatencyPublishedValid
+			&& vkLowLatencyPublishedAvailable == available
+			&& vkLowLatencyPublishedStatusCode == statusCode ) {
+		return;
+	}
+	vkLowLatencyPublishedValid = true;
+	vkLowLatencyPublishedAvailable = available;
+	vkLowLatencyPublishedStatusCode = statusCode;
+	static const char *const kStatusNames[ 4 ] = {
+		"requires_vulkan",
+		"reflex",
+		"antilag",
+		"unsupported"
+	};
+	cvarSystem->SetCVarBool( "r_lowLatencyAvailable", available, CVAR_ROM );
+	cvarSystem->SetCVarString( "r_lowLatencyStatus", kStatusNames[ statusCode ], CVAR_ROM );
+}
+
+static void VK_LowLatency_ResetPublishedCVars( void ) {
+	vkLowLatencyPublishedValid = false;
+	vkLowLatencyPublishedAvailable = false;
+	vkLowLatencyPublishedStatusCode = -1;
+}
+
+static bool VK_LowLatency_ApplySleepMode( VkSwapchainKHR swapchain, int mode ) {
+	if ( !vkCtx.lowLatency2Supported || vkCtx.device == VK_NULL_HANDLE
+			|| swapchain == VK_NULL_HANDLE || vkSetLatencySleepModeNV == NULL ) {
+		return false;
+	}
+	const int clamped = idMath::ClampInt( 0, 2, mode );
+	VkLatencySleepModeInfoNV sleepMode;
+	memset( &sleepMode, 0, sizeof( sleepMode ) );
+	sleepMode.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
+	sleepMode.lowLatencyMode = clamped >= 1 ? VK_TRUE : VK_FALSE;
+	sleepMode.lowLatencyBoost = clamped >= 2 ? VK_TRUE : VK_FALSE;
+	sleepMode.minimumIntervalUs = 0;
+	VkResult res;
+	{
+		vkSwapchainUseLock_t swapLock;
+		res = vkSetLatencySleepModeNV( vkCtx.device, swapchain, &sleepMode );
+	}
+	if ( res != VK_SUCCESS ) {
+		common->Warning( "Vulkan low latency: vkSetLatencySleepModeNV(%s) failed (%d)",
+				VK_LowLatency_ModeName( clamped ), (int)res );
+		return false;
+	}
+	vkCtx.lowLatencyAppliedMode = clamped;
+	return true;
+}
+
+static void VK_LowLatency_SetMarker( VkSwapchainKHR swapchain, uint64_t presentId, VkLatencyMarkerNV marker ) {
+	if ( !vkCtx.lowLatency2Supported || vkCtx.device == VK_NULL_HANDLE
+			|| swapchain == VK_NULL_HANDLE || presentId == 0 || vkSetLatencyMarkerNV == NULL ) {
+		return;
+	}
+	VkSetLatencyMarkerInfoNV info;
+	memset( &info, 0, sizeof( info ) );
+	info.sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV;
+	info.presentID = presentId;
+	info.marker = marker;
+	vkSwapchainUseLock_t swapLock;
+	vkSetLatencyMarkerNV( vkCtx.device, swapchain, &info );
+}
+
+static void VK_LowLatency_SendAntiLagOff( void ) {
+	if ( !vkCtx.antiLagSupported || !vkCtx.antiLagActive
+			|| vkCtx.device == VK_NULL_HANDLE || vkAntiLagUpdateAMD == NULL ) {
+		vkCtx.antiLagActive = false;
+		return;
+	}
+	VkAntiLagDataAMD data;
+	memset( &data, 0, sizeof( data ) );
+	data.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
+	data.mode = VK_ANTI_LAG_MODE_OFF_AMD;
+	data.maxFPS = 0;
+	data.pPresentationInfo = NULL;
+	vkAntiLagUpdateAMD( vkCtx.device, &data );
+	vkCtx.antiLagActive = false;
+}
+
+static void VK_LowLatency_OnSwapchainDestroy( void ) {
+	std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+	vkCtx.lowLatencySwapchainActive = false;
+	vkCtx.lowLatencyAppliedMode = 0;
+	vkLowLatencyActiveSimId = 0;
+	vkLowLatencyActiveSimEnded = false;
+	vkLowLatencySubmittedId = 0;
+	vkLowLatencyActivePresentId.store( 0, std::memory_order_release );
+	vkAntiLagActiveFrameIndex = 0;
+	vkAntiLagSubmittedFrameIndex = 0;
+	memset( &vkLowLatencyLastSample, 0, sizeof( vkLowLatencyLastSample ) );
+}
+
+static void VK_LowLatency_OnSwapchainCreated( VkSwapchainKHR swapchain, bool latencyEnabled ) {
+	{
+		std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+		vkCtx.lowLatencySwapchainActive = false;
+		vkCtx.lowLatencyAppliedMode = 0;
+		vkLowLatencyActiveSimId = 0;
+		vkLowLatencyActiveSimEnded = false;
+		vkLowLatencySubmittedId = 0;
+		vkLowLatencyActivePresentId.store( 0, std::memory_order_release );
+		memset( &vkLowLatencyLastSample, 0, sizeof( vkLowLatencyLastSample ) );
+	}
+	if ( !latencyEnabled || swapchain == VK_NULL_HANDLE ) {
+		return;
+	}
+	const int requested = idMath::ClampInt( 0, 2, r_lowLatency.GetInteger() );
+	if ( VK_LowLatency_ApplySleepMode( swapchain, requested ) ) {
+		vkCtx.lowLatencySwapchainActive = true;
+		common->Printf( "Vulkan: low-latency swapchain active (NVIDIA Reflex, mode=%s)\n",
+				VK_LowLatency_ModeName( vkCtx.lowLatencyAppliedMode ) );
+	}
+}
+
+static bool VK_LowLatency_QueryLatestTiming( vkLowLatencyTimingSample_t &outSample ) {
+	memset( &outSample, 0, sizeof( outSample ) );
+	if ( !vkCtx.initialized || !vkCtx.lowLatency2Supported || !vkCtx.lowLatencySwapchainActive
+			|| vkCtx.device == VK_NULL_HANDLE || vkCtx.swapchain == VK_NULL_HANDLE
+			|| vkGetLatencyTimingsNV == NULL ) {
+		return false;
+	}
+	static const uint32_t MAX_REPORTS = 64u;
+	VkLatencyTimingsFrameReportNV reports[ MAX_REPORTS ];
+	uint32_t count = 0;
+	VkGetLatencyMarkerInfoNV info;
+	memset( &info, 0, sizeof( info ) );
+	info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+	{
+		vkSwapchainUseLock_t swapLock;
+		vkGetLatencyTimingsNV( vkCtx.device, vkCtx.swapchain, &info );
+		if ( info.timingCount == 0 ) {
+			return false;
+		}
+		count = Min( info.timingCount, MAX_REPORTS );
+		for ( uint32_t i = 0; i < count; ++i ) {
+			memset( &reports[ i ], 0, sizeof( reports[ i ] ) );
+			reports[ i ].sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
+		}
+		info.timingCount = count;
+		info.pTimings = reports;
+		vkGetLatencyTimingsNV( vkCtx.device, vkCtx.swapchain, &info );
+	}
+	outSample.reportCount = info.timingCount;
+	const auto deltaMs = []( uint64_t startUs, uint64_t endUs ) -> double {
+		return ( startUs > 0 && endUs >= startUs ) ? static_cast<double>( endUs - startUs ) / 1000.0 : 0.0;
+	};
+	for ( int i = (int)Min( info.timingCount, count ) - 1; i >= 0; --i ) {
+		const VkLatencyTimingsFrameReportNV &r = reports[ i ];
+		if ( r.presentID == 0 || r.simStartTimeUs == 0 || r.gpuRenderEndTimeUs < r.simStartTimeUs ) {
+			continue;
+		}
+		outSample.valid = true;
+		outSample.presentId = r.presentID;
+		outSample.simMs = deltaMs( r.simStartTimeUs, r.simEndTimeUs );
+		outSample.submitMs = deltaMs( r.renderSubmitStartTimeUs, r.renderSubmitEndTimeUs );
+		outSample.presentMs = deltaMs( r.presentStartTimeUs, r.presentEndTimeUs );
+		outSample.driverMs = deltaMs( r.driverStartTimeUs, r.driverEndTimeUs );
+		outSample.osQueueMs = deltaMs( r.osRenderQueueStartTimeUs, r.osRenderQueueEndTimeUs );
+		outSample.gpuMs = deltaMs( r.gpuRenderStartTimeUs, r.gpuRenderEndTimeUs );
+		const uint64_t originUs = r.inputSampleTimeUs > 0 && r.inputSampleTimeUs <= r.gpuRenderEndTimeUs
+			? r.inputSampleTimeUs : r.simStartTimeUs;
+		outSample.totalMs = deltaMs( originUs, r.gpuRenderEndTimeUs );
+		return true;
+	}
+	return false;
+}
+
+bool VK_Device_LowLatencySwapchainChanged( void ) {
+	if ( !vkCtx.initialized || !vkCtx.lowLatency2Supported || vkCtx.swapchain == VK_NULL_HANDLE ) {
+		return false;
+	}
+	return VK_LowLatency_WantReflexSwapchain( vkCtx.offscreenFrames ) != vkCtx.lowLatencySwapchainActive;
+}
+
+static uint64_t VK_LowLatency_CurrentPresentId( void ) {
+	return vkLowLatencyActivePresentId.load( std::memory_order_acquire );
+}
+
+void VK_LowLatency_BeginFrame( void ) {
+	if ( R_RenderThread_OnRenderThread() ) {
+		return;
+	}
+	if ( !vkCtx.initialized || vkCtx.device == VK_NULL_HANDLE || vkCtx.swapchain == VK_NULL_HANDLE
+			|| vkCtx.presentationBlocked || vkCtx.offscreenFrames || vkCtx.surfaceExtentZero
+			|| vkCtx.instanceFromVR || vkCtx.deviceFromVR || R_LoadingScreenActive() ) {
+		if ( vkCtx.antiLagSupported && vkCtx.antiLagActive && !vkCtx.presentationBlocked ) {
+			VK_LowLatency_SendAntiLagOff();
+		}
+		return;
+	}
+
+	const int requested = idMath::ClampInt( 0, 2, r_lowLatency.GetInteger() );
+
+	// NVIDIA Reflex (VK_NV_low_latency2)
+	if ( vkCtx.lowLatency2Supported ) {
+		if ( !vkCtx.lowLatencySwapchainActive ) {
+			return;
+		}
+		const bool wantStats = r_lowLatencyStats.GetBool();
+		if ( requested != vkCtx.lowLatencyAppliedMode ) {
+			if ( VK_LowLatency_ApplySleepMode( vkCtx.swapchain, requested ) ) {
+				common->Printf( "Vulkan low latency: NVIDIA Reflex mode -> %s\n",
+						VK_LowLatency_ModeName( vkCtx.lowLatencyAppliedMode ) );
+			}
+		}
+		if ( requested == 0 && !wantStats ) {
+			std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+			vkLowLatencyActiveSimId = 0;
+			vkLowLatencyActiveSimEnded = false;
+			return;
+		}
+
+		// Periodically report driver-measured pipeline latency when r_lowLatencyStats 1.
+		if ( wantStats ) {
+			const int nowMs = Sys_Milliseconds();
+			if ( vkLowLatencyLastStatsPrintMs == 0 || ( nowMs - vkLowLatencyLastStatsPrintMs ) >= 1000 ) {
+				vkLowLatencyLastStatsPrintMs = nowMs != 0 ? nowMs : 1;
+				vkLowLatencyTimingSample_t sample;
+				if ( VK_LowLatency_QueryLatestTiming( sample ) ) {
+					{
+						std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+						vkLowLatencyLastSample = sample;
+					}
+					common->Printf( "Vulkan low latency (Reflex %s): sim=%.2f submit=%.2f present=%.2f driver=%.2f osQueue=%.2f gpu=%.2f total=%.2f ms (id=%llu reports=%u)\n",
+							VK_LowLatency_ModeName( vkCtx.lowLatencyAppliedMode ),
+							sample.simMs, sample.submitMs, sample.presentMs,
+							sample.driverMs, sample.osQueueMs, sample.gpuMs, sample.totalMs,
+							static_cast<unsigned long long>( sample.presentId ), sample.reportCount );
+				}
+			}
+		}
+
+		if ( requested >= 1 && vkCtx.latencySleepSemaphore != VK_NULL_HANDLE
+				&& vkLatencySleepNV != NULL && vkWaitSemaphores != NULL ) {
+			const uint64_t sleepVal = ++vkLowLatencySleepValue;
+			VkLatencySleepInfoNV sleepInfo;
+			memset( &sleepInfo, 0, sizeof( sleepInfo ) );
+			sleepInfo.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV;
+			sleepInfo.signalSemaphore = vkCtx.latencySleepSemaphore;
+			sleepInfo.value = sleepVal;
+			VkResult sleepRes;
+			{
+				// Release the swapchain lock before waiting on the timeline
+				// semaphore so the render thread can acquire/present freely.
+				vkSwapchainUseLock_t swapLock;
+				sleepRes = vkLatencySleepNV( vkCtx.device, vkCtx.swapchain, &sleepInfo );
+			}
+			if ( sleepRes == VK_SUCCESS ) {
+				VkSemaphoreWaitInfo waitInfo;
+				memset( &waitInfo, 0, sizeof( waitInfo ) );
+				waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+				waitInfo.semaphoreCount = 1;
+				waitInfo.pSemaphores = &vkCtx.latencySleepSemaphore;
+				waitInfo.pValues = &sleepVal;
+				// Bounded 100 ms wait so a driver/display stall never hangs the frame loop.
+				(void)vkWaitSemaphores( vkCtx.device, &waitInfo, 100000000ull );
+				++vkLowLatencySleepCount;
+			}
+		}
+
+		const uint64_t frameId = VK_PresentId_Allocate();
+		{
+			std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+			vkLowLatencyActiveSimId = frameId;
+			vkLowLatencyActiveSimEnded = false;
+		}
+		VK_LowLatency_SetMarker( vkCtx.swapchain, frameId, VK_LATENCY_MARKER_SIMULATION_START_NV );
+		VK_LowLatency_SetMarker( vkCtx.swapchain, frameId, VK_LATENCY_MARKER_INPUT_SAMPLE_NV );
+		return;
+	}
+
+	// AMD Anti-Lag (VK_AMD_anti_lag)
+	if ( vkCtx.antiLagSupported && vkAntiLagUpdateAMD != NULL ) {
+		if ( requested == 0 ) {
+			if ( vkCtx.antiLagActive ) {
+				VK_LowLatency_SendAntiLagOff();
+				common->Printf( "Vulkan low latency: AMD Anti-Lag -> off\n" );
+			}
+			std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+			vkAntiLagActiveFrameIndex = 0;
+			return;
+		}
+		if ( !vkCtx.antiLagActive ) {
+			common->Printf( "Vulkan low latency: AMD Anti-Lag -> on\n" );
+		}
+		const uint64_t frameIdx = vkAntiLagNextFrameIndex++;
+		{
+			std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+			vkAntiLagActiveFrameIndex = frameIdx;
+		}
+		VkAntiLagPresentationInfoAMD presInfo;
+		memset( &presInfo, 0, sizeof( presInfo ) );
+		presInfo.sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD;
+		presInfo.stage = VK_ANTI_LAG_STAGE_INPUT_AMD;
+		presInfo.frameIndex = frameIdx;
+		VkAntiLagDataAMD data;
+		memset( &data, 0, sizeof( data ) );
+		data.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
+		data.mode = VK_ANTI_LAG_MODE_ON_AMD;
+		data.maxFPS = 0;
+		data.pPresentationInfo = &presInfo;
+		vkAntiLagUpdateAMD( vkCtx.device, &data );
+		vkCtx.antiLagActive = true;
+		++vkAntiLagFrameCount;
+	}
+}
+
+void VK_LowLatency_MarkSimulationEnd( void ) {
+	if ( R_RenderThread_OnRenderThread() || !vkCtx.lowLatencySwapchainActive ) {
+		return;
+	}
+	uint64_t simId = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+		if ( vkLowLatencyActiveSimId != 0 && !vkLowLatencyActiveSimEnded ) {
+			simId = vkLowLatencyActiveSimId;
+			vkLowLatencyActiveSimEnded = true;
+		}
+	}
+	if ( simId != 0 ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, simId, VK_LATENCY_MARKER_SIMULATION_END_NV );
+	}
+}
+
+void VK_LowLatency_PrepareSubmit( void ) {
+	// Main thread only, called in EndFrame after R_RenderThread_Sync("handoff").
+	uint64_t endSimId = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+		if ( vkCtx.lowLatencySwapchainActive && vkLowLatencyActiveSimId != 0 ) {
+			if ( !vkLowLatencyActiveSimEnded ) {
+				endSimId = vkLowLatencyActiveSimId;
+				vkLowLatencyActiveSimEnded = true;
+			}
+			vkLowLatencySubmittedId = vkLowLatencyActiveSimId;
+			vkLowLatencyActiveSimId = 0;
+		} else {
+			vkLowLatencySubmittedId = 0;
+		}
+		if ( vkCtx.antiLagSupported && vkCtx.antiLagActive && vkAntiLagActiveFrameIndex != 0 ) {
+			vkAntiLagSubmittedFrameIndex = vkAntiLagActiveFrameIndex;
+			vkAntiLagActiveFrameIndex = 0;
+		} else {
+			vkAntiLagSubmittedFrameIndex = 0;
+		}
+	}
+	if ( endSimId != 0 ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, endSimId, VK_LATENCY_MARKER_SIMULATION_END_NV );
+	}
+}
+
+uint64_t VK_LowLatency_BeginRenderSubmit( void ) {
+	if ( !vkCtx.lowLatencySwapchainActive || vkCtx.swapchain == VK_NULL_HANDLE ) {
+		vkLowLatencyActivePresentId.store( 0, std::memory_order_release );
+		return 0;
+	}
+	uint64_t id = 0;
+	{
+		std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+		id = vkLowLatencySubmittedId;
+		vkLowLatencySubmittedId = 0;
+	}
+	if ( id != 0 ) {
+		// An intermediate present without a simulation frame (e.g. loading or
+		// restart under r_vkPresentTiming 1) can advance vkLastPresentedId past
+		// a queued simulation id. Promote to a strictly greater id before
+		// stamping RENDERSUBMIT_START and VkLatencySubmissionPresentIdNV so
+		// VkPresentIdKHR always stays strictly monotonic on this swapchain.
+		std::lock_guard<std::mutex> lock( vkPresentTimingMutex );
+		if ( id <= vkLastPresentedId ) {
+			id = vkPresentTimingNextId++;
+		}
+	}
+	vkLowLatencyActivePresentId.store( id, std::memory_order_release );
+	if ( id != 0 ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, id, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV );
+	}
+	return id;
+}
+
+void VK_LowLatency_EndRenderSubmit( uint64_t presentId ) {
+	if ( presentId != 0 && vkCtx.lowLatencySwapchainActive && vkCtx.swapchain != VK_NULL_HANDLE ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, presentId, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV );
+	}
+}
+
+void VK_LowLatency_BeginPresent( uint64_t presentId ) {
+	if ( presentId != 0 && vkCtx.lowLatencySwapchainActive && vkCtx.swapchain != VK_NULL_HANDLE ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, presentId, VK_LATENCY_MARKER_PRESENT_START_NV );
+		return;
+	}
+	if ( vkCtx.antiLagSupported && vkCtx.antiLagActive && vkAntiLagUpdateAMD != NULL
+			&& vkCtx.device != VK_NULL_HANDLE ) {
+		uint64_t frameIdx = 0;
+		{
+			std::lock_guard<std::mutex> lock( vkLowLatencyMutex );
+			frameIdx = vkAntiLagSubmittedFrameIndex;
+			vkAntiLagSubmittedFrameIndex = 0;
+		}
+		if ( frameIdx != 0 ) {
+			VkAntiLagPresentationInfoAMD presInfo;
+			memset( &presInfo, 0, sizeof( presInfo ) );
+			presInfo.sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD;
+			presInfo.stage = VK_ANTI_LAG_STAGE_PRESENT_AMD;
+			presInfo.frameIndex = frameIdx;
+			VkAntiLagDataAMD data;
+			memset( &data, 0, sizeof( data ) );
+			data.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
+			data.mode = VK_ANTI_LAG_MODE_ON_AMD;
+			data.maxFPS = 0;
+			data.pPresentationInfo = &presInfo;
+			vkAntiLagUpdateAMD( vkCtx.device, &data );
+		}
+	}
+}
+
+void VK_LowLatency_EndPresent( uint64_t presentId, bool succeeded ) {
+	(void)succeeded;
+	if ( presentId != 0 && vkCtx.lowLatencySwapchainActive && vkCtx.swapchain != VK_NULL_HANDLE ) {
+		VK_LowLatency_SetMarker( vkCtx.swapchain, presentId, VK_LATENCY_MARKER_PRESENT_END_NV );
+	}
+	vkLowLatencyActivePresentId.store( 0, std::memory_order_release );
+}
+
+void VK_LowLatency_PrintInfo( void ) {
+	R_RenderThread_Sync( "low latency info" );
+	if ( !vkCtx.initialized ) {
+		common->Printf( "Vulkan low latency: device not initialized\n" );
+		return;
+	}
+	if ( vkCtx.lowLatency2Supported ) {
+		common->Printf( "Vulkan low latency: backend=NVIDIA Reflex (VK_NV_low_latency2) requested=%d (%s) swapchain=%s appliedMode=%s sleeps=%llu stats=%d\n",
+				r_lowLatency.GetInteger(),
+				VK_LowLatency_ModeName( r_lowLatency.GetInteger() ),
+				vkCtx.lowLatencySwapchainActive ? "enabled" : "disabled",
+				VK_LowLatency_ModeName( vkCtx.lowLatencyAppliedMode ),
+				static_cast<unsigned long long>( vkLowLatencySleepCount ),
+				r_lowLatencyStats.GetBool() ? 1 : 0 );
+		vkLowLatencyTimingSample_t sample;
+		if ( VK_LowLatency_QueryLatestTiming( sample ) ) {
+			common->Printf( "Vulkan low latency timings: sim=%.2f submit=%.2f present=%.2f driver=%.2f osQueue=%.2f gpu=%.2f total=%.2f ms (id=%llu reports=%u)\n",
+					sample.simMs, sample.submitMs, sample.presentMs,
+					sample.driverMs, sample.osQueueMs, sample.gpuMs, sample.totalMs,
+					static_cast<unsigned long long>( sample.presentId ), sample.reportCount );
+		}
+	} else if ( vkCtx.antiLagSupported ) {
+		common->Printf( "Vulkan low latency: backend=AMD Anti-Lag (VK_AMD_anti_lag) requested=%d (%s) active=%d frames=%llu\n",
+				r_lowLatency.GetInteger(),
+				VK_LowLatency_ModeName( r_lowLatency.GetInteger() ),
+				vkCtx.antiLagActive ? 1 : 0,
+				static_cast<unsigned long long>( vkAntiLagFrameCount ) );
+	} else {
+		common->Printf( "Vulkan low latency: unavailable (device lacks VK_NV_low_latency2 and VK_AMD_anti_lag)\n" );
+	}
 }
 
 void VK_Device_ServicePresentationRecovery( void ) {
@@ -500,7 +1056,7 @@ int VK_Device_RequestedSwapInterval( void ) {
 	// Compare source values, not IsModified: loading-screen bypass toggles the
 	// modified flag without changing the player's setting. Same-value writes
 	// are idCVar no-ops and do not relinquish a typed request's ownership.
-	if ( vkCtx.strictSwapInterval && r_swapInterval.GetInteger() != vkCtx.strictSwapIntervalCvar ) {
+	if ( vkCtx.strictSwapInterval && ( r_swapInterval.GetInteger() != vkCtx.strictSwapIntervalCvar || r_vrr.GetBool() != vkCtx.strictVrrCvar ) ) {
 		vkCtx.strictSwapInterval = false;
 	}
 	return vkCtx.strictSwapInterval ? vkCtx.strictSwapIntervalValue : R_GetEffectiveSwapInterval();
@@ -512,6 +1068,7 @@ static void VK_Device_RecordSwapInterval( int interval ) {
 		vkCtx.strictSwapInterval = true;
 		vkCtx.strictSwapIntervalValue = interval;
 		vkCtx.strictSwapIntervalCvar = r_swapInterval.GetInteger();
+		vkCtx.strictVrrCvar = r_vrr.GetBool();
 	}
 }
 
@@ -854,6 +1411,7 @@ VK_Device_DestroySwapchainObjects
 */
 static void VK_Device_DestroySwapchainObjects( void ) {
 	VK_PresentTiming_Quiesce();
+	VK_LowLatency_OnSwapchainDestroy();
 	VK_Device_ReleaseWithheldImages();
 	for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
 		if ( vkCtx.offscreenViews[ i ] != VK_NULL_HANDLE ) {
@@ -1329,7 +1887,10 @@ void VK_Device_UpdateHDRMetadata( void ) {
 	metadata.minLuminance = 0.0f;
 	metadata.maxContentLightLevel = peak;
 	metadata.maxFrameAverageLightLevel = paperWhite;
-	vkSetHdrMetadataEXT( vkCtx.device, 1, &vkCtx.swapchain, &metadata );
+	{
+		vkSwapchainUseLock_t swapLock;
+		vkSetHdrMetadataEXT( vkCtx.device, 1, &vkCtx.swapchain, &metadata );
+	}
 	vkCtx.hdrMetadataPeakNits = peak;
 	vkCtx.hdrMetadataPaperWhiteNits = paperWhite;
 }
@@ -1560,6 +2121,16 @@ static bool VK_Device_CreateSwapchainOnce( void ) {
 	}
 #endif
 
+	const bool wantLatencySwapchain = VK_LowLatency_WantReflexSwapchain( offscreenFrames );
+	VkSwapchainLatencyCreateInfoNV latencyCreateInfo;
+	memset( &latencyCreateInfo, 0, sizeof( latencyCreateInfo ) );
+	if ( wantLatencySwapchain ) {
+		latencyCreateInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
+		latencyCreateInfo.pNext = sci.pNext;
+		latencyCreateInfo.latencyModeEnable = VK_TRUE;
+		sci.pNext = &latencyCreateInfo;
+	}
+
 	VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
 	// creating with oldSwapchain retires it: the present-timing waiter lets go first
 	VK_PresentTiming_Quiesce();
@@ -1591,6 +2162,7 @@ static bool VK_Device_CreateSwapchainOnce( void ) {
 	vkCtx.hdrMetadataPaperWhiteNits = 0.0f;
 	vkCtx.swapchainExtent = extent;
 	VK_PresentTiming_Resume( newSwapchain );
+	VK_LowLatency_OnSwapchainCreated( newSwapchain, wantLatencySwapchain );
 	vkCtx.presentMode = presentMode;
 	vkCtx.swapchainTransferSrc = transferSrcSupported;
 	vkCtx.swapchainTransferDst = transferDstSupported;
@@ -1989,7 +2561,7 @@ static vkRecreateReason_t vkPendingRecreateReason = VK_RECREATE_OTHER;
 
 void VK_Device_PrintSwapchainInfo( void ) {
 	const uint64_t total = VK_RecreateAccounting_LifetimeTotal( vkRecreateAccounting );
-	common->Printf( "Vulkan swapchain: extent=%ux%u recreates=%llu (poll=%llu acquire=%llu presentSuboptimal=%llu presentOutOfDate=%llu swapInterval=%llu hdr=%llu other=%llu) surfaceRecoveries=%llu lastReason=%s\n",
+	common->Printf( "Vulkan swapchain: extent=%ux%u recreates=%llu (poll=%llu acquire=%llu presentSuboptimal=%llu presentOutOfDate=%llu swapInterval=%llu hdr=%llu lowLatency=%llu other=%llu) surfaceRecoveries=%llu lastReason=%s\n",
 		vkCtx.swapchainExtent.width, vkCtx.swapchainExtent.height,
 		static_cast<unsigned long long>( total ),
 		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_POLL ] ),
@@ -1998,6 +2570,7 @@ void VK_Device_PrintSwapchainInfo( void ) {
 		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_PRESENT_OUT_OF_DATE ] ),
 		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_SWAP_INTERVAL ] ),
 		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_HDR_OUTPUT ] ),
+		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_LOW_LATENCY ] ),
 		static_cast<unsigned long long>( vkRecreateAccounting.lifetimeCounts[ VK_RECREATE_OTHER ] ),
 		static_cast<unsigned long long>( vkRecreateAccounting.surfaceRecoveries ),
 		vkRecreateAccounting.hasLast ? VK_RecreateAccounting_ReasonName( vkRecreateAccounting.lastReason ) : "none" );
@@ -2200,8 +2773,12 @@ bool VK_Device_ServiceWithheldImages( void ) {
 		// A zero timeout only takes images that are free now; more than the
 		// engine can spare is legal to request when the wait is bounded.
 		uint32_t imageIndex = 0;
-		const VkResult res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, 0,
-				VK_NULL_HANDLE, fence, &imageIndex );
+		VkResult res;
+		{
+			vkSwapchainUseLock_t swapLock;
+			res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, 0,
+					VK_NULL_HANDLE, fence, &imageIndex );
+		}
 		if ( res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR ) {
 			vkDestroyFence( vkCtx.device, fence, NULL );
 			break;
@@ -2572,7 +3149,7 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	// enabled when they advertise it, and their optional subset features read
 	// back through the chained feature struct. Native drivers advertise neither,
 	// and every portability capability then stays at its permissive default.
-	const char *deviceExtensions[ 24 ];
+	const char *deviceExtensions[ 32 ];
 	uint32_t deviceExtensionCount = 0;
 	deviceExtensions[ deviceExtensionCount++ ] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 #if defined( VK_USE_PLATFORM_WIN32_KHR )
@@ -2858,7 +3435,55 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 			idStr::Copynz( vkCtx.rayTracingUnavailableReason, "GPU reported accelerationStructure/rayQuery feature disabled", sizeof( vkCtx.rayTracingUnavailableReason ) );
 		}
 	}
-	const bool enableFeatures12 = enableCoreShaderOutputLayer || enableRayTracing;
+	// r_vkPresentTiming (VK_KHR_present_wait) and NVIDIA Reflex (VK_NV_low_latency2)
+	// both rely on VK_KHR_present_id. Probe presentId whenever either is eligible
+	// so r_lowLatency can be toggled live without a device restart.
+	VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures;
+	memset( &presentIdFeatures, 0, sizeof( presentIdFeatures ) );
+	presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+	VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures;
+	memset( &presentWaitFeatures, 0, sizeof( presentWaitFeatures ) );
+	presentWaitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+	bool enablePresentId = false;
+	bool presentTiming = false;
+	const bool wantPresentTiming = r_vkPresentTiming.GetBool() && selected.hasPresentId && selected.hasPresentWait;
+	const bool candidateLowLatency2 = vrDevice < 0 && selected.hasLowLatency2
+			&& selected.hasPresentId && selected.hasTimelineSemaphore;
+	if ( wantPresentTiming || candidateLowLatency2 ) {
+		presentIdFeatures.pNext = wantPresentTiming ? &presentWaitFeatures : NULL;
+		VkPhysicalDeviceFeatures2 presentQuery;
+		memset( &presentQuery, 0, sizeof( presentQuery ) );
+		presentQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		presentQuery.pNext = &presentIdFeatures;
+		vkGetPhysicalDeviceFeatures2( vkCtx.physicalDevice, &presentQuery );
+		presentIdFeatures.pNext = NULL;
+		presentWaitFeatures.pNext = NULL;
+		enablePresentId = presentIdFeatures.presentId == VK_TRUE;
+		presentTiming = wantPresentTiming && enablePresentId && presentWaitFeatures.presentWait == VK_TRUE;
+	}
+	if ( r_vkPresentTiming.GetBool() ) {
+		common->Printf( "Vulkan: presented-frame timing %s\n", presentTiming ? "enabled (VK_KHR_present_wait)" : "unavailable on this device" );
+	}
+	const bool enableLowLatency2 = candidateLowLatency2 && enablePresentId;
+	if ( enableLowLatency2 ) {
+		features12.timelineSemaphore = VK_TRUE;
+	}
+
+	VkPhysicalDeviceAntiLagFeaturesAMD antiLagFeatures;
+	memset( &antiLagFeatures, 0, sizeof( antiLagFeatures ) );
+	antiLagFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD;
+	bool enableAntiLag = false;
+	if ( !enableLowLatency2 && vrDevice < 0 && selected.hasAntiLag ) {
+		VkPhysicalDeviceFeatures2 antiLagQuery;
+		memset( &antiLagQuery, 0, sizeof( antiLagQuery ) );
+		antiLagQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		antiLagQuery.pNext = &antiLagFeatures;
+		vkGetPhysicalDeviceFeatures2( vkCtx.physicalDevice, &antiLagQuery );
+		antiLagFeatures.pNext = NULL;
+		enableAntiLag = antiLagFeatures.antiLag == VK_TRUE;
+	}
+
+	const bool enableFeatures12 = enableCoreShaderOutputLayer || enableRayTracing || enableLowLatency2;
 	if ( enableFeatures12 && selected.hasShaderViewportIndexLayer ) {
 		// VUID-VkDeviceCreateInfo-ppEnabledExtensionNames-02835: when
 		// VK_EXT_shader_viewport_index_layer is enabled alongside Vulkan12Features,
@@ -2881,32 +3506,24 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		rayQueryFeatures.pNext = NULL;
 		tailPNext = &accelFeatures;
 	}
-
-	// r_vkPresentTiming: present ids and waits, chained after the 1.3 features
-	VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures;
-	memset( &presentIdFeatures, 0, sizeof( presentIdFeatures ) );
-	presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
-	VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures;
-	memset( &presentWaitFeatures, 0, sizeof( presentWaitFeatures ) );
-	presentWaitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
-	bool presentTiming = false;
-	if ( r_vkPresentTiming.GetBool() ) {
-		if ( selected.hasPresentId && selected.hasPresentWait ) {
-			presentIdFeatures.pNext = &presentWaitFeatures;
-			VkPhysicalDeviceFeatures2 presentQuery;
-			memset( &presentQuery, 0, sizeof( presentQuery ) );
-			presentQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-			presentQuery.pNext = &presentIdFeatures;
-			vkGetPhysicalDeviceFeatures2( vkCtx.physicalDevice, &presentQuery );
-			presentTiming = presentIdFeatures.presentId == VK_TRUE && presentWaitFeatures.presentWait == VK_TRUE;
-		}
+	if ( enablePresentId ) {
+		deviceExtensions[ deviceExtensionCount++ ] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
 		if ( presentTiming ) {
-			deviceExtensions[ deviceExtensionCount++ ] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
 			deviceExtensions[ deviceExtensionCount++ ] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+			presentIdFeatures.pNext = &presentWaitFeatures;
 			presentWaitFeatures.pNext = tailPNext;
-			tailPNext = &presentIdFeatures;
+		} else {
+			presentIdFeatures.pNext = tailPNext;
 		}
-		common->Printf( "Vulkan: presented-frame timing %s\n", presentTiming ? "enabled (VK_KHR_present_wait)" : "unavailable on this device" );
+		tailPNext = &presentIdFeatures;
+	}
+	if ( enableLowLatency2 ) {
+		deviceExtensions[ deviceExtensionCount++ ] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+	}
+	if ( enableAntiLag ) {
+		deviceExtensions[ deviceExtensionCount++ ] = VK_AMD_ANTI_LAG_EXTENSION_NAME;
+		antiLagFeatures.pNext = tailPNext;
+		tailPNext = &antiLagFeatures;
 	}
 	features13.pNext = tailPNext;
 	void *coreFeaturesChain = enableFeatures12 ? (void *)&features12 : (void *)&features13;
@@ -3055,6 +3672,40 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	}
 	if ( presentTiming && vkWaitForPresentKHR != NULL ) {
 		VK_PresentTiming_Start( vkCtx.device );
+	}
+	vkCtx.presentIdEnabled = enablePresentId;
+	vkCtx.lowLatency2Supported = enableLowLatency2
+			&& vkSetLatencySleepModeNV != NULL
+			&& vkLatencySleepNV != NULL
+			&& vkSetLatencyMarkerNV != NULL
+			&& vkGetLatencyTimingsNV != NULL
+			&& vkWaitSemaphores != NULL;
+	vkCtx.antiLagSupported = !vkCtx.lowLatency2Supported && enableAntiLag && vkAntiLagUpdateAMD != NULL;
+	vkCtx.latencySleepSemaphore = VK_NULL_HANDLE;
+	if ( vkCtx.lowLatency2Supported ) {
+		VkSemaphoreTypeCreateInfo timelineInfo;
+		memset( &timelineInfo, 0, sizeof( timelineInfo ) );
+		timelineInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+		timelineInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+		timelineInfo.initialValue = 0;
+		VkSemaphoreCreateInfo semInfo;
+		memset( &semInfo, 0, sizeof( semInfo ) );
+		semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		semInfo.pNext = &timelineInfo;
+		if ( vkCreateSemaphore( vkCtx.device, &semInfo, NULL, &vkCtx.latencySleepSemaphore ) == VK_SUCCESS ) {
+			vkLowLatencySleepValue = 0;
+			vkLowLatencySleepCount = 0;
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.latencySleepSemaphore, "openQ4.latencySleepSem" );
+			common->Printf( "Vulkan: low latency ready (NVIDIA Reflex / VK_NV_low_latency2)\n" );
+		} else {
+			vkCtx.latencySleepSemaphore = VK_NULL_HANDLE;
+			vkCtx.lowLatency2Supported = false;
+			common->Warning( "Vulkan: low-latency timeline semaphore creation failed; VK_NV_low_latency2 disabled" );
+		}
+	} else if ( vkCtx.antiLagSupported ) {
+		common->Printf( "Vulkan: low latency ready (AMD Anti-Lag / VK_AMD_anti_lag)\n" );
+	} else {
+		common->Printf( "Vulkan: low latency unavailable (no VK_NV_low_latency2 or VK_AMD_anti_lag)\n" );
 	}
 	vkGetDeviceQueue( vkCtx.device, vkCtx.graphicsQueueFamily, 0, &vkCtx.graphicsQueue );
 	vkCtx.transferQueueFamily = wantDedicatedTransfer ? selected.transferQueueFamily : vkCtx.graphicsQueueFamily;
@@ -3259,6 +3910,7 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 
 	VK_Device_RestrictSampleLocationDepthFormats();
 	vkCtx.initialized = true;
+	VK_LowLatency_PublishAvailabilityCVars();
 	presentation.Succeeded();
 	return true;
 }
@@ -3330,6 +3982,11 @@ void VK_Device_Shutdown( void ) {
 		vkDeferredDestroyPeakSlot = 0;
 		vkDeferredDestroyFlushedTotal = 0;
 		VK_Device_DestroySwapchainObjects();
+		VK_LowLatency_SendAntiLagOff();
+		if ( vkCtx.latencySleepSemaphore != VK_NULL_HANDLE ) {
+			vkDestroySemaphore( vkCtx.device, vkCtx.latencySleepSemaphore, NULL );
+			vkCtx.latencySleepSemaphore = VK_NULL_HANDLE;
+		}
 		for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
 			if ( vkCtx.acquireSemaphores[ i ] != VK_NULL_HANDLE ) {
 				vkDestroySemaphore( vkCtx.device, vkCtx.acquireSemaphores[ i ], NULL );
@@ -3374,6 +4031,8 @@ void VK_Device_Shutdown( void ) {
 		vkDestroyInstance( vkCtx.instance, NULL );
 	}
 	memset( &vkCtx, 0, sizeof( vkCtx ) );
+	VK_LowLatency_ResetPublishedCVars();
+	VK_LowLatency_PublishAvailabilityCVars();
 }
 
 /*

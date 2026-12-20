@@ -6970,8 +6970,10 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 	// new display state, and the next swapchain is created for it.
 	const bool swapIntervalChanged = VK_Device_RequestedSwapInterval() != vkCtx.swapInterval;
 	const bool hdrOutputChanged = VK_Device_HDROutputChanged();
-	if ( windowUsable && ( swapIntervalChanged || hdrOutputChanged ) ) {
-		const vkRecreateReason_t reason = swapIntervalChanged ? VK_RECREATE_SWAP_INTERVAL : VK_RECREATE_HDR_OUTPUT;
+	const bool lowLatencyChanged = VK_Device_LowLatencySwapchainChanged();
+	if ( windowUsable && ( swapIntervalChanged || hdrOutputChanged || lowLatencyChanged ) ) {
+		const vkRecreateReason_t reason = swapIntervalChanged ? VK_RECREATE_SWAP_INTERVAL
+			: ( hdrOutputChanged ? VK_RECREATE_HDR_OUTPUT : VK_RECREATE_LOW_LATENCY );
 		if ( !VK_Device_RecreateSwapchainForReason( reason ) ) {
 			if ( !mayGoWithoutWindow || vkCtx.presentationBlocked ) {
 				return false;
@@ -7008,8 +7010,11 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 		// A VR frame does not wait for the window at all: the headset paces it.
 		const uint64_t acquireTimeout = mayGoWithoutWindow ? 0ull : 1000000000ull;
 		const unsigned long long acquireBegin = timingEnabled ? R_RendererMetrics_CpuClock() : 0;
-		res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, acquireTimeout,
-				vkCtx.acquireSemaphores[ slot ], VK_NULL_HANDLE, &imageIndex );
+		{
+			vkSwapchainUseLock_t swapLock;
+			res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, acquireTimeout,
+					vkCtx.acquireSemaphores[ slot ], VK_NULL_HANDLE, &imageIndex );
+		}
 		R_RendererMetrics_EndWaitPhase( RENDERER_WAIT_SWAPCHAIN_IMAGE, acquireBegin );
 		if ( res == VK_ERROR_OUT_OF_DATE_KHR ) {
 			if ( !VK_Device_RecreateSwapchainForReason( VK_RECREATE_ACQUIRE ) ) {
@@ -7019,8 +7024,11 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 				windowUsable = false;
 			} else {
 				const unsigned long long retryBegin = timingEnabled ? R_RendererMetrics_CpuClock() : 0;
-				res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, acquireTimeout,
-						vkCtx.acquireSemaphores[ slot ], VK_NULL_HANDLE, &imageIndex );
+				{
+					vkSwapchainUseLock_t swapLock;
+					res = vkAcquireNextImageKHR( vkCtx.device, vkCtx.swapchain, acquireTimeout,
+							vkCtx.acquireSemaphores[ slot ], VK_NULL_HANDLE, &imageIndex );
+				}
 				R_RendererMetrics_EndWaitPhase( RENDERER_WAIT_SWAPCHAIN_IMAGE, retryBegin );
 			}
 		}
@@ -11939,11 +11947,25 @@ static bool VK_GuiExecutor_SubmitFrame( bool present ) {
 	si.pCommandBufferInfos = &cmdInfo;
 	si.signalSemaphoreInfoCount = presentImage ? 1 : 0;
 	si.pSignalSemaphoreInfos = presentImage ? &signalInfo : NULL;
+	const uint64_t lowLatencyId = presentImage ? VK_LowLatency_BeginRenderSubmit() : 0;
+	VkLatencySubmissionPresentIdNV latencySubmitId;
+	memset( &latencySubmitId, 0, sizeof( latencySubmitId ) );
+	if ( lowLatencyId != 0 ) {
+		latencySubmitId.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
+		latencySubmitId.presentID = lowLatencyId;
+		si.pNext = &latencySubmitId;
+	}
 	if ( r_vkResourceProfile.GetBool() ) { ++vkResourceProfile.submissions; }
 	const unsigned long long queueSubmitBegin = r_rendererMetrics.GetInteger() > 0 ? R_RendererMetrics_CpuClock() : 0;
 	const VkResult submitted = vkQueueSubmit2( vkCtx.graphicsQueue, 1, &si, vkCtx.frameFences[ slot ] );
+	if ( lowLatencyId != 0 ) {
+		VK_LowLatency_EndRenderSubmit( lowLatencyId );
+	}
 	R_RendererMetrics_EndPresentPhase( RENDERER_PRESENT_SUBMIT, queueSubmitBegin );
 	if ( submitted != VK_SUCCESS ) {
+		if ( presentImage ) {
+			VK_LowLatency_EndPresent( lowLatencyId, false );
+		}
 		VK_GpuFrameTiming_SubmitFailed( slot );
 		VK_Exec_DiscardHDRReadback( slot );
 		VK_Exec_DiscardStencilReadbacks( slot );
@@ -11991,7 +12013,13 @@ static bool VK_GuiExecutor_SubmitFrame( bool present ) {
 		presentIds.pPresentIds = &presentId;
 		pi.pNext = &presentIds;
 	}
-	const VkResult res = vkQueuePresentKHR( vkCtx.graphicsQueue, &pi );
+	VK_LowLatency_BeginPresent( lowLatencyId );
+	VkResult res;
+	{
+		vkSwapchainUseLock_t swapLock;
+		res = vkQueuePresentKHR( vkCtx.graphicsQueue, &pi );
+	}
+	VK_LowLatency_EndPresent( lowLatencyId, res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR );
 	if ( res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR ) {
 		VK_PresentTiming_Presented( presentId );
 	}

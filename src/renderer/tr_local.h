@@ -1142,6 +1142,7 @@ public:
 	virtual bool			SetVRRenderTarget( int eye );
 	virtual void			GetVRFrameResult( renderVRFrameResult_t &result ) const;
 	virtual bool			PresentScaledScene( idRenderTexture *sceneColorTarget );
+	virtual void			BeginLowLatencyFrame( void );
 public:
 	// internal functions
 							idRenderSystemLocal( void );
@@ -1589,6 +1590,11 @@ extern idCVar cl_gunfov_adjust;		// weapon FOV aspect policy
 extern idCVar r_finish;					// force a call to glFinish() every frame
 extern idCVar r_frontBuffer;			// draw to front buffer for debugging
 extern idCVar r_swapInterval;			// controls platform swap interval / VSync
+extern idCVar r_vrr;					// variable refresh rate pacing (V-Sync on + cap below display refresh)
+extern idCVar r_lowLatency;				// Vulkan low-latency frame pacing (0=off, 1=on, 2=on+boost)
+extern idCVar r_lowLatencyStats;		// diagnostic: log periodic VK_NV_low_latency2 pipeline timings
+extern idCVar r_lowLatencyAvailable;	// read-only runtime flag: 1 when active Vulkan device supports Reflex or Anti-Lag
+extern idCVar r_lowLatencyStatus;		// read-only status token: reflex, antilag, requires_vulkan, unsupported
 extern idCVar r_disableVSyncDuringLevelLoad;	// temporarily bypass VSync while drawing blocking loading screens
 extern idCVar r_offsetFactor;			// polygon offset parameter
 extern idCVar r_offsetUnits;			// polygon offset parameter

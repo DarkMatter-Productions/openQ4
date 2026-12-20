@@ -87,6 +87,41 @@ inline int PresentationCapForWindow(int cap, bool windowShown) {
 	return cap;
 }
 
+// ---- variable refresh rate (r_vrr) ----
+
+// Keep presentation inside a VRR display's adaptive window without hitting the
+// V-Sync ceiling: stay at least 3 Hz and 0.28 ms below the active refresh rate
+// so ordinary timer/frame jitter never queues a frame at the V-Sync wall.
+constexpr float VRR_MIN_REFRESH_HZ = 30.0f;
+constexpr float VRR_MAX_REFRESH_HZ = 1000.0f;
+constexpr double VRR_MIN_HEADROOM_HZ = 3.0;
+constexpr double VRR_MIN_HEADROOM_MSEC = 0.28;
+
+inline int VrrPresentationCapHz(float refreshHz) {
+	if (!std::isfinite(refreshHz) || refreshHz < VRR_MIN_REFRESH_HZ || refreshHz > VRR_MAX_REFRESH_HZ) {
+		return 0;
+	}
+	const double byHz = double(refreshHz) - VRR_MIN_HEADROOM_HZ;
+	const double byTime = 1000.0 / (1000.0 / double(refreshHz) + VRR_MIN_HEADROOM_MSEC);
+	const double target = byHz < byTime ? byHz : byTime;
+	const int cap = int(std::floor(target));
+	return cap >= 24 ? cap : 24;
+}
+
+inline int ApplyVrrPresentationCap(int cap, bool vrrEnabled, float refreshHz) {
+	if (cap < 0) {
+		cap = 0;
+	}
+	if (!vrrEnabled) {
+		return cap;
+	}
+	const int vrrCap = VrrPresentationCapHz(refreshHz);
+	if (vrrCap <= 0) {
+		return cap;
+	}
+	return (cap == 0 || vrrCap < cap) ? vrrCap : cap;
+}
+
 // ---- the frame limiter's wait ----
 
 // The limiter sleeps most of a frame on the platform's high-resolution timer
@@ -175,12 +210,16 @@ struct FramePacingBoundInput {
 	float avgTicsPerFrame = 0.0f;
 	float avgGameTicsPerFrame = 0.0f;
 	bool waitedForTic = false;
+	bool vrrActive = false;			// r_vrr: adaptive refresh below refreshHz is work-bound, not VSync-bound
 };
 
 // The cap holds when frames arrive within -5%/+8% of its interval; vsync holds
 // when frames come no faster than the refresh (vsync rounds a slower frame up
 // to the next refresh, so any slower average mixes whole refresh intervals).
-// Without a known refresh, vsync is assumed only below the tick rate, as before.
+// Under VRR, frames slower than the refresh display immediately inside the VRR
+// window rather than quantizing to whole refresh intervals, so only frames at
+// the refresh ceiling count as vsync-bound. Without a known refresh, vsync is
+// assumed only below the tick rate, as before.
 inline FramePacingBound ClassifyFramePacing(const FramePacingBoundInput &in) {
 	if (!(in.avgFrameMsec > 0.0f)) {
 		return FramePacingBound::Unknown;
@@ -193,10 +232,15 @@ inline FramePacingBound ClassifyFramePacing(const FramePacingBoundInput &in) {
 	}
 	if (in.swapInterval != 0) {
 		if (in.refreshHz > 0.0f) {
-			if (in.avgFrameMsec >= (1000.0f / in.refreshHz) * 0.95f) {
+			const float refreshMsec = 1000.0f / in.refreshHz;
+			if (in.vrrActive) {
+				if (in.avgFrameMsec >= refreshMsec * 0.95f && in.avgFrameMsec <= refreshMsec * 1.05f) {
+					return FramePacingBound::Vsync;
+				}
+			} else if (in.avgFrameMsec >= refreshMsec * 0.95f) {
 				return FramePacingBound::Vsync;
 			}
-		} else if (in.avgFrameMsec > in.ticMsec * 1.10f) {
+		} else if (!in.vrrActive && in.avgFrameMsec > in.ticMsec * 1.10f) {
 			return FramePacingBound::Vsync;
 		}
 	}

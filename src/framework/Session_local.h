@@ -206,6 +206,7 @@ typedef struct {
 	int							swapInterval;
 	int							presentationCap;
 	float						refreshHz;			// the window's display, 0 when unknown
+	bool						vrrActive;			// r_vrr: variable refresh rate pacing active
 	openq4AsyncTimingStats_t	asyncStats;
 	openq4FramePacingBound_t	boundMode;
 } openq4FramePacingStats_t;

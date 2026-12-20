@@ -678,7 +678,9 @@ static int Common_GetRequestedPresentationCap( void ) {
 	// com_hiddenWindowCap 0 lifts that for a headless measurement: under the cap
 	// a GPU with time to spare lowers its clock, an integrated one by a lot, and
 	// every pass then times longer the less work the frame holds (FPS-10).
-	return openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const int windowCap = openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const bool vrrActive = cvarSystem != NULL && cvarSystem->GetCVarBool( "r_vrr" ) && Common_IsGameWindowShown();
+	return openq4::ApplyVrrPresentationCap( windowCap, vrrActive, openQ4_GetDisplayRefreshHz() );
 }
 
 // Whether the limiter waits on the high-resolution timer (PresentationPacing.h).
@@ -8079,6 +8081,14 @@ void idCommonLocal::Frame( void ) {
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();
 		Common_PresentationStallProbe();
+#ifndef ID_DEDICATED
+		if ( renderSystem != NULL && idAsyncNetwork::serverDedicated.GetInteger() != 1
+				&& ( vrSystem == NULL || !vrSystem->IsPacing() )
+				&& !idAsyncNetwork::multiViewDemo.IsTimeDemo()
+				&& Common_IsGameWindowShown() ) {
+			renderSystem->BeginLowLatencyFrame();
+		}
+#endif
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Wait);
 
 		// pump all the events

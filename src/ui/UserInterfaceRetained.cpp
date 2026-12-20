@@ -472,8 +472,9 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_gyroSmoothing",{0,0,0.2,false}},{"in_gyroMenuPointer",{1}},{"in_joystickTriggerRumble",{1}},
 		{"in_joystickAdaptiveTriggers",{1}},{"in_joystickDirectionalRumble",{1}},{"in_joystickLight",{1}},
 		{"in_joystickPlayerLight",{1}},{"in_joystickLowBatteryNotice",{0,0,100,true}},
-		// SYSTEM's HDR Output rows (VK-08, tools/ui/retained_system.py): Vulkan
-		// follows them at once, as the calibration screen they are set by needs.
+		// SYSTEM's HDR Output, VRR and Low Latency rows (tools/ui/retained_system.py):
+		// applied live on the next frame without restarting or Keep/Revert confirmation.
+		{"r_vrr",{1}},{"r_lowLatency",{0,0,2,true,{},{0,1,2}}},
 		{"r_hdrOutput",{0,0,1,true,{},{0,1}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
 		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},
 		{"r_hdrOutputSDRCurve",{0,0,1,true,{},{0,1}}},{"r_hdrOutputCalibration",{0,0,2,true,{},{0,1,2}}},

@@ -235,6 +235,45 @@ static void LimiterModel() {
 	CHECK(preempted.spinPerFrame < openq4::LIMITER_MAX_SPIN_MSEC);
 }
 
+static void VrrCap() {
+	// Unknown or out-of-range refresh rates never fabricate a cap.
+	CHECK(openq4::VrrPresentationCapHz(0.0f) == 0);
+	CHECK(openq4::VrrPresentationCapHz(-60.0f) == 0);
+	CHECK(openq4::VrrPresentationCapHz(std::nan("")) == 0);
+	CHECK(openq4::VrrPresentationCapHz(24.0f) == 0);
+	CHECK(openq4::VrrPresentationCapHz(1500.0f) == 0);
+
+	// Standard display refresh rates stay safely below the V-Sync ceiling
+	// by at least 3 Hz and 0.28 ms, and remain strictly monotonic.
+	CHECK(openq4::VrrPresentationCapHz(59.94f) == 56);
+	CHECK(openq4::VrrPresentationCapHz(60.0f) == 57);
+	CHECK(openq4::VrrPresentationCapHz(75.0f) == 72);
+	CHECK(openq4::VrrPresentationCapHz(120.0f) == 116);
+	CHECK(openq4::VrrPresentationCapHz(144.0f) == 138);
+	CHECK(openq4::VrrPresentationCapHz(165.0f) == 157);
+	CHECK(openq4::VrrPresentationCapHz(240.0f) == 224);
+	CHECK(openq4::VrrPresentationCapHz(360.0f) == 327);
+	int prev = 0;
+	for (int hz = 30; hz <= 1000; hz += 5) {
+		const int cap = openq4::VrrPresentationCapHz(float(hz));
+		CHECK(cap >= 24 && cap < hz && cap >= prev);
+		const double headroomMsec = (1000.0 / double(cap)) - (1000.0 / double(hz));
+		CHECK(headroomMsec >= openq4::VRR_MIN_HEADROOM_MSEC - 0.001);
+		prev = cap;
+	}
+
+	// Combining with user/window caps: disabled passes through; enabled caps uncapped
+	// or higher caps, while preserving a stricter user cap or unknown refresh.
+	CHECK(openq4::ApplyVrrPresentationCap(240, false, 144.0f) == 240);
+	CHECK(openq4::ApplyVrrPresentationCap(0, false, 144.0f) == 0);
+	CHECK(openq4::ApplyVrrPresentationCap(-1, false, 144.0f) == 0);
+	CHECK(openq4::ApplyVrrPresentationCap(0, true, 144.0f) == 138);
+	CHECK(openq4::ApplyVrrPresentationCap(240, true, 144.0f) == 138);
+	CHECK(openq4::ApplyVrrPresentationCap(120, true, 144.0f) == 120);
+	CHECK(openq4::ApplyVrrPresentationCap(60, true, 144.0f) == 60);
+	CHECK(openq4::ApplyVrrPresentationCap(240, true, 0.0f) == 240);
+}
+
 static void Classification() {
 	using openq4::FramePacingBound;
 	openq4::FramePacingBoundInput in;
@@ -258,7 +297,18 @@ static void Classification() {
 	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::Vsync);
 	in.swapInterval = -1;	// adaptive
 	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::Vsync);
+	// under VRR, hitting the VRR ceiling classifies as presentation-cap, while
+	// slower GPU-bound frames inside the VRR window classify as frame-work
+	in = openq4::FramePacingBoundInput();
+	in.swapInterval = 1; in.vrrActive = true; in.refreshHz = 144.0f; in.presentationCap = 138;
+	in.avgFrameMsec = 7.25f;
+	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::PresentationCap);
+	in.avgFrameMsec = 10.0f;
+	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::FrameWork);
+	in.presentationCap = 0; in.avgFrameMsec = 6.95f;
+	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::Vsync);
 	// faster than the refresh cannot be vsync
+	in = openq4::FramePacingBoundInput();
 	in.swapInterval = 1; in.refreshHz = 60.0f; in.avgFrameMsec = 7.25f;
 	CHECK(openq4::ClassifyFramePacing(in) == FramePacingBound::FrameWork);
 	// an unknown refresh keeps the old rule: vsync only below the tick rate
@@ -280,6 +330,7 @@ int main() {
 	WholeMillisecondsCouldNotJudge240();
 	Budget();
 	WindowCap();
+	VrrCap();
 	SpinPolicy();
 	LimiterModel();
 	Classification();

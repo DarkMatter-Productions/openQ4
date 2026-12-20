@@ -44,9 +44,14 @@ struct vkDeviceSelection_t {
 	// feature is enabled too, because RADV sets up its fragment-epilog cache
 	// only when it is (#267)
 	bool hasExtendedDynamicState;
-	// VK_KHR_present_id and VK_KHR_present_wait (r_vkPresentTiming)
+	// VK_KHR_present_id and VK_KHR_present_wait (r_vkPresentTiming), plus
+	// Vulkan 1.2 timelineSemaphore and optional low-latency extensions
+	// (VK_NV_low_latency2 / VK_AMD_anti_lag). Strictly optional at admission.
 	bool hasPresentId;
 	bool hasPresentWait;
+	bool hasTimelineSemaphore;
+	bool hasLowLatency2;
+	bool hasAntiLag;
 	// VK_EXT_memory_budget: the driver's per-heap budget and process usage
 	bool hasMemoryBudget;
 	// VK_EXT_shader_viewport_index_layer or core Vulkan 1.2 shaderOutputLayer:
@@ -117,6 +122,8 @@ struct vkDeviceProbeInfo_t {
 	bool hasDedicatedTransferQueue;
 	bool hasSwapchain;
 	bool hasPortabilitySubset;
+	bool hasLowLatency2;
+	bool hasAntiLag;
 	bool hasDynamicRendering;
 	bool hasSynchronization2;
 	bool hasTimelineSemaphore;

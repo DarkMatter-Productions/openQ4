@@ -23,9 +23,14 @@ struct TestHost final:Host,SettingsHost {
  StateValues live;std::map<std::string,std::string> strings;unsigned writes=0,observations=0,errors=0,draws=0;std::uint64_t frame=0;float expansion=1;bool writable=false;
  bool ReadFile(const std::string&,std::string&)override{return false;}bool softFocus=false;std::string language="english";
  bool rtAvailable=true;std::string rtStatus="ready";
+ bool llAvailable=true;std::string llStatus="reflex";
  double hdrOutput=0.,hdrCalibration=0.;
  bool ReadCVar(const std::string& name,size_t type,StateValue& value)override{if(name=="sys_lang"&&type==2){value=language;return true;}
-  // SYSTEM reads its HDR Output rows from their CVars: off, with automatic levels.
+  // SYSTEM reads its VRR, Low Latency and HDR Output rows from their CVars.
+  if(name=="r_vrr"&&type==1){value=false;return true;}
+  if(name=="r_lowLatency"&&type==0){value=0.;return true;}
+  if(name=="r_lowLatencyAvailable"&&type==1){value=llAvailable;return true;}
+  if(name=="r_lowLatencyStatus"&&type==2){value=llStatus;return true;}
   if(name=="r_hdrOutput"&&type==0){value=hdrOutput;return true;}
   if(name=="r_hdrOutputCalibration"&&type==0){value=hdrCalibration;return true;}
   if((name=="r_hdrOutputPeak"||name=="r_hdrOutputPaperWhite"||name=="r_hdrOutputSDRCurve")&&type==0){value=0.;return true;}
@@ -103,7 +108,8 @@ static const PageTab PageTabs[]={
  // Expand Across Displays' check box for a borderless or desktop-fullscreen one.
  // HDR Output's levels and calibration pattern wait for HDR Output (r_hdrOutput).
  {"screen",{"settings_display_device","settings_window_mode","settings_vsync",
-  "settings_framecap","settings_hdr","settings_window_width","settings_window_height"}},
+  "settings_framecap","settings_vrr","settings_hdr","settings_window_width","settings_window_height",
+  "settings_low_latency"}},
  {"image",{"settings_brightness","settings_brightness_number","settings_resolution_scale","settings_msaa","settings_postaa","settings_anisotropy","settings_specular",
   "settings_bump","settings_sky","settings_ambient_enabled","settings_ambient","settings_ambient_number"}},
  // Character Self-Shadows waits for a shadow-map level of Shadows; the host
@@ -146,6 +152,17 @@ static void Tabs(View& v){
  Check(v.Event("onTabPrevious").actions.empty()&&v.Tab()==4,"onTabPrevious wraps from GRAPHICS to EXPERIMENTAL");v.Settle();
  Check(v.Event("onTabNext").actions.empty()&&v.Tab()==0,"onTabNext wraps from EXPERIMENTAL to GRAPHICS");v.Settle();
  Check(v.Event("tab_graphics").actions.empty()&&v.Tab()==0,"the current tab's event changes nothing");
+ // Low Latency reflects active Vulkan hardware capability (Reflex, Anti-Lag, Requires Vulkan, Unsupported).
+ v.Event("tab_screen");v.Settle();
+ Check(v.runtime.CanActivateControl("settings_vrr",v.time),"VRR toggle is active on SCREEN");
+ Check(v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234355","low latency active with Reflex status");
+ v.host.llStatus="antilag";v.Frame();
+ Check(v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234356","low latency active with Anti-Lag status");
+ v.host.llAvailable=false;v.host.llStatus="requires_vulkan";v.Frame();
+ Check(!v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234357","low latency disabled with Vulkan notice on non-Vulkan backend");
+ v.host.llStatus="unsupported";v.Frame();
+ Check(!v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234358","low latency disabled with unsupported notice");
+ v.host.llAvailable=true;v.host.llStatus="reflex";v.Frame();
  // Ray Tracing hides its unavailability note when ready, and disables + explains why when unavailable.
  v.Event("tab_experimental");v.Settle();
  Check(v.runtime.CanActivateControl("settings_ray_tracing",v.time)&&v.runtime.PresentedValue("settings_ray_tracing-status","display")->text=="none","ray tracing active when available");

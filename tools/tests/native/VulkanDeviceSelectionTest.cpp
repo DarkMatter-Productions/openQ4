@@ -600,6 +600,33 @@ int main() {
 		&& rtIntegrated.hasRayTracingPipeline && rtIntegrated.hasBufferDeviceAddress && rtIntegrated.hasDescriptorIndexing
 		&& rtIntegrated.hasScalarBlockLayout, "RT extensions or Vulkan 1.2 prerequisites not reported" );
 	++passed;
+
+	Reset( "low-latency extensions probed without affecting device selection order" );
+	devices[0].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+	devices[0].localBytes = 2ull * 1024 * 1024 * 1024;
+	devices[1].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+	devices[1].localBytes = 8ull * 1024 * 1024 * 1024;
+	{
+		VkExtensionProperties nvLL = {};
+		std::strcpy( nvLL.extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME );
+		VkExtensionProperties presentId = {};
+		std::strcpy( presentId.extensionName, VK_KHR_PRESENT_ID_EXTENSION_NAME );
+		devices[0].extensions.push_back( nvLL );
+		devices[0].extensions.push_back( presentId );
+		devices[0].features12.timelineSemaphore = VK_TRUE;
+
+		VkExtensionProperties amdAL = {};
+		std::strcpy( amdAL.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME );
+		devices[1].extensions.push_back( amdAL );
+	}
+	// Discrete GPU (index 1, AMD Anti-Lag) still beats integrated GPU (index 0, NVIDIA Reflex).
+	const auto llDiscrete = Select( 1 );
+	Require( llDiscrete.hasAntiLag && !llDiscrete.hasLowLatency2 && !llDiscrete.hasTimelineSemaphore,
+		"discrete GPU Anti-Lag probe mismatch" );
+	const auto llIntegrated = Select( 0, 0 );
+	Require( llIntegrated.hasLowLatency2 && llIntegrated.hasPresentId && llIntegrated.hasTimelineSemaphore && !llIntegrated.hasAntiLag,
+		"integrated GPU Reflex / timelineSemaphore probe mismatch" );
+	++passed;
 	const int probeCases = passed - rendererCases;
 
 	Reset( "present modes use the queried device", 1 );

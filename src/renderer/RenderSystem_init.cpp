@@ -812,6 +812,11 @@ idCVar cl_gunfov_adjust( "cl_gunfov_adjust", "1", CVAR_RENDERER | CVAR_ARCHIVE |
 idCVar r_ignoreGLErrors( "r_ignoreGLErrors", "1", CVAR_RENDERER | CVAR_BOOL, "ignore GL errors" );
 idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "force a call to glFinish() every frame" );
 idCVar r_swapInterval( "r_swapInterval", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "controls the platform swap interval / VSync state" );
+idCVar r_vrr( "r_vrr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "variable refresh rate (G-SYNC / FreeSync / Adaptive-Sync) frame pacing: keeps V-Sync enabled and caps presentation just below the active display refresh rate to avoid tearing and V-Sync latency" );
+idCVar r_lowLatency( "r_lowLatency", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Vulkan low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag): 0 = off, 1 = on (minimise CPU-GPU render queue), 2 = on + boost (also requests higher GPU clocks on NVIDIA Reflex; acts as 1 on AMD Anti-Lag)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_lowLatencyStats( "r_lowLatencyStats", "0", CVAR_RENDERER | CVAR_BOOL, "diagnostic: log periodic driver latency timings from VK_NV_low_latency2 (works with r_lowLatency 0 for A/B comparison)" );
+idCVar r_lowLatencyAvailable( "r_lowLatencyAvailable", "0", CVAR_RENDERER | CVAR_ROM | CVAR_BOOL, "1 when the active Vulkan renderer supports VK_NV_low_latency2 (NVIDIA Reflex) or VK_AMD_anti_lag (AMD Anti-Lag)" );
+idCVar r_lowLatencyStatus( "r_lowLatencyStatus", "requires_vulkan", CVAR_RENDERER | CVAR_ROM, "low-latency availability status token (reflex, antilag, requires_vulkan, unsupported)" );
 idCVar r_disableVSyncDuringLevelLoad( "r_disableVSyncDuringLevelLoad", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "temporarily disable VSync for loading-screen presents during blocking level loads" );
 
 static bool r_loadingScreenSwapIntervalBypass = false;
@@ -820,7 +825,7 @@ static bool r_loadingScreenSwapIntervalBypass = false;
 static bool r_vrSwapIntervalBypass = false;
 
 static int R_GetEffectiveSwapIntervalForState( bool loadingScreenBypassActive ) {
-	const int configuredInterval = r_swapInterval.GetInteger();
+	const int configuredInterval = r_vrr.GetBool() ? 1 : r_swapInterval.GetInteger();
 	if ( r_vrSwapIntervalBypass && configuredInterval != 0 ) {
 		return 0;
 	}
@@ -2630,6 +2635,8 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	R_SetColorMappings();
 	r_rayTracingAvailable.SetBool( false );
 	r_rayTracingStatus.SetString( "requires_vulkan" );
+	r_lowLatencyAvailable.SetBool( false );
+	r_lowLatencyStatus.SetString( "requires_vulkan" );
 	R_RecordRendererStartupPhase( RENDERER_STARTUP_PHASE_READY );
 
 #ifdef _WIN32
@@ -5465,6 +5472,21 @@ static void R_GfxInfoPrintAAState( void ) {
 }
 
 
+static void R_RendererLowLatencyInfo_f( const idCmdArgs &args ) {
+	(void)args;
+	common->Printf( "VRR: requested=%d swapInterval=%d (effective=%d)\n",
+		r_vrr.GetBool() ? 1 : 0,
+		r_swapInterval.GetInteger(),
+		R_GetEffectiveSwapInterval() );
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_PrintInfo( void );
+	VK_LowLatency_PrintInfo();
+#else
+	common->Printf( "Low latency: unavailable (requires Vulkan renderer; r_lowLatency=%d status=%s)\n",
+		r_lowLatency.GetInteger(), r_lowLatencyStatus.GetString() );
+#endif
+}
+
 /*
 ================
 GfxInfo_f
@@ -5565,6 +5587,12 @@ void GfxInfo_f( const idCmdArgs &args ) {
 		RendererCaps_FormatSummary( glConfig.backendCaps, capsSummary, sizeof( capsSummary ) );
 		common->Printf( "Renderer caps: %s\n", capsSummary );
 	}
+	common->Printf( "VRR / Low Latency: r_vrr=%d effectiveSwapInterval=%d r_lowLatency=%d available=%d status=%s\n",
+		r_vrr.GetBool() ? 1 : 0,
+		R_GetEffectiveSwapInterval(),
+		r_lowLatency.GetInteger(),
+		r_lowLatencyAvailable.GetBool() ? 1 : 0,
+		r_lowLatencyStatus.GetString() );
 	RendererModule_PrintGfxInfo();
 	R_GpuSkinning_PrintGfxInfo();
 	R_Md5Refinement_PrintGfxInfo();
@@ -6973,6 +7001,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "makeAmbientMap", R_MakeAmbientMap_f, CMD_FL_RENDERER|CMD_FL_CHEAT, "makes an ambient map" );
 	cmdSystem->AddCommand( "benchmark", R_Benchmark_f, CMD_FL_RENDERER, "benchmark" );
 	cmdSystem->AddCommand( "gfxInfo", GfxInfo_f, CMD_FL_RENDERER, "show graphics info" );
+	cmdSystem->AddCommand( "rendererLowLatencyInfo", R_RendererLowLatencyInfo_f, CMD_FL_RENDERER, "report VRR (r_vrr) and Vulkan low-latency (VK_NV_low_latency2 / VK_AMD_anti_lag) state and timings" );
 	cmdSystem->AddCommand( "rendererTierSelfTest", R_RendererTierSelfTest_f, CMD_FL_RENDERER, "run renderer tier-selection self tests" );
 	cmdSystem->AddCommand( "rendererTierContractSelfTest", R_RendererTierContractSelfTest_f, CMD_FL_RENDERER, "run renderer tier workload-contract self tests" );
 	cmdSystem->AddCommand( "rendererContextLadderSelfTest", R_RendererContextLadderSelfTest_f, CMD_FL_RENDERER, "run renderer context ladder self tests" );

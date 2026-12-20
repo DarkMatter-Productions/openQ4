@@ -736,8 +736,22 @@ static void R_CheckCvars( void ) {
 		R_SetColorMappings();
 	}
 
+	// Variable refresh rate (r_vrr) governs the effective swap interval;
+	// flag r_swapInterval so OpenGL re-applies its swap interval live.
+	if ( r_vrr.IsModified() ) {
+		r_vrr.ClearModified();
+		r_swapInterval.SetModified();
+	}
+
 	// check for changes to logging state
 	GLimp_EnableLogging( r_logFile.GetInteger() != 0 );
+}
+
+void idRenderSystemLocal::BeginLowLatencyFrame( void ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_BeginFrame( void );
+	VK_LowLatency_BeginFrame();
+#endif
 }
 
 /*
@@ -1532,6 +1546,10 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	// frame's front end reuses its frame memory and vertex-cache temps.
 	R_RenderThread_SyncFrontEnd( "frame" );
 	R_RendererMetrics_MarkCpuFrameBegin();
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_MarkSimulationEnd( void );
+	VK_LowLatency_MarkSimulationEnd();
+#endif
 
 	// determine which back end we will use
 	SetBackEndRenderer();
@@ -1879,6 +1897,10 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	}
 	frameSwapClock = 0.0;
 	R_RendererMetrics_MarkFrameSubmitBegin();
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_PrepareSubmit( void );
+	VK_LowLatency_PrepareSubmit();
+#endif
 	const int frameFrontEndMsec = pc.frontEndMsec;
 	if ( R_IssueRenderCommandsOnRenderThread() ) {
 		renderThreadFrameCounters = pc;

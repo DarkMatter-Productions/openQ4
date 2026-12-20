@@ -150,6 +150,8 @@ TOOLTIPS = {
     "settings_window_mode": "#str_233079",
     "settings_vsync": "#str_233080",
     "settings_framecap": "#str_233081",
+    "settings_vrr": "#str_234350",
+    "settings_low_latency": "#str_234354",
     "settings_hdr": "#str_233578",
     "settings_hdr_peak": "#str_233579",
     "settings_hdr_paper": "#str_233580",
