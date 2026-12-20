@@ -2518,8 +2518,9 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Viper to Falcon late in development, but its marines still wore the Viper
   squad's patch, and most marines from other squads wore Rhino's, Kane's squad
   from Quake 4. Every armoured marine now wears the patch of the squad shown
-  when you aim at them. Quake 4 never drew Falcon, Fox or Hades patches, so
-  openQ4 adds its own.
+  when you aim at them. Quake 4 never drew Falcon, Fox, Atlas, Hades or Razor
+  patches, so openQ4 adds its own in the flat-color military style of retail
+  Quake 4's squads, matching the Falcon radio stencil on the Remastered HUD.
 - **What to do.** Nothing. Marines already in a save keep the patch they had.
 - Evidence: hidden probes on m01, M03, m04, m06 and the m06 invasion, a
   Quake 4 control and screenshots; `awakening_squad_patch_contract.py`.

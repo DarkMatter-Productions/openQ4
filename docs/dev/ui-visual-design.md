@@ -3769,14 +3769,15 @@ squads that ship no patch, and openQ4 draws them in the same construction.
 
 | Squad | Patch |
 | --- | --- |
-| Falcon, the player's squad; its marines wear the Viper patch in the content | A peregrine's head in profile, dark hood and malar stripe over a cream face, on a heater shield split by a stooping diagonal |
-| Fox | A fox's head from the front, ears up and eyes narrowed, on a chamfered shield in two greens |
-| Atlas, which drives the walkers | The titan holding the world overhead against a bronze sunburst, on an octagon |
-| Hades | A skull with ember eyes over rising fire, on a downward banner |
-| Razor | A shark's head in profile with its jaws wide, on a slanted plate |
+| Falcon, the player's squad; its marines wear the Viper patch in the content | A peregrine's head in profile, dark hood and malar stripe over a cream cheek, fierce amber eye and hooked dark beak, on a heater shield split diagonally in cobalt and midnight navy |
+| Fox | A red fox's head from the front, ears up and amber eyes narrowed, on a chamfered shield split vertically in forest and emerald green |
+| Atlas, which drives the walkers | The titan holding a cobalt meridian globe overhead against a bronze sunburst, on an octagon |
+| Hades | A bold stencil skull with ember eyes over rising crimson and orange fire, on a notched downward banner |
+| Razor | A shark's head in profile with wide snapping jaws, on a slanted blade plate split diagonally in navy and ocean teal |
 
-The HUD shows only the player's squad stencil (section 14.8), and the
-character skins keep their content's decals.
+The HUD shows only the player's squad stencil (section 14.8), and openQ4's
+Awakening squad skins apply these same five patches to armoured marines in the
+expansion.
 
 **Stock details kept and dropped.**
 
