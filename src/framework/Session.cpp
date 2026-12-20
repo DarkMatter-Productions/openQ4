@@ -677,9 +677,22 @@ static bool Session_WriteSaveTextLine( idFile *file, const char *line, bool quot
 	return Session_WriteSaveGameBytes( file, output.c_str(), output.Length(), fieldName, savePath );
 }
 
+static idFile *Session_OpenSaveFileForRead( const char *relativePath ) {
+	if ( relativePath == NULL || relativePath[0] == '\0' ) {
+		return NULL;
+	}
+	const idStr osPath = fileSystem->RelativePathToOSPath( relativePath, "fs_savepath" );
+	if ( osPath.Length() > 0 ) {
+		if ( idFile *savePathFile = fileSystem->OpenExplicitFileRead( osPath.c_str() ) ) {
+			return savePathFile;
+		}
+	}
+	const idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
+	return fileSystem->OpenFileRead( relativePath, true, gameDir.Length() ? gameDir.c_str() : NULL );
+}
+
 static bool Session_ValidateStagedSaveDescription( const idStr &descriptionPath, const idStr &expectedSlotName, saveType_t saveType ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( descriptionPath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( descriptionPath.c_str() );
 	if ( file == NULL ) {
 		common->Warning( "Failed to reopen staged save description '%s' for validation", descriptionPath.c_str() );
 		return false;
@@ -1199,8 +1212,7 @@ static bool Session_RelativeSaveFileExists( const idStr &relativePath ) {
 }
 
 static bool Session_ValidateStagedSavePreview( const idStr &previewPath ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( previewPath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( previewPath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -1549,8 +1561,7 @@ static bool Session_ValidateSaveGameHeader( idFile *file, const idStr &savePath,
 }
 
 static bool Session_ValidateStagedSaveGameHeader( const idStr &savePath ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( savePath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( savePath.c_str() );
 	if ( file == NULL ) {
 		common->Warning( "Failed to reopen staged savegame '%s' for validation", savePath.c_str() );
 		return false;
@@ -1663,6 +1674,8 @@ static void Session_RestoreGeneratedSaveState( idSessionLocal &session, bool gen
 		idSessionLocal::com_lastQuicksave.SetString( previousLastQuicksave );
 	} else if ( saveType == ST_CHECKPOINT ) {
 		session.lastCheckPoint = previousLastCheckPoint;
+	} else if ( saveType == ST_AUTO ) {
+		session.levelStartAutoSaveAvailable = false;
 	}
 }
 
@@ -4328,6 +4341,7 @@ void idSessionLocal::Clear() {
 
 	timeHitch = 0;
 	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 	objectiveFailed = false;
 	ResetFramePacingStats();
 
@@ -4690,6 +4704,7 @@ void idSessionLocal::ReleaseLevelResources( bool forShutdown ) {
 	currentMapName.Clear();
 	currentFilterString.Clear();
 	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 
 	mapSpawnData.serverInfo.Clear();
 	mapSpawnData.syncedCVars.Clear();
@@ -6759,6 +6774,8 @@ void idSessionLocal::StartNewGame( const char *mapName, bool devmap, const char 
 	// clear the userInfo so the player starts out with the defaults
 	mapSpawnData.userInfo[0].Clear();
 	mapSpawnData.persistentPlayerInfo[0].Clear();
+	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 	mapSpawnData.userInfo[0] = *cvarSystem->MoveCVarsToDict( CVAR_USERINFO );
 
 	mapSpawnData.serverInfo.Clear();
@@ -6807,8 +6824,7 @@ written. Fails unless the save belongs to expectedMap.
 ===============
 */
 static bool Session_ReadSaveGameLoadout( const idStr &savePath, const char *expectedMap, idDict loadout[MAX_ASYNC_CLIENTS] ) {
-	const idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( savePath, true, game.Length() ? game.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( savePath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -6867,12 +6883,14 @@ bool idSessionLocal::RestartLevelAtSkill( int skill ) {
 	}
 	skill = idMath::ClampInt( 0, 4, skill );
 
+	FinishPendingSave( true );
 	idStr autoSave = GetAutoSaveName( mapName.c_str() );
 	ScrubSaveGameFileName( autoSave );
 	autoSave.SetFileExtension( ".save" );
 	const idStr autoSavePath = idStr( "savegames/" ) + autoSave;
 	idDict loadout[MAX_ASYNC_CLIENTS];
-	if ( Session_ReadSaveGameLoadout( autoSavePath, mapName.c_str(), loadout ) ) {
+	if ( levelStartAutoSaveAvailable && !mapSpawnData.serverInfo.GetBool( "devmap" ) &&
+		 Session_ReadSaveGameLoadout( autoSavePath, mapName.c_str(), loadout ) ) {
 		for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 			mapSpawnData.persistentPlayerInfo[i] = loadout[i];
 		}
@@ -6917,9 +6935,10 @@ void idSessionLocal::MoveToNewMap( const char *mapName ) {
 
 	ExecuteMapChange();
 
+	levelStartAutoSaveAvailable = false;
 	if ( !mapSpawnData.serverInfo.GetBool("devmap") ) {
 		// Autosave at the beginning of the level
-		SaveGame( NULL, ST_AUTO );
+		levelStartAutoSaveAvailable = SaveGame( NULL, ST_AUTO );
 	}
 	// openQ4: the level is a reached chapter of its campaign.
 	RecordCampaignChapter();
@@ -8463,7 +8482,7 @@ bool idSessionLocal::StartCampaignChapter( int chapter ) {
 	StartNewGame( chapters[chapter].map, chapter > 0, chapters[chapter].entityFilter );
 	if ( mapSpawned && mapSpawnData.serverInfo.GetBool( "devmap" ) ) {
 		mapSpawnData.serverInfo.Delete( "devmap" );
-		SaveGame( NULL, ST_AUTO );
+		levelStartAutoSaveAvailable = SaveGame( NULL, ST_AUTO );
 		RecordCampaignChapter();
 	}
 	return true;
@@ -10434,10 +10453,16 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 		}
 	}
 
-	// Open savegame file
-	// only allow loads from the game directory because we don't want a base game to load
+	// Open savegame file.
+	// Prefer fs_savepath (where SaveGame writes) so stale saves inside
+	// fs_awakeningpath/fs_basepath/fs_cdpath cannot shadow a newer save;
+	// only allow fallback loads from the active game directory.
 	idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *loadGameFile = fileSystem->OpenFileRead( in, true, game.Length() ? game : NULL );
+	const idStr savePathOS = fileSystem->RelativePathToOSPath( in.c_str(), "fs_savepath" );
+	idFile *loadGameFile = savePathOS.Length() > 0 ? fileSystem->OpenExplicitFileRead( savePathOS.c_str() ) : NULL;
+	if ( loadGameFile == NULL ) {
+		loadGameFile = fileSystem->OpenFileRead( in, true, game.Length() ? game : NULL );
+	}
 
 	if ( loadGameFile == NULL ) {
 		common->Warning( "Couldn't open savegame file %s", in.c_str() );
@@ -10566,6 +10591,7 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 			return false;
 		}
 
+		levelStartAutoSaveAvailable = !mapSpawnData.serverInfo.GetBool( "devmap" );
 		SetGUI( NULL, NULL );
 	}
 

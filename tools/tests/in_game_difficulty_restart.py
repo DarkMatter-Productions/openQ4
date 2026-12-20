@@ -94,6 +94,32 @@ def validate_engine() -> None:
     require(command, "RestartLevelAtSkill( skill );", "restartLevel menu command")
     require(menu, 'guiMainMenu->SetStateInt( "currentSkill",', "SetMainMenuGuiVars (the page opens on the current skill)")
 
+    # A devmap / developer +map start intentionally skips ST_AUTO so it does not
+    # overwrite campaign autosaves. Death Restart and RestartLevelAtSkill must
+    # therefore refuse stale on-disk autosaves unless this run owns one, and
+    # StartNewGame must clear any checkpoint carried from an earlier run of the
+    # same map.
+    require(read(SESSION_LOCAL), "bool				levelStartAutoSaveAvailable;", "idSessionLocal")
+    require(restart, 'levelStartAutoSaveAvailable && !mapSpawnData.serverInfo.GetBool( "devmap" )',
+            "RestartLevelAtSkill (do not pull loadout from a stale autosave under devmap)")
+    start_new = block(session, "void idSessionLocal::StartNewGame( const char *mapName, bool devmap, const char *entityFilter ) {")
+    require(start_new, "lastCheckPoint = -1;", "StartNewGame (clear previous run's checkpoint on same-map restart)")
+    require(start_new, "levelStartAutoSaveAvailable = false;", "StartNewGame")
+    move_map = block(session, "void idSessionLocal::MoveToNewMap( const char *mapName ) {")
+    require(move_map, "levelStartAutoSaveAvailable = false;", "MoveToNewMap")
+    require(move_map, "levelStartAutoSaveAvailable = SaveGame( NULL, ST_AUTO );", "MoveToNewMap")
+    restore_state = block(session, "static void Session_RestoreGeneratedSaveState(")
+    require(restore_state, "session.levelStartAutoSaveAvailable = false;", "Session_RestoreGeneratedSaveState (clear on failed ST_AUTO)")
+    death_restart = block(menu, "void idSessionLocal::HandleRestartMenuCommands( const char *menuCommand ) {")
+    for needle, why in (
+        ("FinishPendingSave( true );", "wait for deferred level-start autosave before reading restart slot"),
+        ('const bool canLoadStartAutoSave = levelStartAutoSaveAvailable && !mapSpawnData.serverInfo.GetBool( "devmap" );',
+         "do not load stale on-disk autosaves during devmap or after a failed ST_AUTO"),
+        ("if ( !loaded && !restoreAborted && canLoadStartAutoSave )", "gate autosave fallback"),
+        ("MoveToNewMap( mapName.c_str() );", "respawn the level fresh when no session-owned save exists"),
+    ):
+        require(death_restart, needle, f"HandleRestartMenuCommands ({why})")
+
 
 def validate_menu() -> None:
     gui = read(MAIN_MENU)

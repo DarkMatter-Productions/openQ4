@@ -142,6 +142,27 @@ def main() -> int:
     spatialize = body(emitter, "void idSoundEmitterLocal::Update(")
     require(spatialize.index("lastValidPortalArea = soundInArea;") < spatialize.index("if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )"),
             "every emitter in range tracks its area, independent of occlusion", failures)
+    # Unloading a map (rw->InitFromMap( NULL )) drops NumAreas() to 0 on the same
+    # renderWorld pointer shared by menuSoundWorld. Portal caches and ResolveOrigin
+    # must drop stale areas and guard bounds so quitting to the menu cannot throw
+    # idRenderWorld::NumPortalsInArea: bad areanum.
+    require("const int numAreas = soundWorld->renderWorld->NumAreas();" in spatialize and
+            "if( numAreas <= 0 )" in spatialize and
+            "cachedPointArea < numAreas" in spatialize and
+            "lastValidPortalArea < numAreas" in spatialize and
+            "soundWorld->listener.area < numAreas" in spatialize,
+            "idSoundEmitterLocal::Update must invalidate and bounds-check portal areas against NumAreas()", failures)
+    resolve = body(world, "void idSoundWorldLocal::ResolveOrigin(")
+    require("const int numAreas = renderWorld->NumAreas();" in resolve and
+            "if( soundArea < 0 || soundArea >= numAreas )" in resolve and
+            "if( otherArea < 0 || otherArea >= numAreas )" in resolve,
+            "idSoundWorldLocal::ResolveOrigin must guard area indices before NumPortalsInArea", failures)
+    begin_load = body(system, "void idSoundSystemLocal::BeginLevelLoad()")
+    require("soundWorlds[i]->InvalidatePortalAreaCaches();" in begin_load,
+            "BeginLevelLoad must invalidate cached portal areas on every sound world", failures)
+    play_direct = body(world, "int idSoundWorldLocal::PlayShaderDirectly(")
+    require("SSF_GLOBAL | SSF_NO_OCCLUSION" in play_direct,
+            "PlayShaderDirectly 2D sounds must not trace 3D world portals from origin", failures)
     require("parms.wetLevel = 1.0f;" in body(shader, "bool idSoundShader::ParseShader("),
             "sound shaders must default to the full retail reverb send", failures)
     require("channel->soundShader->GetParms()->wetLevel > 0.0f" in world,

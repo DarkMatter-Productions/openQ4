@@ -402,6 +402,7 @@ public:
 	idSoundChannel* 	AllocSoundChannel();
 	void				FreeSoundChannel( idSoundChannel* );
 	void				NoteFreeEmitterHint( int emitterIndex );
+	void				InvalidatePortalAreaCaches();
 
 private:
 	// Shared save/demo state decoder. demoFile is non-NULL only for the

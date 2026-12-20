@@ -769,6 +769,7 @@ public:
 	logStats_t			loggedStats[MAX_LOGGED_STATS];
 	int					lastSaveIndex;
 	int					lastCheckPoint;
+	bool				levelStartAutoSaveAvailable;
 	bool				objectiveFailed;
 	// each game tic, numClients usercmds will be added, until full
 

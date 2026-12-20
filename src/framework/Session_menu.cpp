@@ -3892,6 +3892,20 @@ static bool Session_MenuIsCompatibleSaveGameVersion( const int version ) {
 // A save's header: its game name, version, map, entity filter and each
 // client's persistent player info. Whether this build loads the save; with
 // `player`, the first client's persistent info.
+static idFile *Session_MenuOpenSaveFileForRead( const char *relativePath ) {
+	if ( relativePath == NULL || relativePath[0] == '\0' ) {
+		return NULL;
+	}
+	const idStr osPath = fileSystem->RelativePathToOSPath( relativePath, "fs_savepath" );
+	if ( osPath.Length() > 0 ) {
+		if ( idFile *savePathFile = fileSystem->OpenExplicitFileRead( osPath.c_str() ) ) {
+			return savePathFile;
+		}
+	}
+	const idStr game = cvarSystem->GetCVarString( "fs_game" );
+	return fileSystem->OpenFileRead( relativePath, true, game.Length() ? game.c_str() : NULL );
+}
+
 static bool Session_MenuReadSaveGameHeader( const idStr &slotName, idDict *player, idStr *mapName = NULL ) {
 	if ( !sessLocal.FinishPendingSave( true ) ) return false;
 	if ( !Session_MenuIsSafeSaveSlotName( slotName ) ) {
@@ -3900,8 +3914,7 @@ static bool Session_MenuReadSaveGameHeader( const idStr &slotName, idDict *playe
 	}
 
 	idStr savePath = va( "savegames/%s.save", slotName.c_str() );
-	idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( savePath.c_str(), true, game.Length() ? game.c_str() : NULL );
+	idFile *file = Session_MenuOpenSaveFileForRead( savePath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -3983,8 +3996,7 @@ static bool Session_MenuReadSaveDescription( const idStr &slotName, sessionMenuS
 	}
 
 	idStr descriptionPath = va( "savegames/%s.txt", slotName.c_str() );
-	idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( descriptionPath.c_str(), true, game.Length() ? game.c_str() : NULL );
+	idFile *file = Session_MenuOpenSaveFileForRead( descriptionPath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -4057,8 +4069,7 @@ static sessionMenuSaveSlot_t Session_MenuSaveSlotState( const char *saveName ) {
 	sessLocal.ScrubSaveGameFileName( saveSlotName );
 	idStr saveFileName = "savegames/" + saveSlotName;
 	saveFileName.SetFileExtension( ".save" );
-	idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = game.Length() ? fileSystem->OpenFileRead( saveFileName, true, game ) : fileSystem->OpenFileRead( saveFileName );
+	idFile *file = Session_MenuOpenSaveFileForRead( saveFileName.c_str() );
 	if ( file == NULL ) {
 		return SESSION_SAVE_SLOT_FREE;
 	}
@@ -4100,7 +4111,7 @@ void idSessionLocal::GetSaveGameList( idStrList &fileList, idList<fileTIME_T> &f
 	fileTimes.Clear();
 
 	for ( i = 0; i < rawFileList.Num(); i++ ) {
-		ID_TIME_T timeStamp;
+		ID_TIME_T timeStamp = FILE_NOT_FOUND_TIMESTAMP;
 		idStr slotName = rawFileList[i];
 		slotName.StripLeading( '/' );
 		slotName.StripFileExtension();
@@ -4108,7 +4119,13 @@ void idSessionLocal::GetSaveGameList( idStrList &fileList, idList<fileTIME_T> &f
 			continue;
 		}
 
-		fileSystem->ReadFile( va( "savegames/%s.save", slotName.c_str() ), NULL, &timeStamp );
+		const idStr savePath = va( "savegames/%s.save", slotName.c_str() );
+		if ( idFile *saveFile = Session_MenuOpenSaveFileForRead( savePath.c_str() ) ) {
+			timeStamp = saveFile->Timestamp();
+			fileSystem->CloseFile( saveFile );
+		} else {
+			fileSystem->ReadFile( savePath.c_str(), NULL, &timeStamp );
+		}
 
 		fileTIME_T ft;
 		ft.index = fileList.Num();
@@ -4479,16 +4496,24 @@ void idSessionLocal::HandleRestartMenuCommands( const char *menuCommand ) {
 		}
 
 		if ( !idStr::Icmp( cmd, "restart" ) ) {
-			idStr loadName;
+			FinishPendingSave( true );
+			const idStr mapName = mapSpawnData.serverInfo.GetString( "si_map" );
+			const bool canLoadStartAutoSave = levelStartAutoSaveAvailable && !mapSpawnData.serverInfo.GetBool( "devmap" );
+			bool loaded = false;
+			bool restoreAborted = false;
 			if ( lastCheckPoint != -1 ) {
-				loadName = va( "Checkpoint%d", lastCheckPoint );
-			} else {
-				loadName = GetAutoSaveName( mapSpawnData.serverInfo.GetString("si_map") );
+				loaded = LoadGame( va( "Checkpoint%d", lastCheckPoint ) );
+				restoreAborted = !loaded && loadGameFailure == LOADGAME_FAILURE_RESTORE;
 			}
-
-			if ( !LoadGame( loadName ) ) {
-				// If we can't load the retail restart slot then just restart the map
-				MoveToNewMap( mapSpawnData.serverInfo.GetString("si_map") );
+			if ( !loaded && !restoreAborted && canLoadStartAutoSave ) {
+				loaded = LoadGame( GetAutoSaveName( mapName.c_str() ) );
+				restoreAborted = !loaded && loadGameFailure == LOADGAME_FAILURE_RESTORE;
+			}
+			if ( !loaded && !restoreAborted ) {
+				// No session-owned checkpoint or start autosave is available (for example
+				// under devmap, where MoveToNewMap intentionally skips ST_AUTO): respawn
+				// the current level fresh instead of loading a stale autosave from disk.
+				MoveToNewMap( mapName.c_str() );
 			}
 			continue;
 		}
