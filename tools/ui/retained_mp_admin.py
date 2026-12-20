@@ -253,7 +253,7 @@ def admin_page(doc: Document, index: int, ident: str, width: float, height: floa
         "ui.numberDraftsPending": {"type": "boolean", "initial": False},
         **{f"mp.admin.console{line}": {"type": "string", "initial": ""} for line in range(CONSOLE_LINES)},
     })
-    for verb in ("mpAdminPass", "mpAdminBans", "mpAdminConsole", APPLY[1]):
+    for verb in ("mpAdminPass", "mpAdminBans", "mpAdminConsole", "mpAdminNextMap", APPLY[1]):
         doc.session(verb, verb)
     for verb in ("mpAdminSelect", *(verb for _name, verb in ACTIONS)):
         prefix = "card.admin_" if verb == "mpAdminSelect" else "mp.admin."
@@ -384,12 +384,13 @@ def admin_page(doc: Document, index: int, ident: str, width: float, height: floa
                                                                                                      height=len(ACTIONS) * SLOT_PITCH), actions),
                                                    bans_row, ban_choices])
 
-    # Server: the drafted settings in two columns, Apply changes across the
-    # foot.
+    # Server: the drafted settings in two columns, Apply changes + Next in Cycle
+    # across the foot.
     server_left_w = round(page_width * 0.5 - 8, 3)
     server_right_x = server_left_w + 16
     server_right_w = page_width - server_right_x
-    apply_w = min(page_width, 640.0)
+    next_w = round(max(240.0, max(b.text_width("marine", t, 20) for t in any_text("#str_234345").values()) + 64.0), 1)
+    apply_w = min(page_width - next_w - 12, 600.0)
     left_x = label_column([row[2] for row in ROWS if row[0] in LEFT_ROWS], server_left_w, wrap=True)
     right_value_x = label_column([row[2] for row in ROWS if row[0] not in LEFT_ROWS], server_right_w, wrap=True)
     check_labels(page_width, right_w, apply_w, left_x, right_value_x)
@@ -412,9 +413,12 @@ def admin_page(doc: Document, index: int, ident: str, width: float, height: floa
     apply = action_plate(doc, "admin-apply", f"mp.admin.{apply_name}", apply_w, 0, "admin_apply",
                          [{"op": "action", "action": apply_verb}], primary=True, menu_button=True)
     controls.append("admin-apply")
+    doc.events["admin_nextmap"] = [{"op": "action", "action": "mpAdminNextMap"}]
+    next_btn = in_game_plate(doc, "admin-nextmap", "#str_234345", apply_w + 12, 0, width=next_w, primary=False, event="admin_nextmap")
+    controls.append("admin-nextmap")
     server_section = section_group("server", 1, [server_left, server_right,
-                                                 group("admin-apply-holder", b.absolute(left=0, top=section_height - 58, width=apply_w, height=58),
-                                                       [apply])])
+                                                 group("admin-apply-holder", b.absolute(left=0, top=section_height - 58, width=page_width, height=58),
+                                                       [apply, next_btn])])
 
     # Console: the newest lines in the stock console's frame, the field under them.
     console_h = section_height - 40

@@ -46,7 +46,7 @@ void rvIconManager::UpdateIcons( void ) {
 	}
 
 	// draw team icons
-	if( gameLocal.IsTeamGame() ) {
+	if( gameLocal.PlayersShareSide() ) {
 		UpdateTeamIcons();
 	}
 

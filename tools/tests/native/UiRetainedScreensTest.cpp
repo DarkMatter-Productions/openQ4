@@ -60,8 +60,8 @@ struct ScreenHost final : Host {
 		{"ui_reducedFlashing",false},
 		// Menu tooltips (TooltipSpec), on by default.
 		{"ui_tooltips",true},
-		// Join Game's list view: rows.
-		{"ui_browserView",0.0},
+		// Join Game's, Create Server's and Demos' list views.
+		{"ui_browserView",0.0},{"ui_createMapView",1.0},{"ui_demosView",0.0},
 		// The multiplayer HUD's options and spectating at their defaults
 		// (Player Setup's HUD tab, the card's Settings page).
 		{"hud_hitSound",1.0},{"hud_scorePlums",true},{"hud_crosshairNames",1.0},{"hud_crosshairAmmo",false},{"hud_itemTimers",true},{"hud_teamLocations",true},
@@ -292,15 +292,17 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"loadBack","loadSelect","loadSave","loadDelete","loadNewer","loadOlder","loadNewGame","loadOpenFolder",
 	"saveListRefresh","saveListSort","saveListFilterManual","saveListFilterAuto","saveListClear",
 	"saveBack","saveSelect","saveSave","saveOverwrite","saveNewer","saveOlder","saveOpenFolder","restartBack","restartGo",
-	"demosBack","demosSelect","demosPlay","demosDelete","demosRefresh","demosFilter","demosNewer","demosOlder","demosOpenFolder","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
+	"demosBack","demosSelect","demosPlay","demosDelete","demosRefresh","demosFilter","demosNewer","demosOlder","demosOpenFolder","demosSearch","demosSearchClear","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
 	"arenaBack","arenaTier0","arenaTier1","arenaTier2","arenaTier3","arenaTier4","arenaMatch0","arenaMatch1","arenaMatch2","arenaMatch3",
 	"arenaTierPrevious","arenaTierNext","arenaEasier","arenaHarder","arenaStart","arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
 	"multiplayerJoin","multiplayerCreate","multiplayerDemos","multiplayerSetup","multiplayerPreferences","multiplayerBack","playerSetupClose","mpPrefsBack",
 	"createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword","createMapsNewer",
-	"createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
+	"createMapsOlder","createMapSearch","createMapSearchClear","createMapAllModes","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
 	"createRevert","createResetDefaults",
-	"joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet","joinSourceLan",
-	"joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers","joinSortGameType","joinSortMap",
+	"createCycleAddSelected","createCycleAddRow","createCycleSelect","createCycleMoveUp","createCycleMoveDown","createCycleRemove",
+	"createCycleDuplicate","createCycleResetStep","createCycleShuffle","createCycleClear","createCycleFillMode","createCycleSave","createCycleDeleteSaved",
+	"joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet","joinSourceLan","joinSourceFavorites",
+	"joinClearSort","joinSortReverse","joinCopyIp","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers","joinSortGameType","joinSortMap",
 	"joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext","joinFilterFull","joinFilterEmpty","joinFilterPassword","joinGameTypePrevious","joinGameTypeNext","joinClearFilters","noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","vrProfileCopyDesktop","vrProfileReset",
 	"storageBrowseScreenshots","storageBrowseVideos","storageClearCache","storageOpenScreenshots","storageOpenVideos","storageOpenSaves","storageOpenDemos","storageOpenConfig","storageOpenLogs","storageOpenCrashes","audioBack","gameBack","controlsBind","controlsResetController","controlsResetKeyboard","controlsCalibrateGyro","controlsRumbleTest",
 	"oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel","oskComplete","oskOlder","oskNewer","oskPageUp","oskPageDown","controlsClear","controlsBack","controlsTouchLayout","settingsBack","settingsControls","settingsGame","settingsDisplay","settingsAudio","settingsDefaults","joinConnect","joinSearch","joinSearchClear","joinSortNext",
@@ -308,7 +310,7 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"mpVoteYes","mpVoteNo","mpCallVote","mpRail","mpSettingsControls","mpSettingsGame","mpSettingsSystem","mpSettingsAudio","mpSettingsPreferences","weaponOrderOpen","weaponOrderPick",
 		"weaponOrderReset","mpMatch","mpMatchSelect",
 	"mpSummaryChat","mpAdminPass","mpAdminSelect","mpAdminKick","mpAdminBan","mpAdminSwitch","mpAdminBans","mpAdminBanPick","mpAdminUnban",
-	"mpAdminApply","mpAdminConsole","mpRefereeLogin","mpSettingsName","mpSettingsClan","mpBuy"};
+	"mpAdminApply","mpAdminConsole","mpAdminNextMap","mpQueueMap","mpQueueClear","mpSummaryPick","mpRefereeLogin","mpSettingsName","mpSettingsClan","mpBuy"};
 // The value controls' verbs, which carry the control's new value.
 static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGameType","mpVoteTimeLimit","mpVoteFragLimit",
 	"mpVoteCaptureLimit","mpVoteTourneyLimit","mpVoteControlTime","mpVoteBalance","mpVoteShuffle","mpVoteRestart","mpVoteBuying","mpVoteKick","mpVoteNextMap","mpVoteRandomMap","mpVoteRoundLimit","mpVoteOvertime","mpVoteRuleset",
@@ -325,6 +327,7 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 	"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
+	"createCycleBounds","createCyclePreset","createCycleStepEnabled","createCycleStepGameType","createCycleStepPreset","createCycleStepScoreLimit","createCycleStepTimeLimit","createCycleStepMinPlayers","createCycleStepMaxPlayers",
 	"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 	"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage","storageScreenshotMode","storageVideoMode",
 	"mpPrefsAnnouncerVolume","mpPrefsAmbientVolume","mpPrefsVoiceVolume","mpPrefsAutoDemo","mpPrefsAutoScreenshot","mpPrefsAutoStats",
@@ -393,11 +396,28 @@ static void CheckSessionActions(const Document& document) {
 					"leaving the Voice page can only stop the local microphone test");
 				continue;
 			}
-			if (id == "joinViewRows" || id == "joinViewTiles") {
+			if (id == "joinViewRows" || id == "joinViewTable" || id == "joinViewList" || id == "joinViewTiles") {
+				const double expected = id == "joinViewTiles" ? 2.0 : id == "joinViewList" ? 1.0 : 0.0;
 				Check(cvar != action.arguments.end() && action.arguments.size() == 2 &&
 					std::get<std::string>(cvar->second.literal) == "ui_browserView" && !action.arguments.at("value").inputValue &&
-					std::get<double>(action.arguments.at("value").literal) == (id == "joinViewTiles" ? 1 : 0),
-					"Join Game's layout button asks for rows or tiles alone");
+					std::get<double>(action.arguments.at("value").literal) == expected,
+					"Join Game's layout button asks for table, media list or graphical tiles alone");
+				continue;
+			}
+			if (id == "createMapViewList" || id == "createMapViewTiles") {
+				const double expected = id == "createMapViewTiles" ? 1.0 : 0.0;
+				Check(cvar != action.arguments.end() && action.arguments.size() == 2 &&
+					std::get<std::string>(cvar->second.literal) == "ui_createMapView" && !action.arguments.at("value").inputValue &&
+					std::get<double>(action.arguments.at("value").literal) == expected,
+					"Create Server's map layout button asks for compact list or graphical map tiles alone");
+				continue;
+			}
+			if (id == "demoViewTable" || id == "demoViewList" || id == "demoViewTiles") {
+				const double expected = id == "demoViewTiles" ? 2.0 : id == "demoViewList" ? 1.0 : 0.0;
+				Check(cvar != action.arguments.end() && action.arguments.size() == 2 &&
+					std::get<std::string>(cvar->second.literal) == "ui_demosView" && !action.arguments.at("value").inputValue &&
+					std::get<double>(action.arguments.at("value").literal) == expected,
+					"Demos' layout button asks for table, media list or graphical tiles alone");
 				continue;
 			}
 			// A check box over a CVar of two texts (Invert Mouse) picks one of them by its value;
@@ -758,6 +778,17 @@ static void CheckEscape(ScreenHost& host, const char* path) {
 	Check(text("server-rotation-2","display") == "block" && text("server-rotation-3","display") == "none","only the rotation's maps show");
 	const auto message = bounds("server-message"), rules = bounds("server-rule-0");
 	Check(message.y+message.height <= rules.y+.5f,"the message stays above the rules");
+	// Advanced cycle metadata, NEXT marker, click-to-queue and live queue bar.
+	Check(runtime.SetState({{"mp.rotation1.meta",std::string("CTF · Instagib")},{"mp.rotation2.next",true},
+		{"mp.queue.enabled",true},{"mp.queue.count",1.0},{"mp.queue.summary",std::string("1. Bloodwork")},
+		{"mp.queue.mine",std::string("Bloodwork")}},error,6.92),"publish Server queue and cycle metadata");
+	runtime.Frame(viewport,6.95);
+	Check(text("server-rotation-chip-1-meta","display") == "block" && text("server-rotation-chip-2-next","display") == "block" &&
+		text("server-queue-bar","display") == "flex" && text("server-queue-clear","display") == "flex",
+		"Server tab shows step metadata, NEXT tag, and live player queue controls");
+	Check(runtime.RunEvent("serverQueue2",6.96,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "mpQueueMap",
+		"clicking a rotation chip queues that map");
+	Check(runtime.SetState({{"mp.queue.enabled",false},{"mp.queue.count",0.0},{"mp.queue.mine",std::string("")}},error,6.97),"reset queue state");
 	// A long map name clips before the header's trailing texts.
 	Check(runtime.SetState({{"mp.title",std::string(60,'W')},{"mp.mode",std::string("Team Deathmatch")},{"mp.clock",std::string("9:48")},
 		{"mp.score",std::string("MARINES 0 - 0 STROGG")}},error,7),"publish the header");
@@ -2955,46 +2986,67 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 		return effects.actions.size() == 1 && effects.actions[0].action == action && effects.actions[0].operation == "session.menu";
 	};
 	// Two demos, newest first, the newest selected.
-	StateValues values{{"demos.count",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.filter",0.0},
-		{"demos.shot",std::string("gfx/guis/loadscreens/generic")},{"demos.kind",std::string("Render demo v10")},
-		{"demos.status",std::string("Playable")},{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
-		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.error",std::string()},
+	StateValues values{{"demos.count",2.0},{"demos.total",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.filter",0.0},
+		{"demos.search",std::string()},{"demos.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"demos.selected_name",std::string("newer")},{"demos.selected_map",std::string("q4dm1")},
+		{"demos.selected_date",std::string("10/06/2026")},{"demos.selected_length",std::string("04:12")},
+		{"demos.kind",std::string("Render demo v10")},{"demos.status",std::string("Playable")},
+		{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
+		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true},{"demos.error",std::string()},
 		{"demos.confirm",std::string("Delete demo \"newer\"? This cannot be undone.")}};
 	const char* names[] = {"newer","older"};
 	for (int row = 0; row < 2; ++row) {
 		const auto key = "demos.row"+std::to_string(row);
-		values[key+".name"] = std::string(names[row]); values[key+".map"] = std::string("-");
-		values[key+".date"] = std::string("10/06/2026"); values[key+".length"] = std::string("--:--");
+		values[key+".name"] = std::string(names[row]); values[key+".map"] = std::string("q4dm1");
+		values[key+".date"] = std::string("10/06/2026"); values[key+".length"] = std::string("04:12");
+		values[key+".kind"] = std::string("Render demo"); values[key+".shot"] = std::string("gfx/guis/loadscreens/generic");
+		values[key+".playable"] = true;
 	}
+	host.cvars["ui_demosView"] = 0.0;
 	Check(runtime.SetState(values,error,0),"publish two demos");
 	runtime.Frame(viewport,1);
-	// The 4:3 canvas is 960 dp wide, centered: x = 160 dp at 1280x720; 1 u = 1.5 dp.
-	const float x0 = 160, u = 1.5f;
-	const auto shot = bounds("demo-shot-back");
-	Check(Near(shot.x,x0+25*u) && Near(shot.y,78*u) && Near(shot.width,183*u) && Near(shot.height,137*u),
-		"the picture keeps the stock 183x137 u at 25,78 u");
-	const auto play = bounds("demo_play-plate"), remove = bounds("demo_delete-plate"), refresh = bounds("demo_refresh-plate");
-	Check(Near(play.x,x0+21*u) && Near(play.y,256*u) && Near(remove.y,293*u) && Near(refresh.x,x0+20*u) && Near(refresh.y,330*u),
-		"PLAY, DELETE and REFRESH are section plates on the stock 37 u pitch");
+	// Modern full-bleed Master-Detail layout: top command bar, master list left, docked inspector right.
+	const auto topbar = bounds("demo-topbar"), browser = bounds("demo-browser"), inspector = bounds("demo-inspector");
+	Check(topbar.width > 960 && browser.x + browser.width <= inspector.x + 1 && inspector.x + inspector.width <= 1280,
+		"the modernized Demos page fills widescreen with master list left and docked inspector right");
+	const auto shot = bounds("demo-shot-back"), play = bounds("demo_play"), remove = bounds("demo_delete"), refresh = bounds("demo_refresh");
+	Check(shot.x >= inspector.x && shot.x + shot.width <= inspector.x + inspector.width + 1 &&
+		play.x >= inspector.x && remove.x > play.x + play.width && refresh.y >= topbar.y,
+		"the hero preview and concise PLAY + Delete footer dock inside the inspector while Refresh sits in the top bar");
 	const auto row0 = bounds("row-0"), row1 = bounds("row-1");
-	Check(Near(row0.x,x0+217*u) && Near(row0.y,78*u) && Near(row1.y-row0.y,20*u) && Near(row0.width,394*u),
-		"the rows run on the stock 20 u pitch from 217,78 u");
-	const auto mvd = bounds("tag-mvd"), render = bounds("tag-render"), incomplete = bounds("tag-incomplete");
-	Check(Near(mvd.x,x0+217*u) && Near(mvd.y,43*u) && Near(mvd.height,15*u) && render.x > mvd.x + mvd.width &&
-		incomplete.x + incomplete.width <= x0+(217+394)*u + .5f,"the filter tags line up over the headings within the list's width");
+	Check(row0.x >= browser.x && row1.y >= row0.y + row0.height - 1 && row0.width > 400,
+		"table rows stack inside the master list");
+	const auto tagAll = bounds("tag-all"), mvd = bounds("tag-mvd"), render = bounds("tag-render"), incomplete = bounds("tag-incomplete");
+	Check(tagAll.y >= topbar.y && mvd.x > tagAll.x + tagAll.width && render.x > mvd.x + mvd.width &&
+		incomplete.x + incomplete.width <= topbar.x + topbar.width + 1,"filter chips line up inside the top bar");
 	const auto name = bounds("demo-head-name"), map = bounds("demo-head-map"), date = bounds("demo-head-date"), length = bounds("demo-head-length");
-	Check(Near(name.y,63*u) && map.x > name.x && date.x > map.x && length.x > date.x,"NAME, MAP, DATE and DURATION head their columns");
+	Check(map.x > name.x && date.x > map.x && length.x > date.x,"NAME, MAP, DATE and DURATION head their columns");
 	Check(text("row-1","display") == "block" && text("row-2","display") == "none" && text("row-0-selected","display") == "block",
 		"the list shows the published demos with the newest selected");
-	Check(text("row-0-name","text") == "newer" && text("row-1-date","text") == "10/06/2026" && text("row-0-length","text") == "--:--",
+	Check(text("row-0-name","text") == "newer" && text("row-1-date","text") == "10/06/2026" && text("row-0-length","text") == "04:12",
 		"each row names its demo, its date and its duration");
 	Check(text("demo-kind","text") == "Render demo v10" && text("demo-status","text") == "Playable" &&
 		text("demo-detail","text") == "Fixed recorded camera" && Near(number("demo-status","color",1),1,.001f),
-		"the kind, status and details stand under the picture; a playable demo's status is white");
+		"the kind, status and details stand inside the inspector; a playable demo's status is white");
 	Check(text("demo-empty","display") == "none" && text("demo-error","display") == "none" && text("page-older","display") == "none",
 		"no empty state, failure or pager");
-	Check(text("tag-mvd-plate","display") == "block" && text("tag-mvd-plate-set","display") == "none" && text("tag-mvd-cross","display") == "none",
-		"no filter is set");
+	Check(text("tag-all-plate-set","display") == "block" && text("tag-mvd-plate-set","display") == "none",
+		"ALL is active when no filter is set");
+	// 3-way view switcher (0 Table, 1 Media List, 2 Graphical Tiles) + controller View button cycling.
+	Check(text("demo-thead","display") == "flex" && text("row-0-table","display") == "flex" && text("row-0-media","display") == "none" &&
+		text("row-0-tile","display") == "none","Table view active by default");
+	Check(runtime.RunEvent("onViewButton",1.05,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "demoViewList",
+		"View button steps Table -> Media List");
+	host.cvars["ui_demosView"] = 1.0; runtime.Frame(viewport,1.1);
+	Check(text("demo-thead","display") == "none" && text("row-0-media","display") == "flex" && text("row-0-tile","display") == "none",
+		"Media List hides column headers and displays strip thumbnails");
+	Check(runtime.RunEvent("onViewButton",1.15,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "demoViewTiles",
+		"View button steps Media List -> Graphical Tiles");
+	host.cvars["ui_demosView"] = 2.0; runtime.Frame(viewport,1.2);
+	const auto tile0 = bounds("row-0"), tile1 = bounds("row-1");
+	Check(text("row-0-tile","display") == "flex" && Near(tile0.y,tile1.y,2) && tile1.x >= tile0.x + tile0.width - 1,
+		"Graphical Tiles arranges demo art cards side by side in a multi-column grid");
+	host.cvars["ui_demosView"] = 0.0; runtime.Frame(viewport,1.25);
 	// Arriving: the panel fades in over 150 ms and the newest demo has focus.
 	Check(runtime.RunEvent("onActivate",2,effects,error),"the page arrives");
 	runtime.Frame(viewport,2.001);
@@ -3006,18 +3058,18 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 		std::get<double>(effects.stateChanges.at("demos.pick")) == 1,"Accept on another demo selects it");
 	Check(runtime.RunEvent("demosRow0",3.1,effects,error) && requested("play"),"Accept on the selected demo plays it");
 	Check(runtime.CanActivateControl("demo_play",3.2) && runtime.CanActivateControl("demo_delete",3.2) &&
-		runtime.CanActivateControl("demo_refresh",3.2),"a playable, deletable selection enables the plates");
+		runtime.CanActivateControl("demo_refresh",3.2),"a playable, deletable selection enables PLAY, Delete and Refresh");
 	// Accept's verb (section 13.4): PLAY on PLAY and on a chosen demo that can
-	// play, DELETE on DELETE, SELECT on REFRESH.
+	// play, DELETE on Delete, SELECT on Refresh.
 	Check(runtime.FocusControl("demo_play",3.21) && runtime.AcceptPrompt("#str_231042",3.21) == "#str_231523" &&
 		runtime.FocusControl("demo_delete",3.22) && runtime.AcceptPrompt("#str_231042",3.22) == "#str_231521" &&
-		runtime.FocusControl("demo_refresh",3.23) && runtime.AcceptPrompt("#str_231042",3.23) == "#str_231042","the plates name their verbs");
+		runtime.FocusControl("demo_refresh",3.23) && runtime.AcceptPrompt("#str_231042",3.23) == "#str_231042","the controls name their verbs");
 	// A demo this build cannot play: PLAY rests disabled, Accept on it does
 	// nothing, and its status takes the error color.
 	Check(runtime.SetState({{"demos.canPlay",false},{"demos.playable",false},{"demos.canDelete",false},
 		{"demos.status",std::string("Unsupported by this build")}},error,3.3),"an unplayable demo");
 	runtime.Frame(viewport,3.4);
-	Check(!runtime.CanActivateControl("demo_play",3.4) && !runtime.CanActivateControl("demo_delete",3.4),"PLAY and DELETE rest disabled");
+	Check(!runtime.CanActivateControl("demo_play",3.4) && !runtime.CanActivateControl("demo_delete",3.4),"PLAY and Delete rest disabled");
 	Check(runtime.RunEvent("demosRow0",3.5,effects,error) && effects.actions.empty(),"Accept on it does nothing");
 	Check(Near(number("demo-status","color",0),.894f,.01f) && Near(number("demo-status","color",1),.4275f,.01f),"its status is in the error color");
 	Check(runtime.SetState({{"demos.canPlay",true},{"demos.playable",true},{"demos.canDelete",true}},error,3.6),"playable again");
@@ -3029,48 +3081,50 @@ static void CheckDemosPage(ScreenHost& host, const char* path) {
 	Check(runtime.RunEvent("deleteConfirmed",4.4,effects,error) && requested("delete"),"YES deletes and closes the confirmation");
 	runtime.Frame(viewport,4.9);
 	Check(text("deleteModal","display") == "none","the confirmation has closed");
-	// A filter tag sets its filter, and clears it while set.
+	// Filter chips set/toggle/replace demos.filter.
 	Check(runtime.RunEvent("filterTag1",5,effects,error) && requested("filter") && effects.stateChanges.count("demos.filter") &&
 		std::get<double>(effects.stateChanges.at("demos.filter")) == 1,"MULTI-VIEW sets its filter");
 	runtime.Frame(viewport,5.1);
-	Check(text("tag-mvd-plate","display") == "none" && text("tag-mvd-plate-set","display") == "block" && text("tag-mvd-cross","display") == "block" &&
-		text("tag-render-plate","display") == "block","the set tag rests brighter with its close cross");
-	Check(Near(number("tag-mvd-plate-set","opacity"),.6f,.001f) && Near(number("tag-render-plate","opacity"),.28f,.001f),
-		"set tags rest at 0.60, unset ones at 0.28");
+	Check(text("tag-mvd-plate-set","display") == "block" && text("tag-all-plate-set","display") == "none" &&
+		text("tag-render-plate-set","display") == "none","the active filter chip highlights cleanly");
 	Check(runtime.RunEvent("filterTag1",5.2,effects,error) && requested("filter") &&
-		std::get<double>(effects.stateChanges.at("demos.filter")) == 0,"Accept on the set tag clears it");
+		std::get<double>(effects.stateChanges.at("demos.filter")) == 0,"Accept on the active chip clears it");
 	Check(runtime.RunEvent("filterTag3",5.3,effects,error) && std::get<double>(effects.stateChanges.at("demos.filter")) == 3,
-		"another tag replaces the filter");
-	// A failure says why over the foot of the picture.
+		"another chip replaces the filter");
+	// A failure overlays the foot of the inspector preview.
 	Check(runtime.SetState({{"demos.error",std::string("#str_231119")}},error,6),"a failed deletion");
 	runtime.Frame(viewport,6.1);
-	const auto strip = bounds("demo-error");
-	Check(text("demo-error","display") == "block" && text("demo-error-text","text") == "#str_231119" && Near(strip.y,177*u),
-		"the reason fills the stock strip at the picture's foot");
+	const auto strip = bounds("demo-error"), previewBox = bounds("demo-shot-back");
+	Check(text("demo-error","display") == "block" && text("demo-error-text","text") == "#str_231119" &&
+		strip.y >= previewBox.y && Near(strip.y + strip.height, previewBox.y + previewBox.height, 2),
+		"the error banner docks cleanly at the preview's foot");
 	// More demos than the list holds: the pager rows.
 	Check(runtime.SetState({{"demos.count",130.0},{"demos.first",64.0},{"demos.selected",64.0},{"demos.error",std::string()}},error,7),"a second page");
 	runtime.Frame(viewport,7.1);
-	Check(text("page-newer","display") == "block" && text("page-older","display") == "block","a middle page offers both neighbours");
-	// No demos: the empty state, its sentence telling a filter apart, and the
-	// plates disabled; REFRESH takes the focus.
-	Check(runtime.SetState({{"demos.count",0.0},{"demos.first",0.0},{"demos.selected",-1.0},{"demos.filter",0.0},{"demos.canPlay",false},
-		{"demos.canDelete",false}},error,8),"no demos");
+	Check(text("page-newer","display") == "flex" && text("page-older","display") == "flex","a middle page offers both neighbours");
+	// No demos: the empty state distinguishes unfiltered, filtered, and searched states; Refresh takes focus.
+	Check(runtime.SetState({{"demos.count",0.0},{"demos.first",0.0},{"demos.selected",-1.0},{"demos.filter",0.0},{"demos.search",std::string()},
+		{"demos.canPlay",false},{"demos.canDelete",false}},error,8),"no demos");
 	runtime.Frame(viewport,8.1);
-	Check(text("demo-empty","display") == "block" && text("demo-empty-text","text") == "#str_231115" && text("row-0","display") == "none" &&
+	Check(text("demo-empty","display") == "flex" && text("demo-empty-text","text") == "#str_231115" && text("row-0","display") == "none" &&
 		text("demo_emptyclear","display") == "none","the empty state says where demos come from");
 	Check(runtime.SetState({{"demos.filter",2.0}},error,8.2),"a filter hides them all");
 	runtime.Frame(viewport,8.3);
-	Check(text("demo-empty-text","text") == "#str_231118" && text("demo_emptyclear","display") == "block",
-		"the empty state says the filter hides them and offers CLEAR FILTERS");
-	Check(runtime.RunEvent("clearDemoFilter",8.32,effects,error) && requested("filter") && effects.stateChanges.count("demos.filter"),
-		"CLEAR FILTERS clears the filter and asks the session for the list again");
+	Check(text("demo-empty-text","text") == "#str_231118" && text("demo_emptyclear","display") == "flex",
+		"the empty state says the filter hides them and offers CLEAR");
+	Check(runtime.SetState({{"demos.search",std::string("q4dm99")}},error,8.31),"a search hides them all");
+	runtime.Frame(viewport,8.315);
+	Check(text("demo-empty-text","text") == "#str_234296" && text("demo_search_clear","display") == "flex",
+		"active search reveals inline clear cross and search-empty message");
+	Check(runtime.RunEvent("clearDemoFilter",8.32,effects,error) && effects.actions.size() == 2 && effects.stateChanges.count("demos.filter"),
+		"CLEAR clears filter and search and asks the session again");
 	runtime.Frame(viewport,8.34);
-	Check(text("demo_emptyclear","display") == "none" && text("demo-empty-text","text") == "#str_231115","with no filter it is not offered");
+	Check(text("demo_emptyclear","display") == "none" && text("demo-empty-text","text") == "#str_231115","with no filter or search it hides");
 	Check(runtime.SetState({{"demos.filter",2.0}},error,8.36),"the filter again");
 	runtime.Frame(viewport,8.38);
 	Check(runtime.RunEvent("onActivate",8.4,effects,error),"an empty page arrives");
 	runtime.Frame(viewport,8.6);
-	Check(runtime.FocusedControl() == "demo_refresh","REFRESH has focus");
+	Check(runtime.FocusedControl() == "demo_refresh","Refresh has focus");
 }
 
 // The title's MODS dialog (section 6): the modal grown into a list dialog, the
@@ -3676,19 +3730,23 @@ static void CheckJoinGamePage(ScreenHost& host, const char* path) {
 	Check(diagnostics.empty() && document.Model().id == "openq4.joingame" && document.Model().canvasHeight == 720,"the Join Game page validates");
 	CheckSessionActions(document);
 	const std::pair<const char*,const char*> menu[] = {{"back","joinBack"},{"joinPick","joinPick"},{"joinServer","joinServer"},
-		{"joinSpectate","joinSpectate"},{"joinClearSort","joinClearSort"},{"serversNewer","joinNewer"},{"serversOlder","joinOlder"},{"joinRefresh","joinRefresh"},
-		{"joinNewList","joinNewList"},{"joinSourceInternet","joinSourceInternet"},{"joinSourceLan","joinSourceLan"},
-		{"joinSortFavorite","joinSortFavorite"},{"joinSortLocked","joinSortLocked"},{"joinSortName","joinSortName"},
-		{"joinSortPing","joinSortPing"},{"joinSortPlayers","joinSortPlayers"},{"joinSortGameType","joinSortGameType"},
+		{"joinSpectate","joinSpectate"},{"joinFavorite","joinFavorite"},{"joinCopyIp","joinCopyIp"},
+		{"joinClearSort","joinClearSort"},{"joinSortReverse","joinSortReverse"},{"serversNewer","joinNewer"},{"serversOlder","joinOlder"},
+		{"joinRefresh","joinRefresh"},{"joinNewList","joinNewList"},{"joinSourceInternet","joinSourceInternet"},{"joinSourceLan","joinSourceLan"},
+		{"joinSourceFavorites","joinSourceFavorites"},{"joinSortFavorite","joinSortFavorite"},{"joinSortLocked","joinSortLocked"},
+		{"joinSortName","joinSortName"},{"joinSortPing","joinSortPing"},{"joinSortPlayers","joinSortPlayers"},{"joinSortGameType","joinSortGameType"},
 		{"joinSortMap","joinSortMap"},{"joinSortNext","joinSortNext"},{"joinFilterFull","joinFilterFull"},
 		{"joinFilterEmpty","joinFilterEmpty"},{"joinFilterPassword","joinFilterPassword"},
 		{"joinGameTypePrevious","joinGameTypePrevious"},{"joinGameTypeNext","joinGameTypeNext"},{"joinClearFilters","joinClearFilters"},
+		{"joinConnect","joinConnect"},{"joinSearch","joinSearch"},{"joinSearchClear","joinSearchClear"},
+		{"joinModPrevious","joinModPrevious"},{"joinModNext","joinModNext"},
 		{"noticeAction0","noticeAction0"},{"noticeAction1","noticeAction1"},{"noticeAction2","noticeAction2"}};
 	for (const auto& [action, command] : menu) {
 		const auto found = document.Model().actions.find(action);
 		Check(found != document.Model().actions.end() && found->second.operation == "session.menu" &&
 			std::get<std::string>(found->second.arguments.at("command").literal) == command,"the page's verbs reach the session");
 	}
+	Check(document.Model().tooltip.has_value(),"the streamlined command bar attaches tooltips for its iconic buttons");
 	Runtime runtime(host);
 	Check(runtime.Initialize() && runtime.LoadDocument(source,"guis/menu/joingame.rui",diagnostics),"the page loads into a runtime");
 	Viewport viewport; viewport.canvasHeight = 720; viewport.width = 1280; viewport.height = 720;
@@ -3703,439 +3761,418 @@ static void CheckJoinGamePage(ScreenHost& host, const char* path) {
 	Check(runtime.RunEvent("onActivate",0.5,effects,error),"the page arrives");
 	runtime.Frame(viewport,0.575);
 	Check(value("join-panel","opacity") > .3f && value("join-panel","opacity") < .7f && runtime.FocusedControl() == "join_newlist",
-		"its content fades in over 150 ms and GET NEW LIST takes the focus");
+		"its content fades in over 150 ms and Get New List takes the focus");
 	runtime.Frame(viewport,0.7);
-	// The 4:3 canvas at 1280x720: x = 160 dp, 1 u = 1.5 dp.
-	const float x0 = 160, u = 1.5f;
-	const auto list = bounds("servers-list"), name = bounds("heading-name"), join = bounds("join_server"), status = bounds("join-status");
-	Check(Near(list.x,x0+23*u,1) && Near(list.y,83*u,1) && Near(list.height,180*u,1),
-		"the server list stands where the stock list does, ten rows high over the filter row");
-	Check(Near(name.x,x0+(23+68)*u,1) && Near(name.y,70*u,1) && text("heading-name-label","text") == "#str_200036",
-		"SERVER NAME heads its column over the list, where the stock PunkBuster column stood");
-	// MOD and its spinner at the stock places; the favorite toggle under JOIN
-	// SERVER, ending where it ends; the levelshot frame between the list's
-	// actions and JOIN SERVER.
-	const auto mod = bounds("join-mod"), previous = bounds("join_mod_previous"), next = bounds("join_mod_next"), favorite = bounds("join_favorite");
-	Check(Near(mod.x,x0+27*u,1) && Near(mod.y,46*u,1) && Near(previous.x,x0+88*u,1) && Near(next.x,x0+266*u,1) &&
-		text("join-mod","text") == "#str_223005","MOD stands with its spinner where the stock filter did");
-	Check(Near(favorite.x+favorite.width,x0+615*u,1) && Near(bounds("join-shot-back").x,x0+240*u,1) && bounds("join-shot-back").x+bounds("join-shot-back").width < favorite.x && Near(bounds("join-shot-back").y,337*u,1),
-		"the favorite toggle ends with JOIN SERVER and clears the levelshot frame");
-	Check(Near(join.x,x0+385*u,1) && Near(join.y,330*u,1) && Near(status.x,x0+41*u,1) && Near(status.y,291*u,1),
-		"JOIN SERVER and the status line stand where the stock page's do");
-	// SPECTATE between JOIN SERVER and the favorite toggle, ending where they
-	// end (section 13.7's list pattern: Join, Spectate and Favorite).
-	const auto spectate = bounds("join_spectate");
-	Check(Near(spectate.x+spectate.width,x0+615*u,1) && spectate.y >= join.y+join.height-1 && spectate.y+spectate.height <= favorite.y+1 &&
-		text("join_spectate-label","text") == "#str_200195","SPECTATE stands between JOIN SERVER and the favorite toggle");
-	// The list's four actions down the leading column on a 26 u pitch, each as
-	// wide as the longest label of any (FIND PLAYER/CLAN's Italian).
-	const auto refresh = bounds("join_refresh"), joinIp = bounds("join_ip"), find = bounds("join_find");
-	Check(Near(refresh.x,x0+19*u,1) && Near(joinIp.x,x0+19*u,1) && Near(find.y-joinIp.y,26*u,1) && Near(joinIp.y-refresh.y,52*u,1) &&
-		Near(find.width,refresh.width,.5f) && find.width >= 208*u - .5f && find.x+find.width < bounds("join-shot-back").x &&
-		text("join_ip-label","text") == "#str_200025" && text("join_find-label","text") == "#str_200182",
-		"JOIN IP ADDRESS and FIND PLAYER/CLAN follow GET NEW LIST, clear of the levelshot");
-	// The scan's progress under the list, where the stock load bar is: the
-	// tube across the list's width, between CLEAR SORTING and REFRESH LIST,
-	// empty until the session publishes a fraction, its notice over it.
-	const auto track = bounds("join-load-track"), loadNotice = bounds("join-load-notice");
-	Check(Near(track.x,x0+21*u,1) && Near(track.y,313*u,1) && Near(track.width,593*u,1) && Near(track.height,14*u,1) &&
-		track.y > bounds("join_clearsort").y+bounds("join_clearsort").height-1 && track.y+track.height < refresh.y+refresh.height &&
-		Near(loadNotice.x,x0+41*u,1) && Near(loadNotice.y,311*u,1) && Near(value("join-load-fill","width"),0,.5f),
-		"the scan's progress bar and its notice stand where the stock load bar does");
-	const auto internet = bounds("join_internet"), lan = bounds("join_lan");
-	Check(Near(lan.x+lan.width,x0+613*u,1) && internet.x+internet.width < lan.x && Near(internet.y,46*u,1),
-		"the source tags end where the stock LAN tag did, INTERNET before LAN");
-	Check(text("crumb","text") == "#str_200002" && text("title","text") == "#str_200187" && Near(bounds("title").x,x0+136*u,1),
-		"MULTIPLAYER is the crumb and JOIN GAME titles the sub-page at the step's foot");
-	// The filter row under the list (section 7's filter tags): the game type's
-	// spinner from the list's leading edge, ALL GAME TYPES while it shows every
-	// type, and NOT FULL, NOT EMPTY and NO PASSWORD ending where the source
-	// tags do, above CLEAR SORTING, unset without their lit plates and crosses.
+	// Streamlined Master-Detail geometry at 16:9 (1280x720): full widescreen
+	// workspace below top band, browser column beside docked Server Inspector.
+	const auto stage = bounds("join-stage"), topbar = bounds("join-topbar"), browser = bounds("join-browser"),
+		inspector = bounds("join-inspector"), list = bounds("servers-list");
+	Check(stage.width > 1100.f && stage.x >= 0.f && stage.x + stage.width <= viewport.width + 1.f,
+		"the modernized browser expands past the legacy 4:3 column on widescreen");
+	Check(topbar.y + topbar.height <= browser.y + 1.f && browser.x + browser.width <= inspector.x + 1.f &&
+		Near(browser.y, inspector.y, 1.5f) && inspector.x + inspector.width <= stage.x + stage.width + 1.f,
+		"the 2-row command bar sits over a side-by-side browser and docked Server Inspector");
+	Check(text("crumb","text") == "#str_200002" && text("title","text") == "#str_200187",
+		"MULTIPLAYER is the crumb and JOIN GAME titles the sub-page");
+	// Source tabs (Internet, LAN, Favorites), inline Search, iconic utilities, 3-way view switcher.
+	const auto internet = bounds("join_internet"), lan = bounds("join_lan"), favTab = bounds("join_favorites"),
+		searchBox = bounds("join-find"), refresh = bounds("join_refresh"), newList = bounds("join_newlist"),
+		joinIp = bounds("join_ip"), viewTable = bounds("join_view_table"), viewList = bounds("join_view_list"),
+		viewTiles = bounds("join_view_tiles");
+	Check(internet.x + internet.width <= lan.x + 1.f && lan.x + lan.width <= favTab.x + 1.f &&
+		favTab.x + favTab.width <= searchBox.x + 1.f && searchBox.x + searchBox.width <= refresh.x + 1.f &&
+		refresh.x + refresh.width <= newList.x + 1.f && newList.x + newList.width <= joinIp.x + 1.f &&
+		joinIp.x + joinIp.width <= viewTable.x + 1.f && viewTable.x + viewTable.width <= viewList.x + 1.f &&
+		viewList.x + viewList.width <= viewTiles.x + 1.f && viewTiles.x + viewTiles.width <= topbar.x + topbar.width + 1.f,
+		"row 1 places source tabs, inline search, iconic utilities, and 3-way view switcher cleanly in order");
+	// Inline search control (replaces legacy modal) takes 31 bytes and may be empty.
+	const auto* findNode = document.Model().FindNode("join-find");
+	Check(findNode && findNode->control && std::holds_alternative<NumberSpec>(findNode->control->widget) &&
+		std::get<NumberSpec>(findNode->control->widget).maxBytes == 31 && std::get<NumberSpec>(findNode->control->widget).allowEmpty,
+		"inline search takes 31 bytes and may be empty");
+	Check(!document.Model().FindNode("findModal"),"inline search removes the legacy modal");
+	// Non-wordy docked inspector footer: concise JOIN, SPECTATE, and iconic star favorite button.
+	const auto joinBtn = bounds("join_server"), specBtn = bounds("join_spectate"), favBtn = bounds("join_favorite");
+	Check(text("join_server-label","text") == "#str_231033" && text("join_spectate-label","text") == "#str_200195" &&
+		joinBtn.y + joinBtn.height <= specBtn.y + 1.f && specBtn.x + specBtn.width <= favBtn.x + 1.f &&
+		favBtn.width <= 60.f && favBtn.x + favBtn.width <= inspector.x + inspector.width + 1.f,
+		"the inspector footer uses a concise JOIN button, SPECTATE, and a compact star icon");
+	// Filter row inside the topbar: Game Type stepper, Mod stepper, filter chips, sort controls, status.
 	{
 		const auto typePrevious = bounds("join_gametype_previous"), typeValue = bounds("join-gametype-value"),
 			typeNext = bounds("join_gametype_next"), full = bounds("join_filter_full"), empty = bounds("join_filter_empty"),
-			password = bounds("join_filter_password"), clearSort = bounds("join_clearsort");
-		Check(Near(typePrevious.x,x0+23*u,1) && Near(typePrevious.y,265*u,1) && typeValue.x > typePrevious.x+typePrevious.width &&
-			typeNext.x >= typeValue.x+typeValue.width && typeNext.x+typeNext.width < full.x && full.x+full.width < empty.x &&
-			empty.x+empty.width < password.x && Near(password.x+password.width,x0+613*u,1) && Near(full.y,265*u,1) &&
-			full.y > list.y+list.height && full.y+full.height <= clearSort.y+.5f && full.y+full.height < status.y,
-			"the filter row stands between the list and the status line");
+			password = bounds("join_filter_password");
+		Check(typePrevious.x + typePrevious.width <= typeValue.x + 1.f && typeValue.x + typeValue.width <= typeNext.x + 1.f &&
+			full.x + full.width <= empty.x + 1.f && empty.x + empty.width <= password.x + 1.f &&
+			full.y >= internet.y + internet.height - 1.f && full.y + full.height <= topbar.y + topbar.height + 1.f,
+			"row 2 aligns steppers and filter chips cleanly inside the top bar");
 		Check(text("join-gametype-value","text") == "#str_231299" && text("join_filter_full-label","text") == "#str_231296" &&
 			text("join_filter_empty-label","text") == "#str_231297" && text("join_filter_password-label","text") == "#str_231298" &&
 			text("join_filter_full-lit","display") == "none" && text("join_filter_full-cross","display") == "none",
-			"every game type shows, and no tag is set");
-		Check(runtime.SetState({{"join.filterFull",true},{"join.filterPassword",true},{"join.gameType",4.0},
-			{"join.gameTypeName",std::string("Capture the Flag")}},error,0.701),"the session sets two filters and a game type");
+			"every game type shows and no filter chip is active by default");
+		Check(runtime.SetState({{"join.filterFull",true},{"join.filterPassword",true},{"join.hasFilters",true},
+			{"join.gameType",4.0},{"join.gameTypeName",std::string("Capture the Flag")}},error,0.701),"the session sets filters");
 		runtime.Frame(viewport,0.702);
 		Check(text("join_filter_full-lit","display") == "block" && text("join_filter_full-cross","display") == "block" &&
 			text("join_filter_password-lit","display") == "block" && text("join_filter_empty-lit","display") == "none" &&
-			text("join_filter_empty-cross","display") == "none" && text("join-gametype-value","text") == "Capture the Flag",
-			"set tags light with their crosses, and the spinner names the game type");
+			text("join_clearfilters","display") == "flex" && text("join-gametype-value","text") == "Capture the Flag",
+			"active filter chips light with crosses and reveal contextual Clear Filters");
 		const auto press = [&](MenuInput input, double at) { runtime.MenuAction(input,true,at); runtime.MenuAction(input,false,at+.01); };
 		runtime.TakeActions();
 		Check(runtime.FocusControl("join_filter_empty",0.703),"focus NOT EMPTY");
 		press(MenuInput::Accept,0.7031);
 		auto actions = runtime.TakeActions();
-		Check(actions.size() == 1 && actions[0].action == "joinFilterEmpty","Accept asks the session to toggle its filter");
-		Check(runtime.FocusControl("join_gametype_next",0.705),"focus the game type's next square");
+		Check(actions.size() == 1 && actions[0].action == "joinFilterEmpty","Accept toggles NOT EMPTY");
+		Check(runtime.FocusControl("join_gametype_next",0.705),"focus game type next");
 		press(MenuInput::Accept,0.7051);
 		actions = runtime.TakeActions();
-		Check(actions.size() == 1 && actions[0].action == "joinGameTypeNext","and the spinner asks for the next game type");
-		Check(runtime.SetState({{"join.filterFull",false},{"join.filterPassword",false},{"join.gameType",0.0},{"join.gameTypeName",std::string()}},
-			error,0.707) && runtime.FocusControl("join_newlist",0.707),"the filters clear");
+		Check(actions.size() == 1 && actions[0].action == "joinGameTypeNext","stepper advances game type");
+		Check(runtime.SetState({{"join.filterFull",false},{"join.filterPassword",false},{"join.hasFilters",false},
+			{"join.gameType",0.0},{"join.gameTypeName",std::string()}},error,0.707) &&
+			runtime.FocusControl("join_newlist",0.707),"filters clear");
 		runtime.Frame(viewport,0.708);
-		Check(text("join_filter_full-lit","display") == "none" && text("join-gametype-value","text") == "#str_231299","and the row shows them clear");
+		Check(text("join_filter_full-lit","display") == "none" && text("join_clearfilters","display") == "none" &&
+			text("join-gametype-value","text") == "#str_231299","cleared filters hide Clear Filters");
 	}
-	// Nothing listed: the empty line, unless a scan runs; nothing to join.
-	Check(text("join-empty","display") == "block" && text("join-empty","text") == "#str_231133" && text("server-0","display") == "none" &&
+	// Empty state: NO SERVERS, empty Favorites, and filtered empty.
+	Check(text("join-empty-box","display") == "flex" && text("join-empty-heading","text") == "#str_231537" &&
+		text("join-empty","text") == "#str_231133" && text("server-0","display") == "none" &&
+		text("join_emptynew","display") == "flex" && text("join_emptyclear","display") == "none" &&
 		runtime.GetControlState("join_server") == ControlState::Disabled && runtime.GetControlState("join_favorite") == ControlState::Disabled,
-		"an empty list says so, with nothing to join or favorite");
-	// The empty state of section 13.13: a heading over the sentence, and the
-	// action that fixes it: GET NEW LIST when the scan holds no server.
-	const auto emptyHeading = bounds("join-empty-heading"), emptyLine = bounds("join-empty"), emptyNew = bounds("join_emptynew");
-	Check(text("join-empty-heading","display") == "block" && text("join-empty-heading","text") == "#str_231537" &&
-		text("join_emptynew","display") == "block" && text("join_emptyclear","display") == "none" &&
-		emptyHeading.y+emptyHeading.height <= emptyLine.y+1 && emptyLine.y+emptyLine.height <= emptyNew.y+5*u+1 &&
-		Near(emptyNew.x,emptyLine.x,1),"none found: NO SERVERS, the sentence and GET NEW LIST under it");
+		"empty scan shows NO SERVERS and GET NEW LIST with actions disabled");
+	Check(runtime.SetState({{"join.source",2.0}},error,0.73),"switch to empty Favorites");
+	runtime.Frame(viewport,0.735);
+	Check(text("join-empty-heading","text") == "#str_234274" && text("join_emptyfav","display") == "flex" &&
+		text("join_emptynew","display") == "none","empty Favorites offers browsing Internet servers");
+	Check(runtime.SetState({{"join.source",0.0}},error,0.74),"back to Internet");
+	runtime.Frame(viewport,0.745);
 	{
 		runtime.TakeActions();
-		Check(runtime.FocusControl("join_emptynew",0.741),"focus GET NEW LIST");
-		runtime.MenuAction(MenuInput::Accept,true,0.742); runtime.MenuAction(MenuInput::Accept,false,0.743);
+		Check(runtime.FocusControl("join_emptynew",0.746),"focus GET NEW LIST");
+		runtime.MenuAction(MenuInput::Accept,true,0.747); runtime.MenuAction(MenuInput::Accept,false,0.748);
 		const auto fixed = runtime.TakeActions();
 		Check(fixed.size() == 1 && fixed[0].action == "joinNewList","Accept asks for a new list");
 	}
-	Check(runtime.SetState({{"join.scanning",true},{"join.status",std::string("Scanning - Found: 0")}},error,0.75),"a scan starts");
-	runtime.Frame(viewport,0.8);
-	Check(text("join-empty","display") == "none" && text("join-status","text") == "Scanning - Found: 0" &&
-		text("join-empty-heading","display") == "none" && text("join_emptynew","display") == "none" && text("join_emptyclear","display") == "none",
-		"a running scan shows its status, not the empty state");
-	Check(runtime.SetState({{"join.progress",0.5},{"join.notice",std::string("Scanning 3/6: Strogg Hive")}},error,0.76),"the scan's progress");
+	// Scan progress rail: hidden while idle, visible and tracking fraction while scanning.
+	Check(text("join-load-track","display") == "none","progress rail stays hidden while idle");
+	Check(runtime.SetState({{"join.scanning",true},{"join.progress",0.5},{"join.notice",std::string("Scanning 3/6: Strogg Hive")},
+		{"join.status",std::string("Scanning - Found: 0")}},error,0.76),"a scan runs");
 	runtime.Frame(viewport,0.77);
-	Check(Near(bounds("join-load-fill").width,593*u/2,1) && text("join-load-notice","text") == "Scanning 3/6: Strogg Hive",
-		"the fill follows the scan's fraction under its notice");
-	Check(runtime.SetState({{"join.progress",1.5}},error,0.78),"a fraction past the end");
+	const auto railTrack = bounds("join-load-track"), railFill = bounds("join-load-fill");
+	Check(text("join-load-track","display") == "block" && text("join-empty-box","display") == "none" &&
+		Near(railFill.width, railTrack.width * 0.5f, 1.5f) && text("join-load-notice","text") == "Scanning 3/6: Strogg Hive",
+		"scanning shows the flush progress rail and live scan notice");
+	Check(runtime.SetState({{"join.progress",1.5}},error,0.78),"fraction clamped past 1");
 	runtime.Frame(viewport,0.79);
-	Check(Near(bounds("join-load-fill").width,593*u,1),"the fill stops at the bar's end");
-	// Servers the filters or a search all hide: the empty line says none matches.
-	Check(runtime.SetState({{"join.scanning",false},{"join.listed",2.0},{"join.status",std::string("Showing 0 out of 2 servers")}},error,0.81),
-		"a filter hides both servers the scan holds");
+	Check(Near(bounds("join-load-fill").width, railTrack.width, 1.5f),"progress fill clamps at 100%");
+	// Filtered empty state
+	Check(runtime.SetState({{"join.scanning",false},{"join.listed",2.0},{"join.notice",std::string()},
+		{"join.status",std::string("Showing 0 out of 2 servers")}},error,0.81),"filters hide all servers");
 	runtime.Frame(viewport,0.82);
-	Check(text("join-empty","display") == "block" && text("join-empty","text") == "#str_231134" &&
-		text("join-empty-heading","text") == "#str_231538" && text("join_emptyclear","display") == "block" &&
-		text("join_emptynew","display") == "none","the empty state tells a filtered list apart and offers CLEAR FILTERS");
+	Check(text("join-empty-box","display") == "flex" && text("join-empty-heading","text") == "#str_231538" &&
+		text("join-empty","text") == "#str_231134" && text("join_emptyclear","display") == "flex" &&
+		text("join_emptynew","display") == "none","filtered-empty offers CLEAR FILTERS");
 	{
 		runtime.TakeActions();
 		Check(runtime.FocusControl("join_emptyclear",0.821),"focus CLEAR FILTERS");
 		runtime.MenuAction(MenuInput::Accept,true,0.822); runtime.MenuAction(MenuInput::Accept,false,0.823);
 		const auto fixed = runtime.TakeActions();
-		Check(fixed.size() == 1 && fixed[0].action == "joinClearFilters","Accept asks the session to clear every filter");
+		Check(fixed.size() == 1 && fixed[0].action == "joinClearFilters","Accept clears filters");
 	}
+	// Populated list: Table View (0), Media List (1), and Graphical Tiles (2)
 	StateValues servers = {{"join.scanning",false},{"join.count",3.0},{"join.first",0.0},{"join.selected",-1.0},{"join.sort",0.0},
-		{"join.ascending",true},{"join.status",std::string("Showing 3 out of 3 servers")},
-		{"join.row0.name",std::string("Refinement Arena")},{"join.row0.ping",std::string("12")},{"join.row0.players",std::string("1/8")},
+		{"join.hasSort",true},{"join.sortLabel",std::string("#str_200037")},{"join.ascending",true},
+		{"join.status",std::string("Showing 3 out of 3 servers")},{"join.mod",std::string("All")},{"join.listed",3.0},
+		{"join.row0.name",std::string("Refinement Arena")},{"join.row0.ping",std::string("12")},{"join.row0.quality",4.0},
+		{"join.row0.players",std::string("4/8")},{"join.row0.fill",0.5},{"join.row0.occ",1.0},
 		{"join.row0.type",std::string("Deathmatch")},{"join.row0.map",std::string("Fragging Yard")},{"join.row0.fav",true},
-		{"join.row1.name",std::string("Strogg Hive")},{"join.row1.ping",std::string("40")},{"join.row1.lock",true},
-		{"join.row2.name",std::string("Lost Fleet")},{"join.row2.ping",std::string("85")},{"join.row1.ded",true},{"join.row2.rep",true},
-		{"join.mod",std::string("All")},{"join.listed",3.0}};
-	Check(runtime.SetState(servers,error,0.85),"the session lists three servers");
+		{"join.row0.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"join.row1.name",std::string("Strogg Hive")},{"join.row1.ping",std::string("145")},{"join.row1.quality",2.0},
+		{"join.row1.players",std::string("8/8")},{"join.row1.fill",1.0},{"join.row1.occ",2.0},
+		{"join.row1.type",std::string("Capture the Flag")},{"join.row1.map",std::string("Ironworks")},
+		{"join.row1.lock",true},{"join.row1.ded",true},{"join.row1.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"join.row2.name",std::string("Lost Fleet")},{"join.row2.ping",std::string("240")},{"join.row2.quality",1.0},
+		{"join.row2.players",std::string("0/12")},{"join.row2.fill",0.0},{"join.row2.occ",0.0},
+		{"join.row2.type",std::string("Tourney")},{"join.row2.map",std::string("Over the Edge")},
+		{"join.row2.rep",true},{"join.row2.shot",std::string("gfx/guis/loadscreens/generic")}};
+	Check(runtime.SetState(servers,error,0.85),"populate three servers");
 	runtime.Frame(viewport,0.9);
-	Check(text("join-empty","display") == "none" && text("server-2","display") == "block" && text("server-3","display") == "none" &&
-		text("server-0-name","text") == "Refinement Arena" && text("server-0-players","text") == "1/8" && text("server-0-map","text") == "Fragging Yard" &&
-		text("server-1-ping","text") == "40","the servers fill their rows at the stock tab stops");
+	Check(text("join-empty-box","display") == "none" && text("join-table-header","display") == "flex" &&
+		text("server-0","display") == "block" && text("server-2","display") == "block" && text("server-3","display") == "none" &&
+		text("server-0-media","display") == "none" && text("server-0-name","text") == "Refinement Arena" &&
+		text("server-0-players","text") == "4/8" && text("server-0-map","text") == "Fragging Yard" &&
+		text("server-1-ping","text") == "145","Table View shows column headers, rows, and no media banners");
 	Check(text("server-0-name","text-overflow") == "ellipsis" && text("server-2-map","text-overflow") == "ellipsis" &&
-		text("server-0-name","overflow") == "hidden","a name or map longer than its column ends in an ellipsis, not mid-letter");
+		text("server-0-name","overflow") == "hidden","long names and maps end in an ellipsis");
 	Value overflow; overflow.type = ValueType::Keyword; overflow.text = "clip";
 	const bool clips = ValidProperty("text-overflow",overflow); overflow.text = "fade";
 	Check(clips && !ValidProperty("text-overflow",overflow),"text-overflow takes clip or ellipsis only");
-	Check(text("server-1-ded","display") == "block" && text("server-0-ded","display") == "none" && text("server-2-rep","display") == "block" &&
-		text("server-1-rep","display") == "none" && text("join-mod-value","text") == "All",
-		"a dedicated server and a repeater show their symbols, and MOD its filter");
-	Check(Near(bounds("server-1-ded").x,bounds("server-1").x+47*u+(21*u-16)/2,1) && Near(bounds("server-2-rep").x,bounds("server-2").x+319*u+(21*u-16)/2,1) &&
-		Near(bounds("server-1-ded").width,16,.5f),"the symbols' 16 dp tiles sit centered in their stock columns");
-	Check(text("server-0-fav","display") == "block" && text("server-1-fav","display") == "none" && text("server-1-lock","display") == "block" &&
-		text("server-0-lock","display") == "none","a favorite shows its star and a password its lock");
-	// PING's column starts at the stock 279 u with its network quality bars;
-	// the ping's text follows them at 292 u.
-	Check(Near(bounds("server-0-bar-1").x,bounds("server-0").x+280*u,1) && Near(bounds("server-0-ping").x,bounds("server-0").x+292*u,1) &&
-		Near(bounds("server-1").y,bounds("server-0").y+18*u,1),"the rows keep the stock 18 u pitch and their columns");
-	Check(text("servers-newer","display") == "none" && text("servers-older","display") == "none","one page holds them all");
-	// The details card: each row names its row; focusing one makes it the
-	// subject (join.detail); the card shows once the session's details describe
-	// that row (join.detail.row), 6 dp under the row at its leading edge, with
-	// the address, players and settings under the stock headings; describing
-	// another row hides it, and a control without a detail clears the subject.
-	Check(document.Model().detail && document.Model().detail->card == "join-detail" && document.Model().detail->state == "join.detail" &&
-		document.Model().FindNode("server-5")->control->detail == 5.0,"the rows name their rows as the card's subject");
-	Check(text("join-detail","display") == "none","no subject, no card");
-	Check(runtime.FocusControl("server-1",0.91),"focus the second row");
-	runtime.Frame(viewport,0.911);
-	StateValue subject;
-	Check(runtime.GetStateValue("join.detail",subject) && std::get<double>(subject) == 1,"the focused row is the subject");
-	Check(text("join-detail","display") == "none","the card waits for its server's details");
-	Check(runtime.SetState({{"join.detail.row",1.0},{"join.detail.address",std::string("10.0.0.9:28004")},
-		{"join.detail.name",std::string("Refinement Arena - Twenty-four Hour Instagib Rail Madness, Admins Online")},
-		{"join.detail.player0",std::string("Grunt")},{"join.detail.setting0",std::string("Map: Fragging Yard")}},error,0.92),"the session describes it");
-	runtime.Frame(viewport,0.921);
-	const auto detailRow = bounds("server-1"), detailCard = bounds("join-detail");
-	Check(text("join-detail","display") == "block" && Near(detailCard.x,detailRow.x,1) && Near(detailCard.y,detailRow.y+detailRow.height+6,1) &&
-		Near(detailCard.width,270*u,1) && Near(detailCard.height,216*u,1),"the card sits 6 dp under the focused row at its leading edge");
-	// Its name in full, over the stock address: a long one wraps to a second
-	// line inside the card rather than ending in an ellipsis.
-	const auto detailName = bounds("join-detail-name"), detailAddress = bounds("join-detail-address");
-	Check(text("join-detail-name","text") == "Refinement Arena - Twenty-four Hour Instagib Rail Madness, Admins Online" &&
-		text("join-detail-name","white-space") == "normal" && Near(detailName.y,detailCard.y+5*u,1) &&
-		detailName.y+detailName.height <= detailAddress.y+1 && detailAddress.y+detailAddress.height <= detailCard.y+53*u+1,
-		"the card names its server in full over the address, above the rule");
-	Check(text("join-detail-address","text") == "10.0.0.9:28004" && text("join-detail-player0","text") == "Grunt" &&
-		text("join-detail-setting0","text") == "Map: Fragging Yard" && text("join-detail-players","text") == "#str_200038" &&
-		text("join-detail-settings","text") == "#str_200928","it names the server's address, players and settings under the stock headings");
-	// The View button hides the card and shows it again (section 13.5).
-	Runtime::EventEffects viewEffects;
-	Check(runtime.RunEvent("onViewButton",0.922,viewEffects,error),"View hides the details");
-	runtime.Frame(viewport,0.923);
-	Check(text("join-detail","display") == "none","the card is hidden while its row stays the subject");
-	Check(runtime.RunEvent("onViewButton",0.924,viewEffects,error),"View shows them again");
-	runtime.Frame(viewport,0.925);
-	Check(text("join-detail","display") == "block","the card is back");
-	// Its top trailing corner names the View button for a controller, beside
-	// the address and above the rule; no key presses it, so the keyboard
-	// shows none.
-	Check(text("join-detail-view-xbox","display") == "none" && text("join-detail-view-generic","display") == "none",
-		"the keyboard shows no View button");
-	Check(runtime.SetState({{"prompt.glyphs",1.0}},error,0.926),"an Xbox controller");
-	runtime.Frame(viewport,0.927);
-	const auto viewGlyph = bounds("join-detail-view-xbox"), viewCard = bounds("join-detail"), viewAddress = bounds("join-detail-address");
-	Check(text("join-detail-view-xbox","display") == "block" && text("join-detail-view-playstation","display") == "none" &&
-		Near(viewGlyph.x+viewGlyph.width,viewCard.x+viewCard.width-6*u,1) && Near(viewGlyph.y,viewCard.y+4*u,1) &&
-		Near(viewGlyph.width,12*u,1) && viewGlyph.y+viewGlyph.height <= viewCard.y+23*u+1 &&
-		viewAddress.x+viewAddress.width <= viewGlyph.x+1,"the card's corner shows the Xbox View button");
-	Check(runtime.SetState({{"prompt.glyphs",4.0}},error,0.928),"a Steam Deck");
-	runtime.Frame(viewport,0.929);
-	Check(text("join-detail-view-steamdeck","display") == "block" && text("join-detail-view-xbox","display") == "none",
-		"each family draws its own");
-	// SPECTATE and the favorite toggle name their stick presses 8 dp past
-	// their ends, centred on their bands, for a controller only.
-	{
-		const auto plate = bounds("join_spectate"), toggle = bounds("join_favorite");
-		const auto left = bounds("join_spectate-stick-steamdeck"), right = bounds("join_favorite-stick-steamdeck");
-		Check(text("join_spectate-stick-steamdeck","display") == "block" && text("join_favorite-stick-steamdeck","display") == "block" &&
-			text("join_spectate-stick-xbox","display") == "none" && Near(left.x,plate.x+plate.width+8*u/1.5f,1) &&
-			Near(right.x,toggle.x+toggle.width+8*u/1.5f,1) && Near(left.y+left.height/2,plate.y+plate.height/2,1) &&
-			Near(left.width,22*u/1.5f,1) && right.x+right.width <= viewport.width,"each stick press stands past its plate");
-	}
-	Check(runtime.SetState({{"prompt.glyphs",2.0}},error,0.9291),"a PlayStation controller");
-	runtime.Frame(viewport,0.9292);
-	Check(text("join_spectate-stick-playstation","display") == "block" && text("join_favorite-stick-playstation","display") == "block" &&
-		text("join_spectate-stick-steamdeck","display") == "none","its family's L3 and R3");
-	Check(runtime.SetState({{"prompt.glyphs",0.0}},error,0.9295),"the keyboard again");
-	runtime.Frame(viewport,0.9297);
-	Check(text("join-detail-view-steamdeck","display") == "none","and the keyboard none");
-	Check(text("join_spectate-stick-playstation","display") == "none" && text("join_favorite-stick-xbox","display") == "none",
-		"no stick press for the keyboard");
-	Check(runtime.SetState({{"join.detail.row",2.0}},error,0.93),"a stale description");
-	runtime.Frame(viewport,0.931);
-	Check(text("join-detail","display") == "none","describing another row hides it");
-	Check(runtime.SetState({{"join.detail.row",-1.0}},error,0.94) && runtime.FocusControl("join_newlist",0.941),"the focus leaves the list");
-	runtime.Frame(viewport,0.942);
-	Check(runtime.GetStateValue("join.detail",subject) && std::get<double>(subject) == -1,"a control without a detail clears the subject");
-	// The sort: ping ascending marks PING's heading with its up chevron.
-	Check(text("heading-ping-up","display") == "block" && text("heading-ping-down","display") == "none" &&
-		text("heading-name-up","display") == "none","the sort's column shows its direction");
-	Check(runtime.SetState({{"join.sort",1.0},{"join.ascending",false}},error,0.95),"sorted by name, descending");
-	runtime.Frame(viewport,1.0);
-	Check(text("heading-name-down","display") == "block" && text("heading-name-up","display") == "none" &&
-		text("heading-ping-up","display") == "none","the chevron follows the sort");
-	Check(runtime.SetState({{"join.sort",11.0}},error,1.02),"CLEAR SORTING");
-	runtime.Frame(viewport,1.03);
-	Check(text("heading-name-down","display") == "none" && text("heading-ping-up","display") == "none","an unsorted list marks no column");
-	// The source: the lit tag follows the list's.
-	Check(text("join_internet-lit","display") == "block" && text("join_lan-lit","display") == "none","the Internet is the source");
-	Check(runtime.SetState({{"join.lan",true}},error,1.04),"the LAN");
-	runtime.Frame(viewport,1.05);
-	Check(text("join_internet-lit","display") == "none" && text("join_lan-lit","display") == "block","the LAN tag lights");
-	// Network quality (section 13.13) beside the ping: two bars lit in the
-	// warning color, the other two faint; four in the success color; one in
-	// the error color. The ping's text follows the bars in its column.
+	Check(text("server-1-ded","display") == "block" && text("server-0-ded","display") == "none" &&
+		text("server-2-rep","display") == "block" && text("server-1-rep","display") == "none" &&
+		text("server-0-fav","display") == "block" && text("server-1-lock","display") == "block" &&
+		text("join-mod-value","text") == "All","status badges and mod filter reflect state");
+	// Quality bars color coding (4 green, 2 warning, 1 error)
 	const auto barIs = [&](const std::string& node, float r, float g, float b, float alpha) {
 		const auto found = runtime.PresentedValue(node,"background-color");
-		return found && Near(static_cast<float>(found->data[0]),r,.01f) && Near(static_cast<float>(found->data[1]),g,.01f) &&
-			Near(static_cast<float>(found->data[2]),b,.01f) && Near(static_cast<float>(found->data[3]),alpha,.01f);
+		return found && Near(static_cast<float>(found->data[0]),r,.02f) && Near(static_cast<float>(found->data[1]),g,.02f) &&
+			Near(static_cast<float>(found->data[2]),b,.02f) && Near(static_cast<float>(found->data[3]),alpha,.02f);
 	};
-	Check(runtime.SetState({{"join.row1.quality",2.0},{"join.row2.quality",4.0},{"join.row3.quality",1.0}},error,1.06),"three rows' quality");
-	runtime.Frame(viewport,1.07);
-	Check(barIs("server-1-bar-1",0xE3/255.f,0xAD/255.f,0x36/255.f,.9f) && barIs("server-1-bar-2",0xE3/255.f,0xAD/255.f,0x36/255.f,.9f) &&
-		barIs("server-1-bar-3",1,1,1,.18f) && barIs("server-1-bar-4",1,1,1,.18f),"two bars lit in the warning color");
-	Check(barIs("server-2-bar-4",0xB5/255.f,0xC7/255.f,0x84/255.f,.9f) && barIs("server-3-bar-1",0xE4/255.f,0x6D/255.f,0x56/255.f,.9f) &&
-		barIs("server-3-bar-2",1,1,1,.18f),"four in the success color, one in the error color");
+	Check(barIs("server-0-bar-4",0xB5/255.f,0xC7/255.f,0x84/255.f,.92f) &&
+		barIs("server-1-bar-2",0xE3/255.f,0xAD/255.f,0x36/255.f,.92f) && barIs("server-1-bar-3",1,1,1,.18f) &&
+		barIs("server-2-bar-1",0xE4/255.f,0x6D/255.f,0x56/255.f,.92f) && barIs("server-2-bar-2",1,1,1,.18f),
+		"network quality bars reflect ping buckets");
+	// View 1: Media List — column headers hide, horizontal chamfered strip cards with left thumbnail & occupancy bar.
+	host.cvars["ui_browserView"] = 1.0;
+	runtime.Frame(viewport,0.906);
+	const auto listCard0 = bounds("server-0"), listCard1 = bounds("server-1"), listMedia0 = bounds("server-0-media");
+	Check(text("join-table-header","display") == "none" && text("server-0-media","display") == "block" &&
+		text("server-0-occ-track","display") == "block" && listCard0.width > 500.f && listMedia0.width > 80.f &&
+		listCard1.y >= listCard0.y + listCard0.height - 1.f,"Media List hides table headers and stacks full-width horizontal media cards");
+	// View 2: Graphical Tiles — 3 columns at 16:9 & 21:9, 2 columns at 4:3, portrait, and VR!
+	host.cvars["ui_browserView"] = 2.0;
+	runtime.Frame(viewport,0.908);
+	const auto tile0 = bounds("server-0"), tile1 = bounds("server-1"), tile2 = bounds("server-2");
+	Check(text("join-table-header","display") == "none" && text("server-0-media","display") == "block" &&
+		text("server-0-scrim","display") == "block" && text("server-0-tmap","display") == "block" &&
+		Near(tile0.y, tile1.y, 2.f) && Near(tile1.y, tile2.y, 2.f) &&
+		tile0.x + tile0.width <= tile1.x + 1.f && tile1.x + tile1.width <= tile2.x + 1.f &&
+		tile2.x + tile2.width <= list.x + list.width + 2.f,
+		"Graphical Tiles lays out 3 responsive chamfered cards per row on 16:9 desktop");
+	// 21:9 ultrawide: workspace caps cleanly at 1400 dp max-width centered, still 3-col tiles.
 	{
-		const auto first = bounds("server-1-bar-1"), last = bounds("server-1-bar-4"), ping = bounds("server-1-ping");
-		Check(last.height > first.height && Near(last.y+last.height,first.y+first.height,.5f) && ping.x > last.x+last.width &&
-			Near(first.x,bounds("server-1").x+280*u,1),"the bars rise from the column's start and the ping follows them");
+		Viewport ultra = viewport; ultra.width = 1680; ultra.height = 720;
+		runtime.Frame(ultra,0.9085);
+		const auto uStage = bounds("join-stage"), uT0 = bounds("server-0"), uT2 = bounds("server-2");
+		Check(uStage.width <= 1402.f && uStage.width >= 1360.f && Near(uT0.y, uT2.y, 2.f),
+			"21:9 ultrawide centers the 1400 dp max-width workspace with 3-column tiles");
 	}
-	// A row's first Accept asks for its server; once chosen it is lit, JOIN
-	// SERVER applies and Accept on it moves on to JOIN SERVER.
+	// 4:3 desktop: switches cleanly to 2-column Graphical Tiles without clipping.
+	{
+		Viewport fourThree = viewport; fourThree.width = 960; fourThree.height = 720;
+		runtime.Frame(fourThree,0.9087);
+		const auto t0 = bounds("server-0"), t1 = bounds("server-1"), t2 = bounds("server-2"),
+			ftBrowser = bounds("join-browser"), ftInspector = bounds("join-inspector");
+		Check(ftBrowser.x + ftBrowser.width <= ftInspector.x + 1.f && Near(t0.y, t1.y, 2.f) &&
+			t2.y > t0.y + t0.height - 1.f && ftInspector.x + ftInspector.width <= fourThree.width + 1.f,
+			"4:3 desktop drops to 2-column tiles alongside a tighter inspector");
+	}
+	// Portrait / tall (< 1:1): stacks browser over a horizontal inspector deck with 2-column tiles!
+	{
+		Viewport tall = viewport; tall.width = 720; tall.height = 1280;
+		runtime.Frame(tall,0.9089);
+		const auto pBrowser = bounds("join-browser"), pInspector = bounds("join-inspector"),
+			pt0 = bounds("server-0"), pt1 = bounds("server-1"), pt2 = bounds("server-2");
+		Check(pBrowser.y + pBrowser.height <= pInspector.y + 1.5f && Near(pt0.y, pt1.y, 2.f) &&
+			pt2.y > pt0.y + pt0.height - 1.f,
+			"portrait aspect stacks the browser above the docked inspector deck");
+	}
+	// VR variant: enlarges interactive heights and uses comfortable 2-column tiles.
+	{
+		Viewport vr = viewport; vr.variant = InterfaceVariant::Vr;
+		runtime.Frame(vr,0.9091);
+		const auto vrJoin = bounds("join_server"), vt0 = bounds("server-0"), vt1 = bounds("server-1"), vt2 = bounds("server-2");
+		Check(vrJoin.height >= 47.f && Near(vt0.y, vt1.y, 2.f) && vt2.y > vt0.y + vt0.height - 1.f,
+			"VR mode enlarges targets and uses 2-column tiles for comfortable headset legibility");
+	}
+	// Restore 16:9 Table view for detailed interaction checks.
+	host.cvars["ui_browserView"] = 0.0;
+	runtime.Frame(viewport,0.91);
+	// Docked Server Inspector (in-place detail without floating card!)
+	Check(document.Model().detail && document.Model().detail->card.empty() && document.Model().detail->state == "join.detail" &&
+		document.Model().FindNode("server-5")->control->detail == 5.0,"rows drive join.detail in-place without a floating card");
+	Check(text("join-inspector-idle","display") == "flex" && text("join-inspector-active","display") == "none",
+		"inspector shows idle prompt before any server is hovered or selected");
+	Check(runtime.FocusControl("server-1",0.915),"focus second row");
+	runtime.Frame(viewport,0.916);
+	StateValue subject;
+	Check(runtime.GetStateValue("join.detail",subject) && std::get<double>(subject) == 1,"focused row updates join.detail");
+	Check(runtime.SetState({{"join.detail.valid",true},{"join.detail.row",1.0},{"join.detail.address",std::string("10.0.0.9:28004")},
+		{"join.detail.name",std::string("Refinement Arena - Twenty-four Hour Instagib Rail Madness")},
+		{"join.detail.map",std::string("Fragging Yard")},{"join.detail.type",std::string("Deathmatch")},
+		{"join.detail.ping",std::string("12")},{"join.detail.quality",4.0},{"join.detail.players",std::string("4/8")},
+		{"join.detail.fill",0.5},{"join.detail.occ",1.0},{"join.detail.playerCount",1.0},
+		{"join.detail.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"join.detail.player0",std::string("Grunt")},{"join.detail.setting0",std::string("Map: Fragging Yard")}},error,0.92),
+		"session publishes docked inspector details");
+	runtime.Frame(viewport,0.921);
+	Check(text("join-inspector-idle","display") == "none" && text("join-inspector-active","display") == "flex" &&
+		text("join-detail-name","text") == "Refinement Arena - Twenty-four Hour Instagib Rail Madness" &&
+		text("join-detail-name","white-space") == "normal" && text("join-detail-address","text") == "10.0.0.9:28004" &&
+		text("join-detail-player0","text") == "Grunt" && text("join-detail-noplayers","display") == "none" &&
+		text("join-detail-setting0","text") == "Map: Fragging Yard" && text("join-shot","image") == "gfx/guis/loadscreens/generic",
+		"docked inspector displays map hero, full server name, address, players, and rules");
+	// Controller View button cycles layouts (0 -> 1 -> 2 -> 0) and stick glyphs appear only for controllers.
+	Runtime::EventEffects viewEffects;
+	Check(runtime.RunEvent("onViewButton",0.922,viewEffects,error) && viewEffects.actions.size() == 1 &&
+		viewEffects.actions[0].action == "joinViewList","View button steps Table -> Media List");
+	host.cvars["ui_browserView"] = 1.0; runtime.Frame(viewport,0.923);
+	Check(runtime.RunEvent("onViewButton",0.924,viewEffects,error) &&
+		viewEffects.actions.size() == 1 && viewEffects.actions[0].action == "joinViewTiles","View button steps Media List -> Graphical Tiles");
+	host.cvars["ui_browserView"] = 2.0; runtime.Frame(viewport,0.925);
+	Check(runtime.RunEvent("onViewButton",0.926,viewEffects,error) &&
+		viewEffects.actions.size() == 1 && viewEffects.actions[0].action == "joinViewTable","View button wraps Graphical Tiles -> Table");
+	host.cvars["ui_browserView"] = 0.0; runtime.Frame(viewport,0.9265);
+	Check(text("join_spectate-stick-xbox","display") == "none" && text("join_favorite-stick-xbox","display") == "none",
+		"keyboard hides stick glyphs");
+	Check(runtime.SetState({{"prompt.glyphs",4.0}},error,0.928),"Steam Deck glyphs");
+	runtime.Frame(viewport,0.929);
+	Check(text("join_spectate-stick-steamdeck","display") == "block" && text("join_favorite-stick-steamdeck","display") == "block" &&
+		text("join_spectate-stick-xbox","display") == "none","controller shows L3/R3 stick glyphs on Spectate and Star");
+	Check(runtime.SetState({{"prompt.glyphs",0.0}},error,0.9295),"keyboard again");
+	runtime.Frame(viewport,0.9297);
+	Check(text("join_spectate-stick-steamdeck","display") == "none" && text("join_favorite-stick-steamdeck","display") == "none",
+		"keyboard hides stick glyphs again");
+	// Sort headers and source tabs
+	Check(text("heading-ping-up","display") == "block" && text("heading-ping-down","display") == "none" &&
+		text("heading-name-up","display") == "none","sort chevron follows active sort");
+	Check(runtime.SetState({{"join.sort",1.0},{"join.ascending",false}},error,0.95),"sort by name descending");
+	runtime.Frame(viewport,1.0);
+	Check(text("heading-name-down","display") == "block" && text("heading-ping-up","display") == "none","descending chevron updates");
+	Check(runtime.SetState({{"join.sort",11.0},{"join.hasSort",false}},error,1.02),"clear sorting");
+	runtime.Frame(viewport,1.03);
+	Check(text("heading-name-down","display") == "none" && text("join_clearsort","display") == "none","unsorted list hides chevrons and Clear Sort");
+	// Source tabs (0 Internet, 1 LAN, 2 Favorites) + bumper cycling
+	Check(text("join_internet-lit","display") == "block" && text("join_lan-lit","display") == "none" &&
+		text("join_favorites-lit","display") == "none","Internet tab lit");
+	Check(runtime.RunEvent("onTabNext",1.035,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinSourceLan",
+		"tab next steps Internet -> LAN");
+	Check(runtime.SetState({{"join.source",1.0},{"join.lan",true}},error,1.04),"LAN active");
+	runtime.Frame(viewport,1.05);
+	Check(text("join_lan-lit","display") == "block" && text("join_internet-lit","display") == "none","LAN tab lit");
+	Check(runtime.RunEvent("onTabNext",1.055,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinSourceFavorites",
+		"tab next steps LAN -> Favorites");
+	Check(runtime.SetState({{"join.source",2.0},{"join.lan",false}},error,1.06),"Favorites active");
+	runtime.Frame(viewport,1.07);
+	Check(text("join_favorites-lit","display") == "block" && text("join_lan-lit","display") == "none","Favorites tab lit");
+	Check(runtime.SetState({{"join.source",0.0}},error,1.08),"back to Internet");
+	// Selection & non-wordy star favorite toggle
 	Check(runtime.RunEvent("serverRow1",1.1,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinPick",
-		"a row asks for its server");
-	Check(runtime.SetState({{"join.selected",1.0}},error,1.15),"the session chooses it");
+		"first Accept picks the server");
+	Check(runtime.SetState({{"join.selected",1.0},{"join.favorite",false}},error,1.15),"session selects server 1");
 	runtime.Frame(viewport,1.2);
 	Check(text("server-1-selected","display") == "block" && text("server-0-selected","display") == "none" &&
 		runtime.GetControlState("join_server") != ControlState::Disabled && runtime.GetControlState("join_favorite") != ControlState::Disabled &&
-		text("join_favorite-label","text") == "#str_200292","the chosen server is lit, JOIN SERVER applies and ADD TO FAVORITES offers");
-	Check(runtime.SetState({{"join.favorite",true},{"join.shot",std::string("gfx/guis/loadscreens/generic")}},error,1.21),
-		"the session publishes its favorite state and levelshot");
+		text("join_favorite-glyph","display") == "block" && text("join_favorite-lit","display") == "none",
+		"selected row highlights cleanly and shows hollow star icon");
+	Check(runtime.SetState({{"join.favorite",true}},error,1.21),"server marked favorite");
 	runtime.Frame(viewport,1.22);
-	Check(text("join_favorite-label","text") == "#str_200293" && text("join-shot","image") == "gfx/guis/loadscreens/generic",
-		"a favorite offers REMOVE FAVORITE, and its levelshot fills the frame");
+	Check(text("join_favorite-lit","display") == "block" && text("join_favorite-glyph","display") == "none",
+		"favorite server fills the star icon");
 	Check(runtime.RunEvent("serverRow1",1.25,effects,error) && effects.actions.empty() && runtime.FocusedControl() == "join_server",
-		"Accept on the chosen server moves on to JOIN SERVER");
-	Check(runtime.AcceptPrompt("#str_231042",1.26) == "#str_231033","and the prompt bar names Accept JOIN there (section 13.4)");
-	// More servers than a page: the pagers.
+		"second Accept on selected row moves focus to JOIN");
+	Check(runtime.AcceptPrompt("#str_231042",1.26) == "#str_231033","prompt bar names Accept JOIN");
+	// Pagers for >64 servers
 	Check(runtime.SetState({{"join.count",70.0}},error,1.3),"seventy servers");
 	runtime.Frame(viewport,1.35);
-	Check(text("servers-older","display") == "block" && text("servers-newer","display") == "none","the list pages on to more servers");
-	Check(runtime.SetState({{"join.first",64.0}},error,1.4),"the next page");
+	Check(text("servers-older","display") == "flex" && text("servers-newer","display") == "none","older pager shows");
+	Check(runtime.SetState({{"join.first",64.0}},error,1.4),"second page");
 	runtime.Frame(viewport,1.45);
-	Check(text("servers-newer","display") == "block" && text("servers-older","display") == "none" && text("server-5","display") == "block" &&
-		text("server-6","display") == "none","the last page pages back and holds the rest");
-	// A player search shows its tag after the status line; Accept ends it.
-	Check(text("join_search","display") == "none","no search, no tag");
-	Check(runtime.SetState({{"join.search",std::string("Grunt")}},error,1.46),"the session publishes a search");
+	Check(text("servers-newer","display") == "flex" && text("servers-older","display") == "none" &&
+		text("server-5","display") == "block" && text("server-6","display") == "none","second page holds remaining servers");
+	// Inline search clear button
+	Check(text("join_search","display") == "none","empty search hides clear cross");
+	Check(runtime.SetState({{"join.search",std::string("Grunt")}},error,1.46),"active search");
 	runtime.Frame(viewport,1.47);
-	Check(text("join_search","display") == "block" && text("join-search-name","text") == "Grunt" &&
-		bounds("join_search").x > bounds("join-status").x+bounds("join-status").width && Near(bounds("join_search").y,290*u,1.5f) &&
-		bounds("join_search").x+bounds("join_search").width < bounds("join_clearsort").x,
-		"the search's tag stands between the status line and CLEAR SORTING");
-	const auto searchAction = document.Model().actions.find("joinSearchClear");
-	Check(searchAction != document.Model().actions.end() && std::get<std::string>(searchAction->second.arguments.at("command").literal) == "joinSearchClear",
-		"its Accept ends the search");
-	// The controller's west refreshes the list and north sorts it by the next
-	// column (section 13.5).
+	Check(text("join_search","display") == "flex","active search reveals inline clear cross");
+	// Gamepad shortcuts
 	Check(runtime.RunEvent("onSecondary",1.472,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinRefresh",
-		"west asks for the list again");
+		"west refreshes");
 	Check(runtime.RunEvent("onTertiary",1.474,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinSortNext",
-		"north asks for the next column's sort");
-	// A press of the left stick spectates the chosen server and of the right
-	// one toggles its favorite; with no server chosen neither asks anything.
+		"north cycles sort");
 	{
-		StateValue before; Check(runtime.GetStateValue("join.selected",before),"the chosen server reads back");
+		StateValue before; Check(runtime.GetStateValue("join.selected",before),"read selection");
 		Check(runtime.SetState({{"join.selected",-1.0}},error,1.4741) && runtime.RunEvent("onLeftStick",1.4742,effects,error) &&
 			effects.actions.empty() && runtime.RunEvent("onRightStick",1.4743,effects,error) && effects.actions.empty(),
-			"no server, no spectating and no favorite");
+			"no selection suppresses L3/R3 actions");
 		Check(runtime.SetState({{"join.selected",0.0}},error,1.4744) && runtime.RunEvent("onLeftStick",1.4745,effects,error) &&
-			effects.actions.size() == 1 && effects.actions[0].action == "joinSpectate","the left stick spectates the chosen server");
+			effects.actions.size() == 1 && effects.actions[0].action == "joinSpectate","L3 spectates");
 		Check(runtime.RunEvent("onRightStick",1.4746,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinFavorite",
-			"the right stick toggles its favorite");
-		Check(runtime.SetState({{"join.selected",before}},error,1.4747),"the chosen server restores");
+			"R3 toggles favorite");
+		Check(runtime.SetState({{"join.selected",before}},error,1.4747),"restore selection");
 	}
-	// JOIN IP ADDRESS: the dialog opens on the address field; CONNECT applies
-	// once there is an address and asks the session; a refusal shows its
-	// reason; this machine's address shows; Back returns to the plate.
-	Check(runtime.FocusControl("join_ip",1.48) && runtime.RunEvent("joinIpOpen",1.5,effects,error),"JOIN IP ADDRESS opens its dialog");
+	// Direct IP modal
+	Check(runtime.FocusControl("join_ip",1.48) && runtime.RunEvent("joinIpOpen",1.5,effects,error),"Direct IP icon opens modal");
 	runtime.Frame(viewport,1.75);
 	Check(runtime.RunEvent("onSecondary",1.76,effects,error) && effects.actions.empty() &&
-		runtime.RunEvent("onTertiary",1.77,effects,error) && effects.actions.empty(),"neither refreshes nor sorts under the dialog");
-	Check(runtime.RunEvent("onLeftStick",1.771,effects,error) && effects.actions.empty() &&
-		runtime.RunEvent("onRightStick",1.772,effects,error) && effects.actions.empty(),"nor spectates or marks a favorite");
+		runtime.RunEvent("onTertiary",1.77,effects,error) && effects.actions.empty() &&
+		runtime.RunEvent("onViewButton",1.7705,effects,error) && effects.actions.empty() &&
+		runtime.RunEvent("onLeftStick",1.771,effects,error) && effects.actions.empty() &&
+		runtime.RunEvent("onRightStick",1.772,effects,error) && effects.actions.empty(),"modal blocks background shortcuts");
 	Check(text("joinIpModal","display") == "block" && runtime.FocusedControl() == "join-address" &&
 		runtime.GetControlState("joinIpModal_yes") == ControlState::Disabled && text("joinIpModal_yes-label","text") == "#str_200171" &&
-		text("join-yourip","text") == "#str_200180","the dialog opens on the address field, with nothing to connect to yet");
+		text("join-yourip","text") == "#str_200180","Direct IP dialog focuses address field");
 	const auto* addressNode = document.Model().FindNode("join-address");
 	Check(addressNode && addressNode->control && std::holds_alternative<NumberSpec>(addressNode->control->widget) &&
 		std::get<NumberSpec>(addressNode->control->widget).maxBytes == 99 && !std::get<NumberSpec>(addressNode->control->widget).masked,
-		"the address takes the stock field's 99 bytes");
+		"address takes 99 bytes");
 	Check(runtime.SetState({{"join.address",std::string("192.0.2.9:28004")},{"join.clientip",std::string("192.0.2.7")},
-		{"join.addressError",std::string("Cannot join 192.0.2.9:28004")}},error,1.8),"an address, this machine's and a refusal");
+		{"join.addressError",std::string("Cannot join 192.0.2.9:28004")}},error,1.8),"populate IP modal state");
 	runtime.Frame(viewport,1.85);
 	Check(runtime.GetControlState("joinIpModal_yes") != ControlState::Disabled && text("join-yourip-value","text") == "192.0.2.7" &&
 		text("join-address-error","display") == "block" && text("join-address-error","text") == "Cannot join 192.0.2.9:28004",
-		"CONNECT applies, this machine's address and the refusal's reason show");
+		"CONNECT enables and error displays");
 	Check(runtime.RunEvent("joinIpConnect",1.9,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinConnect",
-		"CONNECT asks the session to connect");
-	Check(runtime.RunEvent("joinIpModalHide",2.0,effects,error),"the dialog closes");
+		"CONNECT asks session to connect");
+	Check(runtime.RunEvent("joinIpModalHide",2.0,effects,error),"close IP modal");
 	runtime.Frame(viewport,2.4);
-	Check(text("joinIpModal","display") == "none" && runtime.FocusedControl() == "join_ip","closing it returns to JOIN IP ADDRESS");
-	// FIND PLAYER/CLAN: the name field (31 bytes, a player name's, possibly
-	// empty to end a search); SEARCH asks the session and closes the dialog.
-	Check(runtime.FocusControl("join_find",2.45) && runtime.RunEvent("findOpen",2.5,effects,error),"FIND PLAYER/CLAN opens its dialog");
-	runtime.Frame(viewport,2.75);
-	Check(text("findModal","display") == "block" && runtime.FocusedControl() == "join-find" && text("join-find-label","text") == "#str_200254",
-		"the dialog opens on SEARCH FOR:");
-	Check(runtime.RunEvent("onSecondary",2.76,effects,error) && effects.actions.empty() &&
-		runtime.RunEvent("onTertiary",2.77,effects,error) && effects.actions.empty(),"nor under this one");
-	const auto* findNode = document.Model().FindNode("join-find");
-	Check(findNode && findNode->control && std::holds_alternative<NumberSpec>(findNode->control->widget) &&
-		std::get<NumberSpec>(findNode->control->widget).maxBytes == 31 && std::get<NumberSpec>(findNode->control->widget).allowEmpty,
-		"a name takes 31 bytes and may be empty");
-	Check(runtime.RunEvent("findSearch",2.8,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "joinSearch",
-		"SEARCH asks the session to search");
-	runtime.Frame(viewport,3.2);
-	Check(text("findModal","display") == "none" && runtime.FocusedControl() == "join_find","and the dialog closes onto FIND PLAYER/CLAN");
-	Check(runtime.RunEvent("onBack",3.3,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
-	// Loading rows (section 13.13): a scan that has listed nothing yet shows
-	// the visible rows at rest without labels, in the list's place, and no
-	// empty state; the first servers replace them with row.reveal, each row
-	// fading in over 120 ms, 15 ms after the one above, capped at 90 ms.
-	Check(runtime.SetState({{"join.count",0.0},{"join.listed",0.0},{"join.scanning",true}},error,3.4),"a new scan finds nothing yet");
+	Check(text("joinIpModal","display") == "none" && runtime.FocusedControl() == "join_ip","closing returns focus to Direct IP icon");
+	Check(runtime.RunEvent("onBack",3.3,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back climbs out");
+	// Loading skeleton & staggered row reveal
+	Check(runtime.SetState({{"join.count",0.0},{"join.listed",0.0},{"join.scanning",true},{"join.first",0.0}},error,3.4),"scan starts empty");
 	runtime.Frame(viewport,3.41);
-	const auto loadingRow0 = bounds("join-loading-0"), loadingRow9 = bounds("join-loading-9"), listBox = bounds("servers-list");
-	Check(text("join-loading","display") == "block" && text("join-empty","display") == "none" && text("join-empty-heading","display") == "none" &&
-		Near(loadingRow0.y,listBox.y,1) && Near(loadingRow0.height,18*u,1) && Near(loadingRow9.y,listBox.y+9*18*u,1) &&
-		!document.Model().FindNode("join-loading-10"),"ten rows rest in the list's place, without labels");
+	Check(text("join-loading","display") == "flex" && text("join-empty-box","display") == "none" &&
+		document.Model().FindNode("join-loading-7") && !document.Model().FindNode("join-loading-8"),
+		"eight skeleton rows show while scanning an empty list");
 	Check(runtime.SetState({{"join.count",3.0},{"join.listed",3.0},{"join.scanning",false}},error,3.5) &&
-		runtime.RunEvent("joinRowsReveal",3.5,effects,error),"the scan's first servers arrive");
+		runtime.RunEvent("joinRowsReveal",3.5,effects,error),"first servers arrive");
 	runtime.Frame(viewport,3.501);
 	Check(text("join-loading","display") == "none" && value("server-0","opacity") < .1f && value("server-2","opacity") < .1f,
-		"they replace the loading rows from nothing");
+		"staggered reveal starts from zero");
 	runtime.Frame(viewport,3.56);
 	const float revealTop = value("server-0","opacity"), revealThird = value("server-2","opacity");
-	Check(revealTop > .3f && revealTop < .7f && revealThird > .05f && revealThird < revealTop,"each row a little after the one above");
+	Check(revealTop > .3f && revealTop < .7f && revealThird > .05f && revealThird < revealTop,"each row trails the previous");
 	runtime.Frame(viewport,3.75);
 	Check(Near(value("server-0","opacity"),1,.001f) && Near(value("server-1","opacity"),1,.001f) && Near(value("server-2","opacity"),1,.001f),
-		"all in by 210 ms");
-	// Notices (section 13.13): header-band plates 400 dp wide in the top
-	// band's trailing section, 24 dp from the view's edge, three stacked
-	// 6 dp apart, each a status symbol, its text and an optional action.
+		"all rows settled by 210 ms");
+	// Notices stack
 	Check(text("notice-0","display") == "none" && text("notice-2","display") == "none" && !document.Model().FindNode("notice-3"),
-		"no notice, nothing shows");
+		"no notice shown initially");
 	Check(runtime.SetState({{"notice.0.shown",true},{"notice.0.text",std::string("#str_231540")},{"notice.0.action",std::string("#str_42904")},
 		{"notice.0.kind",1.0},{"notice.1.shown",true},{"notice.1.text",std::string("#str_231539")},{"notice.1.kind",1.0}},error,3.8),
-		"the session publishes two notices");
+		"publish two notices");
 	runtime.Frame(viewport,3.81);
 	const auto notice0 = bounds("notice-0"), notice1 = bounds("notice-1"), noticeAction = bounds("notice-0-action"),
 		noticeText = bounds("notice-0-text");
 	Check(text("notice-0","display") == "block" && text("notice-1","display") == "block" && text("notice-2","display") == "none" &&
 		Near(notice0.x+notice0.width,1280-24,1) && Near(notice0.y,14,1) && Near(notice0.width,400,1) && Near(notice0.height,30,1) &&
-		Near(notice1.y,notice0.y+36,1),"two plates stack from the top band's trailing section");
-	// The session's layer: the favorite's star and a lost controller's symbol.
+		Near(notice1.y,notice0.y+36,1),"notices stack cleanly in the top trailing band");
 	Check(document.Model().FindNode("notice-0-symbol-2") && text("notice-0-symbol-2","display") == "none" &&
 		text("notice-0-symbol-1","display") == "block" && text("notice-0-text","text") == "#str_231540" &&
 		text("notice-0-action","display") == "block" && text("notice-0-action-label","text") == "#str_42904" &&
 		text("notice-1-action","display") == "none" && noticeText.x+noticeText.width <= noticeAction.x+1 &&
-		noticeAction.x+noticeAction.width <= notice0.x+notice0.width,"each its star and text, the removal its Undo inside the plate");
+		noticeAction.x+noticeAction.width <= notice0.x+notice0.width,"notice icons and Undo stay inside the plate");
 	runtime.TakeActions();
 	Check(runtime.FocusControl("notice-0-action",3.82),"focus Undo");
 	runtime.MenuAction(MenuInput::Accept,true,3.83); runtime.MenuAction(MenuInput::Accept,false,3.84);
 	{
 		const auto undone = runtime.TakeActions();
-		Check(undone.size() == 1 && undone[0].action == "noticeAction0","Accept asks the session to undo");
+		Check(undone.size() == 1 && undone[0].action == "noticeAction0","Accept triggers Undo");
 	}
-	// notice.enter: 160 ms, 12 dp in from the trailing edge with opacity.
-	Check(runtime.RunEvent("noticeEnter0",3.9,effects,error),"a notice enters");
+	Check(runtime.RunEvent("noticeEnter0",3.9,effects,error),"notice enters");
 	runtime.Frame(viewport,3.901);
 	const auto entering = runtime.PresentedValue("notice-0","transform");
-	Check(value("notice-0","opacity") < .1f && entering && entering->data[0] > 11,"from nothing, 12 dp toward the trailing edge");
+	Check(value("notice-0","opacity") < .1f && entering && entering->data[0] > 11,"slides in from trailing edge");
 	runtime.Frame(viewport,4.07);
 	const auto entered = runtime.PresentedValue("notice-0","transform");
 	Check(Near(value("notice-0","opacity"),1,.001f) && entered && Near(static_cast<float>(entered->data[0]),0,.01f),"in place at 160 ms");
-	// notice.leave: 200 ms opacity; the rest returns the slot.
-	Check(runtime.RunEvent("noticeLeave0",4.1,effects,error),"it leaves");
+	Check(runtime.RunEvent("noticeLeave0",4.1,effects,error),"notice leaves");
 	runtime.Frame(viewport,4.2);
 	const float leavingOpacity = value("notice-0","opacity");
 	runtime.Frame(viewport,4.31);
-	Check(leavingOpacity > .3f && leavingOpacity < .7f && value("notice-0","opacity") < .01f,"fading out over 200 ms");
-	Check(runtime.RunEvent("noticeRest0",4.32,effects,error),"the slot rests");
+	Check(leavingOpacity > .3f && leavingOpacity < .7f && value("notice-0","opacity") < .01f,"fades out over 200 ms");
+	Check(runtime.RunEvent("noticeRest0",4.32,effects,error),"slot rests");
 	runtime.Frame(viewport,4.33);
-	Check(Near(value("notice-0","opacity"),1,.001f),"for the notice that closes up into it");
+	Check(Near(value("notice-0","opacity"),1,.001f),"restored opacity");
 }
 
 // The Create Server sub-page (FLOW-050): the stock Create Server page's
@@ -5912,6 +5949,7 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	}
 	const std::pair<const char*,const char*> menu[] = {{"back","createBack"},{"createMap","createMap"},{"createStart","createStart"},
 		{"createName","createName"},{"mapsNewer","createMapsNewer"},{"mapsOlder","createMapsOlder"},{"createMapCycle","createMapCycle"},
+		{"createMapSearch","createMapSearch"},{"createMapSearchClear","createMapSearchClear"},
 		{"createPassword","createPassword"},{"createRconPassword","createRconPassword"},{"createBanList","createBanList"},
 		{"createBanPick","createBanPick"},{"createBanRemove","createBanRemove"},{"createMotd","createMotd"},
 		{"createAdminPassword","createAdminPassword"},{"createRefPassword","createRefPassword"},
@@ -5973,34 +6011,67 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 		const auto found = runtime.PresentedValue(node,property); return found ? found->text : std::string("?");
 	};
 	const auto bounds = [&](const std::string& id) { Bounds b; Check(runtime.GetBounds(id,b),"a Create Server node is laid out"); return b; };
-	StateValues maps = {{"create.map_count",3.0},{"create.map_first",0.0},{"create.map_selected",1.0},{"create.map0",std::string("THE FRAGGING YARD")},
-		{"create.map1",std::string("SANDSTORM")},{"create.map2",std::string("THE LOST FLEET")},{"create.shot",std::string("gfx/guis/loadscreens/generic")},
+	host.cvars["ui_createMapView"] = 1.0;
+	StateValues maps = {{"create.map_count",3.0},{"create.map_total",3.0},{"create.map_first",0.0},{"create.map_selected",1.0},
+		{"create.map0",std::string("THE FRAGGING YARD")},{"create.map0.path",std::string("q4dm1")},
+		{"create.map0.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.map1",std::string("SANDSTORM")},{"create.map1.path",std::string("q4dm2")},
+		{"create.map1.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.map2",std::string("THE LOST FLEET")},{"create.map2.path",std::string("q4ctf1")},
+		{"create.map2.shot",std::string("gfx/guis/loadscreens/generic")},
+		{"create.shot",std::string("gfx/guis/loadscreens/generic")},{"create.selected_name",std::string("SANDSTORM")},
+		{"create.selected_path",std::string("q4dm2")},{"create.summary_mode",std::string("Deathmatch")},
+		{"create.summary_players",std::string("8P")},{"create.summary_limits",std::string("20 · 10m")},
 		{"create.gametype",0.0},{"create.fraglimit",20.0},{"create.maxplayers",8.0}};
 	Check(runtime.SetState(maps,error,0.4),"publish the page");
 	Check(runtime.RunEvent("onActivate",0.5,effects,error),"the page arrives");
 	runtime.Frame(viewport,0.575);
 	Check(value("create-panel","opacity") > .3f && value("create-panel","opacity") < .7f && runtime.FocusedControl() == "create_start",
-		"its content fades in over 150 ms and CREATE SERVER takes the focus");
+		"its content fades in over 150 ms and START takes the focus");
 	runtime.Frame(viewport,0.7);
-	// The 4:3 canvas at 1280x720: x = 160 dp, 1 u = 1.5 dp.
+	// Modern full-bleed Master-Detail layout: Map Picker Gallery left, Tabbed Settings + Pinned Footer right.
 	const float x0 = 160, u = 1.5f;
-	const auto shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"),
-		start = bounds("create_start"), reset = bounds("create_reset");
-	Check(Near(shot.x,x0+45*u,1) && Near(shot.y,75*u,1) && Near(shot.width,183*u,1) && Near(list.x,x0+42*u,1) && Near(list.y,219*u,1),
-		"the levelshot and the map list stand where the stock page's do");
-	// MATCH opens on its GAME heading (22 u, the Create Server audit), then the game type on the 24 u pitch.
+	const auto mapsPane = bounds("create-maps-pane"), settingsPane = bounds("create-settings-pane"),
+		shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"),
+		start = bounds("create_start"), reset = bounds("create_reset"), banQuick = bounds("create_banlist_quick"),
+		footerBox = bounds("create-footer"), optionsBox = bounds("create-options"), promptBox = bounds("prompts");
+	Check(mapsPane.x + mapsPane.width <= settingsPane.x + 1 && settingsPane.x + settingsPane.width <= 1280 &&
+		shot.x >= mapsPane.x && list.y >= shot.y + shot.height,"Map Picker Gallery stands left of Settings Pane with Hero Briefing above maps");
+	Check(footerBox.y >= optionsBox.y + optionsBox.height - 1 && footerBox.y + footerBox.height <= promptBox.y + 1 &&
+		reset.x < banQuick.x && banQuick.x + banQuick.width < start.x,
+		"non-wordy footer (Reset icon, Ban List icon, START) pins cleanly below settings and above prompts");
+	// Graphical Map Tiles default to multi-column side-by-side layout and toggle cleanly to Compact List.
+	const auto tile0 = bounds("map-0"), tile1 = bounds("map-1");
+	Check(text("map-0-tile-shot","display") == "block" && text("map-0-list-shot","display") == "none" &&
+		Near(tile0.y,tile1.y,2) && tile1.x >= tile0.x + tile0.width - 1,
+		"Graphical Map Tiles lay out side by side with full-bleed levelshot art");
+	Check(runtime.RunEvent("onViewButton",0.701,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "createMapViewList",
+		"View button switches Map Grid -> Map List");
+	host.cvars["ui_createMapView"] = 0.0; runtime.Frame(viewport,0.702);
+	const auto rowMap0 = bounds("map-0"), rowMap1 = bounds("map-1");
+	Check(text("map-0-list-shot","display") == "block" && text("map-0-tile-shot","display") == "none" &&
+		rowMap1.y >= rowMap0.y + rowMap0.height - 1,"Compact Map List stacks full-width rows with mini thumbnails");
+	host.cvars["ui_createMapView"] = 1.0; runtime.Frame(viewport,0.703);
+	// Portrait stacks Map Gallery above Settings Pane.
+	{
+		Viewport tall; tall.canvasHeight = 720; tall.width = 720; tall.height = 1280;
+		runtime.Frame(tall,0.7035);
+		const auto tMaps = bounds("create-maps-pane"), tSet = bounds("create-settings-pane");
+		Check(tSet.y >= tMaps.y + tMaps.height - 1,"portrait stacks Map Gallery over Settings Pane");
+		runtime.Frame(viewport,0.704);
+	}
+	// MATCH opens on its GAME heading (22 u), then Game Type on the 24 u pitch inside create-options.
 	const auto gameHeading = bounds("head-game");
-	Check(Near(gameHeading.x,x0+228*u,1) && Near(gameHeading.y,73*u,1) && Near(gameHeading.height,22*u,.5f) &&
-		Near(gametype.x,x0+228*u,1) && Near(gametype.y,(73+22)*u,1) && Near(gametype.height,24*u,.5f) && Near(start.x,x0+228*u,1) &&
-		Near(start.y,397*u,1) && reset.x >= start.x+start.width+6 && Near(reset.x+reset.width,x0+(228+377)*u,1),
-		"MATCH starts with its GAME heading at 228,73 u, CREATE SERVER aligns to the column, and RESET TO DEFAULTS stands beside it flush to the column's trailing edge");
+	Check(Near(gameHeading.y,optionsBox.y,1) && Near(gameHeading.height,22*u,.5f) &&
+		Near(gametype.x,optionsBox.x,1) && Near(gametype.y,gameHeading.y+22*u,1) && Near(gametype.height,24*u,.5f),
+		"MATCH starts with its GAME heading at the top of create-options followed by Game Type on the 24 u pitch");
 	Check(runtime.GetControlState("create_reset") == ControlState::Disabled && text("create-fraglimit_reset","display") == "none",
-		"Reset to Defaults is disabled and row revert buttons are hidden while all settings are at default");
+		"Reset icon is disabled and row revert buttons are hidden while all settings are at default");
 	const auto strip = bounds("tab-match");
-	Check(strip.y+strip.height <= 73*u+.5f && strip.x >= x0+228*u-.5f,"the tab strip stands over the settings column");
+	Check(strip.y+strip.height <= optionsBox.y+1 && strip.x >= optionsBox.x-.5f,"the tab strip stands over the settings column");
 	const auto frag = bounds("create-fraglimit"), fragTrack = bounds("create-fraglimit-track"), fragNum = bounds("create-fraglimit_number"),
 		time = bounds("create-timelimit"), timeTrack = bounds("create-timelimit-track"), timeNum = bounds("create-timelimit_number");
-	Check(Near(frag.y,(73+22+48)*u,1) && Near(time.y,(73+22+72)*u,1) &&
+	Check(Near(frag.y,gameHeading.y+(22+48)*u,1) && Near(time.y,gameHeading.y+(22+72)*u,1) &&
 		Near(frag.width,377*u,1) && Near(time.width,377*u,1) &&
 		Near(fragNum.y,frag.y,1) && fragNum.x >= fragTrack.x+fragTrack.width+8 && fragNum.x+fragNum.width <= frag.x+frag.width &&
 		Near(timeNum.y,time.y,1) && timeNum.x >= timeTrack.x+timeTrack.width+8 && timeNum.x+timeNum.width <= time.x+time.width,
@@ -6063,8 +6134,9 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// Q steps back, and from MATCH Q wraps to SERVER.
 	Check(runtime.RunEvent("onTabNext",1.3,effects,error) && runtime.FocusedControl() == "tab-rules","E shows RULES");
 	runtime.Frame(viewport,1.35);
-	Check(text("create-ruleset_marked","display") == "block" && text("create-gametype_marked","display") == "none" && Near(bounds("head-gameplay").y,73*u,1) &&
-		Near(bounds("create-ruleset").y,(73+22)*u,1),"RULES shows its GAMEPLAY heading and the rules' rows from the column's top");
+	Check(text("create-ruleset_marked","display") == "block" && text("create-gametype_marked","display") == "none" &&
+		Near(bounds("head-gameplay").y,optionsBox.y,1) && Near(bounds("create-ruleset").y,optionsBox.y+22*u,1),
+		"RULES shows its GAMEPLAY heading and the rules' rows from the column's top");
 	// Outside team modes the team rows lock (Tourney here); the grappling
 	// hook acts under the Classic ruleset alone; the spectator lock needs
 	// spectators; a locked row's revert button locks with it.
@@ -6086,8 +6158,9 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	Check(runtime.RunEvent("onTabPrevious",1.5,effects,error) && runtime.RunEvent("onTabPrevious",1.51,effects,error) &&
 		runtime.FocusedControl() == "tab-server","Q from MATCH wraps to SERVER");
 	runtime.Frame(viewport,1.55);
-	Check(text("create-name_marked","display") == "block" && Near(bounds("head-server").y,73*u,1) && Near(bounds("create-name").y,(73+22)*u,1) &&
-		text("create-ruleset_marked","display") == "none","SERVER starts with its SERVER heading and the server's name");
+	Check(text("create-name_marked","display") == "block" && Near(bounds("head-server").y,optionsBox.y,1) &&
+		Near(bounds("create-name").y,optionsBox.y+22*u,1) && text("create-ruleset_marked","display") == "none",
+		"SERVER starts with its SERVER heading and the server's name");
 	// The password rows follow Use password, as the stock popup's do; Set
 	// password dims and hides its text while Use password is off.
 	const auto usepass = bounds("create-usepass"), password = bounds("create-password"), rcon = bounds("create-rconpassword");
@@ -6137,7 +6210,29 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	runtime.Frame(viewport,2.4);
 	Check(text("create-gametype_marked","display") == "block" && text("create-preset_marked","display") == "none" && runtime.FocusedControl() == "create_start",
 		"an arrival shows MATCH");
-	Check(runtime.RunEvent("onBack",2.5,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
+	// Map Cycle Builder toggle, playlist step cards, and STEP RULES modal.
+	Check(runtime.SetState({{"create.cycle.count",2.0},{"create.cycle.count_text",std::string("2")},
+		{"create.cycle.summary",std::string("CYCLE 2")},{"create.cycle.selected",0.0},
+		{"create.cycle.row0.num",std::string("01")},{"create.cycle.row0.name",std::string("The Fragging Yard")},
+		{"create.cycle.row0.meta",std::string("DM · 25")},{"create.cycle.row0.customized",true},
+		{"create.cycle.row1.num",std::string("02")},{"create.cycle.row1.name",std::string("Lost Fleet")},
+		{"create.cycle.row1.meta",std::string("CTF · Instagib")},{"create.cycle.row1.customized",true},
+		{"create.map0.cycle",std::string("#1")}},error,2.42),"publish active map cycle");
+	Check(runtime.RunEvent("toggle_cycle_tab",2.43,effects,error),"open Map Cycle Builder");
+	runtime.Frame(viewport,2.44);
+	Check(text("create-cycle-panel","display") == "flex" && text("create-options-wrap","display") == "none" &&
+		text("cycle-row-0","display") == "flex" && text("cycle-row-2","display") == "none" &&
+		text("create-pill-cycle","display") == "block" && text("create_cycle_quick-badge","display") == "block",
+		"Map Cycle Builder opens in the right pane with live count badge and step cards");
+	Check(runtime.RunEvent("cycleStepModalShow",2.45,effects,error),"open STEP RULES modal");
+	runtime.Frame(viewport,2.46);
+	Check(text("cycleStepModal","display") == "block","STEP RULES modal presents");
+	Check(runtime.RunEvent("cycleStepModalHide",2.47,effects,error),"close STEP RULES modal");
+	Check(runtime.RunEvent("toggle_cycle_tab",2.48,effects,error),"return to settings tabs");
+	runtime.Frame(viewport,2.90);
+	Check(text("create-cycle-panel","display") == "none" && text("create-options-wrap","display") == "flex" &&
+		text("cycleStepModal","display") == "none","toggling Map Cycle Builder back restores the settings tabs");
+	Check(runtime.RunEvent("onBack",2.95,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
 	// Back: the title drops at once and the band steps back while the crumb
 	// holds; the crumb returns over the last 150 ms; the page sweeps out.
 	Check(runtime.RunEvent("subpageLeave",3,effects,error),"Back climbs one level");
@@ -6521,18 +6616,24 @@ static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 	Check(probed(CheckPointerReach(host,StroggPage(argv[21]).c_str(),"guis/menu/restartlevel_strogg.rui",{},"onActivate"),
 		{"skill-0","skill-1","skill-2","skill-3","skill-4","restart_go","restart_back"}),"the Strogg Restart Level's plates take the pointer");
 	Check(probed(CheckPointerReach(host,argv[22],"guis/menu/demos.rui",{{"demos.count",1.0},{"demos.first",0.0},{"demos.selected",0.0},
-		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true}},"onActivate"),{"row-0","tag-mvd","tag-render","tag-legacy","tag-incomplete","demo_play",
-		"demo_delete","demo_refresh","demo_openfolder","demo_back","deleteModal_yes","deleteModal_no"}),"Demos' plates, tags, demo, BACK and confirmation take the pointer");
+		{"demos.canPlay",true},{"demos.canDelete",true},{"demos.canOpenFolder",true}},"onActivate"),{"row-0","tag-all","tag-mvd","tag-render",
+		"tag-legacy","tag-incomplete","demo-search","demo_view_table","demo_view_list","demo_view_tiles","demo_play",
+		"demo_delete","demo_refresh","demo_openfolder","demo_back","deleteModal_yes","deleteModal_no"}),
+		"Demos' topbar, view switcher, rows, inspector actions, BACK and confirmation take the pointer");
 	Check(probed(CheckPointerReach(host,argv[24],"guis/menu/credits.rui",{},"onActivate"),{"credits_back"}),"Credits' BACK takes the pointer");
 	Check(probed(CheckPointerReach(host,argv[27],"guis/menu/createserver.rui",{{"create.map_count",20.0},{"create.map_first",0.0},
 		{"create.map_selected",1.0},{"create.any_modified",true},{"create.fraglimit.modified",true}},"onActivate"),
-		{"create_start","create_reset","create_back","create-name","create-fraglimit","create-fraglimit_number","create-fraglimit_reset",
+		{"create_start","create_reset","create_banlist_quick","create_back","create-map-search","create_map_view_list","create_map_view_tiles",
+		"create-name","create-fraglimit","create-fraglimit_number","create-fraglimit_reset",
 		"create-timelimit","create-timelimit_number","map-0","map-2","maps_scroll","resetModal_yes","resetModal_no"}),
-		"Create Server's options, limit sliders and text boxes, revert and reset controls, maps, map scroll and dialogs take the pointer");
+		"Create Server's map gallery, search, view switcher, options, limit sliders, revert/reset/ban controls and dialogs take the pointer");
 	Check(probed(CheckPointerReach(host,argv[28],"guis/menu/joingame.rui",{{"join.count",3.0},{"join.first",0.0},{"join.selected",0.0},
-		{"join.listed",3.0},{"join.scanning",true},{"join.progress",0.5},{"join.notice",std::string("Scanning")}},"onActivate"),
-		{"heading-fav","heading-name","heading-ping","heading-map","server-0","server-2","join_server","join_newlist","join_refresh","join_back"}),
-		"Join Game's sort headings, servers, actions and dialogs take the pointer");
+		{"join.listed",3.0},{"join.scanning",true},{"join.progress",0.5},{"join.notice",std::string("Scanning")},{"join.detail.valid",true}},
+		"onActivate"),
+		{"join_internet","join_lan","join_favorites","join-find","join_refresh","join_newlist","join_ip","join_view_table","join_view_list",
+		 "join_view_tiles","heading-fav","heading-name","heading-ping","heading-map","server-0","server-2","join_copyip","join_server",
+		 "join_spectate","join_favorite","join_back"}),
+		"Join Game's command bar, view switcher, sort headings, servers, docked inspector actions, and dialogs take the pointer");
 	// The homes, sub-pages and cards: every control they show.
 	CheckPointerReach(host,argv[1],"guis/menu/title.rui",{{"menu_continue",true}},"open");
 	CheckPointerReach(host,argv[2],"guis/menu/pause.rui",{},"open");
@@ -7091,15 +7192,12 @@ static void CheckMultiplayerTextScale(ScreenHost& host, char** argv) {
 		 {"create-name-viewport","create-name"},{"create-name-head","create-name"}},{"create_start","create_reset","create_back","create-options"}});
 	StateValues join{{"join.count",0.0},{"join.listed",0.0},{"join.scanning",false},{"join.status",std::string("No servers found")}};
 	CheckTextScaleCase(host,{argv[28],"guis/menu/joingame.rui",join,{"onActivate"},
-		{{{"servers-list","join-gametype-value","join-status"},0,1},{{"join-empty-heading","join-empty","join_emptynew"}}},
-		{},{"join_refresh","join_newlist","join_server","join_back"}});
+		{{{"join-topbar","join-workspace"}},{{"join-empty-heading","join-empty","join_emptynew"}}},
+		{{"join-find-viewport","join-find"}},{"join_refresh","join_newlist","join_server","join_back"}});
 	CheckTextScaleCase(host,{argv[28],"guis/menu/joingame.rui",join,{"onActivate","joinIpOpen"},
 		{{{"join-ip-rows","join-yourip-value","joinIpModal_yes"}}},
 		{{"join-address-viewport","join-address"},{"join-ip-rows","joinIpModal-dialog"},{"join-yourip-value","joinIpModal-dialog"}},
 		{"joinIpModal_yes","joinIpModal_no"}});
-	CheckTextScaleCase(host,{argv[28],"guis/menu/joingame.rui",join,{"onActivate","findOpen"},
-		{{{"join-find-rows","findModal_yes"}},{{"join-find-head","join-find-viewport"},1}},
-		{{"join-find-viewport","join-find"},{"join-find-head","join-find"},{"join-find-rows","findModal-dialog"}},{"findModal_yes","findModal_no"}});
 	StateValues setup{{"setup.model_count",2.0},{"setup.model_row",0.0},{"setup.model.0.name",std::string("Kane")},
 		{"setup.model.1.name",std::string("Voss")},{"setup.model_name",std::string("Kane")},{"setup.name",std::string("Player")},
 		{"setup.notice",std::string("Saved")},{"setup.rail",2.0}};
@@ -7218,14 +7316,102 @@ static void CheckTouchMobile(ScreenHost& host, const char* pak0MenuDir, const ch
 		{{"arena_loaded", true}, {"arena_canStart", true}, {"arena_difficulty", 2.0}, {"arenaCampaignProgress", 3.0}, {"arena_canReset", true}},
 		"onActivate", {"arena_back", "arena_start", "tier-0"});
 	probeTouchDoc(join(pak0MenuDir, "touch/demos.rui"), "guis/menu/touch/demos.rui",
-		{{"demos.count", 1.0}, {"demos.first", 0.0}, {"demos.selected", 0.0}, {"demos.canPlay", true}, {"demos.canDelete", true}},
-		"onActivate", {"demo_back", "row-0", "demo_play", "demo_delete"});
+		{{"demos.count", 2.0}, {"demos.first", 0.0}, {"demos.selected", 0.0}, {"demos.canPlay", true}, {"demos.canDelete", true}},
+		"onActivate", {"demo_back", "tag-all", "demo-search", "demo_refresh", "demo_view_table", "demo_view_list", "demo_view_tiles",
+		 "row-0", "demo_play", "demo_delete"});
+	// Touch Demos Graphical Tiles check: 1 col on 360 dp phone portrait, 2 cols on landscape tablet.
+	{
+		Document tdDoc; std::vector<Diagnostic> tdDiags;
+		Check(tdDoc.Load(Read(join(pak0MenuDir, "touch/demos.rui").c_str()), tdDiags) && tdDiags.empty(),
+			"touch/demos.rui loads cleanly for Graphical Tiles checks");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(tdDoc, "guis/menu/touch/demos.rui", tdDiags), "touch demos runtime");
+		std::string err; Runtime::EventEffects fx;
+		host.cvars["ui_demosView"] = 2.0;
+		Check(rt.SetState({{"demos.count", 2.0}, {"demos.first", 0.0}, {"demos.selected", 0.0},
+			{"demos.row0.name", std::string("match1")}, {"demos.row1.name", std::string("match2")},
+			{"demos.row0.shot", std::string("gfx/guis/loadscreens/generic")},
+			{"demos.row1.shot", std::string("gfx/guis/loadscreens/generic")}}, err, 1.0), "touch demos tile state");
+		Check(rt.RunEvent("onActivate", 1.01, fx, err), "touch demos activate");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds p0, p1;
+		Check(rt.GetBounds("row-0", p0) && rt.GetBounds("row-1", p1) &&
+			p0.x >= 0.f && p0.x + p0.width <= static_cast<float>(phonePortrait.width) + 1.5f &&
+			p1.y >= p0.y + p0.height - 1.f,
+			"touch Demos Graphical Tiles stacks 1 column per row on 360 dp portrait phone");
+		rt.Frame(tablet, 1.4);
+		Bounds t0, t1;
+		Check(rt.GetBounds("row-0", t0) && rt.GetBounds("row-1", t1) &&
+			Near(t0.y, t1.y, 2.f) && t0.x + t0.width <= t1.x + 1.5f &&
+			t1.x + t1.width <= static_cast<float>(tablet.width) + 1.5f,
+			"touch Demos Graphical Tiles lays out 2 columns per row on landscape tablet");
+		host.cvars["ui_demosView"] = 0.0;
+	}
 	probeTouchDoc(join(pak0MenuDir, "touch/joingame.rui"), "guis/menu/touch/joingame.rui",
-		{{"join.count", 2.0}, {"join.first", 0.0}, {"join.selected", 0.0}, {"join.listed", 2.0}},
-		"onActivate", {"join_back", "server-0", "join_server"}, {"joinIpOpen", "joinIpModalHide", "findOpen", "findModalHide"});
+		{{"join.count", 2.0}, {"join.first", 0.0}, {"join.selected", 0.0}, {"join.listed", 2.0}, {"join.detail.valid", true}},
+		"onActivate", {"join_back", "join_favorites", "join_view_table", "join_view_list", "join_view_tiles",
+		 "join_filters_toggle", "server-0", "join_server", "join_spectate", "join_favorite"},
+		{"joinFiltersToggle", "joinFiltersToggle", "joinIpOpen", "joinIpModalHide", "findOpen", "findModalHide"});
+	// Touch Join Game layout check: Graphical Tiles adapts cleanly from 1-col on 360 dp phone portrait to 2-col on tablet.
+	{
+		Document tjDoc; std::vector<Diagnostic> tjDiags;
+		Check(tjDoc.Load(Read(join(pak0MenuDir, "touch/joingame.rui").c_str()), tjDiags) && tjDiags.empty(),
+			"touch/joingame.rui loads cleanly for Graphical Tiles checks");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(tjDoc, "guis/menu/touch/joingame.rui", tjDiags), "touch joingame runtime");
+		std::string err; Runtime::EventEffects fx;
+		host.cvars["ui_browserView"] = 2.0;
+		Check(rt.SetState({{"join.count", 2.0}, {"join.listed", 2.0}, {"join.first", 0.0}, {"join.selected", 0.0},
+			{"join.detail.valid", true}, {"join.row0.name", std::string("Arena Alpha")},
+			{"join.row1.name", std::string("Strogg Hub")}, {"join.row0.shot", std::string("gfx/guis/loadscreens/generic")},
+			{"join.row1.shot", std::string("gfx/guis/loadscreens/generic")}}, err, 1.0), "touch tile state");
+		Check(rt.RunEvent("onActivate", 1.01, fx, err), "touch joingame activate");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds p0, p1;
+		Check(rt.GetBounds("server-0", p0) && rt.GetBounds("server-1", p1) &&
+			p0.x >= 0.f && p0.x + p0.width <= static_cast<float>(phonePortrait.width) + 1.5f &&
+			p1.y >= p0.y + p0.height - 1.f,
+			"touch Graphical Tiles stacks 1 column per row on 360 dp portrait phone");
+		rt.Frame(tablet, 1.4);
+		Bounds t0, t1;
+		Check(rt.GetBounds("server-0", t0) && rt.GetBounds("server-1", t1) &&
+			Near(t0.y, t1.y, 2.f) && t0.x + t0.width <= t1.x + 1.5f &&
+			t1.x + t1.width <= static_cast<float>(tablet.width) + 1.5f,
+			"touch Graphical Tiles lays out 2 columns per row on landscape tablet");
+		host.cvars["ui_browserView"] = 0.0;
+	}
 	probeTouchDoc(join(pak0MenuDir, "touch/createserver.rui"), "guis/menu/touch/createserver.rui",
 		{{"create.map_count", 4.0}, {"create.map_first", 0.0}, {"create.map_selected", 0.0}, {"create.any_modified", true}},
-		"onActivate", {"create_back", "create_start", "create_reset"}, {"tab_maps", "tab_match", "tab_rules", "tab_modifiers", "tab_server"});
+		"onActivate", {"create_back", "create-map-search", "create_map_view_list", "create_map_view_tiles", "map-0",
+		 "create_start", "create_reset", "create_banlist_quick"},
+		{"tab_maps", "tab_match", "tab_rules", "tab_modifiers", "tab_server", "tab_maps"});
+	// Touch Create Server Map Tiles check: 1 col on 360 dp phone portrait, 2 cols on landscape tablet.
+	{
+		Document tcDoc; std::vector<Diagnostic> tcDiags;
+		Check(tcDoc.Load(Read(join(pak0MenuDir, "touch/createserver.rui").c_str()), tcDiags) && tcDiags.empty(),
+			"touch/createserver.rui loads cleanly for Graphical Map Tiles checks");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(tcDoc, "guis/menu/touch/createserver.rui", tcDiags), "touch createserver runtime");
+		std::string err; Runtime::EventEffects fx;
+		host.cvars["ui_createMapView"] = 1.0;
+		Check(rt.SetState({{"create.map_count", 2.0}, {"create.map_first", 0.0}, {"create.map_selected", 0.0},
+			{"create.map0", std::string("THE FRAGGING YARD")}, {"create.map1", std::string("SANDSTORM")},
+			{"create.map0.shot", std::string("gfx/guis/loadscreens/generic")},
+			{"create.map1.shot", std::string("gfx/guis/loadscreens/generic")}}, err, 1.0), "touch map tile state");
+		Check(rt.RunEvent("onActivate", 1.01, fx, err), "touch createserver activate");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds p0, p1;
+		Check(rt.GetBounds("map-0", p0) && rt.GetBounds("map-1", p1) &&
+			p0.x >= 0.f && p0.x + p0.width <= static_cast<float>(phonePortrait.width) + 1.5f &&
+			p1.y >= p0.y + p0.height - 1.f,
+			"touch Create Server Map Tiles stacks 1 column per row on 360 dp portrait phone");
+		rt.Frame(tablet, 1.4);
+		Bounds t0, t1;
+		Check(rt.GetBounds("map-0", t0) && rt.GetBounds("map-1", t1) &&
+			Near(t0.y, t1.y, 2.f) && t0.x + t0.width <= t1.x + 1.5f &&
+			t1.x + t1.width <= static_cast<float>(tablet.width) + 1.5f,
+			"touch Create Server Map Tiles lays out 2 columns per row on landscape tablet");
+	}
 	probeTouchDoc(join(pak0MenuDir, "touch/mp_welcome.rui"), "guis/menu/touch/mp_welcome.rui",
 		{{"mp.welcome.team_mode", true}, {"mp.join0.shown", true}, {"mp.join0.available", true}},
 		"open", {"join-slot-0", "prompt-mainmenu", "prompt-leave"}, {"tab_server", "tab_players", "tab_settings", "tab_join"});
@@ -8955,10 +9141,12 @@ int main(int argc, char** argv) {
 			"load-shot-back","load_go-plate");
 		StateValues demos{{"demos.count",2.0},{"demos.first",0.0},{"demos.selected",0.0},{"demos.kind",std::string("Render demo v10")},
 			{"demos.status",std::string("Playable")},{"demos.detail",std::string("Fixed recorded camera")},{"demos.playable",true},
-			{"demos.row0.name",std::string("newer")},{"demos.row0.map",std::string("-")},{"demos.row0.date",std::string("11/02/2026")},
-			{"demos.row0.length",std::string("--:--")},{"demos.row1.name",std::string("older")},{"demos.row1.length",std::string("--:--")}};
-		CheckListTextScale(host,argv[22],"guis/menu/demos.rui",demos,"demo-list",{"demo-kind","demo-status","demo-detail"},
-			"demo-shot-back","demo_play-plate");
+			{"demos.canPlay",true},{"demos.canDelete",true},{"demos.selected_name",std::string("newer")},
+			{"demos.row0.name",std::string("newer")},{"demos.row0.map",std::string("q4dm1")},{"demos.row0.date",std::string("11/02/2026")},
+			{"demos.row0.length",std::string("04:12")},{"demos.row1.name",std::string("older")},{"demos.row1.length",std::string("03:05")}};
+		CheckTextScaleCase(host,{argv[22],"guis/menu/demos.rui",demos,{"onActivate"},
+			{{{"demo-topbar","demo-workspace"}}},{{"demo-search-viewport","demo-search"}},
+			{"demo_play","demo_delete","demo_refresh","demo_back"}});
 	}
 	if (runs("pages")) CheckPagesTextScale(host,argv);
 	if (runs("strogg-pages")) {

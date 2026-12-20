@@ -10,11 +10,15 @@
 #include "../Game_local.h"
 #include "GameTypes.h"
 #include "MapDatabaseHost.h"
+#include "Modifiers.h"
+#include "Presets.h"
 
 mpMapDatabaseHost	mpMapHost;
 
 idCVar g_mapDatabase(	"g_mapDatabase",	"mapdb.txt",	CVAR_GAME | CVAR_ARCHIVE,
 	"the server's map database overrides: player bounds, gametypes, rotation and settings for each map - see the server setup guide" );
+idCVar g_mapCycleFile(	"g_mapCycleFile",	"",				CVAR_GAME | CVAR_ARCHIVE,
+	"structured map cycle playlist name under mapcycles/ (without .cycle); empty uses si_mapCycle or mapdb.txt" );
 idCVar g_mapRotation(	"g_mapRotation",	"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER,
 	"what follows a finished match: 0 = the same map, 1 = the next map of the rotation that fits the player count, 2 = a shuffled rotation, 3 = the legacy g_mapCycle script",
 	0, MP_MAP_ROTATION_COUNT - 1, idCmdSystem::ArgCompletion_Integer<0, MP_MAP_ROTATION_COUNT - 1> );
@@ -24,8 +28,18 @@ idCVar g_mapPick(		"g_mapPick",		"0",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL,
 	"offer three maps at the end of a match; players choose with mappick and the most picked is played next" );
 idCVar si_nextMap(		"si_nextMap",		"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
 	"the map the server would load next, published by the map database" );
+idCVar si_nextMapInfo(	"si_nextMapInfo",	"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
+	"gametype and preset override for si_nextMap when the next cycle step changes them" );
 idCVar si_mapPick(		"si_mapPick",		"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
 	"the maps of the open end-of-match pick, semicolon delimited" );
+idCVar si_mapPickVotes(	"si_mapPickVotes",	"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
+	"vote counts for the open end-of-match pick, semicolon delimited" );
+idCVar si_mapQueue(		"si_mapQueue",		"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
+	"maps queued by players via mymap, semicolon delimited" );
+idCVar si_mapQueueOpen(	"si_mapQueueOpen",	"0",			CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
+	"1 when players may queue maps via mymap" );
+idCVar si_cycleMeta(	"si_cycleMeta",		"",				CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM,
+	"compact mode and preset metadata for active map cycle steps, semicolon delimited" );
 
 // Localized replies.  The map or the list follows the text.
 static const char *const MAPDB_STR_QUEUED			= "#str_232100";	// "Queued for the next map change: "
@@ -175,6 +189,10 @@ static const char *MapDbSourceName( mpMapSource_t source ) {
 */
 
 mpMapDatabaseHost::mpMapDatabaseHost( void ) {
+	activeCycleIndex = -1;
+	pendingCycleIndex = -1;
+	memset( cycleHistory, 0, sizeof( cycleHistory ) );
+	cycleHistoryCount = 0;
 	built = false;
 	discoveredDecls = 0;
 	rotationFromFile = false;
@@ -219,6 +237,7 @@ void mpMapDatabaseHost::Rebuild( void ) {
 
 	Discover();
 	LoadOverrides();
+	LoadCycleFile();
 	SyncRotation( true );
 
 	for ( int position = played.Num() - 1; position >= 0; position-- ) {
@@ -344,6 +363,65 @@ void mpMapDatabaseHost::LoadOverrides( void ) {
 
 /*
 ================
+mpMapDatabaseHost::LoadCycleFile
+
+Reads the structured playlist named by g_mapCycleFile (mapcycles/<slug>.cycle)
+on the server.  An empty or missing slug leaves activeCycle empty so the
+database falls back to si_mapCycle or mapdb.txt.
+================
+*/
+void mpMapDatabaseHost::LoadCycleFile( void ) {
+	if ( ClientRole() ) {
+		activeCycle.Clear();
+		loadedCycleFile.Clear();
+		activeCycleIndex = -1;
+		return;
+	}
+	const char *slug = g_mapCycleFile.GetString();
+	if ( slug == NULL || slug[ 0 ] == '\0' ) {
+		activeCycle.Clear();
+		loadedCycleFile.Clear();
+		activeCycleIndex = -1;
+		return;
+	}
+	if ( !mpMapCycle::IsSafeSlug( slug ) ) {
+		gameLocal.Warning( "map database: g_mapCycleFile '%s' is not a valid cycle name", slug );
+		activeCycle.Clear();
+		loadedCycleFile.Clear();
+		activeCycleIndex = -1;
+		return;
+	}
+	idStr relPath = va( "%s/%s%s", MP_MAPCYCLE_DIR, slug, MP_MAPCYCLE_EXT );
+	idStr cycleText;
+	if ( !MapDbReadOverrideFile( relPath.c_str(), cycleText ) ) {
+		gameLocal.Warning( "map database: map cycle '%s' was not found", relPath.c_str() );
+		activeCycle.Clear();
+		loadedCycleFile.Clear();
+		activeCycleIndex = -1;
+		return;
+	}
+	mpMapCycle parsed;
+	mpMapCycleReport report;
+	if ( !parsed.Parse( cycleText.c_str(), cycleText.Length(), report ) ) {
+		gameLocal.Warning( "map database: %s line %d: %s; cycle ignored", relPath.c_str(), report.line, report.error );
+		activeCycle.Clear();
+		loadedCycleFile.Clear();
+		activeCycleIndex = -1;
+		return;
+	}
+	const bool sameSlug = loadedCycleFile.Icmp( slug ) == 0;
+	activeCycle = parsed;
+	loadedCycleFile = slug;
+	if ( !sameSlug || activeCycleIndex >= activeCycle.Count() ) {
+		activeCycleIndex = -1;
+		cycleHistoryCount = 0;
+	}
+	gameLocal.Printf( "map database: loaded cycle '%s' (%d entries, %d enabled)\n",
+		slug, activeCycle.Count(), activeCycle.EnabledCount() );
+}
+
+/*
+================
 mpMapDatabaseHost::SyncRotation
 
 si_mapCycle keeps its meaning as a rotation list and wins over the override
@@ -351,6 +429,9 @@ file's rotation block; a client reads the server's.
 ================
 */
 void mpMapDatabaseHost::SyncRotation( bool force ) {
+	if ( !ClientRole() && ( force || loadedCycleFile.Icmp( g_mapCycleFile.GetString() ) != 0 ) ) {
+		LoadCycleFile();
+	}
 	const char *cycle = ClientRole() ? gameLocal.serverInfo.GetString( "si_mapCycle" ) : si_mapCycle.GetString();
 	if ( !force && rotationList.Cmp( cycle ) == 0 ) {
 		return;
@@ -359,7 +440,7 @@ void mpMapDatabaseHost::SyncRotation( bool force ) {
 	if ( rotationList.Length() > 0 ) {
 		int unknown = 0;
 		const int placed = database.SetRotationFromList( rotationList.c_str(), &unknown );
-		if ( unknown > 0 && !ClientRole() ) {
+		if ( unknown > 0 && !ClientRole() && activeCycle.Count() == 0 ) {
 			gameLocal.Warning( "map database: si_mapCycle names %d maps that are not installed or twice; %d maps rotate", unknown, placed );
 		}
 	} else if ( rotationFromFile ) {
@@ -370,7 +451,16 @@ void mpMapDatabaseHost::SyncRotation( bool force ) {
 }
 
 void mpMapDatabaseHost::Shutdown( void ) {
+	RevertCycleSettings();
 	RevertSettings();
+	activeCycle.Clear();
+	loadedCycleFile.Clear();
+	activeCycleIndex = -1;
+	pendingCycleIndex = -1;
+	pendingCycleMap.Clear();
+	pendingCycleGameType.Clear();
+	cycleBaseGameType.Clear();
+	cycleHistoryCount = 0;
 	built = false;
 	mapChangePending = false;
 	hostingNext = false;
@@ -507,7 +597,8 @@ server, or touch a password.
 bool mpMapDatabaseHost::SettingAllowed( const char *name, const char **reason ) const {
 	static const char *const refused[] = {
 		"si_map", "si_gameType", "si_mapCycle", "si_pure", "si_fps", "si_name", "si_maxPlayers",
-		"si_nextMap", "si_mapPick", "g_mapDatabase", "g_mapRotation", "g_mapQueue", "g_mapPick", "g_mapCycle",
+		"si_nextMap", "si_nextMapInfo", "si_mapPick", "si_mapPickVotes", "si_mapQueue", "si_mapQueueOpen", "si_cycleMeta",
+		"g_mapDatabase", "g_mapCycleFile", "g_mapRotation", "g_mapQueue", "g_mapPick", "g_mapCycle",
 		NULL
 	};
 	*reason = "";
@@ -589,6 +680,340 @@ void mpMapDatabaseHost::RevertSettings( void ) {
 
 /*
 ================
+mpMapDatabaseHost::RecordAndSetCycleCVar
+
+Writes one CVar for the active cycle step and records its original value once
+so RevertCycleSettings restores the server's baseline cleanly on the next step
+or server shutdown.
+================
+*/
+bool mpMapDatabaseHost::RecordAndSetCycleCVar( const char *name, const char *value ) {
+	if ( name == NULL || value == NULL || name[ 0 ] == '\0' ) {
+		return false;
+	}
+	idCVar *cvar = cvarSystem->Find( name );
+	if ( cvar == NULL ) {
+		return false;
+	}
+	int existing = -1;
+	for ( int i = 0; i < cycleAppliedSettings.Num(); ++i ) {
+		if ( cycleAppliedSettings[ i ].name.Icmp( name ) == 0 ) {
+			existing = i;
+			break;
+		}
+	}
+	const idStr before = cvar->GetString();
+	cvarSystem->SetCVarString( name, value );
+	const idStr after = cvar->GetString();
+	if ( existing >= 0 ) {
+		cycleAppliedSettings[ existing ].applied = after;
+	} else {
+		appliedSetting_t applied;
+		applied.name = name;
+		applied.original = before;
+		applied.applied = after;
+		cycleAppliedSettings.Append( applied );
+	}
+	return true;
+}
+
+void mpMapDatabaseHost::RevertCycleSettings( void ) {
+	for ( int index = cycleAppliedSettings.Num() - 1; index >= 0; index-- ) {
+		const appliedSetting_t &applied = cycleAppliedSettings[ index ];
+		idCVar *cvar = cvarSystem->Find( applied.name.c_str() );
+		if ( cvar != NULL && applied.applied.Cmp( cvar->GetString() ) == 0 ) {
+			cvarSystem->SetCVarString( applied.name.c_str(), applied.original.c_str() );
+			gameLocal.Printf( "map cycle: %s back to \"%s\"\n", applied.name.c_str(), applied.original.c_str() );
+		}
+	}
+	cycleAppliedSettings.Clear();
+}
+
+int mpMapDatabaseHost::ResolveCycleEntryGameType( const mpMapCycleEntry &entry ) const {
+	if ( entry.gameType[ 0 ] != '\0' ) {
+		const int explicitType = MapDbResolveMode( entry.gameType );
+		if ( explicitType >= 0 ) {
+			return explicitType;
+		}
+	}
+	if ( entry.preset[ 0 ] != '\0' ) {
+		idDict presetDict;
+		idStr reason;
+		if ( rvMPPresets::Settings( entry.preset, presetDict, reason ) ) {
+			const char *presetMode = presetDict.GetString( "si_gameType", "" );
+			if ( presetMode[ 0 ] != '\0' ) {
+				const int presetType = MapDbResolveMode( presetMode );
+				if ( presetType >= 0 ) {
+					return presetType;
+				}
+			}
+		}
+	}
+	if ( cycleBaseGameType.Length() > 0 ) {
+		const int baseType = MapDbResolveMode( cycleBaseGameType.c_str() );
+		if ( baseType >= 0 ) {
+			return baseType;
+		}
+	}
+	return NextGameType();
+}
+
+bool mpMapDatabaseHost::CycleEntryFitsPlayers( const mpMapCycleEntry &entry, int mapIndex, int playerCount ) const {
+	if ( !activeCycle.RespectPlayerBounds() ) {
+		return true;
+	}
+	if ( entry.minPlayers > 0 || entry.maxPlayers > 0 ) {
+		return ( entry.minPlayers == 0 || playerCount >= entry.minPlayers ) &&
+			( entry.maxPlayers == 0 || playerCount <= entry.maxPlayers );
+	}
+	return database.FitsPlayers( mapIndex, playerCount );
+}
+
+void mpMapDatabaseHost::NoteCycleStepPlayed( int stepIndex ) {
+	if ( stepIndex < 0 || stepIndex >= activeCycle.Count() ) {
+		return;
+	}
+	int existing = -1;
+	for ( int pos = 0; pos < cycleHistoryCount; ++pos ) {
+		if ( cycleHistory[ pos ] == stepIndex ) {
+			existing = pos;
+			break;
+		}
+	}
+	int last = existing >= 0 ? existing : ( cycleHistoryCount < MP_MAPDB_HISTORY ? cycleHistoryCount++ : MP_MAPDB_HISTORY - 1 );
+	for ( ; last > 0; --last ) {
+		cycleHistory[ last ] = cycleHistory[ last - 1 ];
+	}
+	cycleHistory[ 0 ] = stepIndex;
+}
+
+bool mpMapDatabaseHost::RecentlyPlayedCycleStep( int stepIndex ) const {
+	const int pool = activeCycle.EnabledCount();
+	const int considered = ( pool / 2 < cycleHistoryCount ) ? pool / 2 : cycleHistoryCount;
+	for ( int pos = 0; pos < considered; ++pos ) {
+		if ( cycleHistory[ pos ] == stepIndex ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int mpMapDatabaseHost::ChooseNextCycleStep( int currentStep, int playerCount, bool shuffle, uint32_t seed, bool *unboundedOut ) const {
+	if ( unboundedOut != NULL ) {
+		*unboundedOut = false;
+	}
+	const int count = activeCycle.Count();
+	if ( count <= 0 ) {
+		return -1;
+	}
+	const auto stepValid = [&]( int step, bool bounded ) -> bool {
+		const mpMapCycleEntry *entry = activeCycle.Entry( step );
+		if ( entry == NULL || !entry->enabled ) {
+			return false;
+		}
+		const int mapIdx = database.Find( entry->map );
+		if ( mapIdx < 0 ) {
+			return false;
+		}
+		const int effType = ResolveCycleEntryGameType( *entry );
+		if ( !database.Supports( mapIdx, effType ) ) {
+			return false;
+		}
+		return !bounded || CycleEntryFitsPlayers( *entry, mapIdx, playerCount );
+	};
+
+	if ( !shuffle ) {
+		const int start = ( currentStep >= 0 && currentStep < count ) ? currentStep : -1;
+		for ( int pass = 0; pass < 2; ++pass ) {
+			const bool bounded = ( pass == 0 );
+			for ( int offset = 1; offset <= count; ++offset ) {
+				const int step = ( start + offset ) % count;
+				if ( step == currentStep ) {
+					continue;
+				}
+				if ( stepValid( step, bounded ) ) {
+					if ( unboundedOut != NULL ) {
+						*unboundedOut = !bounded;
+					}
+					return step;
+				}
+			}
+			if ( currentStep >= 0 && stepValid( currentStep, bounded ) ) {
+				if ( unboundedOut != NULL ) {
+					*unboundedOut = !bounded;
+				}
+				return currentStep;
+			}
+		}
+		return -1;
+	}
+
+	int candidates[ MP_MAPCYCLE_MAX_ENTRIES ];
+	for ( int pass = 0; pass < 4; ++pass ) {
+		const bool bounded = ( pass < 2 );
+		const bool avoidRecent = ( pass & 1 ) == 0;
+		int found = 0;
+		for ( int step = 0; step < count; ++step ) {
+			if ( step == currentStep || !stepValid( step, bounded ) ) {
+				continue;
+			}
+			if ( avoidRecent && RecentlyPlayedCycleStep( step ) ) {
+				continue;
+			}
+			candidates[ found++ ] = step;
+		}
+		if ( found > 0 ) {
+			uint32_t state = seed != 0 ? seed : 0x9e3779b9u;
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			if ( unboundedOut != NULL ) {
+				*unboundedOut = !bounded;
+			}
+			return candidates[ state % static_cast<uint32_t>( found ) ];
+		}
+	}
+	if ( currentStep >= 0 && stepValid( currentStep, false ) ) {
+		if ( unboundedOut != NULL ) {
+			*unboundedOut = !stepValid( currentStep, true );
+		}
+		return currentStep;
+	}
+	return -1;
+}
+
+const char *mpMapDatabaseHost::PendingGameType( void ) const {
+	if ( pendingCycleIndex >= 0 && pendingCycleGameType.Length() > 0 ) {
+		return pendingCycleGameType.c_str();
+	}
+	return NULL;
+}
+
+bool mpMapDatabaseHost::QueueOpen( void ) const {
+	return RotationActive() && g_mapQueue.GetBool();
+}
+
+void mpMapDatabaseHost::ApplyCycleStep( int mapIndex ) {
+	if ( activeCycle.Count() <= 0 || mapIndex < 0 ) {
+		pendingCycleIndex = -1;
+		pendingCycleMap.Clear();
+		pendingCycleGameType.Clear();
+		return;
+	}
+	const mpMapEntry *mapEntry = database.Entry( mapIndex );
+	if ( mapEntry == NULL ) {
+		return;
+	}
+
+	int chosenStep = -1;
+	if ( pendingCycleIndex >= 0 && pendingCycleIndex < activeCycle.Count() ) {
+		const mpMapCycleEntry *pending = activeCycle.Entry( pendingCycleIndex );
+		if ( pending != NULL && idStr::Icmp( pending->map, mapEntry->token ) == 0 ) {
+			chosenStep = pendingCycleIndex;
+		}
+	}
+	pendingCycleIndex = -1;
+	pendingCycleMap.Clear();
+	pendingCycleGameType.Clear();
+
+	if ( chosenStep < 0 && activeCycleIndex >= 0 && activeCycleIndex < activeCycle.Count() ) {
+		const mpMapCycleEntry *prev = activeCycle.Entry( activeCycleIndex );
+		if ( prev != NULL && prev->enabled && idStr::Icmp( prev->map, mapEntry->token ) == 0 ) {
+			chosenStep = activeCycleIndex;
+		}
+	}
+	if ( chosenStep < 0 && activeCycleIndex < 0 ) {
+		// Initial launch into a cycle: match the first enabled step on this map.
+		for ( int i = 0; i < activeCycle.Count(); ++i ) {
+			const mpMapCycleEntry *cand = activeCycle.Entry( i );
+			if ( cand != NULL && cand->enabled && idStr::Icmp( cand->map, mapEntry->token ) == 0 ) {
+				chosenStep = i;
+				break;
+			}
+		}
+	}
+	if ( chosenStep < 0 ) {
+		// Queued, picked, or manually loaded map outside the cycle: keep activeCycleIndex
+		// so the cycle resumes cleanly afterwards, and apply no cycle step overrides.
+		return;
+	}
+
+	activeCycleIndex = chosenStep;
+	if ( cycleBaseGameType.Length() == 0 ) {
+		cycleBaseGameType = si_gameType.GetString();
+	}
+	const mpMapCycleEntry *step = activeCycle.Entry( chosenStep );
+	if ( step == NULL ) {
+		return;
+	}
+
+	// 1. Preset override (typed, validated via rvMPPresets::Settings).
+	if ( step->preset[ 0 ] != '\0' ) {
+		idDict presetDict;
+		idStr reason;
+		if ( rvMPPresets::Settings( step->preset, presetDict, reason ) ) {
+			for ( int k = 0; k < presetDict.GetNumKeyVals(); ++k ) {
+				const idKeyValue *kv = presetDict.GetKeyVal( k );
+				if ( step->gameType[ 0 ] != '\0' && kv->GetKey().Icmp( "si_gameType" ) == 0 ) {
+					continue;
+				}
+				RecordAndSetCycleCVar( kv->GetKey().c_str(), kv->GetValue().c_str() );
+			}
+			RecordAndSetCycleCVar( "si_preset", step->preset );
+		} else {
+			gameLocal.Warning( "map cycle: step %d preset '%s' ignored (%s)", chosenStep + 1, step->preset, reason.c_str() );
+		}
+	}
+
+	// 2. Explicit per-step game type override (validated against map support).
+	if ( step->gameType[ 0 ] != '\0' ) {
+		const int resolved = MapDbResolveMode( step->gameType );
+		if ( resolved >= 0 && database.Supports( mapIndex, resolved ) ) {
+			RecordAndSetCycleCVar( "si_gameType", MPGameTypeName( resolved ) );
+		} else {
+			gameLocal.Warning( "map cycle: step %d gametype '%s' is not supported on %s", chosenStep + 1, step->gameType, mapEntry->token );
+		}
+	}
+
+	// 3. Per-step score / capture / round / wave limit override.
+	if ( step->scoreLimit >= 0 ) {
+		const int effType = ResolveCycleEntryGameType( *step );
+		const char *limitCvar = "si_fragLimit";
+		if ( effType == GAME_CTF || effType == GAME_ARENA_CTF || effType == GAME_1F_CTF || effType == GAME_ARENA_1F_CTF ) {
+			limitCvar = "si_captureLimit";
+		} else if ( effType == GAME_DEADZONE ) {
+			limitCvar = "si_controlTime";
+		} else if ( effType == GAME_CA || effType == GAME_FREEZETAG || effType == GAME_REDROVER ) {
+			limitCvar = "si_roundLimit";
+		} else if ( effType == GAME_HORDE ) {
+			limitCvar = "si_hordeWaves";
+		}
+		RecordAndSetCycleCVar( limitCvar, va( "%d", step->scoreLimit ) );
+	}
+
+	// 4. Per-step time limit override.
+	if ( step->timeLimit >= 0 ) {
+		RecordAndSetCycleCVar( "si_timeLimit", va( "%d", step->timeLimit ) );
+	}
+
+	// 5. Additional safe custom settings.
+	for ( int s = 0; s < step->customSettingCount; ++s ) {
+		const char *reason = "";
+		if ( SettingAllowed( step->customSettings[ s ].key, &reason ) ) {
+			RecordAndSetCycleCVar( step->customSettings[ s ].key, step->customSettings[ s ].value );
+		} else {
+			gameLocal.Warning( "map cycle: step %d: %s is not set (%s)", chosenStep + 1, step->customSettings[ s ].key, reason );
+		}
+	}
+
+	if ( cycleAppliedSettings.Num() > 0 ) {
+		gameLocal.Printf( "map cycle: step %d/%d (%s): applied %d overrides\n",
+			chosenStep + 1, activeCycle.Count(), mapEntry->token, cycleAppliedSettings.Num() );
+	}
+}
+
+/*
+================
 mpMapDatabaseHost::ServerPrepareMap
 
 The engine calls this, through idGame::ValidateServerSettings, before it
@@ -601,23 +1026,30 @@ void mpMapDatabaseHost::ServerPrepareMap( const char *map ) {
 	hostingNext = true;
 	// the override file is read again here: an edit takes effect at the next map
 	Rebuild();
+	const bool hadCycleSettings = cycleAppliedSettings.Num() > 0;
+	RevertCycleSettings();
 	const bool hadSettings = appliedSettings.Num() > 0;
 	RevertSettings();
 	const int index = database.Find( map );
 	// the Arena campaign and managed matches set their own rules
 	if ( index >= 0 && !gameLocal.mpGame.IsArenaCampaignMatch() && !gameLocal.mpGame.IsManagedMatch() ) {
 		ApplySettings( index );
+		ApplyCycleStep( index );
 	}
-	if ( hadSettings || appliedSettings.Num() > 0 ) {
+	if ( hadSettings || hadCycleSettings || appliedSettings.Num() > 0 || cycleAppliedSettings.Num() > 0 ) {
 		// The rules layer imported the server's limits once and would mirror
 		// them over these at map start.  Whatever the previous map left
 		// behind, including a value somebody changed by hand, is imported again.
 		gameLocal.mpGame.InvalidateCasualRulesImport();
 	}
 	si_nextMap.SetString( "" );
+	si_nextMapInfo.SetString( "" );
 	si_mapPick.SetString( "" );
+	si_mapPickVotes.SetString( "" );
 	publishedNext.Clear();
+	publishedNextInfo.Clear();
 	publishedPick.Clear();
+	publishedPickVotes.Clear();
 	mapChangePending = true;
 }
 
@@ -630,6 +1062,9 @@ void mpMapDatabaseHost::ServerMapStarted( const char *map ) {
 	advanceAttempts = 0;
 	database.PickClose();
 	database.NotePlayed( database.Find( map ) );
+	if ( activeCycleIndex >= 0 ) {
+		NoteCycleStepPlayed( activeCycleIndex );
+	}
 	mapSeed = static_cast<uint32_t>( gameLocal.random.RandomInt( 0x7fffffff ) ) + 1u;
 	nextThinkTime = 0;
 }
@@ -646,7 +1081,14 @@ void mpMapDatabaseHost::ServerMapShutdown( void ) {
 	if ( mapChangePending ) {
 		return;
 	}
+	RevertCycleSettings();
 	RevertSettings();
+	activeCycleIndex = -1;
+	pendingCycleIndex = -1;
+	pendingCycleMap.Clear();
+	pendingCycleGameType.Clear();
+	cycleBaseGameType.Clear();
+	cycleHistoryCount = 0;
 	database.QueueClear();
 	database.PickClose();
 }
@@ -654,7 +1096,13 @@ void mpMapDatabaseHost::ServerMapShutdown( void ) {
 void mpMapDatabaseHost::NonServerMapStarted( void ) {
 	hostingNext = false;
 	mapChangePending = false;
+	RevertCycleSettings();
 	RevertSettings();
+	activeCycleIndex = -1;
+	pendingCycleIndex = -1;
+	pendingCycleMap.Clear();
+	pendingCycleGameType.Clear();
+	cycleBaseGameType.Clear();
 	Rebuild();
 }
 
@@ -666,10 +1114,63 @@ void mpMapDatabaseHost::NonServerMapStarted( void ) {
 ===============================================================================
 */
 
-idStr mpMapDatabaseHost::ServerPredictNext( mpMapSelection *selectionOut ) {
+idStr mpMapDatabaseHost::ServerPredictNext( mpMapSelection *selectionOut, idStr *nextInfoOut ) {
 	Refresh();
+	if ( nextInfoOut != NULL ) {
+		nextInfoOut->Clear();
+	}
 	const int current = CurrentEntry();
 	const int mode = g_mapRotation.GetInteger();
+	// Player queue and open end-of-match pick always take priority over rotation.
+	if ( database.QueueNum() > 0 || database.Pick().open ) {
+		mpMapSelection selection = database.ChooseNext( current, NextGameType(), PlayerCount(),
+			mode == MP_MAP_ROTATION_SHUFFLE, mapSeed, false );
+		if ( !MapDbRotationSource( selection.source ) ) {
+			if ( selectionOut != NULL ) {
+				*selectionOut = selection;
+			}
+			if ( selection.index < 0 || selection.index == current ) {
+				return "";
+			}
+			return database.Entry( selection.index )->token;
+		}
+	}
+
+	if ( activeCycle.Count() > 0 && ( mode == MP_MAP_ROTATION_ORDER || mode == MP_MAP_ROTATION_SHUFFLE ) ) {
+		bool unbounded = false;
+		const int nextStep = ChooseNextCycleStep( activeCycleIndex, PlayerCount(), mode == MP_MAP_ROTATION_SHUFFLE, mapSeed, &unbounded );
+		mpMapSelection selection;
+		selection.index = -1;
+		selection.source = MP_MAPDB_SOURCE_NONE;
+		selection.owner = -1;
+		selection.votes = 0;
+		if ( nextStep >= 0 ) {
+			const mpMapCycleEntry *step = activeCycle.Entry( nextStep );
+			const int mapIdx = database.Find( step->map );
+			if ( mapIdx >= 0 ) {
+				selection.index = mapIdx;
+				selection.source = ( mode == MP_MAP_ROTATION_SHUFFLE ) ?
+					( unbounded ? MP_MAPDB_SOURCE_RANDOM_UNBOUNDED : MP_MAPDB_SOURCE_RANDOM ) :
+					( unbounded ? MP_MAPDB_SOURCE_ROTATION_UNBOUNDED : MP_MAPDB_SOURCE_ROTATION );
+				if ( selectionOut != NULL ) {
+					*selectionOut = selection;
+				}
+				if ( nextInfoOut != NULL && ( step->gameType[ 0 ] != '\0' || step->preset[ 0 ] != '\0' ) ) {
+					*nextInfoOut = va( "%s|%s", step->gameType, step->preset );
+				}
+				// Allow advancing to the same map when switching cycle steps (different mode/preset/rules).
+				if ( nextStep == activeCycleIndex && mapIdx == current ) {
+					return "";
+				}
+				return database.Entry( mapIdx )->token;
+			}
+		}
+		if ( selectionOut != NULL ) {
+			*selectionOut = selection;
+		}
+		return "";
+	}
+
 	mpMapSelection selection = database.ChooseNext( current, NextGameType(), PlayerCount(),
 		mode == MP_MAP_ROTATION_SHUFFLE, mapSeed, false );
 	if ( MapDbRotationSource( selection.source ) && mode != MP_MAP_ROTATION_ORDER && mode != MP_MAP_ROTATION_SHUFFLE ) {
@@ -721,6 +1222,48 @@ mpMapAdvance_t mpMapDatabaseHost::ServerAdvance( void ) {
 
 	const int mode = g_mapRotation.GetInteger();
 	const int nextGameType = NextGameType();
+
+	// Structured advanced map cycle path (when no player queue or open pick overrides it).
+	if ( activeCycle.Count() > 0 && database.QueueNum() == 0 && !database.Pick().open ) {
+		if ( mode == MP_MAP_ROTATION_SCRIPT ) {
+			return MP_MAP_ADVANCE_SCRIPT;
+		}
+		if ( mode == MP_MAP_ROTATION_STAY ) {
+			return MP_MAP_ADVANCE_STAY;
+		}
+		bool unbounded = false;
+		const int nextStep = ChooseNextCycleStep( activeCycleIndex, PlayerCount(), mode == MP_MAP_ROTATION_SHUFFLE, mapSeed, &unbounded );
+		if ( nextStep < 0 ) {
+			gameLocal.Printf( "map cycle: no enabled cycle entry fits available maps; staying\n" );
+			return MP_MAP_ADVANCE_STAY;
+		}
+		const mpMapCycleEntry *step = activeCycle.Entry( nextStep );
+		const int mapIdx = database.Find( step->map );
+		if ( mapIdx < 0 || ( nextStep == activeCycleIndex && mapIdx == current ) ) {
+			return MP_MAP_ADVANCE_STAY;
+		}
+		const mpMapEntry *entry = database.Entry( mapIdx );
+		const int effType = ResolveCycleEntryGameType( *step );
+		pendingCycleIndex = nextStep;
+		pendingCycleMap = entry->token;
+		pendingCycleGameType = MPGameTypeName( effType );
+		gameLocal.Printf( "map cycle: next step %d/%d %s (%s%s%s, %d players)\n",
+			nextStep + 1, activeCycle.Count(), entry->token, pendingCycleGameType.c_str(),
+			step->preset[ 0 ] != '\0' ? " / " : "", step->preset, PlayerCount() );
+		si_map.SetString( entry->token );
+		advanceIssued = entry->token;
+		if ( intermissionAnnounced.Icmp( entry->token ) != 0 ) {
+			idStr announceName = DisplayName( mapIdx );
+			if ( step->gameType[ 0 ] != '\0' || step->preset[ 0 ] != '\0' ) {
+				announceName += va( " (%s%s%s)",
+					step->gameType[ 0 ] != '\0' ? step->gameType : pendingCycleGameType.c_str(),
+					step->preset[ 0 ] != '\0' ? " - " : "", step->preset );
+			}
+			gameLocal.ServerSendChatMessage( -1, "server", MAPDB_STR_NEXT_MAP, announceName.c_str() );
+		}
+		return MP_MAP_ADVANCE_CHANGED;
+	}
+
 	const mpMapSelection selection = database.ChooseNext( current, nextGameType, PlayerCount(),
 		mode == MP_MAP_ROTATION_SHUFFLE, mapSeed, true );
 	if ( MapDbRotationSource( selection.source ) || selection.index < 0 ) {
@@ -735,6 +1278,9 @@ mpMapAdvance_t mpMapDatabaseHost::ServerAdvance( void ) {
 		}
 	}
 
+	pendingCycleIndex = -1;
+	pendingCycleMap.Clear();
+	pendingCycleGameType.Clear();
 	const mpMapEntry *entry = database.Entry( selection.index );
 	idStr detail = MapDbSourceName( selection.source );
 	if ( selection.source == MP_MAPDB_SOURCE_QUEUE && selection.owner >= 0 && selection.owner < MAX_CLIENTS ) {
@@ -849,24 +1395,63 @@ void mpMapDatabaseHost::PublishServerInfo( bool force ) {
 		return;
 	}
 	idStr next;
+	idStr nextInfo;
 	idStr offered;
+	idStr pickVotes;
+	idStr queueList;
+	idStr queueOpen = "0";
+	idStr cycleMeta;
 	if ( RotationActive() ) {
-		next = ServerPredictNext();
+		next = ServerPredictNext( NULL, &nextInfo );
 		const mpMapPick &pick = database.Pick();
 		for ( int candidate = 0; pick.open && candidate < pick.candidateCount; candidate++ ) {
 			offered += candidate > 0 ? ";" : "";
 			offered += database.Entry( pick.candidates[ candidate ] )->token;
+			pickVotes += candidate > 0 ? ";" : "";
+			pickVotes += va( "%d", pick.votes[ candidate ] );
+		}
+		if ( g_mapQueue.GetBool() ) {
+			queueOpen = "1";
+			for ( int pos = 0; pos < database.QueueNum() && pos < 6; pos++ ) {
+				queueList += pos > 0 ? ";" : "";
+				queueList += database.Entry( database.QueueEntry( pos )->mapIndex )->token;
+			}
+		}
+		if ( activeCycle.Count() > 0 ) {
+			int emitted = 0;
+			for ( int i = 0; i < activeCycle.Count() && emitted < 16; ++i ) {
+				const mpMapCycleEntry *step = activeCycle.Entry( i );
+				if ( step == NULL || !step->enabled ) {
+					continue;
+				}
+				cycleMeta += emitted > 0 ? ";" : "";
+				cycleMeta += va( "%s|%s", step->gameType, step->preset );
+				++emitted;
+			}
 		}
 	}
-	if ( !force && next.Cmp( publishedNext ) == 0 && offered.Cmp( publishedPick ) == 0 ) {
+	if ( !force && next.Cmp( publishedNext ) == 0 && nextInfo.Cmp( publishedNextInfo ) == 0 &&
+		offered.Cmp( publishedPick ) == 0 && pickVotes.Cmp( publishedPickVotes ) == 0 &&
+		queueList.Cmp( publishedQueue ) == 0 && queueOpen.Cmp( publishedQueueOpen ) == 0 &&
+		cycleMeta.Cmp( publishedCycleMeta ) == 0 ) {
 		return;
 	}
 	publishedNext = next;
+	publishedNextInfo = nextInfo;
 	publishedPick = offered;
+	publishedPickVotes = pickVotes;
+	publishedQueue = queueList;
+	publishedQueueOpen = queueOpen;
+	publishedCycleMeta = cycleMeta;
 	si_nextMap.SetString( next.c_str() );
+	si_nextMapInfo.SetString( nextInfo.c_str() );
 	si_mapPick.SetString( offered.c_str() );
-	// only these two: rescanSI would also put live any si_ setting typed for the next map
-	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "publishSI si_nextMap si_mapPick\n" );
+	si_mapPickVotes.SetString( pickVotes.c_str() );
+	si_mapQueue.SetString( queueList.c_str() );
+	si_mapQueueOpen.SetString( queueOpen.c_str() );
+	si_cycleMeta.SetString( cycleMeta.c_str() );
+	// only these: rescanSI would also put live any si_ setting typed for the next map
+	cmdSystem->BufferCommandText( CMD_EXEC_INSERT, "publishSI si_nextMap si_mapPick si_nextMapInfo si_mapPickVotes si_mapQueue si_mapQueueOpen si_cycleMeta\n" );
 }
 
 void mpMapDatabaseHost::ServerClientDisconnect( int clientNum ) {
@@ -959,6 +1544,7 @@ void mpMapDatabaseHost::ServerPick( int clientNum, int candidate ) {
 		return;
 	}
 	Reply( clientNum, MAPDB_STR_PICK_TAKEN, DisplayName( database.Pick().candidates[ candidate ] ) );
+	PublishServerInfo( false );
 }
 
 /*
@@ -1037,6 +1623,40 @@ static void MapDbSendRequest( int request, const char *text, int value ) {
 		outMsg.WriteByte( value );
 	}
 	networkSystem->ClientSendReliableMessage( outMsg );
+}
+
+void mpMapDatabaseHost::ClientQueueMap( const char *path ) {
+	if ( !gameLocal.isMultiplayer || gameLocal.GameState() != GAMESTATE_ACTIVE || path == NULL || path[ 0 ] == '\0' ) {
+		return;
+	}
+	if ( gameLocal.isClient ) {
+		MapDbSendRequest( MP_MAP_REQUEST_QUEUE_SET, path, 0 );
+	} else if ( gameLocal.localClientNum >= 0 ) {
+		ServerQueueSet( gameLocal.localClientNum, path );
+	}
+}
+
+void mpMapDatabaseHost::ClientQueueClear( void ) {
+	if ( !gameLocal.isMultiplayer || gameLocal.GameState() != GAMESTATE_ACTIVE ) {
+		return;
+	}
+	if ( gameLocal.isClient ) {
+		MapDbSendRequest( MP_MAP_REQUEST_QUEUE_CLEAR, "", 0 );
+	} else if ( gameLocal.localClientNum >= 0 ) {
+		ServerQueueClear( gameLocal.localClientNum );
+	}
+}
+
+void mpMapDatabaseHost::ClientPickVote( int candidate ) {
+	if ( !gameLocal.isMultiplayer || gameLocal.GameState() != GAMESTATE_ACTIVE ||
+		candidate < 0 || candidate >= MP_MAPDB_PICK_CANDIDATES ) {
+		return;
+	}
+	if ( gameLocal.isClient ) {
+		MapDbSendRequest( MP_MAP_REQUEST_PICK, "", candidate );
+	} else if ( gameLocal.localClientNum >= 0 ) {
+		ServerPick( gameLocal.localClientNum, candidate );
+	}
 }
 
 /*
@@ -1143,6 +1763,28 @@ void mpMapDatabaseHost::PrintRotation( void ) {
 	}
 }
 
+void mpMapDatabaseHost::PrintCycle( void ) {
+	if ( activeCycle.Count() <= 0 ) {
+		common->Printf( "no structured map cycle loaded (g_mapCycleFile is \"%s\")\n", g_mapCycleFile.GetString() );
+		return;
+	}
+	common->Printf( "map cycle '%s' (%s, %d entries, bounds %s):\n",
+		loadedCycleFile.c_str(),
+		activeCycle.Title()[ 0 ] != '\0' ? activeCycle.Title() : "untitled",
+		activeCycle.Count(),
+		activeCycle.RespectPlayerBounds() ? "on" : "off" );
+	for ( int i = 0; i < activeCycle.Count(); ++i ) {
+		const mpMapCycleEntry *step = activeCycle.Entry( i );
+		const int mapIdx = database.Find( step->map );
+		const char *modeStr = step->gameType[ 0 ] != '\0' ? step->gameType : "default";
+		const char *presetStr = step->preset[ 0 ] != '\0' ? step->preset : "-";
+		common->Printf( "%s %2d. %-20s %-12s %-12s score:%-3d time:%-2d players:%d-%d %s%s\n",
+			i == activeCycleIndex ? ">" : " ", i + 1, step->map, modeStr, presetStr,
+			step->scoreLimit, step->timeLimit, step->minPlayers, step->maxPlayers,
+			step->enabled ? "" : "[disabled] ", mapIdx < 0 ? "[not installed]" : "" );
+	}
+}
+
 void mpMapDatabaseHost::PrintQueue( void ) {
 	if ( database.QueueNum() == 0 ) {
 		common->Printf( "the map queue is empty\n" );
@@ -1184,6 +1826,8 @@ void mpMapDatabaseHost::MapDb_f( const idCmdArgs &args ) {
 		mpMapHost.PrintList();
 	} else if ( idStr::Icmp( argument, "rotation" ) == 0 ) {
 		mpMapHost.PrintRotation();
+	} else if ( idStr::Icmp( argument, "cycle" ) == 0 ) {
+		mpMapHost.PrintCycle();
 	} else if ( idStr::Icmp( argument, "queue" ) == 0 ) {
 		mpMapHost.PrintQueue();
 	} else if ( idStr::Icmp( argument, "next" ) == 0 ) {
@@ -1227,7 +1871,7 @@ void mpMapDatabaseHost::MapDb_f( const idCmdArgs &args ) {
 		}
 		delete scratch;
 	} else {
-		common->Printf( "usage: mapdb [list|rotation|queue|next|settings|check|reload]\n" );
+		common->Printf( "usage: mapdb [list|rotation|cycle|queue|next|settings|check|reload]\n" );
 	}
 }
 

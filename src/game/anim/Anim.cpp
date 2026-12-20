@@ -214,52 +214,125 @@ static unsigned int ReadGeneratedAnimLittleUnsignedInt( const byte *bytes ) {
 	return (unsigned int)LittleLong( (int)value );
 }
 
-static bool ReadGeneratedAnimString( idFile *file, idStr &value, int maxLength ) {
-	int length = 0;
-	if ( file->ReadInt( length ) != sizeof( length ) || length < 0 || length > maxLength ) {
-		return false;
-	}
-	const int position = file->Tell();
-	const int fileLength = file->Length();
-	if ( position < 0 || fileLength < position || length > fileLength - position ) {
-		return false;
+struct generatedAnimByteReader_t {
+	const byte *data;
+	int length;
+	int pos;
+
+	generatedAnimByteReader_t( const byte *bytes, int byteLength )
+		: data( bytes ), length( byteLength ), pos( 0 ) {}
+
+	bool AtEnd() const {
+		return pos == length;
 	}
 
-	if ( length == 0 ) {
-		value.Clear();
+	bool ReadInt( int &value ) {
+		if ( pos < 0 || length < pos || (int)sizeof( value ) > length - pos ) {
+			return false;
+		}
+		memcpy( &value, data + pos, sizeof( value ) );
+		pos += (int)sizeof( value );
+		value = LittleLong( value );
 		return true;
 	}
 
-	value.Fill( ' ', length );
-	if ( file->Read( &value[ 0 ], length ) != length ) {
-		value.Clear();
-		return false;
+	bool ReadUnsignedInt( unsigned int &value ) {
+		int raw = 0;
+		if ( !ReadInt( raw ) ) {
+			return false;
+		}
+		value = (unsigned int)raw;
+		return true;
 	}
-	for ( int i = 0; i < length; ++i ) {
-		if ( value[ i ] == '\0' ) {
+
+	bool ReadString( idStr &value, int maxLength ) {
+		int strLen = 0;
+		if ( !ReadInt( strLen ) || strLen < 0 || strLen > maxLength ) {
 			value.Clear();
 			return false;
 		}
+		const int position = pos;
+		const int fileLength = length;
+		if ( position < 0 || fileLength < position || strLen > fileLength - position ) {
+			value.Clear();
+			return false;
+		}
+		if ( strLen == 0 ) {
+			value.Clear();
+			return true;
+		}
+		const byte *strBytes = data + pos;
+		for ( int i = 0; i < strLen; ++i ) {
+			if ( strBytes[ i ] == '\0' ) {
+				value.Clear();
+				return false;
+			}
+		}
+		value.Fill( ' ', strLen );
+		memcpy( &value[ 0 ], strBytes, (size_t)strLen );
+		pos += strLen;
+		return true;
 	}
-	return true;
-}
 
-static bool ReadGeneratedAnimFloats( idFile *file, float *values, int count ) {
-	if ( count < 0 || ( count > 0 && values == NULL ) ) {
-		return false;
+	bool ReadFloats( float *values, int count ) {
+		if ( count < 0 || ( count > 0 && values == NULL ) ) {
+			return false;
+		}
+		const long long byteCount = (long long)count * sizeof( float );
+		const int position = pos;
+		const int fileLength = length;
+		if ( position < 0 || fileLength < position ||
+				byteCount > fileLength - position || byteCount > 0x7fffffff ) {
+			return false;
+		}
+		if ( count > 0 ) {
+			memcpy( values, data + pos, (size_t)byteCount );
+			pos += (int)byteCount;
+			if ( Swap_IsBigEndian() ) {
+				LittleRevBytes( values, sizeof( float ), count );
+			}
+		}
+		return GeneratedAnimFloatsAreFinite( values, count );
 	}
-	const long long byteCount = (long long)count * sizeof( float );
-	const int position = file->Tell();
-	const int fileLength = file->Length();
-	if ( position < 0 || fileLength < position ||
-			byteCount > fileLength - position || byteCount > 0x7fffffff ) {
-		return false;
+
+	bool ReadVec3( idVec3 &value ) {
+		float floats[ 3 ];
+		if ( !ReadFloats( floats, 3 ) ) {
+			return false;
+		}
+		value.Set( floats[ 0 ], floats[ 1 ], floats[ 2 ] );
+		return true;
 	}
-	if ( count > 0 && file->Read( values, (int)byteCount ) != byteCount ) {
-		return false;
+};
+
+static idFile *OpenGeneratedAnimBundleSlice( const char *filename, const bool binaryRead,
+		idStr &outSelectedNormalizedPath ) {
+	outSelectedNormalizedPath.Clear();
+	idStr compiledPath;
+	if ( binaryRead ) {
+		compiledPath = filename;
+		compiledPath.Append( Lexer::sCompiledFileSuffix );
+		if ( NormalizeGeneratedAnimSourcePath( compiledPath.c_str(), outSelectedNormalizedPath ) ) {
+			idFile *compiledSlice = fileSystem->OpenGeneratedCacheRead(
+				GENERATED_CACHE_ANIMATION, outSelectedNormalizedPath.c_str(),
+				GENERATED_ANIM_VERSION, "" );
+			if ( compiledSlice != NULL ) {
+				return compiledSlice;
+			}
+		}
 	}
-	LittleRevBytes( values, sizeof( float ), count );
-	return GeneratedAnimFloatsAreFinite( values, count );
+	if ( !NormalizeGeneratedAnimSourcePath( filename, outSelectedNormalizedPath ) ) {
+		return NULL;
+	}
+	idFile *slice = fileSystem->OpenGeneratedCacheRead(
+		GENERATED_CACHE_ANIMATION, outSelectedNormalizedPath.c_str(),
+		GENERATED_ANIM_VERSION, "" );
+	if ( slice != NULL && binaryRead && fileSystem->ReadFile( compiledPath.c_str(), NULL ) >= 0 ) {
+		fileSystem->CloseFile( slice );
+		outSelectedNormalizedPath.Clear();
+		return NULL;
+	}
+	return slice;
 }
 
 static void SplitGeneratedAnimTimestamp( ID_TIME_T timestamp, unsigned int &low, unsigned int &high ) {
@@ -628,73 +701,38 @@ size_t idMD5Anim::Allocated( void ) const {
 
 /*
 ====================
-idMD5Anim::LoadGeneratedAnim
+idMD5Anim::ParseGeneratedAnimFromBuffer
+
+Worker-safe zero-copy decoder for v3 generated binary animation payloads
+(from either an .oqcb bundle slice or a loose .banim file). Validates the
+CRC-32 trailer before parsing any field, verifies source identity, bounds,
+joint hierarchy, unit-length baseframe quaternions, and end sentinel, and
+leaves joint-name interning to FinalizeParsedJointNames() on the main thread.
 ====================
 */
-bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
-	// No generated cache is read while a pure lock or fs_restrict holds. An
-	// animation decoded before then is re-derived at the next map load; see
-	// idAnimManager::ReloadGeneratedCacheAnims.
-	if ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {
-		return false;
-	}
-	generatedAnimWriter.PromoteWritten();
-
-	idStr cachePath;
-	if ( !GetGeneratedAnimPath( filename, cachePath ) ) {
-		return false;
-	}
-
-	idStr cacheOSPath = fileSystem->RelativePathToOSPath( cachePath, "fs_savepath" );
-	idFile *diskCache = fileSystem->OpenExplicitFileRead( cacheOSPath );
-	if ( diskCache == NULL ) {
+bool idMD5Anim::ParseGeneratedAnimFromBuffer( const byte *diskBytes, int diskLength,
+		const char *filename, const char *expectedNormalizedSourcePath,
+		int expectedContainerChecksum, bool hasExactSourceInfo,
+		int expectedSourceLength, ID_TIME_T expectedSourceTimestamp,
+		unsigned int expectedContentChecksum, idList<idStr> &outJointNames ) {
+	outJointNames.Clear();
+	if ( diskBytes == NULL || filename == NULL || expectedNormalizedSourcePath == NULL ||
+			expectedNormalizedSourcePath[ 0 ] == '\0' ||
+			diskLength <= GENERATED_ANIM_CRC_TRAILER_BYTES ||
+			diskLength > MAX_GENERATED_ANIM_RECORD_BYTES + GENERATED_ANIM_CRC_TRAILER_BYTES ) {
 		return false;
 	}
 
-	const int diskLength = diskCache->Length();
-	bool valid = diskLength > GENERATED_ANIM_CRC_TRAILER_BYTES &&
-		diskLength <= MAX_GENERATED_ANIM_RECORD_BYTES + GENERATED_ANIM_CRC_TRAILER_BYTES;
-	idList< byte > diskBytes;
-	if ( valid ) {
-		diskBytes.SetGranularity( 1 );
-		diskBytes.SetNum( diskLength );
-		valid = diskCache->Read( diskBytes.Ptr(), diskLength ) == diskLength &&
-			diskCache->Tell() == diskLength;
-	}
-	fileSystem->CloseFile( diskCache );
-
-	const int recordLength = valid ? diskLength - GENERATED_ANIM_CRC_TRAILER_BYTES : 0;
-	if ( valid ) {
-		const unsigned int storedLength = ReadGeneratedAnimLittleUnsignedInt( diskBytes.Ptr() + recordLength );
-		const unsigned int storedChecksum = ReadGeneratedAnimLittleUnsignedInt(
-			diskBytes.Ptr() + recordLength + sizeof( unsigned int ) );
-		valid = storedLength == (unsigned int)recordLength &&
-			storedChecksum == CRC32_BlockChecksum( diskBytes.Ptr(), recordLength );
-	}
-
-	idFile *cache = NULL;
-	if ( valid ) {
-		cache = fileSystem->GetNewFileMemory();
-		valid = cache != NULL &&
-			cache->Write( diskBytes.Ptr(), recordLength ) == recordLength;
-		if ( valid ) {
-			cache->MakeReadOnly();
-			valid = cache->Length() == recordLength && cache->Tell() == 0;
-		}
-	}
-	if ( !valid ) {
-		if ( cache != NULL ) {
-			fileSystem->CloseFile( cache );
-		}
-		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
+	const int recordLength = diskLength - GENERATED_ANIM_CRC_TRAILER_BYTES;
+	const unsigned int storedLength = ReadGeneratedAnimLittleUnsignedInt( diskBytes + recordLength );
+	const unsigned int storedChecksum = ReadGeneratedAnimLittleUnsignedInt(
+		diskBytes + recordLength + sizeof( unsigned int ) );
+	if ( storedLength != (unsigned int)recordLength ||
+			storedChecksum != CRC32_BlockChecksum( diskBytes, recordLength ) ) {
 		return false;
 	}
 
-	generatedAnimSourceInfo_t sourceInfo;
-	if ( !GetGeneratedAnimSourceInfo( filename, sourceInfo ) ) {
-		fileSystem->CloseFile( cache );
-		return false;
-	}
+	generatedAnimByteReader_t reader( diskBytes, recordLength );
 
 	unsigned int magic = 0;
 	unsigned int version = 0;
@@ -710,30 +748,39 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	int cachedNumAnimatedComponents = 0;
 	idVec3 cachedTotalDelta;
 
-	valid =
-		cache->ReadUnsignedInt( magic ) == sizeof( magic ) &&
-		cache->ReadUnsignedInt( version ) == sizeof( version ) &&
-		cache->ReadInt( sourceLength ) == sizeof( sourceLength ) &&
-		cache->ReadInt( sourceContainerChecksum ) == sizeof( sourceContainerChecksum ) &&
-		cache->ReadUnsignedInt( sourceContentChecksum ) == sizeof( sourceContentChecksum ) &&
-		cache->ReadUnsignedInt( timestampLow ) == sizeof( timestampLow ) &&
-		cache->ReadUnsignedInt( timestampHigh ) == sizeof( timestampHigh ) &&
-		ReadGeneratedAnimString( cache, sourcePath, MAX_STRING_CHARS ) &&
-		cache->ReadInt( cachedNumFrames ) == sizeof( cachedNumFrames ) &&
-		cache->ReadInt( cachedNumJoints ) == sizeof( cachedNumJoints ) &&
-		cache->ReadInt( cachedFrameRate ) == sizeof( cachedFrameRate ) &&
-		cache->ReadInt( cachedNumAnimatedComponents ) == sizeof( cachedNumAnimatedComponents ) &&
-		cache->ReadVec3( cachedTotalDelta ) == sizeof( cachedTotalDelta );
+	bool valid =
+		reader.ReadUnsignedInt( magic ) &&
+		reader.ReadUnsignedInt( version ) &&
+		reader.ReadInt( sourceLength ) &&
+		reader.ReadInt( sourceContainerChecksum ) &&
+		reader.ReadUnsignedInt( sourceContentChecksum ) &&
+		reader.ReadUnsignedInt( timestampLow ) &&
+		reader.ReadUnsignedInt( timestampHigh ) &&
+		reader.ReadString( sourcePath, MAX_STRING_CHARS ) &&
+		reader.ReadInt( cachedNumFrames ) &&
+		reader.ReadInt( cachedNumJoints ) &&
+		reader.ReadInt( cachedFrameRate ) &&
+		reader.ReadInt( cachedNumAnimatedComponents ) &&
+		reader.ReadVec3( cachedTotalDelta );
 
 	const ID_TIME_T sourceTimestamp = JoinGeneratedAnimTimestamp( timestampLow, timestampHigh );
+	const bool sourceIdentityMatches = hasExactSourceInfo
+		? ( sourceLength == expectedSourceLength &&
+			sourceContainerChecksum == expectedContainerChecksum &&
+			sourceContentChecksum == expectedContentChecksum &&
+			sourceTimestamp == expectedSourceTimestamp &&
+			sourcePath.Cmp( expectedNormalizedSourcePath ) == 0 )
+		: ( expectedContainerChecksum != 0 &&
+			sourceLength >= 0 &&
+			sourceContainerChecksum == expectedContainerChecksum &&
+			sourceContentChecksum == 0 &&
+			sourceTimestamp == 0 &&
+			sourcePath.Cmp( expectedNormalizedSourcePath ) == 0 );
+
 	valid = valid &&
 		magic == GENERATED_ANIM_MAGIC &&
 		version == GENERATED_ANIM_VERSION &&
-		sourceLength == sourceInfo.length &&
-		sourceContainerChecksum == sourceInfo.containerChecksum &&
-		sourceContentChecksum == sourceInfo.contentChecksum &&
-		sourceTimestamp == sourceInfo.timestamp &&
-		sourcePath.Cmp( sourceInfo.normalizedPath ) == 0 &&
+		sourceIdentityMatches &&
 		cachedNumFrames > 0 && cachedNumFrames <= MAX_GENERATED_ANIM_FRAMES &&
 		cachedNumJoints > 0 && cachedNumJoints <= MAX_GENERATED_ANIM_JOINTS &&
 		cachedFrameRate > 0 && cachedFrameRate <= MAX_GENERATED_ANIM_FRAME_RATE &&
@@ -755,13 +802,14 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	int cachedAnimLength = 0;
 	valid = valid && CalculateGeneratedAnimLength( cachedNumFrames, cachedFrameRate, cachedAnimLength );
 
-	idStrList cachedJointNames;
+	idList<idStr> cachedJointNames;
 	idList< jointAnimInfo_t > cachedJointInfo;
 	idList< idBounds > cachedBounds;
 	idList< idJointQuat > cachedBaseFrame;
 	idList< float > cachedComponentFrames;
 
 	if ( valid ) {
+		cachedJointNames.SetGranularity( 1 );
 		cachedJointNames.SetNum( cachedNumJoints );
 		cachedJointInfo.SetGranularity( 1 );
 		cachedJointInfo.SetNum( cachedNumJoints );
@@ -771,11 +819,11 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 			joint.animBits = 0;
 			joint.firstComponent = -1;
 			valid =
-				ReadGeneratedAnimString( cache, cachedJointNames[ i ], MAX_STRING_CHARS ) &&
-				cache->ReadInt( joint.parentNum ) == sizeof( joint.parentNum ) &&
-				cache->ReadInt( joint.animBits ) == sizeof( joint.animBits ) &&
-				cache->ReadInt( joint.firstComponent ) == sizeof( joint.firstComponent );
-			joint.nameIndex = 0;
+				reader.ReadString( cachedJointNames[ i ], MAX_STRING_CHARS ) &&
+				reader.ReadInt( joint.parentNum ) &&
+				reader.ReadInt( joint.animBits ) &&
+				reader.ReadInt( joint.firstComponent );
+			joint.nameIndex = -1;
 			const int jointComponentCount = GeneratedAnimComponentCount( joint.animBits );
 			valid = valid &&
 				( ( i == 0 && joint.parentNum == -1 ) ||
@@ -790,7 +838,7 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	if ( valid ) {
 		cachedBounds.SetGranularity( 1 );
 		cachedBounds.SetNum( cachedNumFrames );
-		valid = ReadGeneratedAnimFloats( cache, cachedBounds[ 0 ][ 0 ].ToFloatPtr(), cachedNumFrames * 6 );
+		valid = reader.ReadFloats( cachedBounds[ 0 ][ 0 ].ToFloatPtr(), cachedNumFrames * 6 );
 		for ( int i = 0; valid && i < cachedNumFrames; ++i ) {
 			for ( int axis = 0; axis < 3; ++axis ) {
 				valid = cachedBounds[ i ][ 0 ][ axis ] <= cachedBounds[ i ][ 1 ][ axis ];
@@ -805,7 +853,7 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	if ( valid ) {
 		cachedBaseFrameData.SetGranularity( 1 );
 		cachedBaseFrameData.SetNum( cachedNumJoints * 7 );
-		valid = ReadGeneratedAnimFloats( cache, cachedBaseFrameData.Ptr(), cachedBaseFrameData.Num() );
+		valid = reader.ReadFloats( cachedBaseFrameData.Ptr(), cachedBaseFrameData.Num() );
 	}
 
 	if ( valid ) {
@@ -825,25 +873,18 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 		if ( valid ) {
 			cachedComponentFrames.SetGranularity( 1 );
 			cachedComponentFrames.SetNum( (int)componentCount );
-			valid = ReadGeneratedAnimFloats( cache, cachedComponentFrames.Ptr(), cachedComponentFrames.Num() );
+			valid = reader.ReadFloats( cachedComponentFrames.Ptr(), cachedComponentFrames.Num() );
 		}
 	}
 
 	unsigned int endMagic = 0;
 	if ( valid ) {
-		valid = cache->ReadUnsignedInt( endMagic ) == sizeof( endMagic ) &&
+		valid = reader.ReadUnsignedInt( endMagic ) &&
 			endMagic == GENERATED_ANIM_END_MAGIC &&
-			cache->Tell() == cache->Length();
+			reader.AtEnd();
 	}
-	fileSystem->CloseFile( cache );
-
 	if ( !valid ) {
-		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
 		return false;
-	}
-
-	for ( int i = 0; i < cachedNumJoints; ++i ) {
-		cachedJointInfo[ i ].nameIndex = animationLib->JointIndex( cachedJointNames[ i ] );
 	}
 
 	Free();
@@ -859,32 +900,35 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	bounds.Swap( cachedBounds );
 	baseFrame.Swap( cachedBaseFrame );
 	componentFrames.Swap( cachedComponentFrames );
+	outJointNames.Swap( cachedJointNames );
 	return true;
 }
 
 /*
 ====================
-idMD5Anim::WriteGeneratedAnim
+idMD5Anim::SerializeGeneratedAnimBuffer
 
-Validates the parsed animation the way LoadGeneratedAnim validates a cache,
-so nothing is written that would be rejected on reading, then queues the
-record and its length/CRC-32 trailer for a staged, atomically promoted write.
+Worker-safe encoder for v3 generated binary animation payloads. Validates the
+parsed animation the way ParseGeneratedAnimFromBuffer validates a cache, so
+nothing is written that would be rejected on reading, and appends the
+length/CRC-32 trailer.
 ====================
 */
-void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
-	generatedAnimSourceInfo_t sourceInfo;
-	if ( !GetGeneratedAnimSourceInfo( filename, sourceInfo ) ) {
-		return;
+bool idMD5Anim::SerializeGeneratedAnimBuffer( const idList<idStr> *jointNamesOverride,
+		const char *normalizedSourcePath, int sourceLength, ID_TIME_T sourceTimestamp,
+		int sourceContainerChecksum, unsigned int sourceContentChecksum,
+		idList<byte> &outBytes ) const {
+	outBytes.Clear();
+	if ( normalizedSourcePath == NULL || normalizedSourcePath[ 0 ] == '\0' || sourceLength < 0 ) {
+		return false;
 	}
-
-	idStr cachePath;
-	if ( !GetGeneratedAnimPath( filename, cachePath ) ) {
-		return;
+	if ( jointNamesOverride != NULL && jointNamesOverride->Num() != numJoints ) {
+		return false;
 	}
 
 	unsigned int timestampLow = 0;
 	unsigned int timestampHigh = 0;
-	SplitGeneratedAnimTimestamp( sourceInfo.timestamp, timestampLow, timestampHigh );
+	SplitGeneratedAnimTimestamp( sourceTimestamp, timestampLow, timestampHigh );
 
 	int calculatedAnimLength = 0;
 	bool valid = CalculateGeneratedAnimLength( numFrames, frameRate, calculatedAnimLength ) &&
@@ -916,18 +960,26 @@ void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
 		}
 	}
 	if ( !valid ) {
-		return;
+		return false;
 	}
 
 	generatedAnimBuffer_t cache;
+	const long long estimatedBytes = 256LL +
+		(long long)numJoints * 48LL +
+		(long long)numFrames * 6LL * sizeof( float ) +
+		(long long)numJoints * 7LL * sizeof( float ) +
+		componentCount * sizeof( float );
+	if ( estimatedBytes > 0 && estimatedBytes <= MAX_GENERATED_ANIM_RECORD_BYTES ) {
+		cache.bytes.Resize( (int)estimatedBytes );
+	}
 	cache.UnsignedInt( GENERATED_ANIM_MAGIC );
 	cache.UnsignedInt( GENERATED_ANIM_VERSION );
-	cache.Int( sourceInfo.length );
-	cache.Int( sourceInfo.containerChecksum );
-	cache.UnsignedInt( sourceInfo.contentChecksum );
+	cache.Int( sourceLength );
+	cache.Int( sourceContainerChecksum );
+	cache.UnsignedInt( sourceContentChecksum );
 	cache.UnsignedInt( timestampLow );
 	cache.UnsignedInt( timestampHigh );
-	valid = cache.String( sourceInfo.normalizedPath );
+	valid = cache.String( normalizedSourcePath );
 	cache.Int( numFrames );
 	cache.Int( numJoints );
 	cache.Int( frameRate );
@@ -937,6 +989,9 @@ void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
 	for ( int i = 0; valid && i < numJoints; ++i ) {
 		const jointAnimInfo_t &joint = jointInfo[ i ];
 		const int jointComponentCount = GeneratedAnimComponentCount( joint.animBits );
+		const char *jointName = jointNamesOverride != NULL
+			? ( *jointNamesOverride )[ i ].c_str()
+			: animationLib->JointName( joint.nameIndex );
 		valid =
 			( ( i == 0 && joint.parentNum == -1 ) ||
 				( i > 0 && joint.parentNum >= 0 && joint.parentNum < i ) ) &&
@@ -944,7 +999,7 @@ void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
 			joint.firstComponent >= 0 &&
 			joint.firstComponent <= numAnimatedComponents &&
 			jointComponentCount <= numAnimatedComponents - joint.firstComponent &&
-			cache.String( animationLib->JointName( joint.nameIndex ) );
+			cache.String( jointName );
 		cache.Int( joint.parentNum );
 		cache.Int( joint.animBits );
 		cache.Int( joint.firstComponent );
@@ -980,21 +1035,174 @@ void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
 		valid = cache.Floats( componentFrames.Ptr(), componentFrames.Num() );
 	}
 	if ( !valid ) {
-		return;
+		return false;
 	}
 	cache.UnsignedInt( GENERATED_ANIM_END_MAGIC );
 
 	const int recordLength = cache.bytes.Num();
 	if ( recordLength <= 0 || recordLength > MAX_GENERATED_ANIM_RECORD_BYTES ) {
-		return;
+		return false;
 	}
 	const unsigned int recordChecksum = CRC32_BlockChecksum( cache.bytes.Ptr(), recordLength );
 	cache.UnsignedInt( (unsigned int)recordLength );
 	cache.UnsignedInt( recordChecksum );
 
+	outBytes.Swap( cache.bytes );
+	return true;
+}
+
+/*
+====================
+idMD5Anim::LoadGeneratedAnim
+====================
+*/
+bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
+	// No generated cache is read while a pure lock or fs_restrict holds. An
+	// animation decoded before then is re-derived at the next map load; see
+	// idAnimManager::ReloadGeneratedCacheAnims.
+	if ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {
+		return false;
+	}
+
+	// Single-container per-map .oqcb bundle path: O(1) cold miss (zero NTFS
+	// stat) and zero-copy memory-mapped hit on warm loads.
+	if ( cvarSystem->GetCVarBool( "com_levelLoadCache" ) &&
+			cvarSystem->GetCVarBool( "com_levelLoadCacheBundle" ) ) {
+		idStr selectedNormalizedPath;
+		idFile *slice = OpenGeneratedAnimBundleSlice( filename,
+			cvarSystem->GetCVarBool( "com_binaryRead" ), selectedNormalizedPath );
+		if ( slice == NULL ) {
+			return false;
+		}
+
+		const byte *sliceBytes = reinterpret_cast<const byte *>( slice->GetDataPtr() );
+		const int sliceLength = slice->Length();
+		const int containerChecksum = slice->GetContainerChecksum();
+		bool decoded = false;
+		idList<idStr> cachedJointNames;
+
+		if ( sliceBytes != NULL && sliceLength > 0 ) {
+			if ( containerChecksum != 0 ) {
+				decoded = ParseGeneratedAnimFromBuffer( sliceBytes, sliceLength, filename,
+					selectedNormalizedPath.c_str(), containerChecksum, false, 0, 0, 0,
+					cachedJointNames );
+			} else {
+				generatedAnimSourceInfo_t sourceInfo;
+				if ( GetGeneratedAnimSourceInfo( filename, sourceInfo ) ) {
+					decoded = ParseGeneratedAnimFromBuffer( sliceBytes, sliceLength, filename,
+						sourceInfo.normalizedPath.c_str(), sourceInfo.containerChecksum, true,
+						sourceInfo.length, sourceInfo.timestamp, sourceInfo.contentChecksum,
+						cachedJointNames );
+				}
+			}
+		}
+		fileSystem->CloseFile( slice );
+		if ( !decoded ) {
+			fileSystem->DiscardGeneratedCache( GENERATED_CACHE_ANIMATION,
+				selectedNormalizedPath.c_str(), GENERATED_ANIM_VERSION, "" );
+			return false;
+		}
+		FinalizeParsedJointNames( cachedJointNames );
+		return true;
+	}
+
+	// Loose .banim fallback when com_levelLoadCache 0 or com_levelLoadCacheBundle 0.
+	generatedAnimWriter.PromoteWritten();
+
+	idStr cachePath;
+	if ( !GetGeneratedAnimPath( filename, cachePath ) ) {
+		return false;
+	}
+
+	idStr cacheOSPath = fileSystem->RelativePathToOSPath( cachePath, "fs_savepath" );
+	idFile *diskCache = fileSystem->OpenExplicitFileRead( cacheOSPath );
+	if ( diskCache == NULL ) {
+		return false;
+	}
+
+	const int diskLength = diskCache->Length();
+	bool valid = diskLength > GENERATED_ANIM_CRC_TRAILER_BYTES &&
+		diskLength <= MAX_GENERATED_ANIM_RECORD_BYTES + GENERATED_ANIM_CRC_TRAILER_BYTES;
+	idList< byte > diskBytes;
+	if ( valid ) {
+		diskBytes.SetGranularity( 1 );
+		diskBytes.SetNum( diskLength );
+		valid = diskCache->Read( diskBytes.Ptr(), diskLength ) == diskLength &&
+			diskCache->Tell() == diskLength;
+	}
+	fileSystem->CloseFile( diskCache );
+
+	if ( !valid ) {
+		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
+		return false;
+	}
+
+	generatedAnimSourceInfo_t sourceInfo;
+	if ( !GetGeneratedAnimSourceInfo( filename, sourceInfo ) ) {
+		return false;
+	}
+
+	idList<idStr> cachedJointNames;
+	if ( !ParseGeneratedAnimFromBuffer( diskBytes.Ptr(), diskLength, filename,
+			sourceInfo.normalizedPath.c_str(), sourceInfo.containerChecksum, true,
+			sourceInfo.length, sourceInfo.timestamp, sourceInfo.contentChecksum,
+			cachedJointNames ) ) {
+		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
+		return false;
+	}
+
+	FinalizeParsedJointNames( cachedJointNames );
+	return true;
+}
+
+/*
+====================
+idMD5Anim::WriteGeneratedAnim
+
+Serializes the parsed animation with full read-side validation and routes it
+into the active per-map .oqcb bundle (default) or the loose .banim writer when
+bundle mode is disabled.
+====================
+*/
+void idMD5Anim::WriteGeneratedAnim( const char *filename ) const {
+	const bool bundleMode = cvarSystem->GetCVarBool( "com_levelLoadCache" ) &&
+		cvarSystem->GetCVarBool( "com_levelLoadCacheBundle" );
+	const bool writeToBundle = bundleMode &&
+		fileSystem->GeneratedCacheWritesEnabled( GENERATED_CACHE_ANIMATION );
+	const bool writeLoose = !bundleMode &&
+		fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) &&
+		( !cvarSystem->GetCVarBool( "com_levelLoadCache" ) ||
+			cvarSystem->GetCVarBool( "com_levelLoadCacheWrite" ) );
+	if ( !writeToBundle && !writeLoose ) {
+		return;
+	}
+
+	generatedAnimSourceInfo_t sourceInfo;
+	if ( !GetGeneratedAnimSourceInfo( filename, sourceInfo ) ) {
+		return;
+	}
+
+	idList<byte> cacheBytes;
+	if ( !SerializeGeneratedAnimBuffer( NULL, sourceInfo.normalizedPath.c_str(),
+			sourceInfo.length, sourceInfo.timestamp, sourceInfo.containerChecksum,
+			sourceInfo.contentChecksum, cacheBytes ) || cacheBytes.Num() <= 0 ) {
+		return;
+	}
+
+	if ( writeToBundle ) {
+		fileSystem->WriteGeneratedCache( GENERATED_CACHE_ANIMATION,
+			sourceInfo.normalizedPath.c_str(), GENERATED_ANIM_VERSION, "",
+			cacheBytes.Ptr(), static_cast<unsigned int>( cacheBytes.Num() ) );
+		return;
+	}
+
+	idStr cachePath;
+	if ( !GetGeneratedAnimPath( filename, cachePath ) ) {
+		return;
+	}
 	idStr stagedPath = cachePath;
 	stagedPath += ".tmp";
-	generatedAnimWriter.Queue( stagedPath, cachePath, cache.bytes );
+	generatedAnimWriter.Queue( stagedPath, cachePath, cacheBytes );
 }
 
 /*
@@ -2264,12 +2472,28 @@ void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
 		int					length = 0;
 		idMD5Anim *			anim = NULL;
 		idList<idStr>		jointNames;
+		idList<byte>		generatedCacheBytes;
+		generatedAnimSourceInfo_t sourceInfo;
+		bool				fromBundle = false;
+		bool				hasExactSourceInfo = false;
+		bool				shouldSerializeCache = false;
 		bool				parsedOk = false;
 	};
 
 	const int MAX_OPEN_BATCH = 64;
-	const bool useGeneratedCache =
-		cvarSystem->GetCVarBool( "com_levelLoadModernization" ) && g_useGeneratedAnimCache.GetBool();
+	const bool modernizationEnabled = cvarSystem->GetCVarBool( "com_levelLoadModernization" );
+	const bool binaryRead = cvarSystem->GetCVarBool( "com_binaryRead" );
+	const bool bundleMode = cvarSystem->GetCVarBool( "com_levelLoadCache" ) &&
+		cvarSystem->GetCVarBool( "com_levelLoadCacheBundle" );
+	const bool useGeneratedCache = modernizationEnabled && g_useGeneratedAnimCache.GetBool() &&
+		fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION );
+	const bool writeToBundle = modernizationEnabled && g_writeGeneratedAnimCache.GetBool() &&
+		bundleMode && fileSystem->GeneratedCacheWritesEnabled( GENERATED_CACHE_ANIMATION );
+	const bool writeLoose = modernizationEnabled && g_writeGeneratedAnimCache.GetBool() &&
+		!bundleMode && fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) &&
+		( !cvarSystem->GetCVarBool( "com_levelLoadCache" ) ||
+			cvarSystem->GetCVarBool( "com_levelLoadCacheWrite" ) );
+	const bool serializeGeneratedCache = writeToBundle || writeLoose;
 
 	for ( int batchStart = 0; batchStart < uniqueAnims.Num(); batchStart += MAX_OPEN_BATCH ) {
 		const int batchEnd = Min( batchStart + MAX_OPEN_BATCH, uniqueAnims.Num() );
@@ -2294,10 +2518,59 @@ void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
 			RV_POP_HEAP();
 #endif
 
-			if ( useGeneratedCache && anim->TryLoadGeneratedAnim( filename.c_str() ) ) {
-				animations.Set( filename.c_str(), anim );
-				common->LoadingCheckpoint();
-				continue;
+			if ( useGeneratedCache ) {
+				if ( bundleMode ) {
+					idStr selectedNormalizedPath;
+					idFile *slice = OpenGeneratedAnimBundleSlice( filename.c_str(),
+						binaryRead, selectedNormalizedPath );
+					if ( slice != NULL ) {
+						const int containerChecksum = slice->GetContainerChecksum();
+						generatedAnimSourceInfo_t looseInfo;
+						bool canDecodeSlice = slice->GetDataPtr() != NULL && slice->Length() > 0;
+						bool exactSource = false;
+						if ( canDecodeSlice && containerChecksum == 0 ) {
+							exactSource = GetGeneratedAnimSourceInfo( filename.c_str(), looseInfo );
+							canDecodeSlice = exactSource;
+						}
+						if ( canDecodeSlice ) {
+							jobs.emplace_back();
+							animPrefetchJob_t &job = jobs.back();
+							job.filename = filename;
+							job.file = slice;
+							job.length = slice->Length();
+							job.anim = anim;
+							job.fromBundle = true;
+							job.hasExactSourceInfo = exactSource;
+							if ( exactSource ) {
+								job.sourceInfo = looseInfo;
+							} else {
+								job.sourceInfo.normalizedPath = selectedNormalizedPath;
+								job.sourceInfo.containerChecksum = containerChecksum;
+								job.sourceInfo.length = 0;
+								job.sourceInfo.timestamp = 0;
+								job.sourceInfo.contentChecksum = 0;
+							}
+							continue;
+						}
+						fileSystem->CloseFile( slice );
+						fileSystem->DiscardGeneratedCache( GENERATED_CACHE_ANIMATION,
+							selectedNormalizedPath.c_str(), GENERATED_ANIM_VERSION, "" );
+					}
+				} else if ( anim->TryLoadGeneratedAnim( filename.c_str() ) ) {
+					animations.Set( filename.c_str(), anim );
+					common->LoadingCheckpoint();
+					continue;
+				}
+			}
+
+			if ( binaryRead ) {
+				idStr compiledPath = filename;
+				compiledPath.Append( Lexer::sCompiledFileSuffix );
+				if ( fileSystem->ReadFile( compiledPath.c_str(), NULL ) >= 0 ) {
+					// Let LoadAnim parse compiled .md5animc through LexerFactory.
+					delete anim;
+					continue;
+				}
 			}
 
 			idFile *file = fileSystem->OpenFileRead( filename.c_str() );
@@ -2318,6 +2591,15 @@ void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
 			job.file = file;
 			job.length = fileLength;
 			job.anim = anim;
+			job.fromBundle = false;
+			if ( serializeGeneratedCache &&
+					NormalizeGeneratedAnimSourcePath( filename.c_str(), job.sourceInfo.normalizedPath ) ) {
+				job.sourceInfo.length = fileLength;
+				job.sourceInfo.timestamp = file->Timestamp();
+				job.sourceInfo.containerChecksum = file->GetContainerChecksum();
+				job.sourceInfo.contentChecksum = 0;
+				job.shouldSerializeCache = true;
+			}
 		}
 
 		if ( jobs.empty() ) {
@@ -2328,12 +2610,30 @@ void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
 			common->RunParallelFor( static_cast<int>( jobs.size() ), []( int index, void *userData ) {
 				animPrefetchJob_t *items = static_cast<animPrefetchJob_t *>( userData );
 				animPrefetchJob_t &job = items[ index ];
+				if ( job.fromBundle ) {
+					const byte *sliceBytes = reinterpret_cast<const byte *>( job.file->GetDataPtr() );
+					job.parsedOk = job.anim->ParseGeneratedAnimFromBuffer(
+						sliceBytes, job.length, job.filename.c_str(),
+						job.sourceInfo.normalizedPath.c_str(), job.sourceInfo.containerChecksum,
+						job.hasExactSourceInfo, job.sourceInfo.length, job.sourceInfo.timestamp,
+						job.sourceInfo.contentChecksum, job.jointNames );
+					return;
+				}
 				// one byte more than the file, left '\0': idLexer::LoadMemory does
 				// not copy the buffer and the lexer stops only at a NUL
 				std::vector<char> buffer( static_cast<size_t>( job.length ) + 1, '\0' );
 				if ( job.file->Read( buffer.data(), job.length ) == job.length ) {
 					job.parsedOk = job.anim->ParseFromBuffer(
 						buffer.data(), job.length, job.filename.c_str(), job.jointNames );
+					if ( job.parsedOk && job.shouldSerializeCache ) {
+						if ( job.sourceInfo.containerChecksum == 0 ) {
+							job.sourceInfo.contentChecksum = CRC32_BlockChecksum( buffer.data(), job.length );
+						}
+						job.anim->SerializeGeneratedAnimBuffer( &job.jointNames,
+							job.sourceInfo.normalizedPath.c_str(), job.sourceInfo.length,
+							job.sourceInfo.timestamp, job.sourceInfo.containerChecksum,
+							job.sourceInfo.contentChecksum, job.generatedCacheBytes );
+					}
 				}
 			}, jobs.data(), 1, true );
 		} catch ( ... ) {
@@ -2352,9 +2652,37 @@ void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
 			fileSystem->CloseFile( job.file );
 			job.file = NULL;
 
-			if ( job.parsedOk ) {
+			if ( job.fromBundle ) {
+				if ( job.parsedOk ) {
+					job.anim->FinalizeParsedJointNames( job.jointNames );
+					animations.Set( job.filename.c_str(), job.anim );
+				} else {
+					fileSystem->DiscardGeneratedCache( GENERATED_CACHE_ANIMATION,
+						job.sourceInfo.normalizedPath.c_str(), GENERATED_ANIM_VERSION, "" );
+					job.anim->Free();
+					if ( job.anim->LoadAnim( job.filename.c_str() ) ) {
+						animations.Set( job.filename.c_str(), job.anim );
+					} else {
+						delete job.anim;
+					}
+				}
+			} else if ( job.parsedOk ) {
 				job.anim->FinalizeParsedJointNames( job.jointNames );
-				job.anim->WriteGeneratedAnimIfEnabled( job.filename.c_str() );
+				if ( job.generatedCacheBytes.Num() > 0 ) {
+					if ( writeToBundle ) {
+						fileSystem->WriteGeneratedCache( GENERATED_CACHE_ANIMATION,
+							job.sourceInfo.normalizedPath.c_str(), GENERATED_ANIM_VERSION, "",
+							job.generatedCacheBytes.Ptr(),
+							static_cast<unsigned int>( job.generatedCacheBytes.Num() ) );
+					} else if ( writeLoose ) {
+						idStr cachePath;
+						if ( GetGeneratedAnimPath( job.filename.c_str(), cachePath ) ) {
+							idStr stagedPath = cachePath;
+							stagedPath += ".tmp";
+							generatedAnimWriter.Queue( stagedPath, cachePath, job.generatedCacheBytes );
+						}
+					}
+				}
 				animations.Set( job.filename.c_str(), job.anim );
 			} else {
 				delete job.anim;

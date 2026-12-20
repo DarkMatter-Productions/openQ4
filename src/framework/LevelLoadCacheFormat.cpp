@@ -50,8 +50,11 @@ static constexpr std::uint32_t CACHE_MAGIC = MakeMagic( 'O', 'Q', '4', 'C' );
 static constexpr std::uint32_t CACHE_END_MAGIC = MakeMagic( 'E', 'C', '4', 'O' );
 static constexpr std::uint32_t MANIFEST_MAGIC = MakeMagic( 'O', 'Q', '4', 'M' );
 static constexpr std::uint32_t MANIFEST_END_MAGIC = MakeMagic( 'E', 'M', '4', 'O' );
+static constexpr std::uint32_t BUNDLE_MAGIC = MakeMagic( 'O', 'Q', '4', 'B' );
+static constexpr std::uint32_t BUNDLE_END_MAGIC = MakeMagic( 'E', 'B', '4', 'O' );
 static constexpr std::size_t TRAILER_BYTES = HASH_BYTES + sizeof( std::uint32_t );
 static constexpr std::size_t MIN_MANIFEST_ENTRY_BYTES = 62;
+static constexpr std::size_t MIN_BUNDLE_ENTRY_BYTES = 117;
 
 Result Success() {
 	return Result{};
@@ -296,7 +299,7 @@ private:
 
 bool IsValidCacheKind( const CacheKind kind ) {
 	return kind == CacheKind::RENDER_MODEL || kind == CacheKind::RENDER_WORLD ||
-		kind == CacheKind::COLLISION_MODEL;
+		kind == CacheKind::COLLISION_MODEL || kind == CacheKind::ANIMATION;
 }
 
 bool IsValidCodec( const CompressionCodec codec ) {
@@ -543,6 +546,194 @@ Result AllocationFailure() {
 	return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "allocation failed within configured format limits" );
 }
 
+bool AlignUp( const std::uint64_t value, const std::uint64_t alignment, std::uint64_t &aligned ) {
+	if ( alignment == 0 || ( alignment & ( alignment - 1 ) ) != 0 ) {
+		return false;
+	}
+	const std::uint64_t mask = alignment - 1;
+	if ( value > std::numeric_limits<std::uint64_t>::max() - mask ) {
+		return false;
+	}
+	aligned = ( value + mask ) & ~mask;
+	return true;
+}
+
+bool HashLess( const Hash &left, const Hash &right ) {
+	return std::memcmp( left.data(), right.data(), HASH_BYTES ) < 0;
+}
+
+template <typename LeftEntry, typename RightEntry>
+bool BundleEntryKeyLess( const LeftEntry &left, const RightEntry &right ) {
+	if ( left.kind != right.kind ) {
+		return static_cast<std::uint32_t>( left.kind ) < static_cast<std::uint32_t>( right.kind );
+	}
+	if ( left.parserVersion != right.parserVersion ) {
+		return left.parserVersion < right.parserVersion;
+	}
+	if ( SourceLess( left.source, right.source ) ) {
+		return true;
+	}
+	if ( SourceLess( right.source, left.source ) ) {
+		return false;
+	}
+	return HashLess( left.settingsSignature, right.settingsSignature );
+}
+
+template <typename LeftEntry, typename RightEntry>
+bool BundleEntryKeyEqual( const LeftEntry &left, const RightEntry &right ) {
+	return !BundleEntryKeyLess( left, right ) && !BundleEntryKeyLess( right, left );
+}
+
+class FastIntegrityHasher {
+public:
+	void Update( const void *data, const std::size_t bytes ) {
+		totalBytes += bytes;
+		const std::uint8_t *ptr = static_cast<const std::uint8_t *>( data );
+		std::size_t rem = bytes;
+		if ( ptr == nullptr || rem == 0 ) {
+			return;
+		}
+		if ( tailLen > 0 ) {
+			const std::size_t need = 32u - tailLen;
+			const std::size_t take = std::min( need, rem );
+			std::memcpy( tail + tailLen, ptr, take );
+			tailLen += take;
+			ptr += take;
+			rem -= take;
+			if ( tailLen == 32u ) {
+				ProcessBlock( tail );
+				tailLen = 0;
+			}
+		}
+		while ( rem >= 32u ) {
+			ProcessBlock( ptr );
+			ptr += 32u;
+			rem -= 32u;
+		}
+		if ( rem > 0 ) {
+			std::memcpy( tail, ptr, rem );
+			tailLen = rem;
+		}
+	}
+
+	Hash Finish() const {
+		std::uint64_t s1 = v1;
+		std::uint64_t s2 = v2;
+		std::uint64_t s3 = v3;
+		std::uint64_t s4 = v4;
+		const std::uint8_t *ptr = tail;
+		std::size_t rem = tailLen;
+		while ( rem >= 8u ) {
+			const std::uint64_t k = LoadLE64( ptr );
+			s1 ^= Round64( 0ull, k );
+			s1 = Rotl64( s1, 27u ) * P1 + P4;
+			s2 ^= k * P3;
+			ptr += 8u;
+			rem -= 8u;
+		}
+		while ( rem > 0u ) {
+			const std::uint64_t b = static_cast<std::uint64_t>( *ptr++ );
+			s3 ^= b * P5;
+			s3 = Rotl64( s3, 11u ) * P1;
+			s4 ^= b * P2;
+			rem--;
+		}
+		const std::uint64_t lenTag = static_cast<std::uint64_t>( totalBytes ) * P5;
+		const std::uint64_t h0 = Mix64( s1 ^ Rotl64( s2, 7u ) ^ Rotl64( s3, 12u ) ^ Rotl64( s4, 18u ) ^ lenTag );
+		const std::uint64_t h1 = Mix64( s2 ^ Rotl64( s3, 13u ) ^ Rotl64( s4, 23u ) ^ h0 ^ ( lenTag + P1 ) );
+		const std::uint64_t h2 = Mix64( s3 ^ Rotl64( s4, 19u ) ^ Rotl64( s1, 29u ) ^ h1 ^ ( lenTag + P2 ) );
+		const std::uint64_t h3 = Mix64( s4 ^ Rotl64( s1, 31u ) ^ Rotl64( s2, 37u ) ^ h2 ^ ( lenTag + P3 ) );
+
+		Hash digest{};
+		const std::uint64_t words[4] = { h0, h1, h2, h3 };
+		for ( int w = 0; w < 4; ++w ) {
+			for ( unsigned int b = 0; b < 8u; ++b ) {
+				digest[ static_cast<std::size_t>( w ) * 8u + b ] =
+					static_cast<std::uint8_t>( words[w] >> ( b * 8u ) );
+			}
+		}
+		if ( HashIsZero( digest ) ) {
+			digest[0] = 1u;
+		}
+		return digest;
+	}
+
+private:
+	static constexpr std::uint64_t P1 = 11400714785074694791ull;
+	static constexpr std::uint64_t P2 = 14029467366897019727ull;
+	static constexpr std::uint64_t P3 = 1609587929392839161ull;
+	static constexpr std::uint64_t P4 = 9650029242287828579ull;
+	static constexpr std::uint64_t P5 = 2870177450012600261ull;
+
+	static std::uint64_t Rotl64( const std::uint64_t x, const unsigned int r ) noexcept {
+		return ( x << r ) | ( x >> ( 64u - r ) );
+	}
+	static std::uint64_t Round64( std::uint64_t acc, const std::uint64_t input ) noexcept {
+		acc += input * P2;
+		acc = Rotl64( acc, 31u );
+		acc *= P1;
+		return acc;
+	}
+	static std::uint64_t Mix64( std::uint64_t h ) noexcept {
+		h ^= h >> 33u;
+		h *= P2;
+		h ^= h >> 29u;
+		h *= P3;
+		h ^= h >> 32u;
+		return h;
+	}
+	static std::uint64_t LoadLE64( const std::uint8_t *p ) noexcept {
+		return static_cast<std::uint64_t>( p[0] ) |
+			( static_cast<std::uint64_t>( p[1] ) << 8u ) |
+			( static_cast<std::uint64_t>( p[2] ) << 16u ) |
+			( static_cast<std::uint64_t>( p[3] ) << 24u ) |
+			( static_cast<std::uint64_t>( p[4] ) << 32u ) |
+			( static_cast<std::uint64_t>( p[5] ) << 40u ) |
+			( static_cast<std::uint64_t>( p[6] ) << 48u ) |
+			( static_cast<std::uint64_t>( p[7] ) << 56u );
+	}
+
+	void ProcessBlock( const std::uint8_t *ptr ) noexcept {
+		v1 = Round64( v1, LoadLE64( ptr ) );
+		v2 = Round64( v2, LoadLE64( ptr + 8u ) );
+		v3 = Round64( v3, LoadLE64( ptr + 16u ) );
+		v4 = Round64( v4, LoadLE64( ptr + 24u ) );
+	}
+
+	std::uint64_t v1 = P1 + P2;
+	std::uint64_t v2 = P2;
+	std::uint64_t v3 = 0ull;
+	std::uint64_t v4 = 0ull - P1;
+	std::uint8_t tail[32] = {};
+	std::size_t tailLen = 0;
+	std::size_t totalBytes = 0;
+};
+
+void PatchU64LE( std::vector<std::uint8_t> &buffer, const std::size_t offset, const std::uint64_t value ) {
+	for ( unsigned int index = 0; index < 8; ++index ) {
+		buffer[offset + index] = static_cast<std::uint8_t>( value >> ( index * 8u ) );
+	}
+}
+
+Result ValidateBundleHeaderFields( const BundleExpectation &header, const DecodeLimits &limits ) {
+	if ( HashIsZero( header.gameMode ) || HashIsZero( header.entityFilter ) ||
+		HashIsZero( header.contentSignature ) || HashIsZero( header.settingsSignature ) ) {
+		return Failure( Status::INVALID_FIELD, 0, "bundle signature is unset" );
+	}
+	std::string normalized;
+	Result result = NormalizeVirtualPath( header.mapKey, normalized, limits.maxMapKeyBytes );
+	if ( !result ) {
+		return result;
+	}
+	if ( normalized != header.mapKey ) {
+		return Failure( Status::PATH_NOT_NORMALIZED, 0, "bundle map key is not canonical" );
+	}
+	if ( header.mapKey.size() > limits.maxAggregateStringBytes ) {
+		return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle aggregate variable-length data" );
+	}
+	return Success();
+}
+
 } // namespace
 
 Result NormalizeVirtualPath( const std::string_view input, std::string &output,
@@ -625,91 +816,9 @@ Hash ComputeFastIntegrityHash( const void *data, const std::size_t bytes ) {
 	// Portable 4-lane 64-bit block checksum (256-bit output, XXH64/SplitMix
 	// avalanche) designed for >15 GB/s single-pass local cache integrity checks
 	// without cryptographic overhead or external dependencies.
-	static constexpr std::uint64_t P1 = 11400714785074694791ull;
-	static constexpr std::uint64_t P2 = 14029467366897019727ull;
-	static constexpr std::uint64_t P3 = 1609587929392839161ull;
-	static constexpr std::uint64_t P4 = 9650029242287828579ull;
-	static constexpr std::uint64_t P5 = 2870177450012600261ull;
-
-	auto rotl64 = []( const std::uint64_t x, const unsigned int r ) noexcept -> std::uint64_t {
-		return ( x << r ) | ( x >> ( 64u - r ) );
-	};
-	auto round64 = [&]( std::uint64_t acc, const std::uint64_t input ) noexcept -> std::uint64_t {
-		acc += input * P2;
-		acc = rotl64( acc, 31u );
-		acc *= P1;
-		return acc;
-	};
-	auto mix64 = []( std::uint64_t h ) noexcept -> std::uint64_t {
-		h ^= h >> 33u;
-		h *= P2;
-		h ^= h >> 29u;
-		h *= P3;
-		h ^= h >> 32u;
-		return h;
-	};
-	auto loadLE64 = []( const std::uint8_t *p ) noexcept -> std::uint64_t {
-		return static_cast<std::uint64_t>( p[0] ) |
-			( static_cast<std::uint64_t>( p[1] ) << 8u ) |
-			( static_cast<std::uint64_t>( p[2] ) << 16u ) |
-			( static_cast<std::uint64_t>( p[3] ) << 24u ) |
-			( static_cast<std::uint64_t>( p[4] ) << 32u ) |
-			( static_cast<std::uint64_t>( p[5] ) << 40u ) |
-			( static_cast<std::uint64_t>( p[6] ) << 48u ) |
-			( static_cast<std::uint64_t>( p[7] ) << 56u );
-	};
-
-	std::uint64_t v1 = P1 + P2;
-	std::uint64_t v2 = P2;
-	std::uint64_t v3 = 0ull;
-	std::uint64_t v4 = 0ull - P1;
-
-	const std::uint8_t *ptr = static_cast<const std::uint8_t *>( data );
-	std::size_t rem = bytes;
-	if ( ptr != nullptr ) {
-		while ( rem >= 32u ) {
-			v1 = round64( v1, loadLE64( ptr ) );
-			v2 = round64( v2, loadLE64( ptr + 8u ) );
-			v3 = round64( v3, loadLE64( ptr + 16u ) );
-			v4 = round64( v4, loadLE64( ptr + 24u ) );
-			ptr += 32u;
-			rem -= 32u;
-		}
-		while ( rem >= 8u ) {
-			const std::uint64_t k = loadLE64( ptr );
-			v1 ^= round64( 0ull, k );
-			v1 = rotl64( v1, 27u ) * P1 + P4;
-			v2 ^= k * P3;
-			ptr += 8u;
-			rem -= 8u;
-		}
-		while ( rem > 0u ) {
-			const std::uint64_t b = static_cast<std::uint64_t>( *ptr++ );
-			v3 ^= b * P5;
-			v3 = rotl64( v3, 11u ) * P1;
-			v4 ^= b * P2;
-			rem--;
-		}
-	}
-
-	const std::uint64_t lenTag = static_cast<std::uint64_t>( bytes ) * P5;
-	const std::uint64_t h0 = mix64( v1 ^ rotl64( v2, 7u ) ^ rotl64( v3, 12u ) ^ rotl64( v4, 18u ) ^ lenTag );
-	const std::uint64_t h1 = mix64( v2 ^ rotl64( v3, 13u ) ^ rotl64( v4, 23u ) ^ h0 ^ ( lenTag + P1 ) );
-	const std::uint64_t h2 = mix64( v3 ^ rotl64( v4, 19u ) ^ rotl64( v1, 29u ) ^ h1 ^ ( lenTag + P2 ) );
-	const std::uint64_t h3 = mix64( v4 ^ rotl64( v1, 31u ) ^ rotl64( v2, 37u ) ^ h2 ^ ( lenTag + P3 ) );
-
-	Hash digest{};
-	const std::uint64_t words[4] = { h0, h1, h2, h3 };
-	for ( int w = 0; w < 4; ++w ) {
-		for ( unsigned int b = 0; b < 8u; ++b ) {
-			digest[ static_cast<std::size_t>( w ) * 8u + b ] =
-				static_cast<std::uint8_t>( words[w] >> ( b * 8u ) );
-		}
-	}
-	if ( HashIsZero( digest ) ) {
-		digest[0] = 1u;
-	}
-	return digest;
+	FastIntegrityHasher hasher;
+	hasher.Update( data, bytes );
+	return hasher.Finish();
 }
 
 const char *StatusName( const Status status ) {
@@ -1239,6 +1348,460 @@ Result DecodeManifestForKey( const std::vector<std::uint8_t> &encoded,
 		const ManifestExpectation &expected, Manifest &manifest,
 		const DecodeLimits &limits ) {
 	return DecodeManifestForKey( encoded.data(), encoded.size(), expected, manifest, limits );
+}
+
+Result BuildBundleLayout( const BundleExpectation &header,
+		std::vector<BundleWriteEntry> &entries,
+		std::vector<std::uint8_t> &headerBytes,
+		std::vector<std::uint8_t> &directoryAndTrailerBytes,
+		std::vector<BundleEntryMetadata> &metadataOut,
+		const DecodeLimits &limits ) {
+	try {
+		Result result = ValidateBundleHeaderFields( header, limits );
+		if ( !result ) {
+			return result;
+		}
+		if ( entries.size() > limits.maxBundleEntries ||
+			entries.size() > std::numeric_limits<std::uint32_t>::max() ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle entry count" );
+		}
+
+		std::size_t aggregateBytes = header.mapKey.size();
+		for ( const BundleWriteEntry &entry : entries ) {
+			if ( !IsValidCacheKind( entry.kind ) ) {
+				return Failure( Status::INVALID_ENUM_VALUE, 0, "bundle entry cache kind" );
+			}
+			if ( entry.codec != CompressionCodec::NONE ) {
+				return Failure( Status::INVALID_ENUM_VALUE, 0, "bundle entry compression codec" );
+			}
+			if ( entry.parserVersion == 0 ) {
+				return Failure( Status::INVALID_FIELD, 0, "bundle entry parser version is zero" );
+			}
+			result = ValidateSource( entry.source, limits );
+			if ( !result ) {
+				return result;
+			}
+			if ( HashIsZero( entry.settingsSignature ) ) {
+				return Failure( Status::INVALID_FIELD, 0, "bundle entry settings signature is unset" );
+			}
+			if ( entry.payload.size() > limits.maxPayloadBytes ||
+				entry.payload.size() > limits.maxDecodedPayloadBytes ) {
+				return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle entry payload" );
+			}
+			if ( entry.source.normalizedPath.size() >
+				limits.maxAggregateStringBytes - std::min( limits.maxAggregateStringBytes, aggregateBytes ) ) {
+				return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle aggregate variable-length data" );
+			}
+			aggregateBytes += entry.source.normalizedPath.size();
+		}
+
+		std::sort( entries.begin(), entries.end(),
+			[]( const BundleWriteEntry &left, const BundleWriteEntry &right ) {
+				return BundleEntryKeyLess( left, right );
+			} );
+		for ( std::size_t index = 1; index < entries.size(); ++index ) {
+			if ( BundleEntryKeyEqual( entries[index - 1], entries[index] ) ) {
+				return Failure( Status::DUPLICATE_ENTRY, 0, "duplicate bundle entry" );
+			}
+		}
+
+		Writer headerWriter( limits.maxBundleBytes );
+		if ( !headerWriter.WriteU32( BUNDLE_MAGIC ) ||
+			!headerWriter.WriteU32( BUNDLE_FORMAT_VERSION ) ||
+			!headerWriter.WriteU32( 0u ) ||
+			!headerWriter.WriteU32( static_cast<std::uint32_t>( entries.size() ) ) ||
+			!headerWriter.WriteString( header.mapKey ) ||
+			!headerWriter.WriteHash( header.gameMode ) ||
+			!headerWriter.WriteHash( header.entityFilter ) ||
+			!headerWriter.WriteHash( header.contentSignature ) ||
+			!headerWriter.WriteHash( header.settingsSignature ) ||
+			!headerWriter.WriteU64( 0ull ) ||
+			!headerWriter.WriteU64( 0ull ) ||
+			!headerWriter.WriteU64( 0ull ) ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, headerWriter.Size(), "encoded bundle header" );
+		}
+		std::vector<std::uint8_t> rawHeader = headerWriter.Take();
+
+		std::uint64_t payloadRegionStart = 0;
+		if ( !AlignUp( rawHeader.size(), BUNDLE_PAYLOAD_ALIGNMENT, payloadRegionStart ) ||
+			payloadRegionStart > limits.maxBundleBytes ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, rawHeader.size(), "bundle payload region start" );
+		}
+
+		std::vector<BundleEntryMetadata> metadata;
+		metadata.reserve( entries.size() );
+		std::uint64_t cursor = payloadRegionStart;
+		for ( const BundleWriteEntry &entry : entries ) {
+			std::uint64_t alignedOffset = 0;
+			if ( !AlignUp( cursor, BUNDLE_PAYLOAD_ALIGNMENT, alignedOffset ) ||
+				alignedOffset > limits.maxBundleBytes ||
+				entry.payload.size() > limits.maxBundleBytes - alignedOffset ) {
+				return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle payload layout" );
+			}
+			BundleEntryMetadata meta;
+			meta.kind = entry.kind;
+			meta.parserVersion = entry.parserVersion;
+			meta.codec = entry.codec;
+			meta.source = entry.source;
+			meta.settingsSignature = entry.settingsSignature;
+			meta.payloadOffset = alignedOffset;
+			meta.payloadBytes = static_cast<std::uint64_t>( entry.payload.size() );
+			meta.payloadHash = ComputeFastIntegrityHash( entry.payload.data(), entry.payload.size() );
+			cursor = alignedOffset + meta.payloadBytes;
+			metadata.push_back( std::move( meta ) );
+		}
+
+		std::uint64_t directoryOffset = 0;
+		if ( !AlignUp( cursor, BUNDLE_PAYLOAD_ALIGNMENT, directoryOffset ) ||
+			directoryOffset > limits.maxBundleBytes ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "bundle directory offset" );
+		}
+
+		const std::size_t maxDirectoryAndTrailer =
+			static_cast<std::size_t>( limits.maxBundleBytes - directoryOffset );
+		Writer dirWriter( maxDirectoryAndTrailer );
+		for ( const BundleEntryMetadata &meta : metadata ) {
+			if ( !dirWriter.WriteU32( static_cast<std::uint32_t>( meta.kind ) ) ||
+				!dirWriter.WriteU32( meta.parserVersion ) ||
+				!dirWriter.WriteU32( static_cast<std::uint32_t>( meta.codec ) ) ||
+				!WriteSource( dirWriter, meta.source ) ||
+				!dirWriter.WriteHash( meta.settingsSignature ) ||
+				!dirWriter.WriteU64( meta.payloadOffset ) ||
+				!dirWriter.WriteU64( meta.payloadBytes ) ||
+				!dirWriter.WriteHash( meta.payloadHash ) ) {
+				return Failure( Status::SIZE_LIMIT_EXCEEDED, dirWriter.Size(), "encoded bundle directory" );
+			}
+		}
+
+		const std::uint64_t directoryBytes = static_cast<std::uint64_t>( dirWriter.Size() );
+		if ( directoryBytes > limits.maxBundleBytes - directoryOffset ||
+			TRAILER_BYTES > limits.maxBundleBytes - directoryOffset - directoryBytes ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, dirWriter.Size(), "encoded bundle total size" );
+		}
+		const std::uint64_t totalFileBytes = directoryOffset + directoryBytes + TRAILER_BYTES;
+
+		const std::size_t layoutFieldsOffset = rawHeader.size() - 24u;
+		PatchU64LE( rawHeader, layoutFieldsOffset, directoryOffset );
+		PatchU64LE( rawHeader, layoutFieldsOffset + 8u, directoryBytes );
+		PatchU64LE( rawHeader, layoutFieldsOffset + 16u, totalFileBytes );
+
+		FastIntegrityHasher metadataHasher;
+		metadataHasher.Update( rawHeader.data(), rawHeader.size() );
+		metadataHasher.Update( dirWriter.Data().data(), dirWriter.Data().size() );
+		const Hash metadataIntegrityHash = metadataHasher.Finish();
+		if ( !dirWriter.WriteHash( metadataIntegrityHash ) || !dirWriter.WriteU32( BUNDLE_END_MAGIC ) ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, dirWriter.Size(), "bundle integrity trailer" );
+		}
+
+		headerBytes = std::move( rawHeader );
+		directoryAndTrailerBytes = dirWriter.Take();
+		metadataOut = std::move( metadata );
+		return Success();
+	} catch ( const std::bad_alloc & ) {
+		return AllocationFailure();
+	} catch ( const std::length_error & ) {
+		return AllocationFailure();
+	}
+}
+
+Result EncodeBundle( const BundleExpectation &header,
+		const std::vector<BundleWriteEntry> &entries,
+		std::vector<std::uint8_t> &encoded,
+		const DecodeLimits &limits ) {
+	try {
+		std::vector<BundleWriteEntry> sortedEntries = entries;
+		std::vector<std::uint8_t> headerBytes;
+		std::vector<std::uint8_t> directoryAndTrailerBytes;
+		std::vector<BundleEntryMetadata> metadata;
+		Result result = BuildBundleLayout( header, sortedEntries, headerBytes,
+			directoryAndTrailerBytes, metadata, limits );
+		if ( !result ) {
+			return result;
+		}
+		const std::size_t directoryOffset =
+			static_cast<std::size_t>( metadata.empty()
+				? ( ( headerBytes.size() + BUNDLE_PAYLOAD_ALIGNMENT - 1u ) & ~( BUNDLE_PAYLOAD_ALIGNMENT - 1u ) )
+				: ( ( metadata.back().payloadOffset + metadata.back().payloadBytes + BUNDLE_PAYLOAD_ALIGNMENT - 1u ) &
+					~( BUNDLE_PAYLOAD_ALIGNMENT - 1u ) ) );
+		const std::size_t totalBytes = directoryOffset + directoryAndTrailerBytes.size();
+		std::vector<std::uint8_t> output( totalBytes, 0u );
+		std::memcpy( output.data(), headerBytes.data(), headerBytes.size() );
+		for ( std::size_t index = 0; index < sortedEntries.size(); ++index ) {
+			if ( !sortedEntries[index].payload.empty() ) {
+				std::memcpy( output.data() + static_cast<std::size_t>( metadata[index].payloadOffset ),
+					sortedEntries[index].payload.data(), sortedEntries[index].payload.size() );
+			}
+		}
+		std::memcpy( output.data() + directoryOffset,
+			directoryAndTrailerBytes.data(), directoryAndTrailerBytes.size() );
+		encoded = std::move( output );
+		return Success();
+	} catch ( const std::bad_alloc & ) {
+		return AllocationFailure();
+	} catch ( const std::length_error & ) {
+		return AllocationFailure();
+	}
+}
+
+Result DecodeBundleIndex( const void *data, const std::size_t bytes, BundleIndex &index,
+		const DecodeLimits &limits ) {
+	if ( data == nullptr && bytes != 0 ) {
+		return Failure( Status::INVALID_ARGUMENT, 0, "null bundle data" );
+	}
+	if ( bytes > limits.maxBundleBytes ) {
+		return Failure( Status::SIZE_LIMIT_EXCEEDED, 0, "encoded bundle" );
+	}
+	try {
+		Reader reader( data, bytes );
+		std::uint32_t magic = 0;
+		std::uint32_t version = 0;
+		std::uint32_t flags = 0;
+		std::uint32_t entryCount = 0;
+		if ( !reader.ReadU32( magic, "bundle magic" ) ) {
+			return reader.Error();
+		}
+		if ( magic != BUNDLE_MAGIC ) {
+			return Failure( Status::INVALID_MAGIC, 0, "bundle magic" );
+		}
+		if ( !reader.ReadU32( version, "bundle format version" ) ) {
+			return reader.Error();
+		}
+		if ( version != BUNDLE_FORMAT_VERSION ) {
+			return Failure( Status::UNSUPPORTED_VERSION, 4, "bundle format version" );
+		}
+		if ( !reader.ReadU32( flags, "bundle flags" ) ||
+			!reader.ReadU32( entryCount, "bundle entry count" ) ) {
+			return reader.Error();
+		}
+		if ( flags != 0u ) {
+			return Failure( Status::INVALID_FIELD, 8, "bundle flags are non-zero" );
+		}
+		if ( static_cast<std::size_t>( entryCount ) > limits.maxBundleEntries ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, 12, "bundle entry count" );
+		}
+
+		BundleIndex decoded;
+		std::size_t aggregateBytes = 0;
+		if ( !reader.ReadString( decoded.mapKey, limits.maxMapKeyBytes,
+				aggregateBytes, limits.maxAggregateStringBytes, "bundle map key" ) ) {
+			return reader.Error();
+		}
+		std::string normalized;
+		Result result = NormalizeVirtualPath( decoded.mapKey, normalized, limits.maxMapKeyBytes );
+		if ( !result ) {
+			result.offset = reader.Position();
+			return result;
+		}
+		if ( normalized != decoded.mapKey ) {
+			return Failure( Status::PATH_NOT_NORMALIZED, reader.Position(), "bundle map key is not canonical" );
+		}
+		if ( !reader.ReadHash( decoded.gameMode, "bundle game mode" ) ||
+			!reader.ReadHash( decoded.entityFilter, "bundle entity filter" ) ||
+			!reader.ReadHash( decoded.contentSignature, "bundle content signature" ) ||
+			!reader.ReadHash( decoded.settingsSignature, "bundle settings signature" ) ||
+			!reader.ReadU64( decoded.directoryOffset, "bundle directory offset" ) ||
+			!reader.ReadU64( decoded.directoryBytes, "bundle directory length" ) ||
+			!reader.ReadU64( decoded.totalFileBytes, "bundle total file length" ) ) {
+			return reader.Error();
+		}
+		if ( HashIsZero( decoded.gameMode ) || HashIsZero( decoded.entityFilter ) ||
+			HashIsZero( decoded.contentSignature ) || HashIsZero( decoded.settingsSignature ) ) {
+			return Failure( Status::INVALID_FIELD, reader.Position(), "bundle signature is unset" );
+		}
+		const std::size_t headerEnd = reader.Position();
+		if ( !AlignUp( headerEnd, BUNDLE_PAYLOAD_ALIGNMENT, decoded.payloadRegionStart ) ) {
+			return Failure( Status::INTEGER_OVERFLOW, headerEnd, "bundle payload region start" );
+		}
+		if ( decoded.totalFileBytes > limits.maxBundleBytes ) {
+			return Failure( Status::SIZE_LIMIT_EXCEEDED, headerEnd - 8, "bundle total file length" );
+		}
+		if ( bytes < decoded.totalFileBytes ) {
+			return Failure( Status::TRUNCATED, bytes, "bundle file truncated" );
+		}
+		if ( bytes > decoded.totalFileBytes ) {
+			return Failure( Status::TRAILING_DATA, static_cast<std::size_t>( decoded.totalFileBytes ),
+				"bytes after bundle end marker" );
+		}
+		if ( decoded.directoryOffset < decoded.payloadRegionStart ||
+			( decoded.directoryOffset % BUNDLE_PAYLOAD_ALIGNMENT ) != 0 ||
+			decoded.directoryOffset > bytes ||
+			decoded.directoryBytes > bytes - decoded.directoryOffset ||
+			bytes - decoded.directoryOffset - decoded.directoryBytes != TRAILER_BYTES ) {
+			return Failure( Status::INVALID_FIELD, headerEnd - 24, "bundle directory layout" );
+		}
+
+		const std::size_t dirOffset = static_cast<std::size_t>( decoded.directoryOffset );
+		const std::size_t dirBytes = static_cast<std::size_t>( decoded.directoryBytes );
+		const std::size_t trailerOffset = dirOffset + dirBytes;
+		Reader trailerReader( reader.At( trailerOffset ), TRAILER_BYTES );
+		Hash storedMetadataHash{};
+		std::uint32_t endMagic = 0;
+		if ( !trailerReader.ReadHash( storedMetadataHash, "bundle metadata integrity hash" ) ||
+			!trailerReader.ReadU32( endMagic, "bundle end marker" ) ) {
+			return trailerReader.Error();
+		}
+		if ( endMagic != BUNDLE_END_MAGIC ) {
+			return Failure( Status::INVALID_END_MARKER, bytes - 4, "bundle end marker" );
+		}
+
+		FastIntegrityHasher metadataHasher;
+		metadataHasher.Update( data, headerEnd );
+		metadataHasher.Update( reader.At( dirOffset ), dirBytes );
+		const Hash actualMetadataHash = metadataHasher.Finish();
+		if ( !HashesEqual( storedMetadataHash, actualMetadataHash ) ) {
+			return Failure( Status::INTEGRITY_MISMATCH, trailerOffset, "bundle metadata integrity hash" );
+		}
+
+		if ( static_cast<std::size_t>( entryCount ) > dirBytes / MIN_BUNDLE_ENTRY_BYTES ) {
+			return Failure( Status::TRUNCATED, dirOffset, "bundle entry count exceeds directory data" );
+		}
+		Reader dirReader( reader.At( dirOffset ), dirBytes );
+		decoded.entries.reserve( entryCount );
+		std::uint64_t expectedMinOffset = decoded.payloadRegionStart;
+		for ( std::uint32_t idx = 0; idx < entryCount; ++idx ) {
+			std::uint32_t kind = 0;
+			std::uint32_t parserVersion = 0;
+			std::uint32_t codec = 0;
+			if ( !dirReader.ReadU32( kind, "bundle entry kind" ) ||
+				!dirReader.ReadU32( parserVersion, "bundle entry parser version" ) ||
+				!dirReader.ReadU32( codec, "bundle entry codec" ) ) {
+				Result err = dirReader.Error();
+				err.offset += dirOffset;
+				return err;
+			}
+			BundleEntryMetadata meta;
+			meta.kind = static_cast<CacheKind>( kind );
+			meta.parserVersion = parserVersion;
+			meta.codec = static_cast<CompressionCodec>( codec );
+			if ( !IsValidCacheKind( meta.kind ) || meta.codec != CompressionCodec::NONE ) {
+				return Failure( Status::INVALID_ENUM_VALUE, dirOffset + dirReader.Position(),
+					"bundle entry kind or codec" );
+			}
+			if ( meta.parserVersion == 0 ) {
+				return Failure( Status::INVALID_FIELD, dirOffset + dirReader.Position(),
+					"bundle entry parser version is zero" );
+			}
+			result = ReadSource( dirReader, meta.source, limits, aggregateBytes );
+			if ( !result ) {
+				result.offset += dirOffset;
+				return result;
+			}
+			if ( !dirReader.ReadHash( meta.settingsSignature, "bundle entry settings signature" ) ||
+				!dirReader.ReadU64( meta.payloadOffset, "bundle entry payload offset" ) ||
+				!dirReader.ReadU64( meta.payloadBytes, "bundle entry payload length" ) ||
+				!dirReader.ReadHash( meta.payloadHash, "bundle entry payload hash" ) ) {
+				Result err = dirReader.Error();
+				err.offset += dirOffset;
+				return err;
+			}
+			if ( HashIsZero( meta.settingsSignature ) || HashIsZero( meta.payloadHash ) ) {
+				return Failure( Status::INVALID_FIELD, dirOffset + dirReader.Position(),
+					"bundle entry signature or payload hash is unset" );
+			}
+			if ( meta.payloadBytes > limits.maxPayloadBytes ||
+				meta.payloadBytes > limits.maxDecodedPayloadBytes ) {
+				return Failure( Status::SIZE_LIMIT_EXCEEDED, dirOffset + dirReader.Position(),
+					"bundle entry payload length" );
+			}
+			if ( ( meta.payloadOffset % BUNDLE_PAYLOAD_ALIGNMENT ) != 0 ||
+				meta.payloadOffset < expectedMinOffset ||
+				meta.payloadOffset > decoded.directoryOffset ||
+				meta.payloadBytes > decoded.directoryOffset - meta.payloadOffset ) {
+				return Failure( Status::INVALID_FIELD, dirOffset + dirReader.Position(),
+					"bundle entry payload span out of bounds or overlapping" );
+			}
+			expectedMinOffset = meta.payloadOffset + meta.payloadBytes;
+			if ( !decoded.entries.empty() ) {
+				const BundleEntryMetadata &previous = decoded.entries.back();
+				if ( BundleEntryKeyEqual( previous, meta ) ) {
+					return Failure( Status::DUPLICATE_ENTRY, dirOffset + dirReader.Position(),
+						"duplicate bundle entry" );
+				}
+				if ( !BundleEntryKeyLess( previous, meta ) ) {
+					return Failure( Status::NON_CANONICAL_ORDER, dirOffset + dirReader.Position(),
+						"bundle entries are not in canonical order" );
+				}
+			}
+			decoded.entries.push_back( std::move( meta ) );
+		}
+		if ( dirReader.Remaining() != 0 ) {
+			return Failure( Status::TRAILING_DATA, dirOffset + dirReader.Position(),
+				"trailing bytes in bundle directory" );
+		}
+
+		index = std::move( decoded );
+		return Success();
+	} catch ( const std::bad_alloc & ) {
+		return AllocationFailure();
+	} catch ( const std::length_error & ) {
+		return AllocationFailure();
+	}
+}
+
+Result DecodeBundleIndex( const std::vector<std::uint8_t> &encoded, BundleIndex &index,
+		const DecodeLimits &limits ) {
+	return DecodeBundleIndex( encoded.data(), encoded.size(), index, limits );
+}
+
+Result ValidateBundleKey( const BundleIndex &index, const BundleExpectation &expected ) {
+	if ( index.mapKey != expected.mapKey ) {
+		return Failure( Status::MAP_KEY_MISMATCH, 0, "bundle map key" );
+	}
+	if ( index.gameMode != expected.gameMode ) {
+		return Failure( Status::GAME_MODE_MISMATCH, 0, "bundle game mode" );
+	}
+	if ( index.entityFilter != expected.entityFilter ) {
+		return Failure( Status::ENTITY_FILTER_MISMATCH, 0, "bundle entity filter" );
+	}
+	if ( !HashesEqual( index.contentSignature, expected.contentSignature ) ) {
+		return Failure( Status::CONTENT_SIGNATURE_MISMATCH, 0, "bundle content signature" );
+	}
+	if ( !HashesEqual( index.settingsSignature, expected.settingsSignature ) ) {
+		return Failure( Status::SETTINGS_SIGNATURE_MISMATCH, 0, "bundle settings signature" );
+	}
+	return Success();
+}
+
+Result DecodeBundleIndexForKey( const void *data, const std::size_t bytes,
+		const BundleExpectation &expected, BundleIndex &index,
+		const DecodeLimits &limits ) {
+	BundleIndex decoded;
+	Result result = DecodeBundleIndex( data, bytes, decoded, limits );
+	if ( !result ) {
+		return result;
+	}
+	result = ValidateBundleKey( decoded, expected );
+	if ( !result ) {
+		return result;
+	}
+	index = std::move( decoded );
+	return Success();
+}
+
+Result DecodeBundleIndexForKey( const std::vector<std::uint8_t> &encoded,
+		const BundleExpectation &expected, BundleIndex &index,
+		const DecodeLimits &limits ) {
+	return DecodeBundleIndexForKey( encoded.data(), encoded.size(), expected, index, limits );
+}
+
+Result ValidateBundleEntryPayload( const BundleEntryMetadata &entry,
+		const void *bundleData, const std::size_t bundleBytes ) {
+	if ( bundleData == nullptr && bundleBytes != 0 ) {
+		return Failure( Status::INVALID_ARGUMENT, 0, "null bundle data" );
+	}
+	if ( entry.payloadOffset > bundleBytes ||
+		entry.payloadBytes > bundleBytes - entry.payloadOffset ) {
+		return Failure( Status::TRUNCATED, 0, "bundle entry payload out of range" );
+	}
+	const std::uint8_t *payloadPtr = static_cast<const std::uint8_t *>( bundleData ) +
+		static_cast<std::size_t>( entry.payloadOffset );
+	const Hash actualHash = ComputeFastIntegrityHash( payloadPtr,
+		static_cast<std::size_t>( entry.payloadBytes ) );
+	if ( !HashesEqual( entry.payloadHash, actualHash ) ) {
+		return Failure( Status::PAYLOAD_HASH_MISMATCH,
+			static_cast<std::size_t>( entry.payloadOffset ), "bundle entry payload hash" );
+	}
+	return Success();
 }
 
 } // namespace idLevelLoadCache

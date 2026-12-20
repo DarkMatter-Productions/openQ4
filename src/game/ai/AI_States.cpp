@@ -2338,10 +2338,15 @@ aiCTResult_t idAI::CheckTactical ( aiTactical_t tactical ) {
 			return AICTRESULT_NOMOVE;
 			
 		case AITACTICAL_MELEE:
-			// Already walking to a Horde jump pad / teleporter link entry or cooperative yield step? Keep moving cleanly.
-			if ( hordeTargeting && move.fl.moving && move.moveCommand == MOVE_TO_POSITION &&
-				( hordeRoutingLink || gameLocal.time < hordeNextYieldTime ) ) {
-				return AICTRESULT_NOMOVE;
+			// Already walking to a Horde jump pad / teleporter link entry or cooperative yield step? Keep moving cleanly,
+			// unless the link route is stale (>4s) or the enemy is now right beside us in direct view.
+			if ( hordeTargeting && move.fl.moving && move.moveCommand == MOVE_TO_POSITION ) {
+				const bool keepLink = hordeRoutingLink &&
+					( gameLocal.time - hordeLinkEntryTime ) < 4000 &&
+					!( IsEnemyVisible() && enemy.ent && ( enemy.ent->GetPhysics()->GetOrigin() - physicsObj.GetOrigin() ).LengthSqr() < Square( 256.0f ) );
+				if ( keepLink || gameLocal.time < hordeNextYieldTime ) {
+					return AICTRESULT_NOMOVE;
+				}
 			}
 			// IF we are already moving towards our enemy then we dont need a state change
 			if ( move.fl.moving && move.moveCommand == MOVE_TO_ENEMY && move.goalEntity == enemy.ent ) {

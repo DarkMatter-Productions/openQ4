@@ -117,6 +117,7 @@ EXPERIMENTAL_SWITCHES = ("r_rendererFroxelVolumetrics", "r_rendererSSR", "r_rend
                          "r_gpuSkinning")
 VOLUMETRIC_RESOLUTIONS = (2, 1)           # half resolution, upsampled; full
 RAY_TRACING_MODES = (0, 1, 2)             # off, hybrid, path traced
+LOW_LATENCY_MODES = (0, 1, 2)             # off, on, on + boost
 MD5_SUBDIVISION_LEVELS = (0, 1, 2)        # off, medium (4x tris), high (16x tris)
 DYNAMIC_MINIMUM_SCALES = (50, 60, 70, 75, 85)
 
@@ -928,7 +929,7 @@ def system_document(touch: bool = False) -> dict:
               "#str_223002", "#str_223003", "#str_41090", "#str_41107", "#str_42820", "#str_41103", "#str_232513", "#str_232548",
               "#str_232550", "#str_232553", "#str_232914", "#str_233574", "#str_233575", "#str_233576", "#str_233577",
               "#str_233587", "#str_233588", "#str_233590", "#str_233591", "#str_233592", "#str_233593", "#str_233595",
-              "#str_234117", "#str_234128")
+              "#str_234117", "#str_234128", "#str_234349", "#str_234352")
     x = value_column(labels)
     draft = lambda key: st(f"settings.draft.{key}")
     edit = lambda key: f"edit.{key}"
@@ -1052,7 +1053,15 @@ def system_document(touch: bool = False) -> dict:
     hdr_paper_cvar = live_setting("r_hdrOutputPaperWhite", "number")
     hdr_sdr_curve_cvar = live_setting("r_hdrOutputSDRCurve", "number")
     hdr_pattern = live_setting("r_hdrOutputCalibration", "number")
+    vrr_cvar = live_setting("r_vrr", "boolean")
+    ll_mode_cvar = live_setting("r_lowLatency", "number")
+    ll_available = live_setting("r_lowLatencyAvailable", "boolean")
+    ll_status_cvar = live_setting("r_lowLatencyStatus", "string")
     doc.actions.update({
+        "set.r_vrr": {"operation": "settings.player.set", "input": "boolean",
+                      "arguments": {"cvar": "r_vrr", "value": {"input": "value"}}},
+        "set.r_lowLatency": {"operation": "settings.player.set", "input": "number",
+                             "arguments": {"cvar": "r_lowLatency", "value": {"input": "value"}}},
         # The check box covers Off and Automatic; 2, any HDR surface whatever the display reports, is console-only.
         "set.r_hdrOutput": {"operation": "settings.player.set", "input": "boolean",
                             "arguments": {"cvar": "r_hdrOutput", "value": op("select", {"input": "value"}, 1, 0)}},
@@ -1064,6 +1073,17 @@ def system_document(touch: bool = False) -> dict:
            for cvar in ("r_hdrOutputPeak", "r_hdrOutputPaperWhite", "r_hdrOutputSDRCurve")},
         **{f"set.{cvar}": {"operation": "settings.player.set", "input": "number", "arguments": {"cvar": cvar, "value": {"input": "value"}}}
            for cvar in ("r_hdrOutputPeak", "r_hdrOutputPaperWhite", "r_hdrOutputSDRCurve")}})
+    vrr = row(doc, "settings_vrr", "#str_234349", "toggle", x, value=vrr_cvar, action="set.r_vrr")
+    gate(doc, "settings_vrr", LIVE)
+    ll_modes = listed("#str_234353", LOW_LATENCY_MODES)
+    ll_modes[2] = (*ll_modes[2], op("==", ll_status_cvar, "reflex"))
+    low_latency = choice(doc, "settings_low_latency", "#str_234352", x, "set.r_lowLatency", ll_mode_cvar, ll_modes)
+    gate(doc, "settings_low_latency", both(LIVE, ll_available), opacity=dim(ll_available, 0.45))
+    low_latency_status = note("settings_low_latency-status", "#str_234357", 2, tint=rgb(VALUE, 0.85))
+    doc.bind("settings_low_latency-status.text", "settings_low_latency-status", "text",
+             op("select", op("==", ll_status_cvar, "reflex"), "#str_234355",
+                op("select", op("==", ll_status_cvar, "antilag"), "#str_234356",
+                   op("select", op("==", ll_status_cvar, "requires_vulkan"), "#str_234357", "#str_234358"))))
     hdr = row(doc, "settings_hdr", "#str_233574", "toggle", x, value=op("!=", hdr_request, 0), action="set.r_hdrOutput")
     # Levels in nits; the first entry, 0, leaves the level to the display or
     # the operating system. A level the list lacks (set in the console) shows none.
@@ -1250,9 +1270,10 @@ def system_document(touch: bool = False) -> dict:
             [heading("#str_41098"), preset, autodetect, backend, gpu, renderer, renderer_status, restart, active, notice],
             [heading("#str_230018"), ui_scale, text_scale, aspect, reset, fit]]),
         ("screen", "#str_41099", [
-            [heading("#str_229900"), device, span, span_status, window_mode, vsync, framecap, hdr, hdr_peak, hdr_paper,
+            [heading("#str_229900"), device, span, span_status, window_mode, vsync, framecap, vrr, hdr, hdr_peak, hdr_paper,
              hdr_calibration],
-            [heading("#str_229943"), width, height, mode, hint, custom_w, custom_h, refresh]]),
+            [heading("#str_229943"), width, height, mode, hint, custom_w, custom_h, refresh, heading("#str_234351"),
+             low_latency, low_latency_status]]),
         ("image", "#str_41101", [
             [heading("#str_41101"), brightness, scale, msaa, msaa_help, msaa_status, postaa, anisotropy],
             [heading("#str_41102"), toggles["settings_specular"], toggles["settings_bump"], toggles["settings_sky"], ambient_on, ambient]]),
@@ -1303,7 +1324,8 @@ def system_document(touch: bool = False) -> dict:
                            ("#str_230078", 2), ("#str_230079", 2), ("#str_230080", 2), ("#str_230081", 2), ("#str_230082", 2),
                            ("#str_230145", 3), ("#str_231768", 3), ("#str_231769", 2), ("#str_231770", 2), ("#str_231771", 2),
                            ("#str_231772", 2), ("#str_233596", 4), ("#str_234120", 2), ("#str_234121", 2),
-                           ("#str_234122", 2), ("#str_234123", 2)], U * apply_w, message_w)
+                           ("#str_234122", 2), ("#str_234123", 2), ("#str_234355", 2), ("#str_234356", 2),
+                           ("#str_234357", 2), ("#str_234358", 2)], U * apply_w, message_w)
     doc.bind("settings-message.text", "settings-message", "text", message_text)
 
     # The pages' bounds hold every list the rows unfold.

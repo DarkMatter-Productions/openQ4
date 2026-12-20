@@ -1862,6 +1862,10 @@ ID_INLINE bool idPlayer::IsWaitingForPredictAck( void ) const {
 // values; MapShutdown calls it when it resets the in_aimAssist* cvars
 void Player_ResetAimAssist( void );
 
+// Parse a multiplayer player visibility color: 0..1 float triple, 0..255 triple,
+// #RGB/#RRGGBB/#RRGGBBAA hex, or common color name ("red", "cyan", "green", etc.).
+bool Player_ParseVisibilityColor( const char *text, idVec3 &color );
+
 #endif /* !__GAME_PLAYER_H__ */
 
 // RAVEN END

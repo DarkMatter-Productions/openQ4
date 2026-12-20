@@ -55,7 +55,7 @@ struct Cvar {
     bool modified=false; int value=1;
     bool IsModified(){return modified;} void ClearModified(){modified=false;}
     int GetInteger()const{return value;} bool GetBool()const{return value!=0;}
-} r_swapInterval,r_rendererMetrics,r_hiddenWindow;
+} r_swapInterval,r_vrr,r_rendererMetrics,r_hiddenWindow;
 static Cvar r_vkResourceProfile{false,0};
 static struct { unsigned long long frames=0, barriers=0, submissions=0; } vkResourceProfile;
 enum {RENDERER_WAIT_FRAME_FENCE,RENDERER_WAIT_SWAPCHAIN_IMAGE,RENDERER_PRESENT_WINDOW_STATE,RENDERER_PRESENT_CONTEXT,RENDERER_PRESENT_SWAP,RENDERER_PRESENT_SUBMIT};
@@ -139,6 +139,7 @@ struct Context {
     uint64_t uploadBatchSerial=1,uploadBatchCompletedSerial=0;
     int frameSlot=0,recordingSlot=0,swapInterval=1;
     bool strictSwapInterval=false; int strictSwapIntervalValue=0,strictSwapIntervalCvar=0;
+    bool strictVrrCvar=false;
 } vkCtx;
 static constexpr size_t VK_VERTEX_RING_BYTES = 96u * 1024u * 1024u;
 // production ring ceilings: an index ring never grows past VK_INDEX_RING_BYTES
@@ -187,6 +188,12 @@ static void vkDestroySurfaceKHR(VkInstance,VkSurfaceKHR,const void*){assert(!onR
 static VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice,uint32_t,VkSurfaceKHR,VkBool32* result){*result=VK_TRUE;return VK_SUCCESS;}
 static bool VK_Device_SurfaceExtentChanged(){return surfaceExtentChanged;}
 static bool VK_Device_HDROutputChanged(){return false;}
+struct vkSwapchainUseLock_t {};
+static bool VK_Device_LowLatencySwapchainChanged(){return false;}
+static uint64_t VK_LowLatency_BeginRenderSubmit(){return 0;}
+static void VK_LowLatency_EndRenderSubmit(uint64_t){}
+static void VK_LowLatency_BeginPresent(uint64_t){}
+static void VK_LowLatency_EndPresent(uint64_t,bool){}
 static bool VK_HDROutput_RetirePipeline(){return true;}
 static VkImage VK_HDROutput_Encode(){return vkCtx.swapchainImages[vkExec.swapImageIndex];}
 static void VK_HDROutput_FinishCapture(int){}
@@ -281,6 +288,7 @@ static bool VK_Device_CreateSwapchain(){
 GL_SUPPORT = r'''
 static bool s_strictSwapIntervalActive=false;
 static int s_strictSwapInterval=0,s_strictSwapIntervalCvar=0;
+static bool s_strictVrrCvar=false;
 struct {int vidWidth=0,vidHeight=0,uiViewportX=0,uiViewportY=0,uiViewportWidth=0,uiViewportHeight=0;} glConfig;
 struct renderModuleWindowInfo_t {int pixelWidth=1280,pixelHeight=720,uiViewportX=0,uiViewportY=0,uiViewportWidth=1280,uiViewportHeight=720;};
 static void SDL3_SyncGLConfigWindowDimensions(const renderModuleWindowInfo_t&){}

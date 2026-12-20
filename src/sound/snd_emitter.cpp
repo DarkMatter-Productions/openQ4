@@ -1483,51 +1483,76 @@ void idSoundEmitterLocal::Update( int currentTime )
 	}
 	if( soundWorld->renderWorld != NULL )
 	{
-		// Retail Spatialize: every emitter in range keeps the area it is in, which
-		// the area reverb routing reads even when occlusion is off.
-		int soundInArea;
-		if( cachedPointAreaValid && cachedPointAreaWorld == soundWorld->renderWorld && cachedPointAreaOrigin == origin )
+		const int numAreas = soundWorld->renderWorld->NumAreas();
+		int soundInArea = -1;
+		if( numAreas <= 0 )
 		{
-			soundInArea = cachedPointArea;
+			// The shared renderWorld has no loaded map (e.g. menuSoundWorld after
+			// ReleaseLevelResources calls rw->InitFromMap( NULL )): drop any area
+			// cached from the previous level instead of querying invalid areas.
+			cachedPointAreaWorld = NULL;
+			cachedPointArea = -1;
+			cachedPointAreaValid = false;
+			lastValidPortalArea = -1;
 		}
 		else
 		{
-			soundInArea = soundWorld->renderWorld->PointInArea( origin );
-			if( soundInArea >= 0 )
+			// Retail Spatialize: every emitter in range keeps the area it is in, which
+			// the area reverb routing reads even when occlusion is off.
+			if( cachedPointAreaValid && cachedPointAreaWorld == soundWorld->renderWorld &&
+				cachedPointAreaOrigin == origin && cachedPointArea >= 0 && cachedPointArea < numAreas )
 			{
-				cachedPointAreaWorld = soundWorld->renderWorld;
-				cachedPointAreaOrigin = origin;
-				cachedPointArea = soundInArea;
-				cachedPointAreaValid = true;
+				soundInArea = cachedPointArea;
 			}
 			else
 			{
-				cachedPointAreaValid = false;
-			}
-		}
-		if( soundInArea == -1 )
-		{
-			soundInArea = lastValidPortalArea;
-		}
-		else
-		{
-			lastValidPortalArea = soundInArea;
-		}
-
-		// work out virtual origin and distance, which may be from a portal instead of the actual origin
-		if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )
-		{
-			if( soundInArea != -1 && soundInArea != soundWorld->listener.area )
-			{
-				spatializedDistance = Max( maxDistance, occlusionDistance ) * METERS_TO_DOOM;
-				soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this );
-				spatializedDistance *= DOOM_TO_METERS;
-				if( !useOcclusion )
+				soundInArea = soundWorld->renderWorld->PointInArea( origin );
+				if( soundInArea >= 0 && soundInArea < numAreas )
 				{
-					// traced only for the global channels' occlusion; positional
-					// channels keep the direct path
-					spatializedDistance = directDistance;
-					spatializedOrigin = origin;
+					cachedPointAreaWorld = soundWorld->renderWorld;
+					cachedPointAreaOrigin = origin;
+					cachedPointArea = soundInArea;
+					cachedPointAreaValid = true;
+				}
+				else
+				{
+					soundInArea = -1;
+					cachedPointAreaValid = false;
+				}
+			}
+			if( soundInArea == -1 )
+			{
+				if( lastValidPortalArea >= 0 && lastValidPortalArea < numAreas )
+				{
+					soundInArea = lastValidPortalArea;
+				}
+				else
+				{
+					lastValidPortalArea = -1;
+				}
+			}
+			else
+			{
+				lastValidPortalArea = soundInArea;
+			}
+
+			// work out virtual origin and distance, which may be from a portal instead of the actual origin
+			if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )
+			{
+				if( soundInArea >= 0 && soundInArea < numAreas &&
+					soundWorld->listener.area >= 0 && soundWorld->listener.area < numAreas &&
+					soundInArea != soundWorld->listener.area )
+				{
+					spatializedDistance = Max( maxDistance, occlusionDistance ) * METERS_TO_DOOM;
+					soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this );
+					spatializedDistance *= DOOM_TO_METERS;
+					if( !useOcclusion )
+					{
+						// traced only for the global channels' occlusion; positional
+						// channels keep the direct path
+						spatializedDistance = directDistance;
+						spatializedOrigin = origin;
+					}
 				}
 			}
 		}

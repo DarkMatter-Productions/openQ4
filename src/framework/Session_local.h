@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "NativeInputPublications.h"
 #include "PresentationPacing.h"
 #include "LoadingFramePacer.h"
+#include "../idlib/MapCycle.h"
 
 /*
 
@@ -136,6 +137,7 @@ struct demoLibraryEntry_t {
 	idStr					path;
 	idStr					displayName;
 	idStr					mapName;
+	idStr					mapPath;
 	idStr					gameType;
 	idStr					format;
 	idStr					status;
@@ -204,6 +206,7 @@ typedef struct {
 	int							swapInterval;
 	int							presentationCap;
 	float						refreshHz;			// the window's display, 0 when unknown
+	bool						vrrActive;			// r_vrr: variable refresh rate pacing active
 	openq4AsyncTimingStats_t	asyncStats;
 	openq4FramePacingBound_t	boundMode;
 } openq4FramePacingStats_t;
@@ -519,6 +522,11 @@ public:
 	void				PublishRetainedCreateServer( idUserInterface *gui );
 	void				PublishRetainedCreateMaps( idUserInterface *gui, bool rescan );
 	void				PublishRetainedCreateBans( idUserInterface *gui );
+	void				LoadRetainedCreateCycle( void );
+	void				ScanRetainedCreateCyclePresets( void );
+	bool				SaveRetainedCreateCycle( const char *slug );
+	void				PublishRetainedCreateCycle( idUserInterface *gui );
+	void				HandleRetainedCreateCycleRequest( idUserInterface *gui, const char *request );
 	void				HandleRetainedCreateServerRequest( idUserInterface *gui, const char *request );
 	bool				StartMenuServer();
 	// The retained Join Game sub-page (guis/menu/joingame.rui), which JOIN
@@ -761,6 +769,7 @@ public:
 	logStats_t			loggedStats[MAX_LOGGED_STATS];
 	int					lastSaveIndex;
 	int					lastCheckPoint;
+	bool				levelStartAutoSaveAvailable;
 	bool				objectiveFailed;
 	// each game tic, numClients usercmds will be added, until full
 
@@ -914,6 +923,7 @@ public:
 	int					retainedDemoFirst;
 	int					retainedDemoSelected;
 	int					retainedDemoFilter;
+	idStr				retainedDemoSearch;
 	// The multiplayer Escape and Welcome cards, loaded inside each
 	// multiplayer level load; the card covering the game's menu now (NULL:
 	// none) and whether it is Welcome; a stock page that took the menu over
@@ -997,6 +1007,15 @@ public:
 	idList<int>			retainedCreateMaps;		// the map decls the chosen game type plays, in list order
 	int					retainedCreateMapFirst;	// the first of them the list holds
 	int					retainedCreateMapSelected;	// the chosen one among them (-1: none)
+	int					retainedCreateMapTotal;	// maps matching the chosen game type before search filtering
+	idStr				retainedCreateMapSearch;	// live case-insensitive filter for Create Server maps
+	bool				retainedCreateMapAllModes;	// true: show all MP maps when curating a multi-mode cycle
+	mpMapCycle			retainedCreateCycle;		// active UI-driven advanced map cycle playlist
+	idStr				retainedCreateCycleSlug;	// saved slug ("_active" or named preset; empty = none)
+	int					retainedCreateCycleSelected;	// selected step index (-1: none)
+	int					retainedCreateCyclePresetIdx;	// active dropdown index (0 custom, 1..6 templates, 7.. saved)
+	idStrList			retainedCreateCycleSavedSlugs;	// discovered mapcycles/*.cycle slugs (excluding _active)
+	idStrList			retainedCreateCycleSavedTitles;	// matching display titles
 	idStrList			retainedCreateBanGuids;		// PLAYER BAN LIST's rows' GUIDs, in list order
 	int					retainedCreateBanSelected;	// the chosen row (-1: none)
 	idUserInterface *	guiRetainedJoin;		// the retained Join Game sub-page (NULL until it loads)

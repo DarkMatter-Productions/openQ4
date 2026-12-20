@@ -2233,6 +2233,51 @@ and parallax off.
   times their size. A page that grows a fixed amount (Restart Level, the
   campaign's difficulty, the restart screen, Credits) takes its column in a
   portrait view that holds it; the list pages and the Arena keep 3:4.
+- **Server browser (Join Game).** Uses a full-bleed widescreen-aware
+  Master-Detail workspace (expanding up to 1400 dp centered, stacking vertically
+  in portrait `< 1:1`, enlarging targets and dropping to 2 columns in VR) with a
+  two-row non-wordy command and filter bar: segmented Internet / LAN / Favorites
+  source tabs, inline unified search (matching server names, maps, modes and
+  players), iconic utility buttons with tooltips (Refresh, Get New List, Direct
+  IP), a 3-way layout switcher persisted in `ui_browserView` (`0` compact table,
+  `1` horizontal media list, `2` responsive 2/3-column graphical map-art tiles),
+  compact Game Type and Mod steppers, chamfered filter chips, and a flush scan
+  progress rail visible only while scanning. A docked Server Inspector replaces
+  the legacy floating hover tooltip and stacked bottom buttons, keeping hero map
+  art, full server name, IP with one-click Copy IP, player occupancy bar, roster,
+  rules, and concise `JOIN`, `SPECTATE` and star-icon favorite actions always in
+  view. The dedicated 1:1 physical-dp touch browser (`touch/joingame.rui`) mirrors
+  these three views with a collapsible filter drawer and 1-column portrait /
+  2-column landscape tile grid.
+- **Create Server & Ban List.** Uses the same widescreen-aware Master-Detail
+  workspace (`max-width: 1400 dp`, vertical portrait stack, enlarged VR targets)
+  pairing a fluid left-hand Map Gallery against a fixed ergonomic right-hand
+  Settings column (`Match`, `Rules`, `Modifiers`, `Server`). Above the gallery
+  sits a compact hero briefing card showing the active levelshot, map name/code,
+  mode, player slots, match limits, and active modifier preset badge, followed by
+  an inline map search bar and a 2-way layout switcher persisted in
+  `ui_createMapView` (`0` compact map list with thumbnails, `1` responsive
+  2/3-column graphical map tiles, default `1`). Wordy legacy action plates
+  (`CREATE SERVER`, `RESET TO DEFAULTS`, `REMOVE BAN`) are replaced by a docked
+  footer with iconic Reset (carrying a modified-indicator pip) and quick Ban List
+  buttons with tooltips beside a single-word `START` primary plate, and `UNBAN`
+  in the shared Ban List modal (`createserver.rui` and `mp_escape.rui`). The
+  touch screen (`touch/createserver.rui`) replaces the old drill-in hub with a
+  compact match summary bar, top tab chips (`MAPS`, `MATCH`, `RULES`,
+  `MODIFIERS`, `SERVER`), responsive 1-column portrait / 2-column landscape map
+  tiles, inline search, and the same non-wordy sticky footer.
+- **Demos browser.** Uses the same widescreen-aware Master-Detail workspace as
+  the Server Browser: a unified top command bar with `ALL` plus source/category
+  filter chips (`LOCAL`, `DOWNLOADED`, `IN-GAME`, `SERVER`), inline search,
+  iconic Refresh and Open Folder controls with tooltips, and a 3-way layout
+  switcher persisted in `ui_demosView` (`0` compact table, `1` media list with
+  thumbnails, `2` responsive 2/3-column graphical tiles). A docked right-hand
+  Demo Inspector (bottom horizontal deck in portrait) keeps the 16:10 hero
+  preview, inline playback error banner, map/date/length/kind telemetry, a
+  single-word `PLAY` plate, and an iconic Delete button together, replacing the
+  legacy 4:3 stacked `PLAY` / `DELETE` / `REFRESH` button tower. The dedicated
+  touch screen (`touch/demos.rui`) mirrors all three views, inline search, and
+  sticky `PLAY` + icon Delete controls.
 - **Fourth level.** Every child route beneath a sub-page uses the same detail
   construction. The top band moves another 97 u, to a 517,-63 u translation;
   the bottom band remains docked. Two parent crumbs occupy the thin spans at
@@ -3724,14 +3769,15 @@ squads that ship no patch, and openQ4 draws them in the same construction.
 
 | Squad | Patch |
 | --- | --- |
-| Falcon, the player's squad; its marines wear the Viper patch in the content | A peregrine's head in profile, dark hood and malar stripe over a cream face, on a heater shield split by a stooping diagonal |
-| Fox | A fox's head from the front, ears up and eyes narrowed, on a chamfered shield in two greens |
-| Atlas, which drives the walkers | The titan holding the world overhead against a bronze sunburst, on an octagon |
-| Hades | A skull with ember eyes over rising fire, on a downward banner |
-| Razor | A shark's head in profile with its jaws wide, on a slanted plate |
+| Falcon, the player's squad; its marines wear the Viper patch in the content | A peregrine's head in profile, dark hood and malar stripe over a cream cheek, fierce amber eye and hooked dark beak, on a heater shield split diagonally in cobalt and midnight navy |
+| Fox | A red fox's head from the front, ears up and amber eyes narrowed, on a chamfered shield split vertically in forest and emerald green |
+| Atlas, which drives the walkers | The titan holding a cobalt meridian globe overhead against a bronze sunburst, on an octagon |
+| Hades | A bold stencil skull with ember eyes over rising crimson and orange fire, on a notched downward banner |
+| Razor | A shark's head in profile with wide snapping jaws, on a slanted blade plate split diagonally in navy and ocean teal |
 
-The HUD shows only the player's squad stencil (section 14.8), and the
-character skins keep their content's decals.
+The HUD shows only the player's squad stencil (section 14.8), and openQ4's
+Awakening squad skins apply these same five patches to armoured marines in the
+expansion.
 
 **Stock details kept and dropped.**
 

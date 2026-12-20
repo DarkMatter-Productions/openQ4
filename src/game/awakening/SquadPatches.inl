@@ -8,7 +8,8 @@
  * them to match: its own squad was renamed from Viper to Falcon late on, yet
  * persona_viper still hands every Falcon marine Viper's patch, and most of the
  * marines it borrows from other squads keep Rhino's. Quake 4 draws nine squads;
- * openQ4 draws Falcon, Fox and Hades (pak3, skins/openq4_awakening_squads.skin).
+ * openQ4 draws Falcon, Fox, Atlas, Hades and Razor (pak3,
+ * skins/openq4_awakening_squads.skin).
  *
  * Only a marine with no skin or a squad skin is changed, so a fatigues, burnt
  * or otherwise dressed body keeps its look; the tech, medic, doctor and
@@ -26,7 +27,9 @@ struct awakeningSquadPatch_t {
 static const awakeningSquadPatch_t awakeningSquadPatches[] = {
 	{ "Falcon Squad",	NULL,			"skins/openq4/awakening/marine/falcon" },
 	{ "Fox Squad",		NULL,			"skins/openq4/awakening/marine/fox" },
+	{ "Atlas Squad",	NULL,			"skins/openq4/awakening/marine/atlas" },
 	{ "Hades Squad",	NULL,			"skins/openq4/awakening/marine/hades" },
+	{ "Razor Squad",	NULL,			"skins/openq4/awakening/marine/razor" },
 	{ "Rhino Squad",	"#str_400214",	"" },
 	{ "Viper Squad",	"#str_400233",	"skins/models/characters/marine/viper" },
 	{ "Eagle Squad",	"#str_400266",	"skins/models/characters/marine/eagle" },

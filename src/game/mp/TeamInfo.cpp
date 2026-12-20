@@ -189,7 +189,7 @@ void rvTeamInfo::ServerFrame( void ) {
 			}
 			continue;
 		}
-		const idPlayer *member = gameLocal.IsTeamGame() ? TeamInfoPlayer( recipient ) : NULL;
+		const idPlayer *member = gameLocal.PlayersShareSide() ? TeamInfoPlayer( recipient ) : NULL;
 		if ( member == NULL ) {
 			continue;
 		}

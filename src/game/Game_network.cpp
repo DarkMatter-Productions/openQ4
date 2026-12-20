@@ -952,7 +952,7 @@ bool idGameLocal::SnapshotExemptFromPVS( const idEntity *ent, bool exemptAllPlay
 		return true;
 	}
 
-	return IsTeamGame() && exemptTeam != TEAM_NONE && other->team == exemptTeam;
+	return PlayersShareSide() && exemptTeam != TEAM_NONE && other->team == exemptTeam;
 }
 
 void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *entityStates[MAX_GENTITIES], int PVS[ENTITY_PVS_SIZE], idMsgQueue &unreliable, int sequence, idBitMsg &msg, int transmitEntity, int transmitEntity2, int instance, bool doPVS, const idBounds &pvs_bounds, int lastSnapshotFrame, bool pvsExemptAllPlayers, int pvsExemptTeam, bool writeEntityInstances ) {
@@ -1208,7 +1208,7 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	// that one was sent every living opponent's position, health and armour while
 	// still able to talk to the team mates who were playing on.
 	const bool pvsExemptAllPlayers = player->spectating && player->wantSpectate;
-	const int pvsExemptTeam = ( !pvsExemptAllPlayers && IsTeamGame() ) ? spectated->team : TEAM_NONE;
+	const int pvsExemptTeam = ( !pvsExemptAllPlayers && PlayersShareSide() ) ? spectated->team : TEAM_NONE;
 
 	WriteSnapshot(
 		clientSnapshots[ clientNum ],
@@ -3257,7 +3257,7 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			msg.ReadString( text, sizeof( text ) );
 			msg.ReadString( parm, sizeof( parm ) );
 			idStr temp = va( "%s^0: %s%s\n", name, common->GetLocalizedString( text ), parm );
-			mpGame.PrintChatLine( temp.c_str(), ( id == GAME_RELIABLE_MESSAGE_TCHAT && gameLocal.IsTeamGame() ) );
+			mpGame.PrintChatLine( temp.c_str(), ( id == GAME_RELIABLE_MESSAGE_TCHAT && gameLocal.PlayersShareSide() ) );
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_DB: {

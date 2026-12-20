@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Pin how a pure lock treats openQ4's generated level-load caches.
 
-With com_levelLoadModernization 1 (experimental, off by default) openQ4 reads
-derived render-model, render-world and collision caches, and the game modules
-read a derived animation cache, from <fs_savepath>/<gameDir>/generated/. Their
-owners open these files with OpenExplicitFileRead, outside the search paths, so
-the pure directory gate in OpenFileReadSearch never sees them. An entry names
-its source by public pak metadata and binds its payload to nothing, so a forged
-entry passes every load check. The rules that follow, decided on 9 November
-2026 for the image cache and recorded in docs/dev/mp-network-qualification.md:
+With com_levelLoadModernization 1 (default-on) openQ4 reads derived
+render-model, render-world, collision and animation caches from per-map .oqcb
+bundles (or loose fallback files) under <fs_cachepath>/<gameDir>/generated/
+(and <fs_savepath>/<gameDir>/generated/animations/ for loose .banim fallback).
+Their owners open these files outside the search paths, so the pure directory
+gate in OpenFileReadSearch never sees them. An entry names its source by public
+pak metadata and binds its payload to nothing, so a forged entry passes every
+load check. The rules that follow, decided on 9 November 2026 for the image
+cache and recorded in docs/dev/mp-network-qualification.md:
 
 * While a pure lock (serverPaks) or fs_restrict holds, the filesystem refuses
   every generated-cache read: GeneratedCacheReadsEnabled answers false for
@@ -184,8 +185,8 @@ int main() {
 	com_levelLoadModernization.value = true;
 	for ( generatedCacheKind_t kind : kinds ) {
 		Expect( fs.GeneratedCacheReadsEnabled( kind ), "an open session reads every kind", kind );
-		Expect( fs.GeneratedCacheWritesEnabled( kind ) == ( kind != GENERATED_CACHE_ANIMATION ),
-			"the coordinator writes only its envelope kinds", kind );
+		Expect( fs.GeneratedCacheWritesEnabled( kind ),
+			"an open session with com_levelLoadCache 1 writes every coordinator kind (including bundle animations)", kind );
 	}
 	Expect( !fs.GeneratedCacheReadsEnabled( static_cast<generatedCacheKind_t>( 99 ) ), "unknown kinds are not read", 99 );
 	Expect( !fs.GeneratedCacheWritesEnabled( static_cast<generatedCacheKind_t>( 99 ) ), "unknown kinds are not written", 99 );
@@ -193,8 +194,8 @@ int main() {
 	com_levelLoadCache.value = false;
 	for ( generatedCacheKind_t kind : kinds ) {
 		Expect( fs.GeneratedCacheReadsEnabled( kind ) == ( kind == GENERATED_CACHE_ANIMATION ),
-			"com_levelLoadCache 0 leaves only the game's animation cache", kind );
-		Expect( !fs.GeneratedCacheWritesEnabled( kind ), "com_levelLoadCache 0 writes nothing", kind );
+			"com_levelLoadCache 0 leaves only the game's loose animation cache", kind );
+		Expect( !fs.GeneratedCacheWritesEnabled( kind ), "com_levelLoadCache 0 writes nothing through the coordinator", kind );
 	}
 	com_levelLoadCache.value = true;
 	com_levelLoadCacheWrite.value = false;
@@ -216,8 +217,7 @@ int main() {
 	Expect( fs.GeneratedCacheReadsRefused(), "fs_restrict refuses generated-cache reads", 0 );
 	for ( generatedCacheKind_t kind : kinds ) {
 		Expect( !fs.GeneratedCacheReadsEnabled( kind ), "nothing is read under fs_restrict", kind );
-		Expect( fs.GeneratedCacheWritesEnabled( kind ) == ( kind != GENERATED_CACHE_ANIMATION ),
-			"fs_restrict still writes", kind );
+		Expect( fs.GeneratedCacheWritesEnabled( kind ), "fs_restrict still writes", kind );
 	}
 	fs.fs_restrict.value = false;
 
@@ -295,8 +295,15 @@ def check_reads(sources: dict[str, str]) -> None:
     require_order(coordinator, "!IsValidCacheKind( kind ) || !GeneratedCacheReadsEnabled( kind )",
                   "ReadWholeFile( impl->fileSystem, cachePath.c_str()",
                   "the coordinator reads only its envelope kinds")
-    # the manifest only schedules: every entry goes back through the pure VFS
+    # the per-map .oqcb bundle only mounts when the filesystem gate permits reads,
+    # and only writes when the filesystem gate permits writes
     replay = braced(manager, "void idLevelLoadCacheManager::Begin(")
+    require_order(replay, "if ( impl->fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_RENDER_MODEL ) ) {",
+                  "MappedBundleFile::Open(", "per-map .oqcb bundles are never mounted while generated reads are refused")
+    flush = braced(manager, "void FlushPendingBundle(")
+    require_order(flush, "fileSystem->GeneratedCacheWritesEnabled( GENERATED_CACHE_RENDER_MODEL ) &&",
+                  "WriteBundleAtomic(", "per-map .oqcb bundles are never written under a pure lock")
+    # the manifest only schedules: every entry goes back through the pure VFS
     require_order(replay, "impl->fileSystem->OpenFileRead(\n\t\t\t\t\t\tentry.source.normalizedPath.c_str(), false );",
                   "current != entry.source", "manifest entries are reopened through the search paths and matched")
     if manager.count("ReadWholeFile( impl->fileSystem,") != 2:
@@ -388,8 +395,11 @@ def check_animations(sources: dict[str, str]) -> None:
         anim, game = sources[f"anim_{tree}"], sources[f"game_{tree}"]
         reader = braced(anim, "bool idMD5Anim::LoadGeneratedAnim(")
         require_order(reader, "if ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {",
-                      "fileSystem->OpenExplicitFileRead( cacheOSPath );", f"{tree}: the animation reader asks the gate first")
-        require_order(reader, "Free();\n\tname = filename;\n\tfromGeneratedCache = true;", "return true;",
+                      "OpenGeneratedAnimBundleSlice(", f"{tree}: the animation reader asks the gate before bundle reads")
+        require_order(reader, "if ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {",
+                      "fileSystem->OpenExplicitFileRead( cacheOSPath );", f"{tree}: the animation reader asks the gate before loose reads")
+        parser = braced(anim, "bool idMD5Anim::ParseGeneratedAnimFromBuffer(")
+        require_order(parser, "Free();\n\tname = filename;\n\tfromGeneratedCache = true;", "return true;",
                       f"{tree}: an animation decoded from the cache is marked")
         require(braced(anim, "void idMD5Anim::Free("), "fromGeneratedCache = false;",
                 f"{tree}: freeing (and so every source parse) clears the provenance")
@@ -403,8 +413,8 @@ def check_animations(sources: dict[str, str]) -> None:
                       "animationLib->ReloadGeneratedCacheAnims();", f"{tree}: LoadMap reloads them once refused")
         require_order(load_map, "animationLib->ReloadGeneratedCacheAnims();", "collisionModelManager->LoadMap( mapFile, false );",
                       f"{tree}: animations are re-derived before the map spawns anything")
-    for signature in ("bool idMD5Anim::LoadGeneratedAnim(", "int idAnimManager::ReloadGeneratedCacheAnims(",
-                      "void idMD5Anim::Free("):
+    for signature in ("bool idMD5Anim::LoadGeneratedAnim(", "bool idMD5Anim::ParseGeneratedAnimFromBuffer(",
+                      "int idAnimManager::ReloadGeneratedCacheAnims(", "void idMD5Anim::Free("):
         if braced(sources["anim_sp"], signature) != braced(sources["anim_mp"], signature):
             raise AssertionError(f"single-player and multiplayer {signature} must stay identical")
 
@@ -441,9 +451,15 @@ MUTATIONS: dict[str, tuple[str, str, str]] = {
     "writes continue under a pure lock": (
         "fs", "\tif ( serverPaks.Num() > 0 ) {\n\t\treturn false;\n\t}\n\treturn levelLoadCache != NULL && levelLoadCache->GeneratedCacheWritesEnabled( kind );",
         "\treturn levelLoadCache != NULL && levelLoadCache->GeneratedCacheWritesEnabled( kind );"),
-    "coordinator writes the animation kind": (
-        "manager", "\tif ( !IsValidCacheKind( kind ) ) {\n\t\treturn false;\n\t}\n\treturn GeneratedCacheReadsEnabled( kind ) && com_levelLoadCacheWrite.GetBool();",
+    "coordinator writes when com_levelLoadCache is 0": (
+        "manager", "\treturn GeneratedCacheReadsEnabled( kind ) && com_levelLoadCache.GetBool() &&\n\t\tcom_levelLoadCacheWrite.GetBool();",
         "\treturn GeneratedCacheReadsEnabled( kind ) && com_levelLoadCacheWrite.GetBool();"),
+    "bundle mounts without the filesystem read gate": (
+        "manager", "\t\tif ( impl->fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_RENDER_MODEL ) ) {\n\t\t\tconst idStr bundleOSPath =",
+        "\t\tif ( true ) {\n\t\t\tconst idStr bundleOSPath ="),
+    "bundle writes without the filesystem write gate": (
+        "manager", "\t\t\tfileSystem->GeneratedCacheWritesEnabled( GENERATED_CACHE_RENDER_MODEL ) &&\n\t\t\t!bundleRelPath.empty() &&",
+        "\t\t\t!bundleRelPath.empty() &&"),
     "animation reads ignore com_levelLoadModernization": (
         "manager", "\tif ( impl == nullptr || !com_levelLoadModernization.GetBool() ) {\n\t\treturn false;\n\t}\n\t// The game module",
         "\tif ( impl == nullptr ) {\n\t\treturn false;\n\t}\n\t// The game module"),
@@ -481,8 +497,8 @@ MUTATIONS: dict[str, tuple[str, str, str]] = {
     "collision provenance not recorded": (
         "cm_files", "\t\tmodel->fromGeneratedCache = true;\n", ""),
     "single-player animation reader skips the gate": (
-        "anim_sp", "\tif ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {\n\t\treturn false;\n\t}\n\tgeneratedAnimWriter.PromoteWritten();",
-        "\tgeneratedAnimWriter.PromoteWritten();"),
+        "anim_sp", "\tif ( !fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_ANIMATION ) ) {\n\t\treturn false;\n\t}\n\n\t// Single-container per-map .oqcb bundle path:",
+        "\t// Single-container per-map .oqcb bundle path:"),
     "multiplayer animations not reloaded at map load": (
         "game_mp", "\t\tconst int reloadedAnims = animationLib->ReloadGeneratedCacheAnims();\n", "\t\tconst int reloadedAnims = 0;\n"),
     "animation reload ignores provenance": (
@@ -498,7 +514,9 @@ MUTATION_OWNERS: dict[str, str] = {
     "fs_restrict no longer refuses reads": "check_gates",
     "read gate skips the refusal": "check_gates",
     "writes continue under a pure lock": "check_gates",
-    "coordinator writes the animation kind": "check_gates",
+    "coordinator writes when com_levelLoadCache is 0": "check_gates",
+    "bundle mounts without the filesystem read gate": "check_reads",
+    "bundle writes without the filesystem write gate": "check_reads",
     "animation reads ignore com_levelLoadModernization": "check_gates",
     "filesystem wrapper skips its gate": "check_reads",
     "model provenance not recorded": "check_render_models",

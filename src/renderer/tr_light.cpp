@@ -4750,6 +4750,12 @@ void R_AddThroughWorldOutlines( void ) {
 	if ( tr.viewDef->renderWorld == NULL || r_skipPlayerVisibilityEffects.GetBool() ) {
 		return;
 	}
+	// Never inject through-world player rings into mirror reflections, 3D skybox
+	// cameras, or X-ray subviews where the main world's player positions would
+	// appear detached or inside the sky.
+	if ( tr.viewDef->isMirror || tr.viewDef->isXraySubview || ( tr.viewDef->renderFlags & RF_PORTAL_SKY ) != 0 ) {
+		return;
+	}
 
 	idRenderWorldLocal *world = static_cast<idRenderWorldLocal *>( tr.viewDef->renderWorld );
 

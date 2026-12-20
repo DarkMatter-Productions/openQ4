@@ -90,7 +90,7 @@ Any end-of-match awards you earn are listed on the match report beside the score
 
 | Tier | Match | Map | Game type | Featured roster |
 | --- | --- | --- | --- | --- |
-| Boot Camp | First Blood | The Fragging Yard (`mp/q4dm1`) | Duel | Bagby |
+| Boot Camp | First Blood | The Fragging Yard 1v1 (`mp/q4dm11v1`) | Duel | Bagby |
 | Boot Camp | Crossfire | Sandstorm (`mp/q4dm2`) | Deathmatch | Anderson, Bagby, Tetzlaff |
 | Boot Camp | Fireteam | The Lost Fleet (`mp/q4dm3`) | Team Deathmatch | Anderson, Bagby, Tetzlaff, Sorg, Strauss |
 | Boot Camp | Transfer Test | Bloodwork (`mp/q4dm4`) | Duel | Sorg |

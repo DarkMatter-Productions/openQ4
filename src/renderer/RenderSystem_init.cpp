@@ -527,6 +527,23 @@ idCVar r_hdrAdaptUpSpeed( "r_hdrAdaptUpSpeed", "3.0", CVAR_RENDERER | CVAR_ARCHI
 idCVar r_hdrAdaptDownSpeed( "r_hdrAdaptDownSpeed", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adaptation speed when exposure needs to darken", 0.01f, 16.0f );
 idCVar r_hdrHighlightDesaturation( "r_hdrHighlightDesaturation", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "desaturate tone-mapped highlights before the final clamp", 0.0f, 1.0f );
 idCVar r_hdrGamutCompression( "r_hdrGamutCompression", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "compress saturated highlights before the final clamp", 0.0f, 4.0f );
+// Opt-in filmic tone-mapping curves, scotopic low-light adaptation, 3D color-grading LUTs (REN-27) and SDR blue-noise dithering (REN-15).
+idCVar r_dither( "r_dither", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in triangular-distribution 64x64 blue-noise output dithering on 8-bit SDR frames (auto-bypassed on HDR10/scRGB output)" );
+idCVar r_ditherStrength( "r_ditherStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blue-noise output dithering amplitude in 8-bit quantization steps (1.0 = +/-1/255 TPDF)", 0.0f, 2.0f );
+idCVar r_hdrToneMapCurve( "r_hdrToneMapCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "filmic tone-mapping curve when r_hdrToneMap is enabled: 0 = Stock (default), 1 = ACES Filmic, 2 = AgX, 3 = Khronos PBR Neutral, 4 = Extended Reinhard", 0, 4, idCmdSystem::ArgCompletion_Integer<0,4> );
+idCVar r_hdrHighlightKnee( "r_hdrHighlightKnee", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "highlight shoulder start knee for filmic tone mapping (0.5 keeps stock curve byte-identical)", 0.1f, 0.95f );
+idCVar r_hdrOverbrightHeadroom( "r_hdrOverbrightHeadroom", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "extra highlight headroom preserved for additive self-illuminated peaks above 1.0 (0.0 = off)", 0.0f, 1.0f );
+idCVar r_hdrScotopic( "r_hdrScotopic", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in scotopic low-light eye-adaptation desaturation and dark-room film grain" );
+idCVar r_hdrScotopicStrength( "r_hdrScotopicStrength", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum scotopic low-light desaturation and Purkinje cool shift in dark interiors", 0.0f, 1.0f );
+idCVar r_hdrScotopicGrain( "r_hdrScotopicGrain", "0.018", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "low-light blue-noise film grain amplitude when r_hdrScotopic is enabled", 0.0f, 0.15f );
+idCVar r_hdrScotopicThreshold( "r_hdrScotopicThreshold", "0.12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adapted scene luminance threshold below which scotopic cues smoothly engage", 0.01f, 1.0f );
+idCVar r_hdrColorGradeLut( "r_hdrColorGradeLut", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "opt-in CPU-baked 3D-in-2D color-grading strip LUT: 0 = Off, 1 = Custom, 2 = Strogg Cold Steel, 3 = Marine Warm Amber, 4 = High-Contrast Filmic, 5 = Bleach Bypass", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
+idCVar r_hdrLutStrength( "r_hdrLutStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blend amount for the 3D color-grading LUT", 0.0f, 1.0f );
+idCVar r_hdrLutBlackLevel( "r_hdrLutBlackLevel", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "black-point floor / cinema lift baked into the 3D color-grading LUT", -0.1f, 0.15f );
+idCVar r_hdrLutShadows( "r_hdrLutShadows", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band shadow tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutMidtones( "r_hdrLutMidtones", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band midtone tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutHighlights( "r_hdrLutHighlights", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band highlight tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutBlendMode( "r_hdrLutBlendMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "blend operator baked into the 3D color-grading LUT: 0 = Normal, 1 = Soft Light, 2 = Overlay", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_hdrSRGBTextures( "r_hdrSRGBTextures", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental strict sRGB texture decode path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrSRGB( "r_hdrSRGB", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental final framebuffer sRGB conversion path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrDebugView( "r_hdrDebugView", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR debug view: 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance grayscale", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
@@ -812,6 +829,11 @@ idCVar cl_gunfov_adjust( "cl_gunfov_adjust", "1", CVAR_RENDERER | CVAR_ARCHIVE |
 idCVar r_ignoreGLErrors( "r_ignoreGLErrors", "1", CVAR_RENDERER | CVAR_BOOL, "ignore GL errors" );
 idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "force a call to glFinish() every frame" );
 idCVar r_swapInterval( "r_swapInterval", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "controls the platform swap interval / VSync state" );
+idCVar r_vrr( "r_vrr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "variable refresh rate (G-SYNC / FreeSync / Adaptive-Sync) frame pacing: keeps V-Sync enabled and caps presentation just below the active display refresh rate to avoid tearing and V-Sync latency" );
+idCVar r_lowLatency( "r_lowLatency", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Vulkan low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag): 0 = off, 1 = on (minimise CPU-GPU render queue), 2 = on + boost (also requests higher GPU clocks on NVIDIA Reflex; acts as 1 on AMD Anti-Lag)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_lowLatencyStats( "r_lowLatencyStats", "0", CVAR_RENDERER | CVAR_BOOL, "diagnostic: log periodic driver latency timings from VK_NV_low_latency2 (works with r_lowLatency 0 for A/B comparison)" );
+idCVar r_lowLatencyAvailable( "r_lowLatencyAvailable", "0", CVAR_RENDERER | CVAR_ROM | CVAR_BOOL, "1 when the active Vulkan renderer supports VK_NV_low_latency2 (NVIDIA Reflex) or VK_AMD_anti_lag (AMD Anti-Lag)" );
+idCVar r_lowLatencyStatus( "r_lowLatencyStatus", "requires_vulkan", CVAR_RENDERER | CVAR_ROM, "low-latency availability status token (reflex, antilag, requires_vulkan, unsupported)" );
 idCVar r_disableVSyncDuringLevelLoad( "r_disableVSyncDuringLevelLoad", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "temporarily disable VSync for loading-screen presents during blocking level loads" );
 
 static bool r_loadingScreenSwapIntervalBypass = false;
@@ -820,7 +842,7 @@ static bool r_loadingScreenSwapIntervalBypass = false;
 static bool r_vrSwapIntervalBypass = false;
 
 static int R_GetEffectiveSwapIntervalForState( bool loadingScreenBypassActive ) {
-	const int configuredInterval = r_swapInterval.GetInteger();
+	const int configuredInterval = r_vrr.GetBool() ? 1 : r_swapInterval.GetInteger();
 	if ( r_vrSwapIntervalBypass && configuredInterval != 0 ) {
 		return 0;
 	}
@@ -992,6 +1014,7 @@ idCVar r_skipFogLights( "r_skipFogLights", "0", CVAR_RENDERER | CVAR_BOOL, "skip
 idCVar r_skipPlayerVisibilityEffects( "r_skipPlayerVisibilityEffects", "0", CVAR_RENDERER | CVAR_BOOL, "skip the multiplayer player brightskin / rimlight / outline overlays" );
 idCVar r_playerRimlightPower( "r_playerRimlightPower", "2.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "multiplayer player rimlight falloff exponent; higher tightens the band to the silhouette, lower spreads it across the body", RB_PLAYER_RIMLIGHT_MIN_POWER, RB_PLAYER_RIMLIGHT_MAX_POWER );
 idCVar r_playerRimlightFloor( "r_playerRimlightFloor", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "multiplayer player rimlight floor; lifts the whole body by this much of the rim strength so a player facing the camera is still tinted", RB_PLAYER_RIMLIGHT_MIN_FLOOR, RB_PLAYER_RIMLIGHT_MAX_FLOOR );
+idCVar r_playerOutlineOccludedAlpha( "r_playerOutlineOccludedAlpha", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "alpha multiplier for behind-wall segments of see-through player outlines (0 hides occluded segments, 1 matches visible strength)", RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA, RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA );
 idCVar r_skipDeforms( "r_skipDeforms", "0", CVAR_RENDERER | CVAR_BOOL, "leave all deform materials in their original state" );
 idCVar r_skipFrontEnd( "r_skipFrontEnd", "0", CVAR_RENDERER | CVAR_BOOL, "bypasses all front end work, but 2D gui rendering still draws" );
 idCVar r_skipUpdates( "r_skipUpdates", "0", CVAR_RENDERER | CVAR_BOOL, "1 = don't accept any entity or light updates, making everything static" );
@@ -2629,6 +2652,8 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	R_SetColorMappings();
 	r_rayTracingAvailable.SetBool( false );
 	r_rayTracingStatus.SetString( "requires_vulkan" );
+	r_lowLatencyAvailable.SetBool( false );
+	r_lowLatencyStatus.SetString( "requires_vulkan" );
 	R_RecordRendererStartupPhase( RENDERER_STARTUP_PHASE_READY );
 
 #ifdef _WIN32
@@ -5464,6 +5489,21 @@ static void R_GfxInfoPrintAAState( void ) {
 }
 
 
+static void R_RendererLowLatencyInfo_f( const idCmdArgs &args ) {
+	(void)args;
+	common->Printf( "VRR: requested=%d swapInterval=%d (effective=%d)\n",
+		r_vrr.GetBool() ? 1 : 0,
+		r_swapInterval.GetInteger(),
+		R_GetEffectiveSwapInterval() );
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_PrintInfo( void );
+	VK_LowLatency_PrintInfo();
+#else
+	common->Printf( "Low latency: unavailable (requires Vulkan renderer; r_lowLatency=%d status=%s)\n",
+		r_lowLatency.GetInteger(), r_lowLatencyStatus.GetString() );
+#endif
+}
+
 /*
 ================
 GfxInfo_f
@@ -5564,6 +5604,12 @@ void GfxInfo_f( const idCmdArgs &args ) {
 		RendererCaps_FormatSummary( glConfig.backendCaps, capsSummary, sizeof( capsSummary ) );
 		common->Printf( "Renderer caps: %s\n", capsSummary );
 	}
+	common->Printf( "VRR / Low Latency: r_vrr=%d effectiveSwapInterval=%d r_lowLatency=%d available=%d status=%s\n",
+		r_vrr.GetBool() ? 1 : 0,
+		R_GetEffectiveSwapInterval(),
+		r_lowLatency.GetInteger(),
+		r_lowLatencyAvailable.GetBool() ? 1 : 0,
+		r_lowLatencyStatus.GetString() );
 	RendererModule_PrintGfxInfo();
 	R_GpuSkinning_PrintGfxInfo();
 	R_Md5Refinement_PrintGfxInfo();
@@ -6972,6 +7018,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "makeAmbientMap", R_MakeAmbientMap_f, CMD_FL_RENDERER|CMD_FL_CHEAT, "makes an ambient map" );
 	cmdSystem->AddCommand( "benchmark", R_Benchmark_f, CMD_FL_RENDERER, "benchmark" );
 	cmdSystem->AddCommand( "gfxInfo", GfxInfo_f, CMD_FL_RENDERER, "show graphics info" );
+	cmdSystem->AddCommand( "rendererLowLatencyInfo", R_RendererLowLatencyInfo_f, CMD_FL_RENDERER, "report VRR (r_vrr) and Vulkan low-latency (VK_NV_low_latency2 / VK_AMD_anti_lag) state and timings" );
 	cmdSystem->AddCommand( "rendererTierSelfTest", R_RendererTierSelfTest_f, CMD_FL_RENDERER, "run renderer tier-selection self tests" );
 	cmdSystem->AddCommand( "rendererTierContractSelfTest", R_RendererTierContractSelfTest_f, CMD_FL_RENDERER, "run renderer tier workload-contract self tests" );
 	cmdSystem->AddCommand( "rendererContextLadderSelfTest", R_RendererContextLadderSelfTest_f, CMD_FL_RENDERER, "run renderer context ladder self tests" );

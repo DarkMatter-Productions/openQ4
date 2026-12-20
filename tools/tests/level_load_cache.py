@@ -80,7 +80,7 @@ def validate_abi_contract() -> None:
     )
     require(
         read(ROOT, "src/renderer/RenderModuleAPI.h"),
-        "#define RENDER_API_VERSION\t\t\t42",
+        "#define RENDER_API_VERSION\t\t\t43",
         "renderer module ABI",
     )
     require(
@@ -106,6 +106,11 @@ def validate_manifest_and_envelope_contract() -> None:
         "DecodeEnvelopeForKey",
         "DecodeManifestForKey",
         "ValidateDecodedPayload",
+        "BundleExpectation",
+        "BundleIndex",
+        "EncodeBundle",
+        "DecodeBundleIndexForKey",
+        "ValidateBundleEntryPayload",
     ):
         require(header, token, "portable cache format API")
     for token in (
@@ -117,6 +122,7 @@ def validate_manifest_and_envelope_contract() -> None:
         require(header + source, token, "hardened format implementation")
     require(native_test, "ExerciseEnvelopeFailures", "native malformed-cache coverage")
     require(native_test, "ExerciseManifestFailures", "native manifest corruption coverage")
+    require(native_test, "ExerciseBundleRoundTripAndFailures", "native bundle corruption coverage")
     require(meson, "openq4-level-load-cache-format", "native Meson cache-format test")
 
 
@@ -164,19 +170,25 @@ def validate_pipeline_and_lifecycle() -> None:
         raise AssertionError("level-load coordinator must be created by initial startup and restart")
 
     for token in (
-        '"com_levelLoadModernization", "0"',
+        '"com_levelLoadModernization", "1"',
+        '"com_levelLoadCacheBundle", "1"',
         "!com_levelLoadModernization.GetBool()",
         '"generated/manifests/"',
+        '"generated/bundles/"',
         'subdirectory = "models"',
         'subdirectory = "worlds"',
         'subdirectory = "collision"',
         "DecodeManifestForKey",
         "DecodeEnvelopeForKey",
+        "DecodeBundleIndexForKey",
+        "ValidateBundleEntryPayload",
+        "WriteBundleAtomic",
+        "FS_ProbeLevelLoadSourceIdentity",
         "RemoveFileChecked",
         "file->Sync()",
         "PromoteFile",
         "OpenExplicitFileRead",
-        "OpenFileRead( normalized.c_str(), false )",
+        "ResolveSourceIdentity(",
         "completedGeneration = true",
         "WriteLearnedManifest",
         "OpenPreloadedSource",
@@ -205,6 +217,7 @@ def validate_pipeline_and_lifecycle() -> None:
         "search->pack->length",
         "search->pack->numfiles",
         "serverPaks",
+        "FS_ProbeLevelLoadSourceIdentity",
     ):
         require(filesystem, token, "exact active content signature")
 
@@ -216,15 +229,15 @@ def validate_pipeline_and_lifecycle() -> None:
     ):
         require_order(function_body(filesystem, head), gate, "BuildLevelLoadContentKey( contentKey );",
                       "generated-cache gate before the content key")
-    require(manager, "return GeneratedCacheReadsEnabled( kind ) && com_levelLoadCacheWrite.GetBool();",
-            "writes require the read gate plus com_levelLoadCacheWrite")
+    require(manager, "return GeneratedCacheReadsEnabled( kind ) && com_levelLoadCache.GetBool() &&\n\t\tcom_levelLoadCacheWrite.GetBool();",
+            "writes require the read gate plus com_levelLoadCache and com_levelLoadCacheWrite")
     open_read = function_body(manager, "idFile *idLevelLoadCacheManager::OpenGeneratedCacheRead(")
-    require_order(open_read, "!GeneratedCacheReadsEnabled( kind )", "OpenFileRead( normalized.c_str(), false )",
+    require_order(open_read, "!GeneratedCacheReadsEnabled( kind )", "ResolveSourceIdentity(",
                   "coordinator read gate")
     # DecodeEnvelope already hashed the uncompressed payload against its digest
     forbid(open_read, "idLevelLoadCache::ValidateDecodedPayload(", "uncompressed generated-cache read (third SHA-256 pass)")
     write = function_body(manager, "bool idLevelLoadCacheManager::WriteGeneratedCache(")
-    require_order(write, "!GeneratedCacheWritesEnabled( kind )", "OpenFileRead( normalized.c_str(), false )",
+    require_order(write, "!GeneratedCacheWritesEnabled( kind )", "ResolveSourceIdentity(",
                   "coordinator write gate")
     forbid(write, "ComputeHash( payload, payloadBytes )", "uncompressed generated-cache write (EncodeEnvelope hashes it)")
 
@@ -458,6 +471,9 @@ def validate_release_defaults_migration() -> None:
         'SetCVarString( "r_froxelVolumetricDensity", "0.00006", CVAR_ARCHIVE )',
         'GetCVarInteger( "com_levelLoadPreloadMaxEntries" ) == 64',
         'SetCVarInteger( "com_levelLoadPreloadMaxEntries", 512, CVAR_ARCHIVE )',
+        'Common_HasStartupVariable( "com_levelLoadModernization" )',
+        'GetCVarBool( "com_levelLoadModernization" )',
+        'SetCVarBool( "com_levelLoadModernization", true, CVAR_ARCHIVE )',
         "com_releaseDefaultsMigrated.SetInteger( OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS );",
     ):
         require(migration, token, "Common_MigrateLegacyReleaseDefaults")

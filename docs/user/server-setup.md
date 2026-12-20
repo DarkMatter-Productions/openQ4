@@ -377,7 +377,8 @@ it, for example `connect [2001:db8::1]:28004`. Every address form is under
 | `si_selfDamage`, `si_knockback`, `si_fallDamage`, `si_weaponRespawn` | Damage and push percentages and the weapon respawn time; see [Modifiers and presets](#modifiers-and-presets) (**New in 0.15.0**) |
 | `si_preset` | The [preset](#presets) in force, set by the `preset` command (**New in 0.15.0**) |
 | `si_usePass`, `g_password` | `si_usePass 1` admits only players who give the password set in `g_password` |
-| `si_mapCycle` | The rotation's maps, in order, separated by semicolons; see [Maps, rotation and the map queue](#maps-rotation-and-the-map-queue) |
+| `si_mapCycle` | The rotation's maps, in order, separated by semicolons; automatically synced when using an advanced map cycle |
+| `g_mapCycleFile` | Named structured map cycle playlist under `mapcycles/<name>.cycle` (built visually from Create Server or edited by hand); see [Advanced map cycles](#advanced-map-cycles). **After 0.15.0** |
 | `g_mapRotation` | What follows a match: `0` the same map, `1` the rotation (default), `2` a shuffled rotation, `3` the `g_mapCycle` script (**New in 0.15.0**) |
 | `g_mapQueue` | `1` lets players queue maps with `mymap` (default); `0` turns the queue off (**New in 0.15.0**) |
 | `g_mapPick` | `1` offers three maps to pick from when a match ends (**New in 0.15.0**) |
@@ -500,13 +501,44 @@ the match, then the rotation. `serverNextMap` follows the same order.
 
 The server takes the first of these that you have set:
 
-1. `si_mapCycle`, a list such as `"mp/q4dm1;mp/q4dm3;mp/q4ctf1"`.
-2. The `rotation` block of `mapdb.txt` (below).
-3. Every installed map, in the order `mapdb list` prints.
+1. `g_mapCycleFile`, a structured playlist file under `mapcycles/<name>.cycle` (see [Advanced map cycles](#advanced-map-cycles)).
+2. `si_mapCycle`, a list such as `"mp/q4dm1;mp/q4dm3;mp/q4ctf1"`.
+3. The `rotation` block of `mapdb.txt` (below).
+4. Every installed map, in the order `mapdb list` prints.
 
-Maps that cannot play the current game type are passed over. A listed map
-that is not installed is left out with a warning, and a map listed twice
-takes one place.
+Maps that cannot play the current game type are passed over (unless a cycle step overrides the game type). A listed map
+that is not installed is left out with a warning; in `si_mapCycle`, a map listed twice takes one place, whereas an
+advanced `.cycle` playlist lets you repeat a map across steps with different modes, presets or limits.
+
+### Advanced map cycles
+
+**After 0.15.0.** Open **Multiplayer → Create Server** and click the **Map Cycle** icon in the footer (or the **CYCLE** tab on touch) to build, reorder, save and share structured multi-mode playlists without editing config files:
+
+- **One-click curation:** click **+** on the selected map card (or click any map tile while the cycle builder is open) to append maps; toggle **All Maps** to mix maps across game types (such as DM, CTF, Clan Arena and Duel).
+- **Per-step rules:** open **Step Rules** on any entry to override the step's **Game Type**, **Preset** (e.g. `instagib`, `instactf`, `rocketarena`), **Score Limit**, **Time Limit**, **Min/Max Players**, or temporarily disable a step. Overrides apply cleanly when the step loads and revert automatically afterwards.
+- **Built-in templates & saved presets:** load ready-made mixes (All Mode Maps, Classic Arena Mix, Instagib Tour, Party & Modifiers, Team Action, Duel & Tourney) or save your own playlists to `baseoq4/mapcycles/<slug>.cycle` for both listen and dedicated servers (`+set g_mapCycleFile <slug>`).
+- **Human-readable `.cycle` format:**
+
+```text
+version 1
+title "Friday Arena Mix"
+bounds 1
+entry {
+	map mp/q4dm1
+	gametype DM
+	scorelimit 25
+	timelimit 12
+	players 2 8
+}
+entry {
+	map mp/q4ctf1
+	gametype CTF
+	preset instactf
+	scorelimit 8
+}
+```
+
+Use `mapdb cycle` on a server console to inspect the active advanced cycle and step overrides, and **Admin → Server → Next in Cycle** (or `serverNextMap`) to advance immediately.
 
 ### Player bounds
 
@@ -581,7 +613,7 @@ settings and says which ones are refused.
 
 ### The map queue
 
-Any player can ask for a map with `mymap <map>`, for example `mymap q4dm3`.
+Any player can ask for a map with `mymap <map>`, for example `mymap q4dm3`, or directly from the in-game **Server** tab (**Escape / Welcome → Server**) by clicking any map in the rotation list (and clicking **CLEAR** to cancel your request).
 The server plays queued maps in the order they were asked for, before the
 rotation continues. Each player has one place in the queue: asking again
 replaces their map and keeps the place. `mymap` on its own shows the queue
@@ -594,9 +626,8 @@ player bounds: a player asked for them. `g_mapQueue 0` turns the queue off.
 
 ### Picking the next map
 
-With `g_mapPick 1`, the server offers three maps in chat when a match ends.
-Players choose with `mappick 1`, `mappick 2` or `mappick 3` while the
-scoreboard is up, and can change their mind. The most picked map is next; a
+With `g_mapPick 1`, the server offers three maps when a match ends — both in chat (`mappick 1`, `2` or `3`) and as clickable levelshot cards with live vote tallies right on the **Match Summary** screen (**VOTE NEXT MAP**).
+Players can change their vote while the scoreboard is up. The most picked map is next; a
 tie is settled at random between the leaders, and if nobody picks, the first
 map, which is the rotation's own, is played. Give players time with
 `g_gameReviewPause` (seconds). Players who choose Next Game can end the scoreboard
@@ -629,7 +660,7 @@ game) and `rankings [game type]` (on the server).
 | `disconnect` | Shuts the server down |
 | `serverMapRestart` | Restarts the current map |
 | `serverNextMap` | Moves to the next map |
-| `mapdb` | Lists the map database: `mapdb list`, `rotation`, `queue`, `next`, `settings`, `check`, `reload` (**New in 0.15.0**) |
+| `mapdb` | Lists the map database: `mapdb list`, `rotation`, `cycle`, `queue`, `next`, `settings`, `check`, `reload` (**New in 0.15.0**; `cycle` added after 0.15.0) |
 | `mymap` | Queues a map for the next change, for the player who types it: `mymap <map>`, `mymap`, `mymap clear` (**New in 0.15.0**) |
 | `mappick` | Chooses a map of the end-of-match pick: `mappick <1-3>` (**New in 0.15.0**) |
 | `kick` | Kicks a player by slot number |

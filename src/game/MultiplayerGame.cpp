@@ -845,39 +845,9 @@ static bool MPMenuModelSelectionDisabled( const idStr &declName ) {
 	return !declName.Length() || idStr::Icmp( declName.c_str(), "_disabled" ) == 0;
 }
 
-static bool ParseMPMenuColor( const char *text, idVec3 &color ) {
-	if ( text == NULL || text[0] == '\0' ) {
-		return false;
-	}
-
-	float values[3];
-	const char *scan = text;
-	for ( int i = 0; i < 3; i++ ) {
-		while ( *scan == ' ' || *scan == '\t' || *scan == ',' ) {
-			scan++;
-		}
-		if ( *scan == '\0' ) {
-			return false;
-		}
-
-		char *end = NULL;
-		values[i] = static_cast<float>( strtod( scan, &end ) );
-		if ( end == scan ) {
-			return false;
-		}
-		scan = end;
-	}
-
-	color.Set(
-		idMath::ClampFloat( 0.0f, 1.0f, values[0] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[1] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[2] ) );
-	return true;
-}
-
 static idVec4 MPMenuCVarColor( const char *cvarName, const idVec3 &fallback, const float alpha ) {
 	idVec3 color = fallback;
-	ParseMPMenuColor( cvarSystem->GetCVarString( cvarName ), color );
+	Player_ParseVisibilityColor( cvarSystem->GetCVarString( cvarName ), color );
 
 	return idVec4( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
 }
@@ -1327,6 +1297,10 @@ idMultiplayerGame::idMultiplayerGame() {
 	joinScreenPending = false;
 	retainedMenuCovered = false;
 	retainedMenuRevision = 0;
+	retainedLocalPickChoice = -1;
+	retainedLastPickOffer.Clear();
+	retainedLocalQueuedMap.Clear();
+	retainedServerRotationCount = 0;
 	retainedStatClient = -1;
 	retainedStatIdentity.Clear();
 	memset( retainedVoteDraft, 0, sizeof( retainedVoteDraft ) );
@@ -20166,6 +20140,8 @@ first three places keep their tints. Then the chat's newest messages, oldest
 first, your team for the TEAM tag, and whether team chat exists.
 ================
 */
+static void MPRetainedSplitList( const idStr &text, idStrList &items, char separator = ';' );
+
 void idMultiplayerGame::PublishRetainedSummary( idUserInterface *card, bool &changed ) {
 	if ( !retainedMenuFullPublish && card->State().GetInt( "card.tab" ) != 0 ) {
 		return;
@@ -20376,6 +20352,72 @@ void idMultiplayerGame::PublishRetainedSummary( idUserInterface *card, bool &cha
 	publish( "mp.summary.channels", teamChatAllowed ? "1" : "0" );
 	// Next Game, once asked, shows READY until the review ends.
 	publish( "mp.summary.advance_sent", localReviewAdvanceSent ? "1" : "0" );
+
+	// End-of-match Map Pick (g_mapPick / si_mapPick): interactive vote cards on the summary screen.
+	idStrList pickMaps;
+	idList<int> pickVotes;
+	int localPick = retainedLocalPickChoice;
+	if ( gameLocal.isServer ) {
+		const mpMapDatabase &db = mpMapHost.Database();
+		const mpMapPick &pick = db.Pick();
+		if ( pick.open && pick.candidateCount >= 2 ) {
+			const int count = Min( pick.candidateCount, MP_MAPDB_PICK_CANDIDATES );
+			for ( int i = 0; i < count; ++i ) {
+				const mpMapEntry *me = db.Entry( pick.candidates[ i ] );
+				if ( me != NULL && me->token[ 0 ] != '\0' ) {
+					pickMaps.Append( me->token );
+					pickVotes.Append( pick.votes[ i ] );
+				}
+			}
+			if ( gameLocal.localClientNum >= 0 && gameLocal.localClientNum < MP_MAPDB_MAX_VOTERS ) {
+				localPick = pick.choice[ gameLocal.localClientNum ];
+			}
+		} else {
+			localPick = -1;
+		}
+	} else {
+		const idStr offeredPick = gameLocal.serverInfo.GetString( "si_mapPick" );
+		if ( offeredPick.Cmp( retainedLastPickOffer ) != 0 ) {
+			retainedLastPickOffer = offeredPick;
+			retainedLocalPickChoice = -1;
+			localPick = -1;
+		}
+		idStrList pickVoteStrings;
+		MPRetainedSplitList( offeredPick, pickMaps, ';' );
+		MPRetainedSplitList( gameLocal.serverInfo.GetString( "si_mapPickVotes" ), pickVoteStrings, ';' );
+		for ( int i = 0; i < pickMaps.Num(); ++i ) {
+			pickVotes.Append( i < pickVoteStrings.Num() ? atoi( pickVoteStrings[ i ].c_str() ) : 0 );
+		}
+	}
+	const int pickCount = pickMaps.Num() >= 2 ? Min( pickMaps.Num(), MP_MAPDB_PICK_CANDIDATES ) : 0;
+	publish( "mp.summary.pick_open", pickCount >= 2 ? "1" : "0" );
+	publish( "mp.summary.pick_count", va( "%d", pickCount ) );
+	publish( "mp.summary.pick_mine", va( "%d", pickCount >= 2 ? localPick : -1 ) );
+	for ( int slot = 0; slot < MP_MAPDB_PICK_CANDIDATES; ++slot ) {
+		const idStr pKey = va( "mp.summary.pick%d", slot );
+		if ( slot < pickCount ) {
+			idStr pName;
+			const char *display = ResolveScoreboardMapName( pickMaps[ slot ].c_str(), pName );
+			idStr shortCode = pickMaps[ slot ];
+			shortCode.StripLeadingOnce( "mp/" );
+			char shotBuf[ MAX_STRING_CHARS ];
+			shotBuf[ 0 ] = '\0';
+			fileSystem->FindMapScreenshot( pickMaps[ slot ].c_str(), shotBuf, sizeof( shotBuf ) );
+			if ( shotBuf[ 0 ] == '\0' ) {
+				idStr::Copynz( shotBuf, "gfx/guis/loadscreens/generic", sizeof( shotBuf ) );
+			}
+			const int votes = slot < pickVotes.Num() ? Max( 0, pickVotes[ slot ] ) : 0;
+			publish( va( "%s.name", pKey.c_str() ), display != NULL ? display : shortCode.c_str() );
+			publish( va( "%s.path", pKey.c_str() ), shortCode.c_str() );
+			publish( va( "%s.shot", pKey.c_str() ), shotBuf );
+			publish( va( "%s.votes", pKey.c_str() ), va( "%d", votes ) );
+		} else {
+			publish( va( "%s.name", pKey.c_str() ), "" );
+			publish( va( "%s.path", pKey.c_str() ), "" );
+			publish( va( "%s.shot", pKey.c_str() ), "" );
+			publish( va( "%s.votes", pKey.c_str() ), "0" );
+		}
+	}
 }
 
 /*
@@ -22051,11 +22093,19 @@ bool idMultiplayerGame::HandleRetainedAdminCommand( const idStr &sub, const idCm
 		RunAdminConsole( mainGui, "tab" );
 		return false;
 	}
+	if ( !sub.Icmp( "adminNextMap" ) ) {
+		if ( !RetainedAdmin() || IsManagedMatch() ) {
+			return false;
+		}
+		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "serverNextMap\n" );
+		DisableMenu();
+		return true;
+	}
 	return false;
 }
 
 // A stock menu list ("a;b;c") as its items, or lines by another separator.
-static void MPRetainedSplitList( const idStr &text, idStrList &items, char separator = ';' ) {
+static void MPRetainedSplitList( const idStr &text, idStrList &items, char separator ) {
 	items.Clear();
 	for ( int start = 0, i = 0; text.Length() > 0 && i <= text.Length(); i++ ) {
 		if ( i == text.Length() || text[ i ] == separator ) {
@@ -22830,11 +22880,39 @@ void idMultiplayerGame::PublishRetainedMenu( idUserInterface *card ) {
 			limits += limits.Length() ? " - " : "";
 			limits += va( "%s %d", common->GetLocalizedString( "#str_200061" ), si.GetInt( "si_timeLimit" ) );
 		}
-		const idStr nextMap = PredictNextMap();
+		idStr nextMap;
+		idStr nextInfo;
+		if ( gameLocal.isServer ) {
+			idStr liveInfo;
+			const idStr liveNext = mpMapHost.ServerPredictNext( NULL, &liveInfo );
+			nextMap = liveNext.Length() ? liveNext : PredictNextMap();
+			if ( liveNext.Length() > 0 ) {
+				nextInfo = liveInfo;
+			}
+		} else {
+			nextMap = PredictNextMap();
+			nextInfo = si.GetString( "si_nextMapInfo" );
+		}
 		idStr nextTitle;
 		if ( nextMap.Length() ) {
 			idStr nextName;
 			nextTitle = ResolveScoreboardMapName( nextMap.c_str(), nextName );
+			if ( nextInfo.Length() > 0 ) {
+				const int bar = nextInfo.Find( '|' );
+				idStr modePart = bar >= 0 ? nextInfo.Left( bar ) : nextInfo;
+				idStr presetPart = bar >= 0 ? nextInfo.Mid( bar + 1, nextInfo.Length() - bar - 1 ) : idStr();
+				idStr badge;
+				if ( modePart.Length() > 0 ) {
+					badge = modePart;
+				}
+				if ( presetPart.Length() > 0 ) {
+					badge += badge.Length() > 0 ? " - " : "";
+					badge += presetPart;
+				}
+				if ( badge.Length() > 0 ) {
+					nextTitle += va( " (%s)", badge.c_str() );
+				}
+			}
 		}
 		const char *on = common->GetLocalizedString( "#str_231021" ), *off = common->GetLocalizedString( "#str_231022" );
 		publish( "mp.rule0", LocalizeGametype() );
@@ -22858,25 +22936,158 @@ void idMultiplayerGame::PublishRetainedMenu( idUserInterface *card ) {
 			}
 			publish( "mp.rule7", rules.c_str() );
 		}
-		// openQ4: the rotation a server lists in si_mapCycle, as the map database
-		// holds it: installed maps only, each once.  Host and clients see the same.
+		// openQ4: the rotation a server lists in si_mapCycle or active advanced map cycle.
+		// Host and clients see the same playlist with per-step mode/preset metadata.
 		const mpMapDatabase &mapDatabase = mpMapHost.Database();
 		const int currentMap = mapDatabase.Find( si.GetString( "si_map" ) );
-		const bool listed = si.GetString( "si_mapCycle" )[ 0 ] != '\0' && mapDatabase.HasExplicitRotation();
-		int rotation = 0, current = -1;
-		for ( int position = 0; listed && rotation < 16 && position < mapDatabase.RotationNum(); position++ ) {
-			const int entryIndex = mapDatabase.RotationEntry( position );
-			idStr name;
-			if ( entryIndex == currentMap ) {
-				current = rotation;
+		const bool hasAdvanced = gameLocal.isServer && mpMapHost.HasAdvancedCycle();
+		idStrList cycleMetaParts;
+		MPRetainedSplitList( si.GetString( "si_cycleMeta" ), cycleMetaParts, ';' );
+		const auto formatStepMeta = []( const idStr &raw ) -> idStr {
+			if ( raw.Length() == 0 ) {
+				return "";
 			}
-			publish( va( "mp.rotation%d", rotation++ ), ResolveScoreboardMapName( mapDatabase.Entry( entryIndex )->token, name ) );
+			const int bar = raw.Find( '|' );
+			idStr modePart = bar >= 0 ? raw.Left( bar ) : raw;
+			idStr presetPart = bar >= 0 ? raw.Mid( bar + 1, raw.Length() - bar - 1 ) : idStr();
+			idStr out;
+			if ( modePart.Length() > 0 ) {
+				out = modePart;
+			}
+			if ( presetPart.Length() > 0 ) {
+				out += out.Length() > 0 ? " - " : "";
+				out += presetPart;
+			}
+			return out;
+		};
+
+		int rotation = 0, current = -1;
+		retainedServerRotationCount = 0;
+		if ( hasAdvanced ) {
+			const mpMapCycle &cycle = mpMapHost.ActiveCycle();
+			const int activeStep = mpMapHost.ActiveCycleIndex();
+			for ( int i = 0; rotation < 16 && i < cycle.Count(); ++i ) {
+				const mpMapCycleEntry *step = cycle.Entry( i );
+				if ( step == NULL || !step->enabled ) {
+					continue;
+				}
+				idStr name;
+				if ( i == activeStep ) {
+					current = rotation;
+				}
+				retainedServerRotationPaths[ rotation ] = step->map;
+				idStr meta;
+				if ( step->gameType[ 0 ] != '\0' ) {
+					meta = step->gameType;
+				}
+				if ( step->preset[ 0 ] != '\0' ) {
+					meta += meta.Length() > 0 ? " - " : "";
+					meta += step->preset;
+				}
+				publish( va( "mp.rotation%d", rotation ), ResolveScoreboardMapName( step->map, name ) );
+				publish( va( "mp.rotation%d.meta", rotation ), meta.c_str() );
+				publish( va( "mp.rotation%d.next", rotation ), ( nextMap.Length() > 0 && nextMap.Icmp( step->map ) == 0 && rotation != current ) ? "1" : "0" );
+				++rotation;
+			}
+		} else if ( !gameLocal.isServer && cycleMetaParts.Num() > 0 && si.GetString( "si_mapCycle" )[ 0 ] != '\0' ) {
+			idStrList cycleMaps;
+			MPRetainedSplitList( si.GetString( "si_mapCycle" ), cycleMaps, ';' );
+			for ( int i = 0; rotation < 16 && i < cycleMaps.Num(); ++i ) {
+				if ( cycleMaps[ i ].Length() == 0 ) {
+					continue;
+				}
+				idStr name;
+				if ( current < 0 && cycleMaps[ i ].Icmp( si.GetString( "si_map" ) ) == 0 ) {
+					current = rotation;
+				}
+				retainedServerRotationPaths[ rotation ] = cycleMaps[ i ];
+				const idStr meta = i < cycleMetaParts.Num() ? formatStepMeta( cycleMetaParts[ i ] ) : idStr();
+				publish( va( "mp.rotation%d", rotation ), ResolveScoreboardMapName( cycleMaps[ i ].c_str(), name ) );
+				publish( va( "mp.rotation%d.meta", rotation ), meta.c_str() );
+				publish( va( "mp.rotation%d.next", rotation ), ( nextMap.Length() > 0 && nextMap.Icmp( cycleMaps[ i ] ) == 0 && rotation != current ) ? "1" : "0" );
+				++rotation;
+			}
+		} else {
+			const bool listed = si.GetString( "si_mapCycle" )[ 0 ] != '\0' && mapDatabase.HasExplicitRotation();
+			for ( int position = 0; listed && rotation < 16 && position < mapDatabase.RotationNum(); position++ ) {
+				const int entryIndex = mapDatabase.RotationEntry( position );
+				idStr name;
+				if ( entryIndex == currentMap ) {
+					current = rotation;
+				}
+				const char *tok = mapDatabase.Entry( entryIndex )->token;
+				retainedServerRotationPaths[ rotation ] = tok;
+				publish( va( "mp.rotation%d", rotation ), ResolveScoreboardMapName( tok, name ) );
+				publish( va( "mp.rotation%d.meta", rotation ), "" );
+				publish( va( "mp.rotation%d.next", rotation ), ( nextMap.Length() > 0 && nextMap.Icmp( tok ) == 0 && rotation != current ) ? "1" : "0" );
+				++rotation;
+			}
 		}
+		retainedServerRotationCount = rotation;
 		for ( int i = rotation; i < 16; i++ ) {
+			retainedServerRotationPaths[ i ].Clear();
 			publish( va( "mp.rotation%d", i ), "" );
+			publish( va( "mp.rotation%d.meta", i ), "" );
+			publish( va( "mp.rotation%d.next", i ), "0" );
 		}
 		publish( "mp.rotation_count", va( "%d", rotation ) );
 		publish( "mp.rotation_current", va( "%d", current ) );
+
+		// Player Map Queue (mymap) live telemetry for Server page.
+		const bool queueOpen = gameLocal.isServer ? mpMapHost.QueueOpen() : si.GetBool( "si_mapQueueOpen" );
+		idStrList queuedTokens;
+		if ( gameLocal.isServer ) {
+			if ( queueOpen ) {
+				for ( int q = 0; q < mapDatabase.QueueNum() && q < 6; ++q ) {
+					const mpMapQueueEntry *qe = mapDatabase.QueueEntry( q );
+					const mpMapEntry *me = qe != NULL ? mapDatabase.Entry( qe->mapIndex ) : NULL;
+					if ( me != NULL && me->token[ 0 ] != '\0' ) {
+						queuedTokens.Append( me->token );
+					}
+				}
+			}
+		} else {
+			MPRetainedSplitList( si.GetString( "si_mapQueue" ), queuedTokens, ';' );
+		}
+		idStr queueSummary;
+		int queueCount = 0;
+		for ( int q = 0; q < queuedTokens.Num(); ++q ) {
+			if ( queuedTokens[ q ].Length() == 0 ) {
+				continue;
+			}
+			idStr qName;
+			const char *display = ResolveScoreboardMapName( queuedTokens[ q ].c_str(), qName );
+			queueSummary += queueCount > 0 ? "   " : "";
+			queueSummary += va( "%d. %s", queueCount + 1, display != NULL ? display : queuedTokens[ q ].c_str() );
+			++queueCount;
+		}
+		idStr myQueued;
+		if ( gameLocal.isServer && gameLocal.localClientNum >= 0 ) {
+			const int ownPos = mapDatabase.QueueFindOwner( gameLocal.localClientNum );
+			if ( ownPos >= 0 ) {
+				idStr qName;
+				const char *tok = mapDatabase.Entry( mapDatabase.QueueEntry( ownPos )->mapIndex )->token;
+				myQueued = ResolveScoreboardMapName( tok, qName );
+			}
+		} else if ( retainedLocalQueuedMap.Length() > 0 ) {
+			bool stillQueued = false;
+			for ( int q = 0; q < queuedTokens.Num(); ++q ) {
+				if ( queuedTokens[ q ].Icmp( retainedLocalQueuedMap ) == 0 ) {
+					stillQueued = true;
+					break;
+				}
+			}
+			if ( stillQueued ) {
+				idStr qName;
+				myQueued = ResolveScoreboardMapName( retainedLocalQueuedMap.c_str(), qName );
+			} else {
+				retainedLocalQueuedMap.Clear();
+			}
+		}
+		publish( "mp.queue.enabled", queueOpen ? "1" : "0" );
+		publish( "mp.queue.count", va( "%d", queueCount ) );
+		publish( "mp.queue.summary", queueSummary.c_str() );
+		publish( "mp.queue.mine", myQueued.c_str() );
 	}
 	PublishRetainedPlayers( card, changed );
 	PublishRetainedWelcome( card, changed );
@@ -23147,6 +23358,28 @@ bool idMultiplayerGame::HandleRetainedMenuCommand( const idCmdArgs &args, int &i
 			} else {
 				ToggleFriend( client );
 			}
+		}
+		return false;
+	}
+	if ( !sub.Icmp( "queueMap" ) && args.Argc() - icmd >= 1 && retainedMenuCovered ) {
+		int slot = -1;
+		if ( smallNumber( args.Argv( icmd++ ), slot ) && slot >= 0 && slot < retainedServerRotationCount &&
+			retainedServerRotationPaths[ slot ].Length() > 0 ) {
+			retainedLocalQueuedMap = retainedServerRotationPaths[ slot ];
+			mpMapHost.ClientQueueMap( retainedServerRotationPaths[ slot ].c_str() );
+		}
+		return false;
+	}
+	if ( !sub.Icmp( "queueClear" ) && retainedMenuCovered ) {
+		retainedLocalQueuedMap.Clear();
+		mpMapHost.ClientQueueClear();
+		return false;
+	}
+	if ( !sub.Icmp( "summaryPick" ) && args.Argc() - icmd >= 1 ) {
+		int choice = -1;
+		if ( smallNumber( args.Argv( icmd++ ), choice ) && choice >= 0 && choice < MP_MAPDB_PICK_CANDIDATES ) {
+			retainedLocalPickChoice = choice;
+			mpMapHost.ClientPickVote( choice );
 		}
 		return false;
 	}
@@ -25308,7 +25541,7 @@ void idMultiplayerGame::PublishRemasteredNameTags( idUserInterface *_mphud, idPl
 		_mphud->SetStateFloat( va( "oq4_tag%d_x", i ), tags[ i ].x );
 		_mphud->SetStateFloat( va( "oq4_tag%d_y", i ), tags[ i ].y );
 		_mphud->SetStateString( va( "oq4_tag%d_name", i ), OQ4_HudColored( player->GetUserInfo()->GetString( "ui_name" ) ).c_str() );
-		_mphud->SetStateInt( va( "oq4_tag%d_team", i ), gameLocal.IsTeamGame() ? player->team : -1 );
+		_mphud->SetStateInt( va( "oq4_tag%d_team", i ), gameLocal.PlayersShareSide() ? player->team : -1 );
 		_mphud->SetStateInt( va( "oq4_tag%d_health", i ), Max( 0, player->health ) );
 	}
 }
@@ -28151,13 +28384,13 @@ void idMultiplayerGame::MessageMode( const idCmdArgs &args ) {
 		return;
 	}
 	mode = !idStr::Icmp( args.Argv( 0 ), "messagemode2" ) ? "1" : args.Argv( 1 );
-	if ( !mode[ 0 ] || !gameLocal.IsTeamGame() ) {
+	if ( !mode[ 0 ] || !gameLocal.PlayersShareSide() ) {
 		imode = 0;
 	} else {
 		imode = atoi( mode );
 	}
 	msgmodeGui->SetStateString( "messagemode", imode ? "1" : "0" );
-	msgmodeGui->SetStateBool( "chatTeamAvailable", gameLocal.IsTeamGame() );
+	msgmodeGui->SetStateBool( "chatTeamAvailable", gameLocal.PlayersShareSide() );
 	msgmodeGui->SetStateString( "chattext", "" );
 	nextMenu = 2;
 	// let the session know that we want our ingame main menu opened
@@ -30108,8 +30341,9 @@ void idMultiplayerGame::UpdateMPSettingsModel( idUserInterface* currentGui ) {
 	idStr buildNames;
 	BuildMPMenuModelList( def, isTeamGame, menuModelTeam, buildValues, buildNames, forceModel );
 
+	const bool hasTeammates = gameLocal.PlayersShareSide();
 	currentGui->SetStateInt( "appearance_tab", appearanceTab );
-	currentGui->SetStateBool( "appearance_team_available", isTeamGame );
+	currentGui->SetStateBool( "appearance_team_available", hasTeammates );
 	currentGui->SetStateBool( "appearance_is_team_game", isTeamGame );
 	currentGui->SetStateInt( "appearance_model_slot", GetMPMenuAppearanceModelSlot( appearanceTab, isTeamGame, menuModelTeam ) );
 	currentGui->SetStateInt( "appearance_target_team", menuModelTeam );
@@ -30119,7 +30353,7 @@ void idMultiplayerGame::UpdateMPSettingsModel( idUserInterface* currentGui ) {
 
 	const idStr modelCVar = GetMPMenuAppearanceModelCVar( appearanceTab, menuModelTeam );
 	ResolveAndApplyMPMenuModelSelection( currentGui, buildValues, isTeamGame, menuModelTeam, def, modelCVar.c_str(), forceModel );
-	ApplyMPMenuAppearancePreviewEffects( currentGui, appearanceTab, isTeamGame );
+	ApplyMPMenuAppearancePreviewEffects( currentGui, appearanceTab, hasTeammates );
 	currentGui->StateChanged( gameLocal.realClientTime );
 }
 
@@ -32453,7 +32687,7 @@ void idMultiplayerGame::ApplyVampiricDamage( idPlayer *attacker, idActor *victim
 	if ( attacker->health <= 0 || attacker->spectating ) {
 		return;
 	}
-	if ( victim->IsType( idPlayer::GetClassType() ) && gameLocal.IsTeamGame() && attacker->team == victim->team ) {
+	if ( victim->IsType( idPlayer::GetClassType() ) && gameLocal.PlayersShareSide() && attacker->team == victim->team ) {
 		return;
 	}
 	const int taken = Min( damage, healthBefore );

@@ -121,11 +121,11 @@ def validate_game_cache_contract() -> None:
         "static_cast<unsigned char>( segment[ 4 ] ) == 0xB2",
         "static_cast<unsigned char>( segment[ 4 ] ) == 0xB3",
         "CRC32_UpdateChecksum( checksum, buffer, readBytes );",
-        "sourceLength == sourceInfo.length",
-        "sourceContainerChecksum == sourceInfo.containerChecksum",
-        "sourceContentChecksum == sourceInfo.contentChecksum",
-        "sourceTimestamp == sourceInfo.timestamp",
-        "sourcePath.Cmp( sourceInfo.normalizedPath ) == 0",
+        "sourceLength == expectedSourceLength",
+        "sourceContainerChecksum == expectedContainerChecksum",
+        "sourceContentChecksum == expectedContentChecksum",
+        "sourceTimestamp == expectedSourceTimestamp",
+        "sourcePath.Cmp( expectedNormalizedSourcePath ) == 0",
         "position < 0 || fileLength < position",
         "valueLength > MAX_STRING_CHARS",
         "LittleRevBytes( values, sizeof( float ), count );",
@@ -140,12 +140,14 @@ def validate_game_cache_contract() -> None:
         "jointComponentCount <= cachedNumAnimatedComponents - joint.firstComponent",
         "cachedBounds[ i ][ 0 ][ axis ] <= cachedBounds[ i ][ 1 ][ axis ]",
         "quaternionLengthSqr - 1.0f",
-        "storedLength == (unsigned int)recordLength",
-        "storedChecksum == CRC32_BlockChecksum( diskBytes.Ptr(), recordLength )",
-        "fileSystem->GetNewFileMemory();",
-        "cache->MakeReadOnly();",
+        "storedLength != (unsigned int)recordLength",
+        "storedChecksum != CRC32_BlockChecksum( diskBytes, recordLength )",
         "endMagic == GENERATED_ANIM_END_MAGIC",
-        "cache->Tell() == cache->Length()",
+        "reader.AtEnd()",
+        "OpenGeneratedAnimBundleSlice(",
+        "ParseGeneratedAnimFromBuffer(",
+        "SerializeGeneratedAnimBuffer(",
+        "GENERATED_CACHE_ANIMATION",
         'fileSystem->OpenExplicitFileRead( cacheOSPath )',
         'fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );',
         "stagedCache->Sync();",
@@ -164,8 +166,8 @@ def validate_game_cache_contract() -> None:
     )
     require_order(
         sp,
-        "storedChecksum == CRC32_BlockChecksum( diskBytes.Ptr(), recordLength )",
-        "cache = fileSystem->GetNewFileMemory();",
+        "storedChecksum != CRC32_BlockChecksum( diskBytes, recordLength )",
+        "generatedAnimByteReader_t reader( diskBytes, recordLength );",
         "integrity-before-parse staging",
     )
     require_order(
@@ -183,7 +185,7 @@ def validate_game_cache_contract() -> None:
     require_order(
         sp,
         "NormalizeGeneratedAnimSourcePath( selectedPath, info.normalizedPath )",
-        "sourcePath.Cmp( sourceInfo.normalizedPath ) == 0",
+        "sourcePath.Cmp( expectedNormalizedSourcePath ) == 0",
         "selected parser-source identity publication",
     )
 

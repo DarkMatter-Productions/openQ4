@@ -933,6 +933,13 @@ public:
 	// caller should fall back to its own treatment: the player's Depth of Field
 	// setting (r_depthOfField) is off, or the backend cannot draw it.
 	virtual bool SetViewDepthOfField( const renderViewDepthOfField_t &dof ) { (void)dof; return false; }
+
+	// Appended slot, render API 43. Low-latency frame pacing hook invoked at
+	// the start of each visible presentation frame, immediately before
+	// Sys_GenerateEvents polls input. On Vulkan this drives VK_NV_low_latency2
+	// sleep + simulation/input markers or VK_AMD_anti_lag input updates; other
+	// backends and test doubles keep the no-op default.
+	virtual void BeginLowLatencyFrame( void ) {}
 };
 
 

@@ -747,8 +747,16 @@ void idTrigger_Multi::Event_Touch( idEntity *other, trace_t *trace ) {
 	}
 
 	if ( nextTriggerTime > gameLocal.time ) {
-		// can't retrigger until the wait is over
-		return;
+		// can't retrigger until the wait is over (except Horde monsters chasing a
+		// fighter immediately through an instant teleporter trigger)
+		const bool hordeTeleporterChase = gameLocal.isMultiplayer && !gameLocal.isClient &&
+			gameLocal.gameType == GAME_HORDE && delay <= 0.0f &&
+			other->IsType( idAI::GetClassType() ) && other->health > 0 &&
+			!static_cast< idAI * >( other )->aifl.dead &&
+			static_cast< idAI * >( other )->HordeTargeting() && IsTeleporter();
+		if ( !hordeTeleporterChase ) {
+			return;
+		}
 	}
 
 	// see if this trigger requires an item

@@ -1142,6 +1142,7 @@ public:
 	virtual bool			SetVRRenderTarget( int eye );
 	virtual void			GetVRFrameResult( renderVRFrameResult_t &result ) const;
 	virtual bool			PresentScaledScene( idRenderTexture *sceneColorTarget );
+	virtual void			BeginLowLatencyFrame( void );
 public:
 	// internal functions
 							idRenderSystemLocal( void );
@@ -1534,6 +1535,22 @@ extern idCVar r_hdrAdaptUpSpeed;		// adaptation speed when moving toward a brigh
 extern idCVar r_hdrAdaptDownSpeed;		// adaptation speed when moving toward a darker exposure
 extern idCVar r_hdrHighlightDesaturation;	// desaturate highlights before the final clamp
 extern idCVar r_hdrGamutCompression;	// compress saturated highlights before the final clamp
+extern idCVar r_dither;					// opt-in triangular-PDF blue-noise SDR output dithering (REN-15)
+extern idCVar r_ditherStrength;			// blue-noise dither amplitude in 8-bit quantization steps
+extern idCVar r_hdrToneMapCurve;		// filmic tone-mapping curve (0=Stock, 1=ACES, 2=AgX, 3=PBR Neutral, 4=Reinhard; REN-27)
+extern idCVar r_hdrHighlightKnee;		// highlight shoulder start knee (0.5 = stock default)
+extern idCVar r_hdrOverbrightHeadroom;	// extra headroom for additive self-illuminated peaks above 1.0
+extern idCVar r_hdrScotopic;			// opt-in scotopic low-light eye adaptation and dark-room grain
+extern idCVar r_hdrScotopicStrength;	// maximum scotopic desaturation / Purkinje cool shift
+extern idCVar r_hdrScotopicGrain;		// low-light blue-noise film grain amplitude
+extern idCVar r_hdrScotopicThreshold;	// adapted scene luminance below which scotopic vision engages
+extern idCVar r_hdrColorGradeLut;		// opt-in CPU-baked 3D-in-2D color-grading strip LUT preset (0=off, 1=custom, 2..5=presets)
+extern idCVar r_hdrLutStrength;			// 3D color-grading LUT blend strength
+extern idCVar r_hdrLutBlackLevel;		// black-point lift/crush baked into the color-grading LUT
+extern idCVar r_hdrLutShadows;			// RGB 3-band shadow tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutMidtones;			// RGB 3-band midtone tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutHighlights;		// RGB 3-band highlight tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutBlendMode;		// 3D color-grading LUT blend operator (0=Normal, 1=Soft Light, 2=Overlay)
 extern idCVar r_hdrSRGBTextures;		// store diffuse material textures in sRGB formats when available
 extern idCVar r_hdrSRGB;				// enable final framebuffer sRGB conversion when available
 extern idCVar r_hdrDebugView;			// 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance view
@@ -1589,6 +1606,11 @@ extern idCVar cl_gunfov_adjust;		// weapon FOV aspect policy
 extern idCVar r_finish;					// force a call to glFinish() every frame
 extern idCVar r_frontBuffer;			// draw to front buffer for debugging
 extern idCVar r_swapInterval;			// controls platform swap interval / VSync
+extern idCVar r_vrr;					// variable refresh rate pacing (V-Sync on + cap below display refresh)
+extern idCVar r_lowLatency;				// Vulkan low-latency frame pacing (0=off, 1=on, 2=on+boost)
+extern idCVar r_lowLatencyStats;		// diagnostic: log periodic VK_NV_low_latency2 pipeline timings
+extern idCVar r_lowLatencyAvailable;	// read-only runtime flag: 1 when active Vulkan device supports Reflex or Anti-Lag
+extern idCVar r_lowLatencyStatus;		// read-only status token: reflex, antilag, requires_vulkan, unsupported
 extern idCVar r_disableVSyncDuringLevelLoad;	// temporarily bypass VSync while drawing blocking loading screens
 extern idCVar r_offsetFactor;			// polygon offset parameter
 extern idCVar r_offsetUnits;			// polygon offset parameter
@@ -1931,8 +1953,16 @@ const float RB_PLAYER_RIMLIGHT_MAX_POWER = 8.0f;
 const float RB_PLAYER_RIMLIGHT_MIN_FLOOR = 0.0f;
 const float RB_PLAYER_RIMLIGHT_MAX_FLOOR = 1.0f;
 
+// Player outline occluded-segment alpha ladder (0 hides behind-wall segments,
+// 1 matches visible strength). Default 0.55 dims occluded X-ray rings so
+// line-of-sight and behind-wall segments read apart at a glance.
+const float RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA = 0.0f;
+const float RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA = 1.0f;
+const float RB_PLAYER_OUTLINE_DEFAULT_OCCLUDED_ALPHA = 0.55f;
+
 extern idCVar r_playerRimlightPower;	// player rimlight falloff exponent
 extern idCVar r_playerRimlightFloor;	// player rimlight floor, keeps a sliver of colour on camera-facing surfaces
+extern idCVar r_playerOutlineOccludedAlpha;	// alpha multiplier for behind-wall see-through outline segments
 extern idCVar r_skipSubviews;			// 1 = don't render any mirrors / cameras / etc
 extern idCVar r_skipSubviewClip;		// 1 = mirror views keep no clip plane
 extern idCVar r_skipGuiShaders;			// 1 = don't render any gui elements on surfaces
@@ -2136,6 +2166,7 @@ const int GLS_POLYMODE_LINE						= 0x00002000;
 
 const int GLS_DEPTHFUNC_ALWAYS					= 0x00010000;
 const int GLS_DEPTHFUNC_EQUAL					= 0x00020000;
+const int GLS_DEPTHFUNC_GREATER					= 0x00080000;
 const int GLS_DEPTHFUNC_LESS					= 0x0;
 
 const int GLS_ATEST_EQ_255						= 0x10000000;

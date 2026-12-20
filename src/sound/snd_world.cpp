@@ -1106,6 +1106,24 @@ void idSoundWorldLocal::StopAllSounds()
 	firstFreeEmitterHint = 1;
 }
 
+void idSoundWorldLocal::InvalidatePortalAreaCaches()
+{
+	listener.area = 0;
+	for( int i = 0; i < emitters.Num(); i++ )
+	{
+		idSoundEmitterLocal* emitter = emitters[i];
+		if( emitter == NULL )
+		{
+			continue;
+		}
+		emitter->lastValidPortalArea = -1;
+		emitter->cachedPointAreaWorld = NULL;
+		emitter->cachedPointArea = -1;
+		emitter->cachedPointAreaValid = false;
+		emitter->cachedLiquidValid = false;
+	}
+}
+
 /*
 ========================
 idSoundWorldLocal::PlayShaderDirectly
@@ -1126,7 +1144,9 @@ int idSoundWorldLocal::PlayShaderDirectly( const char* name, int channel )
 	}
 	else
 	{
-		return localSound->StartSound( shader, channel, soundSystemLocal.random.RandomFloat(), SSF_GLOBAL, true );
+		// Direct 2D sounds (menu music, UI cues, loading sounds) play on localSound
+		// at (0,0,0) and must not trace world portals from world origin.
+		return localSound->StartSound( shader, channel, soundSystemLocal.random.RandomFloat(), SSF_GLOBAL | SSF_NO_OCCLUSION, true );
 	}
 }
 
@@ -1287,6 +1307,16 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		return;
 	}
 
+	if( renderWorld == NULL )
+	{
+		return;
+	}
+	const int numAreas = renderWorld->NumAreas();
+	if( soundArea < 0 || soundArea >= numAreas )
+	{
+		return;
+	}
+
 	soundPortalTrace_t newStack;
 	newStack.portalArea = soundArea;
 	newStack.prevStack = prevStack;
@@ -1316,6 +1346,10 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		if( re.areas[0] == soundArea )
 		{
 			otherArea = re.areas[1];
+		}
+		if( otherArea < 0 || otherArea >= numAreas )
+		{
+			continue;
 		}
 
 		// if this area is already in our portal chain, don't bother looking into it

@@ -34,6 +34,7 @@ static const int VK_EXTRA_PIPELINE_LINES = 1 << 0;			// line-list topology
 static const int VK_EXTRA_PIPELINE_COLOR_OFF = 1 << 1;		// every colour channel masked
 static const int VK_EXTRA_PIPELINE_ALPHA_TO_COVERAGE = 1 << 2;
 static const int VK_EXTRA_PIPELINE_POINTS = 1 << 3;			// point-list topology
+static const int VK_EXTRA_PIPELINE_POST_COMPOSITE = 1 << 4;	// post composite layout (sets 0..6 + set 7 aux)
 
 // VK_Exec_ExtraPipeline kind ranges: vk_PostProcess.cpp 1-31,
 // vk_SceneEffects.cpp 32-63, vk_DebugTools.cpp 64-95, vk_GuiExecutor.cpp 96+
@@ -111,6 +112,8 @@ bool				VK_Exec_ResolveRenderTargets( idRenderTexture *sourceRenderTexture,
 bool				VK_Exec_CaptureViewDepth( const viewDef_t *viewDef );
 
 VkPipelineLayout	VK_Exec_InteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_PostCompositePipelineLayout( void );
+VkDescriptorSet		VK_Exec_PostCompositeAuxSet( idImage *blueNoise, bool lutRequested );
 VkDescriptorSetLayout VK_Exec_SingleImageSetLayout( void );
 VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void );

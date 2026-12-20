@@ -1042,19 +1042,19 @@ SCENARIOS = {
     # own file). Before the join the chosen server shows its levelshot and
     # dedicated symbol, the favorite toggle takes it off the favorites and
     # puts it back, and MOD's spinner steps to the next mod and back.
-    # The View button hides and shows Join Game's server details (section
-    # 13.5): the focused row's card, then hidden, then back. The log first
-    # reports View's default bind in play.
+    # The View button cycles Join Game's server list layouts (Table -> Media List
+    # -> Graphical Tiles -> Table) while the docked Server Inspector shows the
+    # focused/selected server's map, players and rules in place.
     'join-details-view': (None, [
         'waitMsec 7000', 'bind JOY8',
         'openq4_retainedGui focus nav_multiplayer', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
         'waitMsec 2500', 'openq4_retainedGui focus join', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
         'waitMsec 2700', 'openq4_retainedGui focus join_internet', 'openq4_retainedGui menu accept 1',
         'openq4_retainedGui menu accept 0', 'waitMsec 4800', 'openq4_retainedGui focus "server-0"', 'waitMsec 2500',
-        'openq4_retainedGui inspect "join-detail"', 'screenshot "screenshots/join-details-shown.tga"',
-        'openq4_retainedGui event onViewButton', 'waitMsec 400', 'openq4_retainedGui inspect "join-detail"',
+        'openq4_retainedGui inspect "join-inspector"', 'screenshot "screenshots/join-details-shown.tga"',
+        'openq4_retainedGui event onViewButton', 'waitMsec 400', 'openq4_retainedGui inspect "server-0-media"',
         'screenshot "screenshots/join-details-hidden.tga"',
-        'openq4_retainedGui event onViewButton', 'waitMsec 400', 'openq4_retainedGui inspect "join-detail"',
+        'openq4_retainedGui event onViewButton', 'waitMsec 400', 'openq4_retainedGui inspect "server-0-scrim"',
         'screenshot "screenshots/join-details-again.tga"',
     ]),
     # Each controller family's View button at the card's corner (section
@@ -1099,9 +1099,9 @@ SCENARIOS = {
         'openq4_retainedGui inspect "join-load-track"', 'openq4_retainedGui inspect "join-load-fill"',
         'openq4_retainedGui inspect "server-0-bar-1"', 'openq4_retainedGui inspect "server-0-bar-4"', 'openq4_retainedGui inspect "server-0-ping"',
         'screenshot "screenshots/joingame-list.tga"',
-        # The focused row's server details: the card under the row.
+        # The focused row's server details: the docked Server Inspector.
         'openq4_retainedGui focus "server-0"', 'waitMsec 2500', 'openq4_retainedGui inspect "server-0"',
-        'openq4_retainedGui inspect "join-detail"', 'screenshot "screenshots/joingame-detail.tga"',
+        'openq4_retainedGui inspect "join-inspector"', 'screenshot "screenshots/joingame-detail.tga"',
         'openq4_retainedGui focus "heading-name"', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
         'waitMsec 400', 'openq4_retainedGui inspect "heading-name-up"', 'screenshot "screenshots/joingame-sorted.tga"',
         'openq4_retainedGui focus join_clearsort', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
@@ -1127,9 +1127,9 @@ SCENARIOS = {
         'waitMsec 400', 'openq4_retainedGui inspect "server-0"', 'screenshot "screenshots/joingame-mod.tga"',
         'openq4_retainedGui focus join_mod_previous', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
         'waitMsec 400',
-        # FIND PLAYER/CLAN for a name no player has: the list empties under the
-        # search's tag, and the tag's Accept brings the server back.
-        'openq4_retainedGui focus join_find', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0', 'waitMsec 2500',
+        # Inline Search for a name no server/player has: the list empties and
+        # the inline clear button brings the server back.
+        'openq4_retainedGui focus "join-find"', 'waitMsec 400',
         'openq4_retainedGui report', 'openq4_retainedGui number begin "join-find"', 'openq4_retainedGui number input "join-find" "Grunt"',
         'openq4_retainedGui number commit "join-find"', 'waitMsec 2500', 'openq4_retainedGui inspect "server-0"',
         'openq4_retainedGui inspect "join_search"', 'screenshot "screenshots/joingame-search.tga"',

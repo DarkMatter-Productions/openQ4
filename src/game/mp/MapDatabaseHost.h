@@ -13,6 +13,7 @@
 #define __MP_MAP_DATABASE_HOST_H__
 
 #include "MapDatabase.h"
+#include "../../idlib/MapCycle.h"
 
 // g_mapRotation values.  Append only: the cvar is archived.
 enum {
@@ -89,7 +90,20 @@ public:
 	void				ServerClientDisconnect( int clientNum );
 	void				ServerReceiveRequest( int clientNum, const idBitMsg &msg );
 	// The map the rotation would load now, "" when it would stay.
-	idStr				ServerPredictNext( mpMapSelection *selection = NULL );
+	idStr				ServerPredictNext( mpMapSelection *selection = NULL, idStr *nextInfoOut = NULL );
+
+	// Advanced map cycle runtime state (shared mpMapCycle playlist).
+	bool				HasAdvancedCycle( void ) const { return activeCycle.Count() > 0; }
+	const mpMapCycle &	ActiveCycle( void ) const { return activeCycle; }
+	int					ActiveCycleIndex( void ) const { return activeCycleIndex; }
+	bool				HasPendingCycleChange( void ) const { return pendingCycleIndex >= 0; }
+	const char *		PendingGameType( void ) const;
+	bool				QueueOpen( void ) const;
+
+	// Client-side UI helpers (identical to mymap / mappick console commands).
+	void				ClientQueueMap( const char *path );
+	void				ClientQueueClear( void );
+	void				ClientPickVote( int candidate );
 
 	// --- client and console ---
 
@@ -101,9 +115,18 @@ public:
 private:
 	void				Discover( void );
 	void				LoadOverrides( void );
+	void				LoadCycleFile( void );
 	void				SyncRotation( bool force );
 	void				RevertSettings( void );
 	void				ApplySettings( int entryIndex );
+	void				RevertCycleSettings( void );
+	void				ApplyCycleStep( int mapIndex );
+	bool				RecordAndSetCycleCVar( const char *name, const char *value );
+	int					ResolveCycleEntryGameType( const mpMapCycleEntry &entry ) const;
+	bool				CycleEntryFitsPlayers( const mpMapCycleEntry &entry, int mapIndex, int playerCount ) const;
+	int					ChooseNextCycleStep( int currentStep, int playerCount, bool shuffle, uint32_t seed, bool *unboundedOut = NULL ) const;
+	void				NoteCycleStepPlayed( int stepIndex );
+	bool				RecentlyPlayedCycleStep( int stepIndex ) const;
 	bool				SettingAllowed( const char *name, const char **reason ) const;
 	int					CurrentEntry( void );
 	int					PlayerCount( void ) const;
@@ -119,6 +142,7 @@ private:
 	void				PrintList( void );
 	void				PrintRotation( void );
 	void				PrintQueue( void );
+	void				PrintCycle( void );
 
 	struct appliedSetting_t {
 		idStr			name;
@@ -127,6 +151,16 @@ private:
 	};
 
 	mpMapDatabase		database;
+	mpMapCycle			activeCycle;
+	idStr				loadedCycleFile;
+	int					activeCycleIndex;
+	int					pendingCycleIndex;
+	idStr				pendingCycleMap;
+	idStr				pendingCycleGameType;
+	idStr				cycleBaseGameType;
+	idList<appliedSetting_t> cycleAppliedSettings;
+	int					cycleHistory[ MP_MAPDB_HISTORY ];
+	int					cycleHistoryCount;
 	bool				built;
 	int					discoveredDecls;		// fileSystem->GetNumMaps() at the last build
 	idStr				rotationList;			// the si_mapCycle the rotation was built from
@@ -145,7 +179,12 @@ private:
 	uint32_t			mapSeed;				// one draw a map: shuffle and tie breaks
 	int					nextThinkTime;
 	idStr				publishedNext;
+	idStr				publishedNextInfo;
 	idStr				publishedPick;
+	idStr				publishedPickVotes;
+	idStr				publishedQueue;
+	idStr				publishedQueueOpen;
+	idStr				publishedCycleMeta;
 };
 
 extern mpMapDatabaseHost	mpMapHost;

@@ -966,57 +966,63 @@ namespace {
 
 	class cmCacheWriter_t {
 	public:
-		explicit cmCacheWriter_t( idFile &destination ) : file( destination ), transferred( 0 ), valid( true ) {}
+		explicit cmCacheWriter_t( idFile &destination )
+			: file( destination ), buffer( 4u << 20 ), pos( 0 ), transferred( 0 ), valid( true ) {}
 
 		bool WriteBytes( const void *data, const int length ) {
 			if ( !valid || length < 0 || ( length > 0 && data == NULL )
-				|| static_cast<uint64_t>( length ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| ( length > 0 && file.Write( data, length ) != length ) ) {
+				|| static_cast<uint64_t>( length ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
+			}
+			if ( length > 0 ) {
+				AppendRaw( data, static_cast<size_t>( length ) );
 			}
 			transferred += static_cast<uint64_t>( length );
 			return true;
 		}
 
 		bool WriteInt( const int value ) {
-			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.WriteInt( value ) != sizeof( value ) ) {
+			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
 			}
+			const int encoded = LittleLong( value );
+			AppendRaw( &encoded, sizeof( encoded ) );
 			transferred += sizeof( value );
 			return true;
 		}
 
 		bool WriteUnsignedInt( const unsigned int value ) {
-			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.WriteUnsignedInt( value ) != sizeof( value ) ) {
+			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
 			}
+			const unsigned int encoded = static_cast<unsigned int>( LittleLong( static_cast<int>( value ) ) );
+			AppendRaw( &encoded, sizeof( encoded ) );
 			transferred += sizeof( value );
 			return true;
 		}
 
 		bool WriteBool( const bool value ) {
 			const unsigned char encoded = value ? 1 : 0;
-			if ( !valid || transferred >= CM_CACHE_MAX_TRANSFER_BYTES
-				|| file.WriteUnsignedChar( encoded ) != sizeof( encoded ) ) {
+			if ( !valid || transferred >= CM_CACHE_MAX_TRANSFER_BYTES ) {
 				valid = false;
 				return false;
 			}
+			AppendRaw( &encoded, 1 );
 			++transferred;
 			return true;
 		}
 
 		bool WriteFloat( const float value ) {
 			if ( !CM_CacheFloatIsFinite( value ) || !valid
-				|| sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.WriteFloat( value ) != sizeof( value ) ) {
+				|| sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
 			}
+			const float encoded = LittleFloat( value );
+			AppendRaw( &encoded, sizeof( encoded ) );
 			transferred += sizeof( value );
 			return true;
 		}
@@ -1047,10 +1053,71 @@ namespace {
 				&& WriteBytes( value, static_cast<int>( length ) );
 		}
 
+		bool WriteStringPrechecked( const char *value, const size_t length ) {
+			return WriteInt( static_cast<int>( length ) )
+				&& WriteBytes( value, static_cast<int>( length ) );
+		}
+
+		bool WriteIntArray( const int *values, const int count ) {
+			if ( count == 0 ) {
+				return valid;
+			}
+			if ( !valid || count < 0 || values == NULL ) {
+				valid = false;
+				return false;
+			}
+			if ( !Swap_IsBigEndian() ) {
+				const uint64_t byteCount = static_cast<uint64_t>( count ) * sizeof( int );
+				if ( byteCount > static_cast<uint64_t>( ( std::numeric_limits<int>::max )() ) ) {
+					valid = false;
+					return false;
+				}
+				return WriteBytes( values, static_cast<int>( byteCount ) );
+			}
+			for ( int i = 0; i < count; ++i ) {
+				if ( !WriteInt( values[i] ) ) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		const void *Data() const { return buffer.data(); }
+		size_t Size() const { return pos; }
+
+		bool Flush() {
+			if ( !valid ) {
+				return false;
+			}
+			if ( pos > 0 ) {
+				if ( pos > static_cast<size_t>( ( std::numeric_limits<int>::max )() )
+					|| file.Write( buffer.data(), static_cast<int>( pos ) ) != static_cast<int>( pos ) ) {
+					valid = false;
+					return false;
+				}
+				pos = 0;
+			}
+			return true;
+		}
+
 		bool IsValid() const { return valid; }
 
 	private:
+		void AppendRaw( const void *src, const size_t count ) {
+			if ( count > buffer.size() - pos ) {
+				size_t nextCap = buffer.size() > 0 ? buffer.size() * 2 : ( 4u << 20 );
+				while ( nextCap < pos + count ) {
+					nextCap *= 2;
+				}
+				buffer.resize( nextCap );
+			}
+			memcpy( buffer.data() + pos, src, count );
+			pos += count;
+		}
+
 		idFile &file;
+		std::vector<uint8_t> buffer;
+		size_t pos;
 		uint64_t transferred;
 		bool valid;
 	};
@@ -1058,45 +1125,93 @@ namespace {
 	class cmCacheReader_t {
 	public:
 		explicit cmCacheReader_t( idFile &source ) :
-			file( source ), end( source.Length() ), transferred( 0 ), allocated( 0 ), valid( true ) {
-			if ( end < 0 || source.Tell() < 0 || source.Tell() > end
-				|| static_cast<uint64_t>( end - source.Tell() ) > CM_CACHE_MAX_TRANSFER_BYTES ) {
+			file( source ),
+			fastPtr( reinterpret_cast<const uint8_t *>( source.GetDataPtr() ) ),
+			fastPos( source.Tell() ),
+			end( source.Length() ),
+			transferred( 0 ),
+			allocated( 0 ),
+			valid( true ) {
+			if ( end < 0 || fastPos < 0 || fastPos > end
+				|| static_cast<uint64_t>( end - fastPos ) > CM_CACHE_MAX_TRANSFER_BYTES ) {
 				valid = false;
+				fastPtr = NULL;
 			}
 		}
 
 		bool ReadBytes( void *data, const int length ) {
-			const int position = file.Tell();
-			if ( !valid || length < 0 || ( length > 0 && data == NULL ) || position < 0
-				|| position > end || length > end - position
-				|| static_cast<uint64_t>( length ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| ( length > 0 && file.Read( data, length ) != length ) ) {
+			if ( !valid || length < 0 || ( length > 0 && data == NULL )
+				|| static_cast<uint64_t>( length ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
+			}
+			if ( fastPtr != NULL ) {
+				if ( length > end - fastPos ) {
+					valid = false;
+					return false;
+				}
+				if ( length > 0 ) {
+					memcpy( data, fastPtr + fastPos, static_cast<size_t>( length ) );
+					fastPos += length;
+				}
+			} else {
+				const int position = file.Tell();
+				if ( position < 0 || position > end || length > end - position
+					|| ( length > 0 && file.Read( data, length ) != length ) ) {
+					valid = false;
+					return false;
+				}
 			}
 			transferred += static_cast<uint64_t>( length );
 			return true;
 		}
 
 		bool ReadInt( int &value ) {
-			const int position = file.Tell();
-			if ( !valid || position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
-				|| sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.ReadInt( value ) != sizeof( value ) ) {
+			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
+			}
+			if ( fastPtr != NULL ) {
+				if ( static_cast<int>( sizeof( value ) ) > end - fastPos ) {
+					valid = false;
+					return false;
+				}
+				memcpy( &value, fastPtr + fastPos, sizeof( value ) );
+				fastPos += static_cast<int>( sizeof( value ) );
+				value = LittleLong( value );
+			} else {
+				const int position = file.Tell();
+				if ( position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
+					|| file.ReadInt( value ) != sizeof( value ) ) {
+					valid = false;
+					return false;
+				}
 			}
 			transferred += sizeof( value );
 			return true;
 		}
 
 		bool ReadUnsignedInt( unsigned int &value ) {
-			const int position = file.Tell();
-			if ( !valid || position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
-				|| sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.ReadUnsignedInt( value ) != sizeof( value ) ) {
+			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
+			}
+			if ( fastPtr != NULL ) {
+				if ( static_cast<int>( sizeof( value ) ) > end - fastPos ) {
+					valid = false;
+					return false;
+				}
+				int raw = 0;
+				memcpy( &raw, fastPtr + fastPos, sizeof( raw ) );
+				fastPos += static_cast<int>( sizeof( raw ) );
+				value = static_cast<unsigned int>( LittleLong( raw ) );
+			} else {
+				const int position = file.Tell();
+				if ( position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
+					|| file.ReadUnsignedInt( value ) != sizeof( value ) ) {
+					valid = false;
+					return false;
+				}
 			}
 			transferred += sizeof( value );
 			return true;
@@ -1104,11 +1219,27 @@ namespace {
 
 		bool ReadBool( bool &value ) {
 			unsigned char encoded = 0;
-			const int position = file.Tell();
-			if ( !valid || position < 0 || position >= end || transferred >= CM_CACHE_MAX_TRANSFER_BYTES
-				|| file.ReadUnsignedChar( encoded ) != sizeof( encoded ) || encoded > 1 ) {
+			if ( !valid || transferred >= CM_CACHE_MAX_TRANSFER_BYTES ) {
 				valid = false;
 				return false;
+			}
+			if ( fastPtr != NULL ) {
+				if ( fastPos >= end ) {
+					valid = false;
+					return false;
+				}
+				encoded = fastPtr[fastPos++];
+				if ( encoded > 1 ) {
+					valid = false;
+					return false;
+				}
+			} else {
+				const int position = file.Tell();
+				if ( position < 0 || position >= end
+					|| file.ReadUnsignedChar( encoded ) != sizeof( encoded ) || encoded > 1 ) {
+					valid = false;
+					return false;
+				}
 			}
 			++transferred;
 			value = encoded != 0;
@@ -1116,12 +1247,29 @@ namespace {
 		}
 
 		bool ReadFloat( float &value ) {
-			const int position = file.Tell();
-			if ( !valid || position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
-				|| sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred
-				|| file.ReadFloat( value ) != sizeof( value ) || !CM_CacheFloatIsFinite( value ) ) {
+			if ( !valid || sizeof( value ) > CM_CACHE_MAX_TRANSFER_BYTES - transferred ) {
 				valid = false;
 				return false;
+			}
+			if ( fastPtr != NULL ) {
+				if ( static_cast<int>( sizeof( value ) ) > end - fastPos ) {
+					valid = false;
+					return false;
+				}
+				memcpy( &value, fastPtr + fastPos, sizeof( value ) );
+				fastPos += static_cast<int>( sizeof( value ) );
+				value = LittleFloat( value );
+				if ( !CM_CacheFloatIsFinite( value ) ) {
+					valid = false;
+					return false;
+				}
+			} else {
+				const int position = file.Tell();
+				if ( position < 0 || position > end || sizeof( value ) > static_cast<size_t>( end - position )
+					|| file.ReadFloat( value ) != sizeof( value ) || !CM_CacheFloatIsFinite( value ) ) {
+					valid = false;
+					return false;
+				}
 			}
 			transferred += sizeof( value );
 			return true;
@@ -1189,11 +1337,13 @@ namespace {
 			return true;
 		}
 
-		bool AtEnd() const { return valid && file.Tell() == end; }
+		bool AtEnd() const { return valid && ( fastPtr != NULL ? fastPos == end : file.Tell() == end ); }
 		bool IsValid() const { return valid; }
 
 	private:
 		idFile &file;
+		const uint8_t *fastPtr;
+		int fastPos;
 		int end;
 		uint64_t transferred;
 		uint64_t allocated;
@@ -1339,20 +1489,169 @@ namespace {
 		return true;
 	}
 
+	template<typename T>
+	class cmCachePtrIndexMap_t {
+	public:
+		void Clear() {
+			if ( count > 0 ) {
+				for ( slot_t &slot : slots ) {
+					slot.key = NULL;
+					slot.value = -1;
+				}
+				count = 0;
+			}
+		}
+
+		void Reserve( const size_t expectedCount ) {
+			size_t cap = 64;
+			const size_t minCap = expectedCount * 2 + 16;
+			while ( cap < minCap ) {
+				cap <<= 1;
+			}
+			if ( cap > slots.size() ) {
+				Rehash( cap );
+			}
+		}
+
+		int Find( const T *key ) const {
+			if ( key == NULL || slots.empty() ) {
+				return -1;
+			}
+			const size_t mask = slots.size() - 1;
+			size_t idx = HashPtr( key ) & mask;
+			for ( ;; ) {
+				const slot_t &slot = slots[idx];
+				if ( slot.key == NULL ) {
+					return -1;
+				}
+				if ( slot.key == key ) {
+					return slot.value;
+				}
+				idx = ( idx + 1 ) & mask;
+			}
+		}
+
+		bool Insert( const T *key, const int value ) {
+			if ( key == NULL ) {
+				return false;
+			}
+			if ( slots.empty() ) {
+				Rehash( 64 );
+			} else if ( ( count + 1 ) * 10 >= slots.size() * 7 ) {
+				Rehash( slots.size() * 2 );
+			}
+			const size_t mask = slots.size() - 1;
+			size_t idx = HashPtr( key ) & mask;
+			for ( ;; ) {
+				slot_t &slot = slots[idx];
+				if ( slot.key == NULL ) {
+					slot.key = key;
+					slot.value = value;
+					++count;
+					return true;
+				}
+				if ( slot.key == key ) {
+					return false;
+				}
+				idx = ( idx + 1 ) & mask;
+			}
+		}
+
+	private:
+		struct slot_t {
+			const T *key = NULL;
+			int value = -1;
+		};
+
+		static size_t HashPtr( const T *key ) {
+			uint64_t x = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( key ) );
+			x ^= x >> 33;
+			x *= 0xff51afd7ed558ccdULL;
+			x ^= x >> 33;
+			return static_cast<size_t>( x );
+		}
+
+		void Rehash( const size_t newCap ) {
+			std::vector<slot_t> next( newCap );
+			const size_t mask = newCap - 1;
+			for ( const slot_t &old : slots ) {
+				if ( old.key == NULL ) {
+					continue;
+				}
+				size_t idx = HashPtr( old.key ) & mask;
+				while ( next[idx].key != NULL ) {
+					idx = ( idx + 1 ) & mask;
+				}
+				next[idx] = old;
+			}
+			slots.swap( next );
+		}
+
+		std::vector<slot_t> slots;
+		size_t count = 0;
+	};
+
+	class cmCacheFeatureIndexSet_t {
+	public:
+		explicit cmCacheFeatureIndexSet_t( const size_t expectedCount ) {
+			const size_t denseSize = expectedCount < 262144u ? ( expectedCount + 1024u ) : 262144u;
+			dense.assign( denseSize, 0u );
+		}
+
+		bool Insert( const int featureIndex ) {
+			if ( featureIndex <= 0 ) {
+				return false;
+			}
+			const size_t idx = static_cast<size_t>( featureIndex );
+			if ( idx < dense.size() ) {
+				if ( dense[idx] != 0u ) {
+					return false;
+				}
+				dense[idx] = 1u;
+				return true;
+			}
+			return overflow.insert( featureIndex ).second;
+		}
+
+	private:
+		std::vector<uint8_t> dense;
+		std::unordered_set<int> overflow;
+	};
+
 	struct cmCacheLiveModel_t {
 		std::vector<const cm_node_t *> nodes;
 		std::vector<const cm_polygon_t *> polygons;
 		std::vector<const cm_brush_t *> brushes;
-		std::unordered_map<const cm_node_t *, int> nodeIndices;
-		std::unordered_map<const cm_polygon_t *, int> polygonIndices;
-		std::unordered_map<const cm_brush_t *, int> brushIndices;
+		std::vector<int> nodePolygonCounts;
+		std::vector<int> nodePolygonIndices;
+		std::vector<int> nodeBrushCounts;
+		std::vector<int> nodeBrushIndices;
+		cmCachePtrIndexMap_t<cm_node_t> nodeIndices;
+		cmCachePtrIndexMap_t<cm_polygon_t> polygonIndices;
+		cmCachePtrIndexMap_t<cm_brush_t> brushIndices;
 		int polygonRefs;
 		int brushRefs;
 
 		cmCacheLiveModel_t() : polygonRefs( 0 ), brushRefs( 0 ) {}
+
+		void Clear() {
+			nodes.clear();
+			polygons.clear();
+			brushes.clear();
+			nodePolygonCounts.clear();
+			nodePolygonIndices.clear();
+			nodeBrushCounts.clear();
+			nodeBrushIndices.clear();
+			nodeIndices.Clear();
+			polygonIndices.Clear();
+			brushIndices.Clear();
+			polygonRefs = 0;
+			brushRefs = 0;
+		}
 	};
 
 	static bool CM_CacheCollectLiveModel( const idCollisionModelLocal *model, cmCacheLiveModel_t &live ) {
+		live.Clear();
 		if ( model == NULL || model->node == NULL || model->node->parent != NULL
 			|| model->numVertices < 0 || model->numVertices > CM_CACHE_MAX_VERTICES
 			|| model->maxVertices < model->numVertices
@@ -1364,7 +1663,28 @@ namespace {
 			return false;
 		}
 
-		live.nodeIndices.emplace( model->node, 0 );
+		if ( model->numNodes > 0 && model->numNodes <= CM_CACHE_MAX_NODES ) {
+			live.nodes.reserve( static_cast<size_t>( model->numNodes ) );
+			live.nodePolygonCounts.reserve( static_cast<size_t>( model->numNodes ) );
+			live.nodeBrushCounts.reserve( static_cast<size_t>( model->numNodes ) );
+			live.nodeIndices.Reserve( static_cast<size_t>( model->numNodes ) );
+		}
+		if ( model->numPolygons > 0 && model->numPolygons <= CM_CACHE_MAX_POLYGONS ) {
+			live.polygons.reserve( static_cast<size_t>( model->numPolygons ) );
+			live.polygonIndices.Reserve( static_cast<size_t>( model->numPolygons ) );
+		}
+		if ( model->numBrushes > 0 && model->numBrushes <= CM_CACHE_MAX_BRUSHES ) {
+			live.brushes.reserve( static_cast<size_t>( model->numBrushes ) );
+			live.brushIndices.Reserve( static_cast<size_t>( model->numBrushes ) );
+		}
+		if ( model->numPolygonRefs > 0 && model->numPolygonRefs <= CM_CACHE_MAX_REFS ) {
+			live.nodePolygonIndices.reserve( static_cast<size_t>( model->numPolygonRefs ) );
+		}
+		if ( model->numBrushRefs > 0 && model->numBrushRefs <= CM_CACHE_MAX_REFS ) {
+			live.nodeBrushIndices.reserve( static_cast<size_t>( model->numBrushRefs ) );
+		}
+
+		live.nodeIndices.Insert( model->node, 0 );
 		live.nodes.push_back( model->node );
 		for ( size_t cursor = 0; cursor < live.nodes.size(); ++cursor ) {
 			if ( live.nodes.size() > static_cast<size_t>( CM_CACHE_MAX_NODES ) ) {
@@ -1386,48 +1706,76 @@ namespace {
 				}
 				for ( int side = 0; side < 2; ++side ) {
 					const cm_node_t *child = node->children[side];
-					if ( child->parent != node || live.nodeIndices.find( child ) != live.nodeIndices.end() ) {
+					if ( child->parent != node || live.nodeIndices.Find( child ) >= 0 ) {
 						return false;
 					}
 					const int index = static_cast<int>( live.nodes.size() );
-					live.nodeIndices.emplace( child, index );
+					live.nodeIndices.Insert( child, index );
 					live.nodes.push_back( child );
 				}
 			}
 
-			std::unordered_set<const cm_polygonRef_t *> polygonRefSet;
-			for ( const cm_polygonRef_t *ref = node->polygons; ref != NULL; ref = ref->next ) {
-				if ( ref->p == NULL || !polygonRefSet.insert( ref ).second
-					|| live.polygonRefs >= CM_CACHE_MAX_REFS ) {
-					return false;
-				}
-				++live.polygonRefs;
-				if ( live.polygonIndices.find( ref->p ) == live.polygonIndices.end() ) {
-					if ( live.polygons.size() >= static_cast<size_t>( CM_CACHE_MAX_POLYGONS ) ) {
+			int nodePolyCount = 0;
+			if ( node->polygons != NULL ) {
+				const cm_polygonRef_t *slow = node->polygons;
+				const cm_polygonRef_t *fast = node->polygons;
+				for ( const cm_polygonRef_t *ref = node->polygons; ref != NULL; ref = ref->next ) {
+					if ( ref->p == NULL || live.polygonRefs >= CM_CACHE_MAX_REFS ) {
 						return false;
 					}
-					const int index = static_cast<int>( live.polygons.size() );
-					live.polygonIndices.emplace( ref->p, index );
-					live.polygons.push_back( ref->p );
+					if ( fast != NULL && fast->next != NULL ) {
+						slow = slow->next;
+						fast = fast->next->next;
+						if ( slow == fast ) {
+							return false;
+						}
+					}
+					++live.polygonRefs;
+					int polyIndex = live.polygonIndices.Find( ref->p );
+					if ( polyIndex < 0 ) {
+						if ( live.polygons.size() >= static_cast<size_t>( CM_CACHE_MAX_POLYGONS ) ) {
+							return false;
+						}
+						polyIndex = static_cast<int>( live.polygons.size() );
+						live.polygonIndices.Insert( ref->p, polyIndex );
+						live.polygons.push_back( ref->p );
+					}
+					live.nodePolygonIndices.push_back( polyIndex );
+					++nodePolyCount;
 				}
 			}
+			live.nodePolygonCounts.push_back( nodePolyCount );
 
-			std::unordered_set<const cm_brushRef_t *> brushRefSet;
-			for ( const cm_brushRef_t *ref = node->brushes; ref != NULL; ref = ref->next ) {
-				if ( ref->b == NULL || !brushRefSet.insert( ref ).second
-					|| live.brushRefs >= CM_CACHE_MAX_REFS ) {
-					return false;
-				}
-				++live.brushRefs;
-				if ( live.brushIndices.find( ref->b ) == live.brushIndices.end() ) {
-					if ( live.brushes.size() >= static_cast<size_t>( CM_CACHE_MAX_BRUSHES ) ) {
+			int nodeBrushCount = 0;
+			if ( node->brushes != NULL ) {
+				const cm_brushRef_t *slow = node->brushes;
+				const cm_brushRef_t *fast = node->brushes;
+				for ( const cm_brushRef_t *ref = node->brushes; ref != NULL; ref = ref->next ) {
+					if ( ref->b == NULL || live.brushRefs >= CM_CACHE_MAX_REFS ) {
 						return false;
 					}
-					const int index = static_cast<int>( live.brushes.size() );
-					live.brushIndices.emplace( ref->b, index );
-					live.brushes.push_back( ref->b );
+					if ( fast != NULL && fast->next != NULL ) {
+						slow = slow->next;
+						fast = fast->next->next;
+						if ( slow == fast ) {
+							return false;
+						}
+					}
+					++live.brushRefs;
+					int brushIndex = live.brushIndices.Find( ref->b );
+					if ( brushIndex < 0 ) {
+						if ( live.brushes.size() >= static_cast<size_t>( CM_CACHE_MAX_BRUSHES ) ) {
+							return false;
+						}
+						brushIndex = static_cast<int>( live.brushes.size() );
+						live.brushIndices.Insert( ref->b, brushIndex );
+						live.brushes.push_back( ref->b );
+					}
+					live.nodeBrushIndices.push_back( brushIndex );
+					++nodeBrushCount;
 				}
 			}
+			live.nodeBrushCounts.push_back( nodeBrushCount );
 		}
 
 		if ( model->numNodes != static_cast<int>( live.nodes.size() )
@@ -1482,6 +1830,10 @@ void idCollisionModelManagerLocal::WriteGeneratedCollisionCache( const char *sou
 		return;
 	}
 
+	const idMaterial *lastSafeMaterial = NULL;
+	const char *lastSafeMaterialName = NULL;
+	size_t lastSafeMaterialLen = 0;
+
 	for ( size_t recordIndex = 0; recordIndex < records.size(); ++recordIndex ) {
 		const idCollisionModelLocal *model = records[recordIndex].model;
 		cmCacheLiveModel_t live;
@@ -1518,26 +1870,45 @@ void idCollisionModelManagerLocal::WriteGeneratedCollisionCache( const char *sou
 		if ( !writer.WriteInt( static_cast<int>( live.polygons.size() ) ) ) {
 			return;
 		}
-		std::unordered_set<int> featureIndices;
+		cmCacheFeatureIndexSet_t featureIndices( live.polygons.size() );
 		for ( size_t i = 0; i < live.polygons.size(); ++i ) {
 			const cm_polygon_t *polygon = live.polygons[i];
 			if ( polygon == NULL || polygon->material == NULL || polygon->numEdges < 3
 				|| polygon->numEdges > CM_MAX_POLYGON_EDGES
 				|| !CM_CachePlaneIsValid( polygon->plane ) || !CM_CacheBoundsIsValid( polygon->bounds )
-				|| !CM_CacheStringIsSafe( polygon->material->GetName(), false )
-				|| polygon->featureIndex <= 0 || !featureIndices.insert( polygon->featureIndex ).second
-				|| !writer.WriteInt( polygon->numEdges ) ) {
+				|| polygon->featureIndex <= 0 || !featureIndices.Insert( polygon->featureIndex ) ) {
+				return;
+			}
+			const char *matName = NULL;
+			size_t matLen = 0;
+			if ( polygon->material == lastSafeMaterial ) {
+				matName = lastSafeMaterialName;
+				matLen = lastSafeMaterialLen;
+			} else {
+				matName = polygon->material->GetName();
+				if ( !CM_CacheStringIsSafe( matName, false ) ) {
+					return;
+				}
+				matLen = strlen( matName );
+				lastSafeMaterial = polygon->material;
+				lastSafeMaterialName = matName;
+				lastSafeMaterialLen = matLen;
+			}
+			if ( !writer.WriteInt( polygon->numEdges ) ) {
 				return;
 			}
 			for ( int edgeIndex = 0; edgeIndex < polygon->numEdges; ++edgeIndex ) {
 				const int encodedEdge = polygon->edges[edgeIndex];
 				if ( encodedEdge == ( std::numeric_limits<int>::min )()
-					|| std::abs( encodedEdge ) >= model->numEdges || !writer.WriteInt( encodedEdge ) ) {
+					|| std::abs( encodedEdge ) >= model->numEdges ) {
 					return;
 				}
 			}
+			if ( !writer.WriteIntArray( polygon->edges, polygon->numEdges ) ) {
+				return;
+			}
 			if ( !writer.WritePlane( polygon->plane ) || !writer.WriteBounds( polygon->bounds )
-				|| !writer.WriteString( polygon->material->GetName() )
+				|| !writer.WriteStringPrechecked( matName, matLen )
 				|| !writer.WriteInt( polygon->contents ) || !writer.WriteInt( polygon->primitiveNum )
 				|| !writer.WriteInt( polygon->featureIndex ) ) {
 				return;
@@ -1555,13 +1926,32 @@ void idCollisionModelManagerLocal::WriteGeneratedCollisionCache( const char *sou
 		}
 		for ( size_t i = 0; i < live.brushes.size(); ++i ) {
 			const cm_brush_t *brush = live.brushes[i];
-			const char *materialName = brush != NULL && brush->material != NULL ? brush->material->GetName() : "";
 			if ( brush == NULL || brush->numPlanes <= 0 || brush->numPlanes > CM_CACHE_MAX_BRUSH_PLANES
 				|| brush->contents == 0
 				|| ( static_cast<unsigned int>( brush->contents ) & ~CM_CACHE_ALLOWED_CONTENTS ) != 0
-				|| !CM_CacheBoundsIsValid( brush->bounds )
-				|| !CM_CacheStringIsSafe( materialName, true )
-				|| !writer.WriteInt( brush->numPlanes ) ) {
+				|| !CM_CacheBoundsIsValid( brush->bounds ) ) {
+				return;
+			}
+			const char *materialName = "";
+			size_t materialLen = 0;
+			if ( brush->material != NULL ) {
+				if ( brush->material == lastSafeMaterial ) {
+					materialName = lastSafeMaterialName;
+					materialLen = lastSafeMaterialLen;
+				} else {
+					materialName = brush->material->GetName();
+					if ( !CM_CacheStringIsSafe( materialName, true ) ) {
+						return;
+					}
+					materialLen = strlen( materialName );
+					if ( materialLen > 0 ) {
+						lastSafeMaterial = brush->material;
+						lastSafeMaterialName = materialName;
+						lastSafeMaterialLen = materialLen;
+					}
+				}
+			}
+			if ( !writer.WriteInt( brush->numPlanes ) ) {
 				return;
 			}
 			for ( int planeIndex = 0; planeIndex < brush->numPlanes; ++planeIndex ) {
@@ -1571,7 +1961,8 @@ void idCollisionModelManagerLocal::WriteGeneratedCollisionCache( const char *sou
 				}
 			}
 			if ( !writer.WriteBounds( brush->bounds ) || !writer.WriteInt( brush->contents )
-				|| !writer.WriteString( materialName, true ) || !writer.WriteInt( brush->primitiveNum ) ) {
+				|| !writer.WriteStringPrechecked( materialName, materialLen )
+				|| !writer.WriteInt( brush->primitiveNum ) ) {
 				return;
 			}
 		}
@@ -1579,53 +1970,36 @@ void idCollisionModelManagerLocal::WriteGeneratedCollisionCache( const char *sou
 		if ( !writer.WriteInt( static_cast<int>( live.nodes.size() ) ) ) {
 			return;
 		}
+		size_t polyCursor = 0;
+		size_t brushCursor = 0;
 		for ( size_t i = 0; i < live.nodes.size(); ++i ) {
 			const cm_node_t *node = live.nodes[i];
-			const int child0 = node->planeType == -1 ? -1 : live.nodeIndices[node->children[0]];
-			const int child1 = node->planeType == -1 ? -1 : live.nodeIndices[node->children[1]];
-			if ( !writer.WriteInt( node->planeType ) || !writer.WriteFloat( node->planeDist )
-				|| !writer.WriteInt( child0 ) || !writer.WriteInt( child1 ) ) {
+			const int child0 = node->planeType == -1 ? -1 : live.nodeIndices.Find( node->children[0] );
+			const int child1 = node->planeType == -1 ? -1 : live.nodeIndices.Find( node->children[1] );
+			const int polyCount = live.nodePolygonCounts[i];
+			const int brushCount = live.nodeBrushCounts[i];
+			if ( ( node->planeType != -1 && ( child0 < 0 || child1 < 0 ) )
+				|| !writer.WriteInt( node->planeType ) || !writer.WriteFloat( node->planeDist )
+				|| !writer.WriteInt( child0 ) || !writer.WriteInt( child1 )
+				|| !writer.WriteInt( polyCount )
+				|| ( polyCount > 0 && !writer.WriteIntArray( live.nodePolygonIndices.data() + polyCursor, polyCount ) )
+				|| !writer.WriteInt( brushCount )
+				|| ( brushCount > 0 && !writer.WriteIntArray( live.nodeBrushIndices.data() + brushCursor, brushCount ) ) ) {
 				return;
 			}
-
-			int polygonRefCount = 0;
-			for ( const cm_polygonRef_t *ref = node->polygons; ref != NULL; ref = ref->next ) {
-				++polygonRefCount;
-			}
-			if ( !writer.WriteInt( polygonRefCount ) ) {
-				return;
-			}
-			for ( const cm_polygonRef_t *ref = node->polygons; ref != NULL; ref = ref->next ) {
-				const std::unordered_map<const cm_polygon_t *, int>::const_iterator found = live.polygonIndices.find( ref->p );
-				if ( found == live.polygonIndices.end() || !writer.WriteInt( found->second ) ) {
-					return;
-				}
-			}
-
-			int brushRefCount = 0;
-			for ( const cm_brushRef_t *ref = node->brushes; ref != NULL; ref = ref->next ) {
-				++brushRefCount;
-			}
-			if ( !writer.WriteInt( brushRefCount ) ) {
-				return;
-			}
-			for ( const cm_brushRef_t *ref = node->brushes; ref != NULL; ref = ref->next ) {
-				const std::unordered_map<const cm_brush_t *, int>::const_iterator found = live.brushIndices.find( ref->b );
-				if ( found == live.brushIndices.end() || !writer.WriteInt( found->second ) ) {
-					return;
-				}
-			}
+			polyCursor += static_cast<size_t>( polyCount );
+			brushCursor += static_cast<size_t>( brushCount );
 		}
 	}
 
-	if ( !writer.IsValid() || payload.Length() <= 0
-		|| static_cast<uint64_t>( payload.Length() ) > CM_CACHE_MAX_TRANSFER_BYTES ) {
+	if ( !writer.IsValid() || writer.Size() == 0
+		|| static_cast<uint64_t>( writer.Size() ) > CM_CACHE_MAX_TRANSFER_BYTES ) {
 		return;
 	}
 	const idStr settings = CM_CacheSettings( mapFileCRC, ownerSettings );
 	fileSystem->WriteGeneratedCache( GENERATED_CACHE_COLLISION_MODEL, sourcePath,
-		CM_GENERATED_CACHE_PAYLOAD_VERSION, settings.c_str(), payload.GetDataPtr(),
-		static_cast<unsigned int>( payload.Length() ) );
+		CM_GENERATED_CACHE_PAYLOAD_VERSION, settings.c_str(), writer.Data(),
+		static_cast<unsigned int>( writer.Size() ) );
 }
 
 namespace {
@@ -1752,7 +2126,7 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 			break;
 		}
 		model.polygons.resize( polygonCount );
-		std::unordered_set<int> featureIndices;
+		cmCacheFeatureIndexSet_t featureIndices( static_cast<size_t>( polygonCount ) );
 		for ( int i = 0; valid && i < polygonCount; ++i ) {
 			cmCachePolygonStage_t &polygon = model.polygons[i];
 			int polygonEdgeCount = 0;
@@ -1774,7 +2148,7 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 				&& reader.ReadInt( polygon.primitiveNum ) && polygon.primitiveNum >= 0
 				&& ( model.numPrimitives == 0 || polygon.primitiveNum < model.numPrimitives )
 				&& reader.ReadInt( polygon.featureIndex ) && polygon.featureIndex > 0
-				&& featureIndices.insert( polygon.featureIndex ).second;
+				&& featureIndices.Insert( polygon.featureIndex );
 			for ( int texBound = 0; valid && texBound < 3; ++texBound ) {
 				valid = reader.ReadVec2( polygon.texBounds[texBound] )
 					&& CM_CacheVec2IsValid( polygon.texBounds[texBound] );
@@ -1818,9 +2192,13 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 		model.nodes.resize( nodeCount );
 		std::vector<int> polygonUses( polygonCount, 0 );
 		std::vector<int> brushUses( brushCount, 0 );
+		std::vector<uint32_t> localPolygonStamp( static_cast<size_t>( polygonCount ), 0u );
+		std::vector<uint32_t> localBrushStamp( static_cast<size_t>( brushCount ), 0u );
+		uint32_t nodeStamp = 0u;
 		int totalPolygonRefs = 0;
 		int totalBrushRefs = 0;
 		for ( int i = 0; valid && i < nodeCount; ++i ) {
+			++nodeStamp;
 			cmCacheNodeStage_t &node = model.nodes[i];
 			int polygonRefCount = 0;
 			int brushRefCount = 0;
@@ -1832,13 +2210,15 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 			}
 			totalPolygonRefs += polygonRefCount;
 			node.polygons.resize( polygonRefCount );
-			std::unordered_set<int> localPolygons;
 			for ( int refIndex = 0; valid && refIndex < polygonRefCount; ++refIndex ) {
-				valid = reader.ReadInt( node.polygons[refIndex] )
-					&& node.polygons[refIndex] >= 0 && node.polygons[refIndex] < polygonCount
-					&& localPolygons.insert( node.polygons[refIndex] ).second;
+				int polyIndex = -1;
+				valid = reader.ReadInt( polyIndex )
+					&& polyIndex >= 0 && polyIndex < polygonCount
+					&& localPolygonStamp[polyIndex] != nodeStamp;
 				if ( valid ) {
-					++polygonUses[node.polygons[refIndex]];
+					localPolygonStamp[polyIndex] = nodeStamp;
+					node.polygons[refIndex] = polyIndex;
+					++polygonUses[polyIndex];
 				}
 			}
 			valid = valid && reader.ReadCount( brushRefCount, CM_CACHE_MAX_REFS - totalBrushRefs, sizeof( int ) );
@@ -1847,13 +2227,15 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 			}
 			totalBrushRefs += brushRefCount;
 			node.brushes.resize( brushRefCount );
-			std::unordered_set<int> localBrushes;
 			for ( int refIndex = 0; valid && refIndex < brushRefCount; ++refIndex ) {
-				valid = reader.ReadInt( node.brushes[refIndex] )
-					&& node.brushes[refIndex] >= 0 && node.brushes[refIndex] < brushCount
-					&& localBrushes.insert( node.brushes[refIndex] ).second;
+				int brushIndex = -1;
+				valid = reader.ReadInt( brushIndex )
+					&& brushIndex >= 0 && brushIndex < brushCount
+					&& localBrushStamp[brushIndex] != nodeStamp;
 				if ( valid ) {
-					++brushUses[node.brushes[refIndex]];
+					localBrushStamp[brushIndex] = nodeStamp;
+					node.brushes[refIndex] = brushIndex;
+					++brushUses[brushIndex];
 				}
 			}
 		}
@@ -1880,6 +2262,17 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 	// the payload non-adoptable and fall back to the authoritative source.
 	int procClipCount = 0;
 	std::vector<int> procClipModelForOrdinal( MAX_SUBMODELS, -1 );
+	std::unordered_map<std::string, const idMaterial *> resolvedMaterials;
+	const auto resolveMaterial = [&]( const idStr &materialName ) -> const idMaterial * {
+		const std::string key( materialName.c_str() );
+		const auto it = resolvedMaterials.find( key );
+		if ( it != resolvedMaterials.end() ) {
+			return it->second;
+		}
+		const idMaterial *mat = declManager->FindMaterial( materialName.c_str() );
+		resolvedMaterials.emplace( key, mat );
+		return mat;
+	};
 	for ( int modelIndex = 0; valid && modelIndex < modelCount; ++modelIndex ) {
 		cmCacheModelStage_t &model = stagedModels[modelIndex];
 		int ordinal = -1;
@@ -1895,7 +2288,7 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 		}
 		for ( size_t i = 0; valid && i < model.polygons.size(); ++i ) {
 			cmCachePolygonStage_t &polygon = model.polygons[i];
-			polygon.material = declManager->FindMaterial( polygon.materialName.c_str() );
+			polygon.material = resolveMaterial( polygon.materialName );
 			valid = polygon.material != NULL
 				&& idStr::IcmpPath( polygon.material->GetName(), polygon.materialName.c_str() ) == 0
 				&& polygon.material->GetContentFlags() == polygon.contents;
@@ -1905,7 +2298,7 @@ bool idCollisionModelManagerLocal::LoadGeneratedCollisionCache( const char *sour
 			if ( brush.materialName.IsEmpty() ) {
 				brush.material = NULL;
 			} else {
-				brush.material = declManager->FindMaterial( brush.materialName.c_str() );
+				brush.material = resolveMaterial( brush.materialName );
 				valid = brush.material != NULL
 					&& idStr::IcmpPath( brush.material->GetName(), brush.materialName.c_str() ) == 0;
 			}

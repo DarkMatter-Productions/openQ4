@@ -27,6 +27,7 @@ int main() {
 	Expect( std::strcmp( VK_RecreateAccounting_ReasonName( VK_RECREATE_PRESENT_OUT_OF_DATE ), "present-out-of-date" ) == 0, "out-of-date reason name" );
 	Expect( std::strcmp( VK_RecreateAccounting_ReasonName( VK_RECREATE_SWAP_INTERVAL ), "swap-interval" ) == 0, "swap-interval reason name" );
 	Expect( std::strcmp( VK_RecreateAccounting_ReasonName( VK_RECREATE_HDR_OUTPUT ), "hdr-output" ) == 0, "hdr-output reason name" );
+	Expect( std::strcmp( VK_RecreateAccounting_ReasonName( VK_RECREATE_LOW_LATENCY ), "low-latency" ) == 0, "low-latency reason name" );
 
 	VK_RecreateAccounting_Record( acc, VK_RECREATE_POLL, 1920, 1080 );
 	VK_RecreateAccounting_Record( acc, VK_RECREATE_ACQUIRE, 1920, 1080 );

@@ -2782,6 +2782,28 @@ shoulder. `tools/tests/awakening_squad_patch_contract.py` pins the skins,
 materials, images, generator output, squad table and call order. Not checked:
 a full play-through.
 
+### Emblem redesign and Atlas/Razor coverage — 20 December 2026
+
+A visual audit against retail Quake 4's nine squad patches and `radio_rhino`
+found that the first-pass Awakening emblems diverged between the in-game TGA
+decals and the UI design atlas, and read as flat polygonal clipart (wide-eyed
+peregrine, heavy double-black rims, and Hades's flame outline cutting across
+the skull). Meanwhile `m01_stranarus_trench1` places eight armoured Atlas Squad
+marines (`m01_atlas2`..`4`) and `m03_airassault` places Razor Squad's PFC Ridge
+(`char_marine_npc_woundedmarine_m03`), all of whom still fell back to Rhino.
+
+All five Awakening squad emblems (**Falcon**, **Fox**, **Atlas**, **Hades**,
+**Razor**) and the monochrome **Falcon** HUD radio stencil (`squad_falcon`)
+were redesigned with Nano Banana 3 against the nine retail patches and
+`radio_rhino`, quantized to flat spot colors, and vectorized into shared
+`evenodd` SVG layers in `docs/dev/ui/atlas/scripts/squad-patches.js`.
+`tools/assets/awakening_squad_patches.py` now rasterizes all five chest and
+shoulder decal pairs deterministically from those atlas layers, `SquadPatches.inl`,
+`awakening_squad_patches_openq4.mtr` and `openq4_awakening_squads.skin` cover
+Atlas and Razor alongside Falcon, Fox and Hades, and `tools/ui/hud_atlas_symbols.json`
+plus the Awakening Remastered HUD `.rui` documents carry the updated Falcon
+radio stencil.
+
 ## M04: Lieutenant Rose's radio — 30 November 2026
 
 Lieutenant Rose, Fox squad's commander, is never placed in the prison: he is a

@@ -57,6 +57,10 @@ SUPPORT = r'''
 #include <string>
 #include <vector>
 #include "src/ui/retained/PlayerSetupRequest.h"
+#include "src/idlib/MapCycle.h"
+static const int RETAINED_CREATE_CYCLE_ROWS = 32;
+static const int RETAINED_CREATE_CYCLE_PRESETS = 24;
+static const int RETAINED_CREATE_CYCLE_BUILTIN_COUNT = 6;
 static int checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "check failed line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 #define ID_TIME_T long long
@@ -94,9 +98,21 @@ struct idStr : std::string {
         assign(out);
     }
     void StripTrailingWhitespace() { while (!empty() && std::isspace(static_cast<unsigned char>(back()))) pop_back(); }
+    void StripLeadingWhitespace() { while (!empty() && std::isspace(static_cast<unsigned char>(front()))) erase(begin()); }
     void StripFileExtension() { const auto dot=find_last_of('.'); if(dot!=npos) erase(dot); }
+    void StripPath() { const auto slash = find_last_of("/\\"); if (slash != npos) erase(0, slash + 1); }
     void CapLength(int length) { if (length < Length()) resize(length); }
+    void Fill(char c, int length) { assign(length > 0 ? static_cast<size_t>(length) : 0, c); }
     void Append(const char* text, int length) { append(text, length); }
+    void Append(const char* text) { if (text) append(text); }
+    void Append(const idStr& text) { append(text); }
+    static void Copynz(char* dest, const char* src, int destsize) {
+        if (!dest || destsize <= 0) return;
+        if (!src) { dest[0] = '\0'; return; }
+        const size_t n = std::min(std::strlen(src), static_cast<size_t>(destsize - 1));
+        if (n > 0) std::memcpy(dest, src, n);
+        dest[n] = '\0';
+    }
     int Icmp(const char* other) const { return Icmp(c_str(), other); }
     int Cmp(const char* other) const { return std::strcmp(c_str(), other); }
     void ToLower() { for (char& c : *this) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
@@ -125,7 +141,7 @@ enum { DEMO_CAP_PLAY = 1 << 0, DEMO_CAP_DELETE = 1 << 7 };
 enum demoLibraryType_t { DEMO_LIBRARY_MVD, DEMO_LIBRARY_RENDER };
 struct demoLibraryEntry_t {
     demoLibraryType_t type = DEMO_LIBRARY_RENDER; int capabilities = 0; bool playable = false;
-    idStr path, displayName, mapName, status;
+    idStr path, displayName, mapName, mapPath, status;
 };
 struct sessionDemoText_t { idStr name, map, date, length, kind, status, detail; };
 static bool Session_DemoEntryMatchesFilter(const demoLibraryEntry_t& entry, const char* filter) {
@@ -154,7 +170,15 @@ struct idCampaignContentInfo { bool ready = true, present = true; idStr missing;
 static const int MAX_ASYNC_CLIENTS = 32;
 #define BASE_GAMEDIR "q4base"
 #define OPENQ4_GAMEDIR "baseoq4"
-struct idFile {};
+struct idFile {
+    std::string* target = nullptr;
+    int Length() const { return 0; }
+    int Read(void*, int) { return 0; }
+    int Write(const void* buf, int len) {
+        if (target && buf && len > 0) target->append(static_cast<const char*>(buf), static_cast<size_t>(len));
+        return len;
+    }
+};
 struct idModInfo { idStr directory, displayName, version, releaseDate, website, author, requiredopenQ4Version, listLabel, campaign; };
 struct idKeyValue { idStr key, value; const idStr& GetKey() const { return key; } const idStr& GetValue() const { return value; } };
 struct idDict {
@@ -213,14 +237,58 @@ static struct { bool GetBool() const { return true; } } vr_separateConfig;
 struct FileSystem {
     std::set<std::string> files;
     std::map<std::string, std::set<std::string>> gameDirFiles; // what each game directory itself supplies
-    idFile file; int opens = 0, closes = 0;
+    idFile file, writeFile; int opens = 0, closes = 0;
     idFile* OpenFileRead(const char* path, bool, const char* gameDir) {
         ++opens; const auto found = gameDirFiles.find(gameDir ? gameDir : "");
         return found != gameDirFiles.end() && found->second.count(path) ? &file : nullptr;
     }
-    void CloseFile(idFile* opened) { if (opened == &file) ++closes; }
+    idFile* OpenFileWrite(const char* path, const char* = "fs_savepath") {
+        if (!path) return nullptr;
+        ++opens; textFiles[path].clear(); writeFile.target = &textFiles[path]; return &writeFile;
+    }
+    void CloseFile(idFile* opened) { if (opened == &file || opened == &writeFile) { ++closes; writeFile.target = nullptr; } }
     std::map<std::string, std::string> screenshots; // a map's own levelshot; the stock search ends at the generic .tga
-    int ReadFile(const char* path, void**, ID_TIME_T*) { return files.count(path) ? 64 : -1; }
+    std::map<std::string, std::string> textFiles;
+    idFile* OpenExplicitFileRead(const char*) { return nullptr; }
+    const char* RelativePathToOSPath(const char*, const char* = "fs_basepath") { return ""; }
+    int ReadFile(const char* path, void** buffer = nullptr, ID_TIME_T* = nullptr) {
+        const auto tf = textFiles.find(path ? path : "");
+        if (tf != textFiles.end()) {
+            const int len = static_cast<int>(tf->second.size());
+            if (buffer) {
+                char* copy = static_cast<char*>(std::malloc(static_cast<size_t>(len + 1)));
+                if (len > 0) std::memcpy(copy, tf->second.data(), static_cast<size_t>(len));
+                copy[len] = '\0';
+                *buffer = copy;
+            }
+            return len;
+        }
+        return files.count(path ? path : "") ? 64 : -1;
+    }
+    void FreeFile(void* buffer) { std::free(buffer); }
+    int WriteFile(const char* path, const void* buffer, int size, const char* = "fs_savepath") {
+        if (!path) return -1;
+        textFiles[path] = buffer && size > 0 ? std::string(static_cast<const char*>(buffer), static_cast<size_t>(size)) : std::string();
+        return size;
+    }
+    void RemoveFile(const char* path) { if (path) textFiles.erase(path); }
+    struct FileList {
+        std::vector<std::string> list;
+        int GetNumFiles() const { return static_cast<int>(list.size()); }
+        const char* GetFile(int index) const { return list[index].c_str(); }
+    };
+    FileList* ListFiles(const char* dir, const char* ext, bool = false, bool = false, const char* = nullptr) {
+        auto* fl = new FileList();
+        const std::string prefix = dir && *dir ? std::string(dir) + "/" : std::string();
+        const std::string suffix = ext ? std::string(ext) : std::string();
+        for (const auto& [k, _v] : textFiles) {
+            if (!prefix.empty() && k.rfind(prefix, 0) != 0) continue;
+            if (!suffix.empty() && (k.size() < suffix.size() || k.compare(k.size() - suffix.size(), suffix.size(), suffix) != 0)) continue;
+            fl->list.push_back(k.substr(prefix.size()));
+        }
+        return fl;
+    }
+    void FreeFileList(FileList* fl) { delete fl; }
     void FindMapScreenshot(const char* map, char* buffer, int length) {
         const auto found = screenshots.find(map);
         std::snprintf(buffer, length, "%s", found == screenshots.end() ? "gfx/guis/loadscreens/generic.tga" : found->second.c_str());
@@ -249,6 +317,7 @@ struct FileSystem {
 // fs_awakeningActive as filesystem startup sets it (FileSystem.h).
 bool FS_AwakeningActive() { return fileSystemObject.activeGameDir == "q4xbase" || fileSystemObject.awakeningBase == "q4xbase"; }
 using idModList = FileSystem::ModList;
+using idFileList = FileSystem::FileList;
 struct ArenaCampaign {
     int selectors = 0; void OpenSelector() { ++selectors; }
     std::vector<std::string> commands; bool HandleGuiCommand(const char* command) { commands.push_back(command); return true; }
@@ -309,7 +378,7 @@ struct Game {
 } gameObject, *game = &gameObject;
 struct CVar { bool value = false; bool GetBool() const { return value; } } ui_retained, ui_retainedSystem, ui_retainedMultiplayer;
 // Join Game's list view (0 rows, 1 tiles).
-struct IntegerCVar { int value = 0; int GetInteger() const { return value; } } ui_browserView;
+struct IntegerCVar { int value = 0; int GetInteger() const { return value; } } ui_browserView, ui_createMapView, ui_demosView;
 // Key bindings: a bound command's key as the key lists name it ("^ikHH"),
 // and a key's name by number.
 struct idKeyInput {
@@ -539,6 +608,8 @@ enum serverSort_t { SORT_PING, SORT_SERVERNAME, SORT_PLAYERS, SORT_GAMETYPE, SOR
                     SORT_DEDICATED, SORT_PUNKBUSTER, SORT_REPEATER, SORT_NONE };
 struct netadr_t { std::string address; };
 static const char* Sys_NetAdrToString(const netadr_t& adr) { return adr.address.c_str(); }
+static std::string clipboardText;
+static void Sys_SetClipboardData(const char* text) { clipboardText = text ? text : ""; }
 struct ServerInfo : idDict {
     int GetInt(const char* key) const { return std::atoi(GetString(key, "0")); }
     bool GetBool(const char* key) const { return GetInt(key) != 0; }
@@ -561,8 +632,16 @@ struct idServerScan {
     // (server_browser_contract.py covers the qualified names).
     static idStr MatchTypeName(const idDict& info) { return GameTypeName(info.GetString("si_gameType")); }
     void GUIInit() { calls.push_back("GUIInit"); ++revision; }
+    void Clear() { calls.push_back("Clear"); ++revision; }
     void AddFavoriteServers() { calls.push_back("AddFavoriteServers"); }
+    void EndServers() { calls.push_back("EndServers"); }
     void NetScan() { calls.push_back("NetScan"); state = NET_SCAN; ++revision; }
+    bool favoritesOnly = false;
+    bool IsFavoritesOnly() const { return favoritesOnly; }
+    void SetFavoritesOnly(bool only) {
+        calls.push_back(std::string("SetFavoritesOnly ") + (only ? "1" : "0"));
+        if (favoritesOnly != only) { favoritesOnly = only; ++revision; }
+    }
     void SetSorting(serverSort_t to) { calls.push_back("SetSorting " + std::to_string(to)); ascending = to == sort ? !ascending : true; sort = to; ++revision; }
     void ResetSorting() { calls.push_back("ResetSorting"); sort = SORT_NONE; ascending = true; ++revision; }
     // The favorites file, which the scan writes; the mod filter, which it
@@ -598,6 +677,7 @@ struct idServerScan {
     std::string search;
     void SetPlayerSearch(const char* text) { calls.push_back(std::string("SetPlayerSearch ") + text); search = text; ++revision; }
     // An empty list's CLEAR FILTERS: every filter and the search at once.
+    bool HasActiveFilters() const { return filters[0] || filters[1] || filters[2] || gameType != 0 || mod != 0 || !search.empty(); }
     void ClearFilters() {
         calls.push_back("ClearFilters"); filters[0] = filters[1] = filters[2] = false; gameType = 0; mod = 0; search.clear();
         if (menu) menu->state["filterMod"] = mods[mod];
@@ -739,6 +819,7 @@ public:
     // and deleted, and refusals.
     idUserInterface* guiRetainedDemos = nullptr; idList<int> retainedDemoRows;
     int retainedDemoFirst = 0, retainedDemoSelected = -1, retainedDemoFilter = 0;
+    idStr retainedDemoSearch;
     void PublishRetainedDemosPage(idUserInterface*, const char*, int, const char*); void PublishRetainedDemoRows(idUserInterface*);
     void PublishRetainedDemoSelection(idUserInterface*, const char*); void HandleRetainedDemosRequest(idUserInterface*, const char*);
     idList<demoLibraryEntry_t> demoLibrary; std::vector<demoLibraryEntry_t> demoFiles;
@@ -796,12 +877,22 @@ public:
     void PublishRetainedMpPreferences(idUserInterface* gui) { mpPrefsPublishes.push_back(gui); }
     void HandleRetainedMpPreferencesRequest(idUserInterface*, const char* request) { mpPrefsRequests.push_back(request); }
     // Its Create Server sub-page and the maps it lists; the servers started.
-    idUserInterface* guiRetainedCreate = nullptr; idList<int> retainedCreateMaps; int retainedCreateMapFirst = 0, retainedCreateMapSelected = -1;
+    idUserInterface* guiRetainedCreate = nullptr; idList<int> retainedCreateMaps;
+    int retainedCreateMapFirst = 0, retainedCreateMapSelected = -1, retainedCreateMapTotal = 0;
+    idStr retainedCreateMapSearch;
+    bool retainedCreateMapAllModes = false;
+    mpMapCycle retainedCreateCycle;
+    idStr retainedCreateCycleSlug;
+    int retainedCreateCycleSelected = -1;
+    int retainedCreateCyclePresetIdx = 0;
+    idStrList retainedCreateCycleSavedSlugs, retainedCreateCycleSavedTitles;
     struct retainedLevelshot_t { idStr name; bool map = false, material = false; };
     idList<retainedLevelshot_t> retainedLevelshots; int retainedLevelshotsFrom = 0; void PrecacheRetainedLevelshots(bool, bool = true);
     void QueueRetainedLevelshot(const char*, bool);
     idUserInterface* RetainedCreateServerPage(); void OpenRetainedCreateServer(); void PublishRetainedCreateServer(idUserInterface*);
     void PublishRetainedCreateMaps(idUserInterface*, bool); void HandleRetainedCreateServerRequest(idUserInterface*, const char*);
+    void LoadRetainedCreateCycle(); void ScanRetainedCreateCyclePresets(); bool SaveRetainedCreateCycle(const char*);
+    void PublishRetainedCreateCycle(idUserInterface*); void HandleRetainedCreateCycleRequest(idUserInterface*, const char*);
     idStrList retainedCreateBanGuids; int retainedCreateBanSelected = -1; void PublishRetainedCreateBans(idUserInterface*);
     // Its Join Game sub-page and the servers it lists.
     // The settings screen's AUDIO page, and the screen and handler it returns to.
@@ -1418,12 +1509,20 @@ int main() {
         CHECK(legacyActions.empty() && s.retainedSubpageFrom == mp && mp->named.back() == "subpageEnterDemos" && s.retainedSubpageDeeper &&
               s.retainedSubpageKind == RETAINED_SUBPAGE_DEMOS && s.retainedSubpageUntil == commonObject.time + 350 && s.demoMenus.empty());
         // The library is published while the page leaves.
-        CHECK(page->state["demos.count"] == "3" && page->state["demos.selected"] == "0" && page->state["demos.filter"] == "0" &&
+        CHECK(page->state["demos.count"] == "3" && page->state["demos.total"] == "3" && page->state["demos.selected"] == "0" &&
+              page->state["demos.filter"] == "0" && page->state["demos.search"].empty() &&
               page->state["demos.row0.name"] == "newest" && page->state["demos.row2.name"] == "oldest" &&
-              page->state["demos.row3.name"].empty() && page->state["demos.canPlay"] == "1" && page->state["demos.kind"] == "Render demo");
+              page->state["demos.row3.name"].empty() && page->state["demos.canPlay"] == "1" && page->state["demos.kind"] == "Render demo" &&
+              page->state["demos.selected_name"] == "newest" && page->state["demos.row1.shot"] == s.RetainedPauseShot("mp/q4dm1"));
         s.HandleRetainedSessionRequest(mp, "multiplayerCreate"); CHECK(s.retainedSubpageKind == RETAINED_SUBPAGE_DEMOS);  // nothing else meanwhile
         commonObject.time += 350; s.UpdateRetainedSubpage();
         CHECK(s.guiActive == page && s.retainedSubpageFrom == nullptr && !s.RetainedPageActive());
+        // Live demo search filters by name/map/kind and clears cleanly.
+        page->state["demos.search"] = "q4dm1"; s.HandleRetainedSessionRequest(page, "demosSearch");
+        CHECK(page->state["demos.count"] == "1" && page->state["demos.total"] == "3" && page->state["demos.row0.name"] == "middle" &&
+              page->state["demos.selected"] == "0" && page->state["demos.selected_map"] == "mp/q4dm1");
+        s.HandleRetainedSessionRequest(page, "demosSearchClear");
+        CHECK(page->state["demos.count"] == "3" && page->state["demos.search"].empty() && page->state["demos.row0.name"] == "newest");
         // A row selects its demo, which brings its map's picture and status.
         page->state["demos.pick"] = "1"; s.HandleRetainedSessionRequest(page, "demosSelect");
         CHECK(page->state["demos.selected"] == "1" && page->state["demos.canPlay"] == "0" && page->state["demos.playable"] == "0" &&
@@ -1788,9 +1887,23 @@ int main() {
         CHECK(create->state["create.gametype"] == "0" && create->state["create.fraglimit"] == "20" && create->state["create.maxplayers"] == "8" &&
               create->state["create.teamdamage"] == "1" && create->state["create.botskill"] == "5" && create->state["create.name"] == "openQ4 Server");
         CHECK(create->state["create.password"] == "hunter2" && create->state["create.rconpassword"] == "" && create->state["create.mapcycle"] == "mapcycle");
-        CHECK(create->state["create.map_count"] == "2" && create->state["create.map0"] == "#str_q4dm1" && create->state["create.map1"] == "mp/q4dm5" &&
+        CHECK(create->state["create.map_count"] == "2" && create->state["create.map_total"] == "2" &&
+              create->state["create.map0"] == "#str_q4dm1" && create->state["create.map1"] == "mp/q4dm5" &&
+              create->state["create.map1.path"] == "q4dm5" && create->state["create.map1.shot"] == "gfx/guis/loadscreens/q4dm5" &&
               create->state["create.map2"] == "" && create->state["create.map_selected"] == "1" &&
+              create->state["create.selected_name"] == "mp/q4dm5" && create->state["create.selected_path"] == "q4dm5" &&
+              create->state["create.summary_players"] == "8P" && create->state["create.summary_limits"] == "20" &&
               create->state["create.shot"] == "gfx/guis/loadscreens/q4dm5" && cvarSystemObject.strings["si_map"] == "mp/q4dm5");
+        // Inline map search filters by map name/path and preserves si_map when empty.
+        create->state["create.map_search"] = "dm5"; s.HandleRetainedSessionRequest(create, "createMapSearch");
+        CHECK(create->state["create.map_count"] == "1" && create->state["create.map_total"] == "2" &&
+              create->state["create.map0"] == "mp/q4dm5" && create->state["create.map_selected"] == "0");
+        create->state["create.map_search"] = "nomatchmap"; s.HandleRetainedSessionRequest(create, "createMapSearch");
+        CHECK(create->state["create.map_count"] == "0" && create->state["create.map_total"] == "2" &&
+              create->state["create.map_selected"] == "-1" && cvarSystemObject.strings["si_map"] == "mp/q4dm5");
+        s.HandleRetainedSessionRequest(create, "createMapSearchClear");
+        CHECK(create->state["create.map_count"] == "2" && create->state["create.map_search"].empty() &&
+              create->state["create.map_selected"] == "1");
         // Settings: in range a verb writes its CVar and the page follows; out of
         // range it is refused and said; the player counts keep their order.
         s.HandleRetainedSessionRequest(create, "createFragLimit 35"); CHECK(cvarSystemObject.strings["si_fragLimit"] == "35" && create->state["create.fraglimit"] == "35");
@@ -1832,6 +1945,32 @@ int main() {
         CHECK(cvarSystemObject.strings.count("net_serverRemoteConsolePassword") == 1 && cvarSystemObject.strings["net_serverRemoteConsolePassword"].empty());
         create->state["create.rconpassword"] = "letmein"; s.HandleRetainedSessionRequest(create, "createRconPassword");
         CHECK(cvarSystemObject.strings["net_serverRemoteConsolePassword"] == "letmein" && create->state["create.rconpassword"] == "letmein");
+        // Advanced Map Cycle Builder: add/reorder/edit step rules/save/load/delete/all-modes.
+        s.HandleRetainedSessionRequest(create, "createCycleClear");
+        CHECK(create->state["create.cycle.count"] == "0" && create->state["create.map0.cycle"].empty());
+        s.HandleRetainedSessionRequest(create, "createCycleAddSelected");
+        CHECK(create->state["create.cycle.count"] == "1" && create->state["create.cycle.selected"] == "0" &&
+              create->state["create.cycle.row0.num"] == "01" && cvarSystemObject.strings["g_mapCycleFile"] == "_active");
+        s.HandleRetainedSessionRequest(create, "createCycleStepGameType 4");
+        s.HandleRetainedSessionRequest(create, "createCycleStepPreset 2");
+        s.HandleRetainedSessionRequest(create, "createCycleStepScoreLimit 15");
+        CHECK(create->state["create.cycle.edit_gametype"] == "4" && create->state["create.cycle.edit_preset"] == "2" &&
+              create->state["create.cycle.edit_scorelimit"] == "15" && create->state["create.cycle.row0.customized"] == "1");
+        s.HandleRetainedSessionRequest(create, "createCycleDuplicate");
+        CHECK(create->state["create.cycle.count"] == "2" && create->state["create.cycle.selected"] == "1");
+        create->state["create.cycle.pick"] = "1"; s.HandleRetainedSessionRequest(create, "createCycleMoveUp");
+        CHECK(create->state["create.cycle.selected"] == "0");
+        create->state["create.cycle.save_name"] = "Friday Night";
+        s.HandleRetainedSessionRequest(create, "createCycleSave");
+        CHECK(cvarSystemObject.strings["g_mapCycleFile"] == "friday_night" && create->state["create.cycle.can_delete"] == "1" &&
+              fileSystemObject.textFiles.count("mapcycles/friday_night.cycle") == 1);
+        s.HandleRetainedSessionRequest(create, "createCycleDeleteSaved");
+        CHECK(fileSystemObject.textFiles.count("mapcycles/friday_night.cycle") == 0 && create->state["create.cycle.can_delete"] == "0");
+        s.HandleRetainedSessionRequest(create, "createMapAllModes");
+        CHECK(create->state["create.map_all_modes"] == "1" && create->state["create.map_count"] == "3");
+        s.HandleRetainedSessionRequest(create, "createMapAllModes");
+        CHECK(create->state["create.map_all_modes"] == "0");
+        s.HandleRetainedSessionRequest(create, "createCycleClear");
         // Persistence, modified flags, per-row revert and full reset: regular
         // Start Server settings archive; private credentials never do.
         CHECK(cvarSystemObject.archived.count("si_fragLimit") == 1 && cvarSystemObject.archived.count("gui_createServerGameType") == 1 &&
@@ -2094,28 +2233,44 @@ int main() {
         scan.notice = std::string(300, 'n'); scan.progress = 1.0f; ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(join->state["join.notice"] == std::string(160, 'n') && join->state["join.progress"] == std::to_string(1.0f));
         scan.notice.clear(); scan.progress = 0; ++scan.revision; s.UpdateRetainedJoinGame();
-        // The details card: no row under the pointer or the focus, none; the
-        // row the runtime writes names its server, whose address, players and
-        // settings the session publishes as players' text with the row they
-        // describe; a row past the list, none; a new order, the row's new
-        // server.
-        CHECK(join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "");
+        // The docked Server Inspector: while a server is selected it stays
+        // locked onto the selection; when nothing is selected it previews the
+        // hovered/focused row (join.detail) live, clearing when past the list
+        // and updating in place when the list reorders.
         scan.players[scan.servers[scan.visible[1]].adr.address] = {"^1Grunt", "Kane"};
+        ++scan.revision; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.detail.valid"] == "1" && join->state["join.detail.locked"] == "1" &&
+              join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
+              join->state["join.detail.name"] == "^2Refinement ^7Arena" &&
+              join->state["join.detail.player0"] == "^1Grunt" && join->state["join.detail.player1"] == "Kane" && join->state["join.detail.player2"] == "" &&
+              join->state["join.detail.setting0"].rfind("Map: ", 0) == 0 && join->state["join.detail.setting1"] == "");
+        // Copy IP copies the selected server's address and pushes a notice.
+        clipboardText.clear();
+        s.HandleRetainedSessionRequest(join, "joinCopyIp");
+        CHECK(clipboardText == "10.0.0.1:28004" && join->state["notice.0.shown"] == "1" && join->state["notice.0.text"] == "#str_234267");
+        commonObject.time += 4000; s.UpdateRetainedNotices(); commonObject.time += 200; s.UpdateRetainedNotices();
+        // Clear selection to verify live hover/focus preview in the docked inspector.
+        const idStr savedSel = s.retainedJoinAddress;
+        s.retainedJoinAddress.Clear(); join->state["join.detail"] = "-1"; ++scan.revision; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.detail.valid"] == "0" && join->state["join.detail.locked"] == "0" &&
+              join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "");
         join->state["join.detail"] = "1"; s.UpdateRetainedJoinGame();
-        CHECK(join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
+        CHECK(join->state["join.detail.valid"] == "1" && join->state["join.detail.locked"] == "0" &&
+              join->state["join.detail.row"] == "1" && join->state["join.detail.address"] == scan.servers[scan.visible[1]].adr.address &&
               join->state["join.detail.name"] == "^2Refinement ^7Arena" &&
               join->state["join.detail.player0"] == "^1Grunt" && join->state["join.detail.player1"] == "Kane" && join->state["join.detail.player2"] == "" &&
               join->state["join.detail.setting0"].rfind("Map: ", 0) == 0 && join->state["join.detail.setting1"] == "");
         int detailChanges = join->stateChanges; s.UpdateRetainedJoinGame(); CHECK(join->stateChanges == detailChanges);   // unchanged
         join->state["join.detail"] = "9"; s.UpdateRetainedJoinGame();
-        CHECK(join->state["join.detail.row"] == "-1" && join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "" &&
-              join->state["join.detail.name"] == "");
+        CHECK(join->state["join.detail.valid"] == "0" && join->state["join.detail.row"] == "-1" &&
+              join->state["join.detail.address"] == "" && join->state["join.detail.player0"] == "" && join->state["join.detail.name"] == "");
         join->state["join.detail"] = "0"; s.UpdateRetainedJoinGame();
         const std::string firstAddress = join->state["join.detail.address"];
         std::swap(scan.visible[0], scan.visible[1]); ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(join->state["join.detail.row"] == "0" && join->state["join.detail.address"] != firstAddress &&
               join->state["join.detail.player0"] == "^1Grunt");
-        std::swap(scan.visible[0], scan.visible[1]); join->state["join.detail"] = "-1"; ++scan.revision; s.UpdateRetainedJoinGame();
+        std::swap(scan.visible[0], scan.visible[1]); join->state["join.detail"] = "-1";
+        s.retainedJoinAddress = savedSel; ++scan.revision; s.UpdateRetainedJoinGame();
         scan.players.clear();
         // JOIN IP ADDRESS: nothing entered, nothing to join; an address it
         // cannot join keeps the dialog with the reason; one it can connects and
@@ -2163,7 +2318,13 @@ int main() {
                                          {"joinSortRepeater", 10}}) {
             s.HandleRetainedSessionRequest(join, verb); CHECK(scan.calls.back() == "SetSorting " + std::to_string(sort) && join->state["join.sort"] == std::to_string(sort));
         }
-        s.HandleRetainedSessionRequest(join, "joinClearSort"); CHECK(scan.calls.back() == "ResetSorting" && join->state["join.sort"] == "11");
+        s.HandleRetainedSessionRequest(join, "joinClearSort"); CHECK(scan.calls.back() == "ResetSorting" && join->state["join.sort"] == "11" && join->state["join.hasSort"] == "0");
+        // Reverse sort direction: starts Ping ascending from unsorted, then flips direction.
+        s.HandleRetainedSessionRequest(join, "joinSortReverse");
+        CHECK(scan.calls.back() == "SetSorting 0" && join->state["join.sort"] == "0" && join->state["join.ascending"] == "1" && join->state["join.hasSort"] == "1");
+        s.HandleRetainedSessionRequest(join, "joinSortReverse");
+        CHECK(scan.calls.back() == "SetSorting 0" && join->state["join.ascending"] == "0");
+        s.HandleRetainedSessionRequest(join, "joinClearSort");
         // The controller's north: the next text column, ascending, from PING
         // when the list is unsorted or sorted by a symbol.
         for (const int sort : {0, 1, 2, 3, 4, 0}) {
@@ -2211,13 +2372,23 @@ int main() {
         scan.visible = {2, 0}; ++scan.revision; s.UpdateRetainedJoinGame();
         CHECK(std::count(join->named.begin(), join->named.end(), std::string("joinRowsReveal")) == 1);
         scan.state = idServerScan::IDLE; scan.visible = {2}; ++scan.revision; s.UpdateRetainedJoinGame();
-        // The LAN, which the legacy menu's scans read too: both ask the LAN.
+        // The LAN, Favorites, and Internet sources (0 Internet, 1 LAN, 2 Favorites).
         s.HandleRetainedSessionRequest(join, "joinSourceLan");
-        CHECK(s.guiMainMenu->state["lanSet"] == "1" && join->state["join.lan"] == "1" && commands.buffered.back() == "LANScan" &&
-              commands.buffered.size() == buffered + 1 && scan.calls.back() == "GUIInit");
+        CHECK(s.guiMainMenu->state["lanSet"] == "1" && join->state["join.lan"] == "1" && join->state["join.source"] == "1" &&
+              commands.buffered.back() == "LANScan" && commands.buffered.size() == buffered + 1 && scan.calls.back() == "GUIInit");
         s.HandleRetainedSessionRequest(join, "joinRefresh"); CHECK(commands.buffered.size() == buffered + 2 && commands.buffered.back() == "LANScan");
+        scan.calls.clear();
+        s.HandleRetainedSessionRequest(join, "joinSourceFavorites");
+        CHECK(scan.favoritesOnly && join->state["join.source"] == "2" && join->state["join.lan"] == "0" &&
+              (scan.calls == std::vector<std::string>{"SetFavoritesOnly 1", "SetPlayerSearch ", "GUIInit", "Clear", "AddFavoriteServers", "EndServers", "NetScan"}));
+        s.HandleRetainedSessionRequest(join, "joinRefresh"); CHECK(scan.calls.back() == "NetScan");
+        // Media List (1) and Graphical Tiles (2) views publish and precache per-row levelshots.
+        ui_browserView.value = 2; s.UpdateRetainedJoinGame();
+        CHECK(join->state["join.row0.shot"] == "gfx/guis/loadscreens/generic" && join->state["join.row1.shot"] == "");
+        ui_browserView.value = 0; s.UpdateRetainedJoinGame();
         s.HandleRetainedSessionRequest(join, "joinSourceInternet");
-        CHECK(s.guiMainMenu->state["lanSet"] == "0" && join->state["join.lan"] == "0" && scan.calls.back() == "AddFavoriteServers");
+        CHECK(!scan.favoritesOnly && s.guiMainMenu->state["lanSet"] == "0" && join->state["join.lan"] == "0" &&
+              join->state["join.source"] == "0" && scan.calls.back() == "AddFavoriteServers");
         // Seventy servers: the list pages on and back, the last page holding
         // the rest.
         scan.state = idServerScan::IDLE; scan.servers.clear(); scan.visible.clear();
@@ -3589,6 +3760,11 @@ int main() {
               gameObject.guiCommands.back() == "retained adminConsole");
         s.HandleRetainedSessionRequest(card, "mpAdminConsole"); CHECK(gameObject.guiCommands.back() == "retained adminConsole" &&
                                                                      gameObject.guiCommands.size() == administered + 1);
+        s.HandleRetainedSessionRequest(card, "mpAdminNextMap"); CHECK(gameObject.guiCommands.back() == "retained adminNextMap");
+        card->state["card.queue_slot"] = "2"; s.HandleRetainedSessionRequest(card, "mpQueueMap");
+        CHECK(gameObject.guiCommands.back() == "retained queueMap 2");
+        s.HandleRetainedSessionRequest(card, "mpQueueClear");
+        CHECK(gameObject.guiCommands.back() == "retained queueClear");
         card->state["card.referee_credential"] = "whistle"; s.HandleRetainedSessionRequest(card, "mpRefereeLogin");
         CHECK(mpMenu.state["match_referee_credential"] == "whistle" && card->state["card.referee_credential"].empty() &&
               gameObject.guiCommands.back() == "matchControl referee_login");
@@ -3620,6 +3796,8 @@ int main() {
         gameObject.answer = [](const char*) -> const char* { return "continue"; };
         sheet->state["card.client"] = "0"; s.HandleRetainedSessionRequest(sheet, "mpSelectPlayer 3 8195");
         CHECK(gameObject.guiCommands.back() == "retained select 3 8195" && s.guiRetainedMultiplayer == sheet);
+        sheet->state["card.summary_pick"] = "1"; s.HandleRetainedSessionRequest(sheet, "mpSummaryPick");
+        CHECK(gameObject.guiCommands.back() == "retained summaryPick 1" && s.guiRetainedMultiplayer == sheet);
         s.guiActive = &mpMenu; s.UpdateRetainedMultiplayer(); s.UpdateRetainedMultiplayer();
         CHECK(s.guiRetainedMultiplayer == card && !s.retainedMultiplayerSummary && !s.retainedSummaryTyping && !sheet->active);
         s.guiActive = &summary; s.UpdateRetainedMultiplayer(); CHECK(s.guiRetainedMultiplayer == sheet);
@@ -5289,11 +5467,18 @@ def check_create_server(menu: str) -> None:
     # The adapter takes exactly the page's verbs.
     adapter = (ROOT / 'src/ui/UserInterfaceRetained.cpp').read_text(encoding='utf-8', errors='replace')
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuValueCommand(') if verb.startswith('create')} == \
-        {'createGameType'} | {verb for verb, *_rest in rows}
+        {'createGameType', 'createCycleBounds', 'createCyclePreset',
+         'createCycleStepEnabled', 'createCycleStepGameType', 'createCycleStepPreset',
+         'createCycleStepScoreLimit', 'createCycleStepTimeLimit', 'createCycleStepMinPlayers',
+         'createCycleStepMaxPlayers'} | {verb for verb, *_rest in rows}
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuCommand(') if verb.startswith('create')} == \
         {'createBack', 'createMap', 'createStart', 'createName', 'createMapCycle', 'createPassword', 'createRconPassword',
          'createMapsNewer', 'createMapsOlder', 'createBanList', 'createBanPick', 'createBanRemove', 'createMotd',
-         'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults'}
+         'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults',
+         'createMapSearch', 'createMapSearchClear', 'createMapAllModes',
+         'createCycleAddSelected', 'createCycleAddRow', 'createCycleSelect', 'createCycleMoveUp', 'createCycleMoveDown',
+         'createCycleRemove', 'createCycleDuplicate', 'createCycleResetStep', 'createCycleShuffle', 'createCycleClear',
+         'createCycleFillMode', 'createCycleSave', 'createCycleDeleteSaved'}
     # The text fields against the generator: the name, the map cycle and the
     # two passwords, each capped at its stock field's length.
     texts = re.findall(r'\{ "(create[A-Za-z]+)",\s+"(create\.[a-z]+)",\s+"([A-Za-z_]+)",\s+(\d+) \}',
@@ -5333,6 +5518,7 @@ def check_create_server(menu: str) -> None:
               for ident, control in controls.items() if control['role'] == 'text'}
     assert policy == {'create-name': (False, False, 25), 'create-mapcycle': (False, True, 200),
                       'create-password': (True, True, 16), 'create-rconpassword': (True, True, 16),
+                      'create-map-search': (False, True, 31), 'cycle-save-name': (False, False, 40),
                       # the Create Server audit (30 November 2026)
                       'create-motd': (False, True, 256), 'create-adminpassword': (True, True, 64),
                       'create-refpassword': (True, True, 64)}, policy
@@ -5438,7 +5624,7 @@ def check_join_game(menu: str) -> None:
     assert re.search(r'RETAINED_JOIN_DETAIL_PLAYERS = (\d+);', text).group(1) == str(join.DETAIL_PLAYERS)
     assert re.search(r'RETAINED_JOIN_DETAIL_SETTINGS = (\d+);', text).group(1) == str(join.DETAIL_SETTINGS)
     page = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/joingame.rui').read_text(encoding='utf-8'), flags=re.M))
-    assert page['detail'] == {'state': 'join.detail', 'card': 'join-detail', 'none': -1}, page['detail']
+    assert page['detail'] == {'state': 'join.detail', 'none': -1}, page['detail']
     rows = {}
     stack = [page['root']]
     while stack:
@@ -6498,7 +6684,7 @@ def main() -> int:
         'void idSessionLocal::HandleRetainedRestartRequest(', 'idUserInterface *idSessionLocal::RetainedDemosPage(',
         'void idSessionLocal::OpenRetainedDemos(', 'void idSessionLocal::PublishRetainedDemosPage(',
         'void idSessionLocal::PublishRetainedDemoRows(', 'void idSessionLocal::PublishRetainedDemoSelection(',
-        'void idSessionLocal::HandleRetainedDemosRequest(', 'void idSessionLocal::PublishRetainedMods(',
+        'static idStr Session_RetainedCreateText(', 'void idSessionLocal::HandleRetainedDemosRequest(', 'void idSessionLocal::PublishRetainedMods(',
         'void idSessionLocal::SelectRetainedMod(', 'void idSessionLocal::OpenRestartMenu(',
         'void idSessionLocal::PublishRetainedCredits(', 'idUserInterface *idSessionLocal::RetainedArenaPage(',
         'void idSessionLocal::HandleRetainedArenaRequest(', 'idUserInterface *idSessionLocal::RetainedMultiplayerPage(',
@@ -6509,13 +6695,20 @@ def main() -> int:
         'static int Session_RetainedCreateDefaultValue(', 'static const char *Session_RetainedCreateDefaultText(',
         'static void Session_SyncRetainedHordeWaveBounds(',
         'static bool Session_ResetRetainedCreateSetting(', 'static void Session_ResetRetainedCreateDefaults(',
-        'static bool Session_RetainedCreateSettingRequest(', 'static idStr Session_RetainedCreateText(',
+        'static bool Session_RetainedCreateSettingRequest(',
         'idUserInterface *idSessionLocal::RetainedCreateServerPage(', 'void idSessionLocal::OpenRetainedCreateServer(',
         'void idSessionLocal::PublishRetainedCreateServer(', 'void idSessionLocal::PublishRetainedCreateMaps(',
         'static bool Session_BanListRow(', 'void idSessionLocal::PublishRetainedCreateBans(',
+        'static bool Session_ReadCycleFileText(', 'static const idDict *Session_FindMapDeclByPath(',
+        'static idStr Session_MapDisplayName(', 'static int Session_CycleGameTypeIndex(',
+        'static int Session_CyclePresetIndex(', 'static idStr Session_LocalizedGameTypeShort(',
+        'static idStr Session_LocalizedPresetLabel(', 'static void Session_BuildCycleTemplate(',
+        'void idSessionLocal::ScanRetainedCreateCyclePresets(', 'void idSessionLocal::LoadRetainedCreateCycle(',
+        'bool idSessionLocal::SaveRetainedCreateCycle(', 'void idSessionLocal::PublishRetainedCreateCycle(',
+        'void idSessionLocal::HandleRetainedCreateCycleRequest(',
         'void idSessionLocal::HandleRetainedCreateServerRequest(', 'static void Session_ScanServers(',
         'idUserInterface *idSessionLocal::RetainedJoinGamePage(', 'void idSessionLocal::OpenRetainedJoinGame(',
-        'static int Session_NetworkQualityBars(',
+        'static int Session_NetworkQualityBars(', 'static const char *Session_JoinSortLabel(', 'static idStr Session_JoinModBadge(',
         'void idSessionLocal::PublishRetainedJoinGame(', 'void idSessionLocal::PublishRetainedJoinDetail(',
         'void idSessionLocal::PushRetainedNotice(', 'void idSessionLocal::ResolveRetainedNotices(',
         'void idSessionLocal::UpdateRetainedNotices(', 'void idSessionLocal::HandleRetainedNoticeAction(',
@@ -6557,7 +6750,8 @@ def main() -> int:
         source = Path(directory) / 'gate.cpp'
         binary = Path(directory) / 'gate.exe'
         source.write_text(SUPPORT + '\n'.join(bodies) + MAIN, encoding='utf-8')
-        subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Wno-unused-function', '-I', str(ROOT), str(source), '-o', str(binary)], check=True)
+        subprocess.run([compiler, '-std=c++20', '-DMP_MAP_CYCLE_STANDALONE_TEST', '-Wall', '-Wextra', '-Wno-unused-function',
+                        '-I', str(ROOT), str(source), str(ROOT / 'src/idlib/MapCycle.cpp'), '-o', str(binary)], check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)

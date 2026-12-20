@@ -342,6 +342,7 @@ idServerScan::idServerScan( ) {
 	m_pGUI = NULL;
 	listGUI = NULL;
 	favoritesLoaded = false;
+	favoritesOnly = false;
 	m_sort = SORT_PING;
 	m_sortAscending = true;
 	challenge = 0;
@@ -1364,17 +1365,52 @@ bool idServerScan::IsFiltered( const networkServer_t &server ) {
 		return true;
 	}
 
-	// player search
+	// favorites source tab
+	if ( favoritesOnly && !IsFavorite( server.adr ) ) {
+		return true;
+	}
+
+	// unified search: match server name, map, game type/modifiers, or any connected player/clan
 	if ( playerSearch.Length() > 0 ) {
-		const int clients = idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server.clients );
-		for ( i = 0; i < clients; i++ ) {
-			idStr name = ServerBrowserText( server.nickname[i], MAX_NICKLEN - 1 );
-			name.RemoveColors();
-			if ( name.Find( playerSearch.c_str(), false ) >= 0 ) {
-				break;
+		bool matched = false;
+		const char *needle = playerSearch.c_str();
+		idStr serverName = ServerBrowserText( server.serverInfo.GetString( "si_name" ) );
+		serverName.RemoveColors();
+		if ( serverName.Find( needle, false ) >= 0 ) {
+			matched = true;
+		}
+		if ( !matched ) {
+			idStr mapName = ServerBrowserText( server.serverInfo.GetString( "si_mapName" ), 64 );
+			mapName.RemoveColors();
+			if ( mapName.Find( needle, false ) >= 0 ||
+				idStr( server.serverInfo.GetString( "si_map" ) ).Find( needle, false ) >= 0 ) {
+				matched = true;
 			}
 		}
-		if ( i == clients ) {
+		if ( !matched ) {
+			const idStr rawMatchType = MatchTypeName( server.serverInfo );
+			const char *localizedType = ( rawMatchType.Length() > 0 && rawMatchType[0] == '#' )
+				? common->GetLanguageDict()->GetString( rawMatchType.c_str() )
+				: rawMatchType.c_str();
+			idStr matchType = ServerBrowserText( localizedType, 64 );
+			matchType.RemoveColors();
+			if ( matchType.Find( needle, false ) >= 0 ||
+				idStr( server.serverInfo.GetString( "si_gameType" ) ).Find( needle, false ) >= 0 ) {
+				matched = true;
+			}
+		}
+		if ( !matched ) {
+			const int clients = idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server.clients );
+			for ( i = 0; i < clients; i++ ) {
+				idStr name = ServerBrowserText( server.nickname[i], MAX_NICKLEN - 1 );
+				name.RemoveColors();
+				if ( name.Find( needle, false ) >= 0 ) {
+					matched = true;
+					break;
+				}
+			}
+		}
+		if ( !matched ) {
 			return true;
 		}
 	}
@@ -1411,6 +1447,35 @@ void idServerScan::ToggleFilter( browserFilter_t filter ) {
 		gui_filter_players.SetInteger( ( gui_filter_players.GetInteger() & 3 ) ^ ( filter == BROWSER_FILTER_FULL ? 1 : 2 ) );
 	}
 	ApplyFilter();
+}
+
+/*
+================
+idServerScan::SetFavoritesOnly
+================
+*/
+void idServerScan::SetFavoritesOnly( bool only ) {
+	if ( favoritesOnly == only ) {
+		return;
+	}
+	favoritesOnly = only;
+	if ( favoritesOnly ) {
+		LoadFavorites();
+	}
+	ApplyFilter();
+}
+
+/*
+================
+idServerScan::HasActiveFilters
+================
+*/
+bool idServerScan::HasActiveFilters() const {
+	return ( gui_filter_players.GetInteger() & 3 ) != 0 ||
+		gui_filter_password.GetInteger() == 2 ||
+		gui_filter_gameType.GetInteger() != 0 ||
+		gui_filter_mod.GetString()[ 0 ] != '\0' ||
+		playerSearch.Length() > 0;
 }
 
 /*

@@ -131,7 +131,10 @@
 //      NotifyScreenshotSaved so interactive screenshots route through
 //      UserStorage (OS Pictures / portable mode / custom fs_screenshotPath) and
 //      trigger clipboard copy, shutter cue and capture notices.
-#define RENDER_API_VERSION			42
+// 43 - idRenderSystem appends BeginLowLatencyFrame: pre-input frame-start
+//      low-latency sleep and simulation/input markers for VK_NV_low_latency2
+//      (NVIDIA Reflex) and VK_AMD_anti_lag (AMD Anti-Lag).
+#define RENDER_API_VERSION			43
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

@@ -465,10 +465,110 @@ def chat_field(doc: Document, width: float) -> tuple[dict, str]:
     return field, ident
 
 
-def chat_column(doc: Document, left: float, top: float, width: float, height: float) -> tuple[dict, str]:
+def map_pick_strip(doc: Document, width: float, bottom: float) -> tuple[dict, list[str]]:
+    """Intermission 3-card VOTE NEXT MAP strip (g_mapPick 1): shows levelshot
+    thumbnails, map names, live vote tallies, and orange active frame on the
+    player's pick. Hidden when map picking is closed."""
+    pick_open = S("mp.summary.pick_open")
+    doc.state.update({
+        "mp.summary.pick_open": {"type": "boolean", "initial": False},
+        "mp.summary.pick_count": {"type": "number", "initial": 0},
+        "mp.summary.pick_mine": {"type": "number", "initial": -1},
+        "card.summary_pick": {"type": "number", "initial": -1},
+    })
+    doc.session("mpSummaryPick", "mpSummaryPick")
+    head = group("summary-pick-heading", {**absolute(left=0, top=0, width=width, height=HEAD_H), "display": keyword("block")}, [
+        flow("summary-pick-title", "#str_234343", "lowpixel", 11, HEAD_H, rgb(ORANGE), **absolute(left=0, top=0)),
+        rule("summary-pick-rule", absolute(left=0, top=HEAD_H - 1, width=width, height=1), alpha=0.22),
+    ])
+    card_gap = 6.0
+    card_w = round((width - 2 * card_gap) / 3.0, 3)
+    card_h = 68.0
+    cards = []
+    controls = []
+    for idx in range(3):
+        key = f"mp.summary.pick{idx}"
+        cid = f"summary-pick-{idx}"
+        doc.state.update({
+            f"{key}.name": {"type": "string", "initial": ""},
+            f"{key}.path": {"type": "string", "initial": ""},
+            f"{key}.shot": {"type": "string", "initial": ""},
+            f"{key}.votes": {"type": "number", "initial": 0},
+        })
+        vis = op("<", idx, S("mp.summary.pick_count"))
+        mine = op("==", S("mp.summary.pick_mine"), idx)
+        has_votes = op(">", S(f"{key}.votes"), 0)
+
+        shot = picture(f"{cid}-shot", "", {**FULL, "pointer-events": keyword("none")}, fit="cover")
+        doc.bind(f"{cid}-shot.image", f"{cid}-shot", "image", S(f"{key}.shot"))
+        scrim = vector(f"{cid}-scrim", {**FULL, "pointer-events": keyword("none")}, [
+            path("g", [(0, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1})],
+                 fill=linear((0, 0), (0, {"fraction": 1}), [(0, [0, 0, 0, 0.2]), (0.55, [0, 0, 0, 0.45]), (1, [0, 0, 0, 0.92])])),
+        ])
+        edge = vector(f"{cid}-edge", {**FULL, "opacity": number(0.75), "pointer-events": keyword("none")}, [
+            path("r", [(6, 0.5), ({"fraction": 1, "dp": -0.5}, 0.5), ({"fraction": 1, "dp": -0.5}, {"fraction": 1, "dp": -0.5}),
+                       (0.5, {"fraction": 1, "dp": -0.5}), (0.5, 6)],
+                 stroke=stroke(solid(rgb(mp.OLIVE, 0.7)), 1.1)),
+        ])
+        sel_edge = vector(f"{cid}-sel", {**FULL, "display": keyword("none"), "pointer-events": keyword("none")}, [
+            path("r", [(6, 0.6), ({"fraction": 1, "dp": -0.6}, 0.6), ({"fraction": 1, "dp": -0.6}, {"fraction": 1, "dp": -0.6}),
+                       (0.6, {"fraction": 1, "dp": -0.6}), (0.6, 6)],
+                 fill=solid(rgb(ORANGE, 0.14)), stroke=stroke(solid(rgb(ORANGE)), 1.6)),
+        ])
+        shown(doc, f"{cid}-sel", mine)
+
+        v_txt = label(f"{cid}-votes-txt", PLACEHOLDER, {
+            "position": keyword("relative"), "display": keyword("block"),
+            **typeface("marine", 11.0, 15, [0.04, 0.05, 0.03, 1]), "white-space": keyword("nowrap"),
+            "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{cid}-votes-txt.text", f"{cid}-votes-txt", "text", op("numberText", S(f"{key}.votes")))
+        v_pill = group(f"{cid}-votes", {
+            **absolute(top=4, right=4), "display": keyword("none"),
+            "padding-left": length(5), "padding-right": length(5),
+            "background-color": colour(rgb(ORANGE, 0.95)), "pointer-events": keyword("none"),
+        }, [v_txt])
+        shown(doc, f"{cid}-votes", has_votes)
+
+        nm = label(f"{cid}-name", PLACEHOLDER, {
+            **absolute(left=5, right=5, bottom=4, height=15),
+            **typeface("lowpixel", 12.0, 15, [1, 1, 1, 0.95]), "white-space": keyword("nowrap"),
+            "overflow": keyword("hidden"), "text-overflow": keyword("ellipsis"), "pointer-events": keyword("none"),
+        })
+        doc.bind(f"{cid}-name.text", f"{cid}-name", "text", S(f"{key}.name"))
+
+        ev = f"summaryPick{idx}"
+        doc.events[ev] = [{"op": "setState", "values": {"card.summary_pick": idx}}, {"op": "action", "action": "mpSummaryPick"}]
+        ids = doc.states(cid, {
+            "default": [(f"{cid}-edge", "opacity", number(0.75)), (f"{cid}-name", "color", colour([1, 1, 1, 0.95]))],
+            "hover": [(f"{cid}-edge", "opacity", number(1.0)), (f"{cid}-name", "color", colour(rgb(ORANGE)))],
+            "focus": [(f"{cid}-edge", "opacity", number(1.0)), (f"{cid}-name", "color", colour(rgb(ORANGE)))],
+            "pressed": [(f"{cid}-edge", "opacity", number(1.0)), (f"{cid}-name", "color", colour([1, 1, 1, 1]))],
+            "disabled": [(f"{cid}-edge", "opacity", number(0.4)), (f"{cid}-name", "color", colour([1, 1, 1, 0.5]))],
+        })
+        card = group(cid, {
+            **absolute(left=idx * (card_w + card_gap), top=HEAD_H + 5, width=card_w, height=card_h),
+            "display": keyword("none"), "overflow": keyword("hidden"), "background-color": colour([0.04, 0.05, 0.04, 0.9]),
+        }, [shot, scrim, edge, sel_edge, v_pill, nm], control={
+            "role": "button", "label": PLACEHOLDER, "event": ev, "states": ids,
+        })
+        shown(doc, cid, vis)
+        cards.append(card)
+        controls.append(cid)
+
+    strip_h = HEAD_H + 5 + card_h
+    strip = group("summary-pick-strip", {
+        **absolute(left=0, bottom=bottom, width=width, height=strip_h), "display": keyword("none"),
+    }, [head, *cards])
+    shown(doc, "summary-pick-strip", pick_open)
+    return strip, controls
+
+
+def chat_column(doc: Document, left: float, top: float, width: float, height: float) -> tuple[dict, str, list[str]]:
     """The chat beside the standings: CHAT HISTORY over the newest messages
     that fit, oldest first and wrapping, a message the room cuts at the top
-    fading under the card's body, then the entry field."""
+    fading under the card's body, an optional 3-card VOTE NEXT MAP strip when
+    g_mapPick is active, then the entry field."""
     heading = group("summary-chat-heading", {**absolute(left=0, top=0, width=width, height=HEAD_H), "display": keyword("block")}, [
         flow("summary-chat-title", CHAT_HEADING, "lowpixel", 11, HEAD_H, [1, 1, 1, 0.4], **absolute(left=0, top=0)),
         rule("summary-chat-rule", absolute(left=0, top=HEAD_H - 1, width=width, height=1))])
@@ -478,28 +578,33 @@ def chat_column(doc: Document, left: float, top: float, width: float, height: fl
     # empty strut always reaches past the bottom (as the HUD's chat box).
     strut = group("summary-chat-strut", {**absolute(left=0, top=0, width=1, height=length(200, "%")), "display": keyword("block"),
                                          "pointer-events": keyword("none")})
+    pick_h = HEAD_H + 5 + 68.0 + 8.0
     log_height = height - HEAD_H - 4 - FIELD_H - 8
     log = group("summary-chat-log", {**absolute(left=0, top=HEAD_H + 4, width=width, height=log_height), "display": keyword("flex"),
                                      "flex-direction": keyword("column-reverse"), "align-items": keyword("flex-start"),
                                      "overflow": keyword("hidden")}, list(reversed(messages)) + [strut])
+    doc.bind("summary-chat-log.height", "summary-chat-log", "height",
+             sel(S("mp.summary.pick_open"), max(60.0, log_height - pick_h), log_height))
     fade = vector("summary-chat-fade", absolute(left=0, top=HEAD_H + 4, width=width, height=14), [
         path("f", [(0, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1})],
              fill=linear((0, 0), (0, {"fraction": 1}), [(0, [0, 0, 0, 0.94]), (1, [0, 0, 0, 0])]))])
+    picks, pick_controls = map_pick_strip(doc, width, FIELD_H + 8)
     field, control = chat_field(doc, width)
     return group("summary-chat", {**absolute(left=left, top=top, width=width, height=height), "display": keyword("block")},
-                 [heading, log, fade, field]), control
+                 [heading, log, fade, picks, field]), control, pick_controls
 
 
 def summary_page(doc: Document, index: int, ident: str, width: float, height: float) -> tuple[dict, list]:
     """The SUMMARY page (section 14.14): the result, then the standings
-    beside the chat. The chat field is its primary control."""
+    beside the chat (and VOTE NEXT MAP strip when enabled). The chat field
+    is its primary control."""
     page_width = width - 2 * INSET
     page_height = height - PAGE_TOP - PROMPT_BOTTOM - PROMPT_H - 16
     column_h = page_height - COLUMN_TOP
     stand = standings(doc, 0, COLUMN_TOP, STAND_W, column_h)
     chat_left = STAND_W + COLUMN_GAP
-    chat, control = chat_column(doc, chat_left, COLUMN_TOP, page_width - chat_left, column_h)
-    return page_group(doc, index, ident, width, height, [result_band(doc, page_width), stand, chat], [control]), control
+    chat, control, pick_controls = chat_column(doc, chat_left, COLUMN_TOP, page_width - chat_left, column_h)
+    return page_group(doc, index, ident, width, height, [result_band(doc, page_width), stand, chat], [control, *pick_controls]), control
 
 
 # ------------------------------------------------------------ the statistics

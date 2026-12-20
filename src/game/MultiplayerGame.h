@@ -1778,6 +1778,11 @@ private:
 	int				retainedBuyLastSignature;
 	bool			retainedBuySignatureValid;
 	bool			retainedVotePassed;
+	int				retainedLocalPickChoice;
+	idStr			retainedLastPickOffer;
+	idStr			retainedLocalQueuedMap;
+	idStr			retainedServerRotationPaths[ 16 ];
+	int				retainedServerRotationCount;
 	int				retainedAccuracyWeaponIdx[ 10 ];
 	bool			retainedAccuracyWeaponIdxValid;
 	idStrList		retainedCachedCrosshairs;

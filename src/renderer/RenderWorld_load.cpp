@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "Model_local.h"
 
+#include <vector>
+
 class idRenderWorldMD5RProcData {
 public:
 	idList<rvMD5RVertexBufferDesc>	vertexBuffers;
@@ -615,7 +617,7 @@ namespace {
 	cache instead of broadening the standalone model codec.
 	================
 	*/
-	static bool R_RenderWorldCacheWriteShadowModel( idFile &file, const idRenderModel &model ) {
+	static bool R_RenderWorldCacheWriteShadowModel( idRenderModelCacheWriter &writer, const idRenderModel &model ) {
 		if ( model.IsDefaultModel() || model.IsDynamicModel() != DM_STATIC
 			|| model.IsReloadable() || model.IsStaticWorldModel()
 			|| model.NumSurfaces() != 1 || model.NumBaseSurfaces() != 1
@@ -670,7 +672,6 @@ namespace {
 			}
 		}
 
-		idRenderModelCacheWriter writer( file );
 		if ( !writer.WriteUnsignedInt( RENDER_WORLD_SHADOW_CACHE_MAGIC )
 			|| !writer.WriteInt( RENDER_WORLD_SHADOW_CACHE_VERSION )
 			|| !writer.WriteString( model.Name(), RENDER_WORLD_CACHE_MAX_MAP_NAME )
@@ -681,21 +682,23 @@ namespace {
 			|| !writer.WriteInt( tri->shadowCapPlaneBits ) ) {
 			return false;
 		}
-		for ( int i = 0; i < tri->numVerts; ++i ) {
-			if ( !writer.WriteVec3( tri->shadowVertexes[i].xyz.ToVec3() ) ) {
+		idVec3 vertChunk[256];
+		for ( int base = 0; base < tri->numVerts; base += 256 ) {
+			const int count = Min( tri->numVerts - base, 256 );
+			for ( int i = 0; i < count; ++i ) {
+				vertChunk[i] = tri->shadowVertexes[base + i].xyz.ToVec3();
+			}
+			if ( !writer.WriteFloatArray( reinterpret_cast<const float *>( vertChunk ), count * 3 ) ) {
 				return false;
 			}
 		}
-		for ( int i = 0; i < tri->numIndexes; ++i ) {
-			if ( !writer.WriteInt( tri->indexes[i] ) ) {
-				return false;
-			}
+		if ( !writer.WriteIntArray( tri->indexes, tri->numIndexes ) ) {
+			return false;
 		}
 		return writer.IsValid();
 	}
 
-	static idRenderModelStatic *R_RenderWorldCacheReadShadowModel( idFile &file ) {
-		idRenderModelCacheReader reader( file );
+	static idRenderModelStatic *R_RenderWorldCacheReadShadowModel( idRenderModelCacheReader &reader ) {
 		unsigned int magic = 0;
 		int version = 0;
 		idStr name;
@@ -724,10 +727,13 @@ namespace {
 		idList<glIndex_t> indexes;
 		vertices.SetNum( numVerts );
 		indexes.SetNum( numIndexes );
+		if ( !reader.ReadFloatArray( reinterpret_cast<float *>( vertices.Ptr() ), numVerts * 3 ) ) {
+			return NULL;
+		}
 		idBounds bounds;
 		bounds.Clear();
 		for ( int i = 0; i < numVerts; ++i ) {
-			if ( !reader.ReadVec3( vertices[i] ) || !R_RenderWorldCacheVec3IsValid( vertices[i] ) ) {
+			if ( !R_RenderWorldCacheVec3IsValid( vertices[i] ) ) {
 				return NULL;
 			}
 			bounds.AddPoint( vertices[i] );
@@ -735,8 +741,11 @@ namespace {
 		if ( !R_RenderWorldCacheBoundsIsValid( bounds ) ) {
 			return NULL;
 		}
+		if ( !reader.ReadIntArray( indexes.Ptr(), numIndexes ) ) {
+			return NULL;
+		}
 		for ( int i = 0; i < numIndexes; ++i ) {
-			if ( !reader.ReadInt( indexes[i] ) || indexes[i] < 0 || indexes[i] >= numVerts ) {
+			if ( indexes[i] < 0 || indexes[i] >= numVerts ) {
 				return NULL;
 			}
 		}
@@ -1062,12 +1071,57 @@ bool idRenderWorldLocal::WriteLevelLoadCachePayload( idFile &file ) const {
 		return false;
 	}
 
-	idRenderWorldCacheMemoryFileOwner payloadOwner;
-	idFile *payload = payloadOwner.Get();
-	if ( payload == NULL ) {
+	struct worldModelEncodeJob_t {
+		const idRenderModel *model = NULL;
+		const idRenderModelStatic *staticModel = NULL;
+		bool shadowModel = false;
+		bool ok = false;
+		std::vector<byte> payload;
+	};
+	std::vector<worldModelEncodeJob_t> modelJobs( static_cast<size_t>( localModels.Num() ) );
+	for ( int i = 0; i < localModels.Num(); ++i ) {
+		const idRenderModel *model = localModels[i];
+		const idRenderModelStatic *staticModel = dynamic_cast<const idRenderModelStatic *>( model );
+		if ( staticModel == NULL || staticModel->LevelLoadCachePayloadType() != RENDER_MODEL_CACHE_STATIC ) {
+			return false;
+		}
+		modelJobs[i].model = model;
+		modelJobs[i].staticModel = staticModel;
+		modelJobs[i].shadowModel = R_RenderWorld_IsShadowModel( *model );
+	}
+
+	const auto encodeModelAt = []( int index, void *userData ) {
+		worldModelEncodeJob_t *jobs = static_cast<worldModelEncodeJob_t *>( userData );
+		worldModelEncodeJob_t &job = jobs[index];
+		idRenderModelCacheWriter modelWriter( job.payload );
+		job.ok = ( job.shadowModel
+			? R_RenderWorldCacheWriteShadowModel( modelWriter, *job.model )
+			: job.staticModel->WriteStaticLevelLoadCachePayload( modelWriter ) )
+			&& modelWriter.Flush();
+	};
+	if ( modelJobs.size() > 4 && common->GetParallelWorkerCount() > 0 ) {
+		common->RunParallelFor( static_cast<int>( modelJobs.size() ), encodeModelAt, modelJobs.data(), 2, true );
+	} else {
+		for ( int i = 0; i < static_cast<int>( modelJobs.size() ); ++i ) {
+			encodeModelAt( i, modelJobs.data() );
+		}
+	}
+
+	size_t estimatedTotalBytes = 4096 + static_cast<size_t>( numInterAreaPortals ) * 128 + static_cast<size_t>( numAreaNodes ) * 24;
+	for ( size_t i = 0; i < modelJobs.size(); ++i ) {
+		const size_t modelPayloadLength = modelJobs[i].payload.size();
+		if ( !modelJobs[i].ok || modelPayloadLength == 0 || modelPayloadLength > static_cast<size_t>( RENDER_WORLD_CACHE_MAX_MODEL_PAYLOAD ) ) {
+			common->DPrintf( "Render-world cache skipped for '%s': model payload %d ('%s') failed\n",
+				mapName.c_str(), static_cast<int>( i ), modelJobs[i].model->Name() );
+			return false;
+		}
+		estimatedTotalBytes += 8 + modelPayloadLength;
+	}
+	if ( estimatedTotalBytes > static_cast<size_t>( RENDER_WORLD_CACHE_MAX_PAYLOAD_BYTES ) ) {
 		return false;
 	}
-	idRenderModelCacheWriter writer( *payload );
+
+	idRenderModelCacheWriter writer( file );
 	if ( !writer.WriteUnsignedInt( RENDER_WORLD_CACHE_MAGIC )
 		|| !writer.WriteInt( RENDER_WORLD_CACHE_VERSION )
 		|| !writer.WriteUnsignedInt( RENDER_WORLD_CACHE_FLAGS )
@@ -1078,30 +1132,13 @@ bool idRenderWorldLocal::WriteLevelLoadCachePayload( idFile &file ) const {
 		return false;
 	}
 
-	for ( int i = 0; i < localModels.Num(); ++i ) {
-		const idRenderModel *model = localModels[i];
-		const idRenderModelStatic *staticModel = dynamic_cast<const idRenderModelStatic *>( model );
-		if ( staticModel == NULL || staticModel->LevelLoadCachePayloadType() != RENDER_MODEL_CACHE_STATIC ) {
-			return false;
-		}
-		const bool shadowModel = R_RenderWorld_IsShadowModel( *model );
-		idRenderWorldCacheMemoryFileOwner modelPayloadOwner;
-		idFile *modelPayload = modelPayloadOwner.Get();
-		if ( modelPayload == NULL
-			|| ( shadowModel
-				? !R_RenderWorldCacheWriteShadowModel( *modelPayload, *model )
-				: !staticModel->WriteLevelLoadCachePayload( *modelPayload ) ) ) {
-			common->DPrintf( "Render-world cache skipped for '%s': model payload %d ('%s') failed\n",
-				mapName.c_str(), i, model->Name() );
-			return false;
-		}
-		const int modelPayloadLength = modelPayload->Length();
-		const char *modelPayloadData = modelPayload->GetDataPtr();
-		if ( modelPayloadLength <= 0 || modelPayloadLength > RENDER_WORLD_CACHE_MAX_MODEL_PAYLOAD
-			|| modelPayloadData == NULL
-			|| !writer.WriteInt( shadowModel ? RENDER_WORLD_CACHE_MODEL_SHADOW : RENDER_WORLD_CACHE_MODEL_STATIC )
+	for ( size_t i = 0; i < modelJobs.size(); ++i ) {
+		const worldModelEncodeJob_t &job = modelJobs[i];
+		const int modelPayloadLength = static_cast<int>( job.payload.size() );
+		if ( job.payload.empty()
+			|| !writer.WriteInt( job.shadowModel ? RENDER_WORLD_CACHE_MODEL_SHADOW : RENDER_WORLD_CACHE_MODEL_STATIC )
 			|| !writer.WriteInt( modelPayloadLength )
-			|| !writer.WriteBytes( modelPayloadData, modelPayloadLength ) ) {
+			|| !writer.WriteBytes( job.payload.data(), modelPayloadLength ) ) {
 			return false;
 		}
 	}
@@ -1141,12 +1178,7 @@ bool idRenderWorldLocal::WriteLevelLoadCachePayload( idFile &file ) const {
 		}
 	}
 
-	const int payloadLength = payload->Length();
-	const char *payloadData = payload->GetDataPtr();
-	if ( !writer.IsValid() || payloadLength <= 0 || payloadLength > RENDER_WORLD_CACHE_MAX_PAYLOAD_BYTES ) {
-		return false;
-	}
-	return payloadData != NULL && file.Write( payloadData, payloadLength ) == payloadLength;
+	return writer.Flush() && writer.IsValid();
 }
 
 /*
@@ -1200,36 +1232,42 @@ bool idRenderWorldLocal::ReadLevelLoadCachePayload( idFile &file, const char *ex
 			return false;
 		}
 
-		idRenderWorldCacheMemoryFileOwner modelPayloadOwner;
-		idFile *modelPayload = modelPayloadOwner.Get();
-		if ( modelPayload == NULL ) {
-			return false;
-		}
-		byte copyBuffer[16 * 1024];
-		int remainingPayloadBytes = modelPayloadLength;
-		while ( remainingPayloadBytes > 0 ) {
-			const int copyBytes = remainingPayloadBytes < static_cast<int>( sizeof( copyBuffer ) )
-				? remainingPayloadBytes
-				: static_cast<int>( sizeof( copyBuffer ) );
-			if ( !reader.ReadBytes( copyBuffer, copyBytes )
-				|| modelPayload->Write( copyBuffer, copyBytes ) != copyBytes ) {
+		idRenderModelStatic *model = NULL;
+		const byte *slicePtr = NULL;
+		if ( reader.ReadZeroCopySlice( modelPayloadLength, slicePtr ) ) {
+			idRenderModelCacheReader modelReader( slicePtr, modelPayloadLength );
+			model = encodedModelType == RENDER_WORLD_CACHE_MODEL_SHADOW
+				? R_RenderWorldCacheReadShadowModel( modelReader )
+				: new idRenderModelStatic;
+			if ( model == NULL ) {
 				return false;
 			}
-			remainingPayloadBytes -= copyBytes;
-		}
-		modelPayload->MakeReadOnly();
-		idRenderModelStatic *model = encodedModelType == RENDER_WORLD_CACHE_MODEL_SHADOW
-			? R_RenderWorldCacheReadShadowModel( *modelPayload )
-			: new idRenderModelStatic;
-		if ( model == NULL ) {
-			return false;
-		}
-		if ( ( encodedModelType == RENDER_WORLD_CACHE_MODEL_STATIC
-				&& !model->ReadLevelLoadCachePayload( *modelPayload ) )
-			|| modelPayload->Tell() != modelPayload->Length()
-			|| model->LevelLoadCachePayloadType() != RENDER_MODEL_CACHE_STATIC ) {
-			delete model;
-			return false;
+			if ( ( encodedModelType == RENDER_WORLD_CACHE_MODEL_STATIC
+					&& !model->ReadStaticLevelLoadCachePayload( modelReader ) )
+				|| modelReader.Tell() != modelReader.Length()
+				|| model->LevelLoadCachePayloadType() != RENDER_MODEL_CACHE_STATIC ) {
+				delete model;
+				return false;
+			}
+		} else {
+			std::vector<byte> modelBytes( static_cast<size_t>( modelPayloadLength ) );
+			if ( !reader.ReadBytes( modelBytes.data(), modelPayloadLength ) ) {
+				return false;
+			}
+			idRenderModelCacheReader modelReader( modelBytes.data(), modelPayloadLength );
+			model = encodedModelType == RENDER_WORLD_CACHE_MODEL_SHADOW
+				? R_RenderWorldCacheReadShadowModel( modelReader )
+				: new idRenderModelStatic;
+			if ( model == NULL ) {
+				return false;
+			}
+			if ( ( encodedModelType == RENDER_WORLD_CACHE_MODEL_STATIC
+					&& !model->ReadStaticLevelLoadCachePayload( modelReader ) )
+				|| modelReader.Tell() != modelReader.Length()
+				|| model->LevelLoadCachePayloadType() != RENDER_MODEL_CACHE_STATIC ) {
+				delete model;
+				return false;
+			}
 		}
 
 		const int modelMemory = model->Memory();
@@ -1301,6 +1339,7 @@ bool idRenderWorldLocal::ReadLevelLoadCachePayload( idFile &file, const char *ex
 		stagedNodes[i].commonChildrenArea = CHILDREN_HAVE_MULTIPLE_AREAS;
 	}
 
+	reader.SyncFilePosition();
 	if ( !reader.IsValid() || file.Tell() != payloadEnd
 		|| !R_RenderWorldCacheValidateModels( modelOwner.models, stagedNumAreas )
 		|| !R_RenderWorldCacheValidateNodeGraph( stagedNodes.Ptr(), stagedNumNodes, stagedNumAreas ) ) {

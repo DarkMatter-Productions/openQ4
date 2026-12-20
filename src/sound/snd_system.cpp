@@ -1705,6 +1705,15 @@ idSoundSystemLocal::BeginLevelLoad
 void idSoundSystemLocal::BeginLevelLoad()
 {
 	insideLevelLoad = true;
+	// Drop cached render-world portal areas on every sound world (including
+	// menuSoundWorld, which survives level teardown while sharing session->rw).
+	for( int i = 0; i < soundWorlds.Num(); i++ )
+	{
+		if( soundWorlds[i] != NULL )
+		{
+			soundWorlds[i]->InvalidatePortalAreaCaches();
+		}
+	}
 	// Clear the marks but keep the data, so samples the next level shares with this
 	// one are not decoded again; EndLevelLoad frees the rest.
 	for( int i = 0; i < samples.Num(); i++ )

@@ -15,7 +15,7 @@ The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0
 | Tab | What it holds |
 |---|---|
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
-| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate |
+| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, Variable Refresh Rate (VRR), HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate, Low Latency (NVIDIA Reflex / AMD Anti-Lag on Vulkan) |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
 | **Effects** | Lighting: Shadows, character self-shadows, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
 | **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
@@ -236,7 +236,11 @@ Notes:
 
 **Settings → Display → Screen → V-Sync** locks frames to your display's refresh to stop tearing. It applies as soon as you press **Apply Changes**, with no restart and no keep-or-revert question.
 
-Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. With V-Sync on and a variable-refresh display (G-Sync, FreeSync), cap a few frames under the refresh rate, for example `com_maxfps 237` on a 240 Hz display, so frames never wait for the next refresh. A minimized or hidden window draws at most 60 frames a second.
+Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. A minimized or hidden window draws at most 60 frames a second.
+
+**Variable Refresh Rate (after 0.15.0):** turn on **Settings → Display → Screen → Variable Refresh Rate** (`r_vrr 1`) on G-SYNC, FreeSync and Adaptive-Sync monitors. It applies at once on both Vulkan and OpenGL: openQ4 keeps V-Sync enabled and automatically caps presentation slightly below your display's active refresh rate (for example 138 FPS at 144 Hz or 224 FPS at 240 Hz, unless you set a lower `com_maxfps`), eliminating tearing without hitting the fixed-refresh V-Sync latency wall.
+
+**Low Latency (after 0.15.0, Vulkan):** choose **Settings → Display → Screen → Low Latency** (`r_lowLatency`) to minimize the CPU-to-GPU render queue on supported GPUs. On NVIDIA GPUs (`VK_NV_low_latency2`, NVIDIA Reflex), **On** (`1`) aligns frame start just before GPU completion and **On + Boost** (`2`) also requests higher GPU clocks. On AMD GPUs (`VK_AMD_anti_lag`, AMD Anti-Lag), **On** (`1`) enables driver input-to-present pacing. Changes take effect immediately; run `rendererLowLatencyInfo` in the console (or set `r_lowLatencyStats 1` on NVIDIA Reflex) to inspect driver-reported pipeline timings.
 
 On a Steam Deck, openQ4 applies a Deck-friendly cap while `com_maxfps` is still at its default of 240; any other value you set is kept. See the [Steam Deck guide](steam-deck.md#performance).
 
@@ -487,16 +491,19 @@ Set them on the main menu's **Multiplayer → Preferences** page, on the **Appea
 | Setting | Default | What it does |
 |---|---:|---|
 | `cl_player_outline_enemy` | `0` | Opponent outline strength (`0` to `1`). |
-| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls. |
+| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls (dimmed behind cover). |
 | `cl_player_outline_width` | `2.0` | Outline width in screen pixels (`0.5` to `6.0`). |
-| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a glow around the edge of the body. |
+| `cl_player_outline_through_walls` | `1` | Through-wall outlines: `0` never (line of sight only), `1` teammates and spectators, `2` spectators only. Not in the menus. |
+| `cl_player_outline_distance_fade` | `1` | Gently tapers wide outlines at long distance (`320`–`1600` units) down to at least `1` px so distant silhouettes stay crisp. Not in the menus. |
+| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a hue-preserving edge glow around the body. |
 | `cl_player_rimlight_team` | `0` | Teammate rim-light strength (`0` to `1`). |
-| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (red, green, blue from `0` to `1`). |
-| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour. |
+| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name like `red` or `cyan`). |
+| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name). |
 | `cl_player_brightskin_enemy` | `0` | Opponent bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_team` | `0` | Teammate bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_enemy_color` | `1 0.05 0.02` | Opponent bright-skin colour. |
 | `cl_player_brightskin_team_color` | `0.05 1 0.22` | Teammate bright-skin colour. |
+| `r_playerOutlineOccludedAlpha` | `0.55` | Opacity multiplier for behind-wall segments of see-through outlines (`0` hides occluded segments, `1` matches visible strength). Not in the menus. |
 | `r_playerRimlightPower` | `2.0` | Rim-light falloff (`0.25` to `8.0`); higher keeps the glow tight to the outline. Not in the menus. |
 | `r_playerRimlightFloor` | `0` | Tints the whole body by this fraction of the rim strength (`0` to `1`), so a player facing you is still tinted. Not in the menus. |
 
@@ -510,8 +517,8 @@ seta cl_player_outline_width 2.0
 
 Notes:
 
-- The outline is a ring of constant width just outside the player's silhouette, at any distance and on any screen shape.
-- Only teammate outlines show through walls, so you can find allies anywhere on the map. Rim light and bright skins only appear where you can actually see the player.
+- The outline is a screen-space silhouette ring that holds its pixel width across any aspect ratio and smoothly tapers at long distance when `cl_player_outline_distance_fade 1` is enabled.
+- By default (`cl_player_outline_through_walls 1`), teammate and spectator outlines show through walls with occluded segments dimmed by `r_playerOutlineOccludedAlpha` (`0.55`), while visible opponent outlines always take priority over behind-wall allies. Rim light and bright skins stay depth-tested, and opponents carrying Invisibility are never highlighted.
 - The rim light needs GLSL shader support; without it the console says so once, and the outline and bright skin still work. Without GLSL the outline width is approximate.
 - Bots are treated like any other player.
 - `r_skipPlayerVisibilityEffects 1` turns all three effects off, for clean screenshots or comparisons. If a setting seems to do nothing, `g_showPlayerVisibilityEffects 1` prints whether the effects reached each player, or why they were skipped.
@@ -609,6 +616,12 @@ Settings ("console variables") can be typed in the console or added to your conf
 | Setting | Default | What it does |
 |---|---:|---|
 | `r_swapInterval` | `0` | V-Sync: `0` off, `1` on. |
+| `r_vrr` | `0` | Variable refresh rate pacing (after 0.15.0): `1` keeps V-Sync on and caps just below the display's active refresh rate for G-SYNC, FreeSync and Adaptive-Sync displays. |
+| `r_lowLatency` | `0` | Vulkan low-latency frame pacing (after 0.15.0): `0` off, `1` on (NVIDIA Reflex / AMD Anti-Lag), `2` on + boost (NVIDIA Reflex higher GPU clocks; acts as `1` on AMD Anti-Lag). |
+| `r_lowLatencyStats` | `0` | Diagnostic (Vulkan NVIDIA Reflex): `1` logs periodic driver pipeline latency timings (works with `r_lowLatency 0` for A/B comparison). |
+| `r_lowLatencyAvailable` | (read-only) | `1` when the active Vulkan device supports `VK_NV_low_latency2` or `VK_AMD_anti_lag`. |
+| `r_lowLatencyStatus` | (read-only) | Low-latency capability token: `reflex`, `antilag`, `requires_vulkan` or `unsupported`. |
+| `rendererLowLatencyInfo` | | Prints VRR state, active Vulkan low-latency backend and the latest driver latency report. |
 | `com_maxfps` | `240` | Frame-rate cap; `0` removes it. |
 | `com_steamDeckAutoFrameCap` | `1` | On a Steam Deck, applies a Deck-friendly cap while `com_maxfps` is still `240`. `0` turns this off. |
 | `com_steamDeckFrameCap` | `0` | The Steam Deck cap; `0` uses the display's refresh rate within a Deck-friendly range. |
@@ -617,6 +630,29 @@ Settings ("console variables") can be typed in the console or added to your conf
 | `g_presentationInterpolation` | `1` | Draws motion between game ticks; `0` returns to the 60 Hz tick. |
 | `in_presentationView` | `0` | `1` turns on late look. |
 | `com_latencyFlash` | `0` | Draws a white bar down the left edge on the first frame after you fire, for click-to-screen latency testers such as NVIDIA LDAT or OSLTT. Leave off for play. |
+
+### Tone mapping, color grading and dithering
+
+All off (`0`) or neutral by default; changes apply on the next frame across OpenGL and Vulkan (after 0.15.0).
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `r_dither` | `0` | Opt-in 64×64 triangular-PDF blue-noise output dithering (`1` on) that removes 8-bit luminance banding in dark interiors, fog, and volumetric haze. Automatically bypassed when HDR10/scRGB display output (`r_hdrOutput`) is active. |
+| `r_ditherStrength` | `1.0` | Blue-noise dithering amplitude in 8-bit quantization steps (`0.0` to `2.0`; `1.0` = `±1/255` TPDF). |
+| `r_hdrToneMapCurve` | `0` | Filmic tone-mapping curve when `r_hdrToneMap 1`: `0` Stock (default), `1` ACES Filmic, `2` AgX, `3` Khronos PBR Neutral, `4` Extended Reinhard. |
+| `r_hdrHighlightKnee` | `0.5` | Highlight compression shoulder start (`0.1` to `0.95`), also aligned with Vulkan HDR10/scRGB shoulder expansion. |
+| `r_hdrOverbrightHeadroom` | `0.0` | Additive self-illumination/emissive overbright headroom (`0.0` to `1.0`) preserving detail in very bright plasma, fire and strobe peaks. |
+| `r_hdrScotopic` | `0` | Opt-in scotopic low-light eye-adaptation cues (`1` on): subtle cool Purkinje shadow desaturation and fine low-light blue-noise grain coupled to adapted exposure. |
+| `r_hdrScotopicStrength` | `0.35` | Maximum scotopic Purkinje shadow desaturation strength (`0.0` to `1.0`). |
+| `r_hdrScotopicGrain` | `0.018` | Low-light scotopic blue-noise grain amplitude (`0.0` to `0.15`). |
+| `r_hdrScotopicThreshold` | `0.12` | Adapted scene luminance threshold below which scotopic cues ramp in when `r_hdrAutoExposure 1` (`0.01` to `1.0`). |
+| `r_hdrColorGradeLut` | `0` | Opt-in CPU-baked 3D color-grading strip LUT: `0` Off, `1` Identity / Custom 3-Band, `2` Strogg Cold Steel, `3` Marine Warm Amber, `4` High-Contrast Filmic, `5` Bleach Bypass. |
+| `r_hdrLutStrength` | `1.0` | Blend factor for the active 3D color-grading LUT (`0.0` to `1.0`). |
+| `r_hdrLutBlackLevel` | `0.0` | Black-level lift/crush inside the baked 3D LUT (`-0.25` to `0.25`). |
+| `r_hdrLutShadows` | `"1.0 1.0 1.0"` | 3-band shadow RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutMidtones` | `"1.0 1.0 1.0"` | 3-band midtone RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutHighlights` | `"1.0 1.0 1.0"` | 3-band highlight RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutBlendMode` | `0` | 3D LUT blend operator: `0` Normal, `1` Soft Light, `2` Overlay. |
 
 ### Renderer
 

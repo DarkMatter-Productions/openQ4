@@ -7,7 +7,7 @@
 1. blender_bake.py bakes ambient occlusion, object-space normals, positions
    and UV coverage per material from the expansion's model (Blender 4.x,
    Cycles).
-2. paint.py paints the colour, specular and glow masters from those bakes.
+2. paint.py paints the colour, specular, height and glow masters from those bakes.
 3. --preview renders a turnaround with blender_preview.py for inspection.
 4. --export copies the masters into content/baseoq4/pak3.
 
@@ -47,6 +47,10 @@ def texture_sets(drop, out, painted):
         if painted:
             entry["diffuse"] = os.path.join(out, name + ("_d.tga" if mid == "02" else "_d.jpg"))
             entry["specular"] = os.path.join(out, name + "_s.jpg")
+            if mid != "04":
+                entry["height"] = os.path.join(out, name + "_h.tga")
+                # Approximate the material's height scale in model units.
+                entry["distance"] = {"01": 4 / 19, "02": 3 / 14, "03": 3 / 7}[mid]
             if mid == "02":
                 entry["alphatest"] = 0.5
             glow = os.path.join(out, name + "_glow.jpg")
@@ -83,7 +87,7 @@ def main():
 
     bake_sets = os.path.join(args.work, "bake_textures.json")
     json.dump(texture_sets(drop, out, False), open(bake_sets, "w"), indent=1)
-    run([blender, "-b", "--factory-startup", "--python", os.path.join(HERE, "blender_bake.py"), "--",
+    run([blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", os.path.join(HERE, "blender_bake.py"), "--",
          "--mesh", mesh, "--tex", bake_sets, "--out", os.path.join(args.work, "bake"),
          "--res", "01=1024,02=512,03=1024,04=512", "--samples", "128"])
 
@@ -93,7 +97,7 @@ def main():
     if args.preview:
         preview_sets = os.path.join(args.work, "preview_textures.json")
         json.dump(texture_sets(drop, out, True), open(preview_sets, "w"), indent=1)
-        run([blender, "-b", "--factory-startup", "--python", os.path.join(HERE, "blender_preview.py"), "--",
+        run([blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", os.path.join(HERE, "blender_preview.py"), "--",
              "--mesh", mesh, "--tex", preview_sets, "--out", os.path.join(args.work, "preview"),
              "--engine", "cycles", "--samples", "48", "--res", "720",
              "--views", "front34,back34,f2,b2,custom:270:15:2.6:-15:-12:56,custom:60:25:2.4:-6:-10:48"])

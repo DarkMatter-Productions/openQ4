@@ -4,10 +4,14 @@
 - An armoured marine's two squad patches are its decal_rhino surfaces, swapped
   by a squad skin. Quake 4 draws nine squads; openQ4 draws Falcon (The
   Awakening's squad, which still wore Viper's patch from before its renaming),
-  Fox and Hades with tools/assets/awakening_squad_patches.py into pak3.
+  Fox, Atlas, Hades and Razor from their shared vector layers in
+  docs/dev/ui/atlas/scripts/squad-patches.js via
+  tools/assets/awakening_squad_patches.py into pak3.
 - Each openQ4 skin swaps both patches for openQ4 decal materials, which blend
   like retail's (double-strength modulate, so their 128 grey is invisible) and
   whose images are 256x256 true-colour TGAs the generator reproduces.
+- The Falcon HUD radio stencil in tools/ui/hud_atlas_symbols.json stays in sync
+  with the Falcon glyph in docs/dev/ui/atlas/scripts/squad-patches.js.
 - idEntity::Spawn calls Awakening_ApplySquadPatch after the persona's keys are
   copied (persona_viper sets the Viper skin) and before the skin is parsed.
   It acts only in The Awakening's single player, picks the skin from the
@@ -18,6 +22,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -30,10 +35,12 @@ MATERIALS = PAK3 / "materials" / "awakening_squad_patches_openq4.mtr"
 SKINS = PAK3 / "skins" / "openq4_awakening_squads.skin"
 IMAGES = PAK3 / "models" / "openq4" / "awakening" / "marine"
 GENERATOR = ROOT / "tools" / "assets" / "awakening_squad_patches.py"
+ATLAS = ROOT / "docs" / "dev" / "ui" / "atlas" / "scripts" / "squad-patches.js"
+HUD_SYMBOLS = ROOT / "tools" / "ui" / "hud_atlas_symbols.json"
 PATCHES = ROOT / "src" / "game" / "awakening" / "SquadPatches.inl"
 ENTITY = ROOT / "src" / "game" / "Entity.cpp"
 GAME_LOCAL = ROOT / "src" / "game" / "Game_local.cpp"
-SQUADS = ["falcon", "fox", "hades"]
+SQUADS = ["falcon", "fox", "atlas", "hades", "razor"]
 # Quake 4's own squad skins and the language-table ids its maps use for them.
 RETAIL = {
     "Viper": "#str_400233", "Eagle": "#str_400266", "Raven": "#str_400230", "Wolf": "#str_400260",
@@ -111,8 +118,22 @@ def main() -> int:
     check('#include "awakening/SquadPatches.inl"' in GAME_LOCAL.read_text(encoding="latin-1"),
           "Game_local.cpp must compile SquadPatches.inl")
 
+    atlas_text = ATLAS.read_text(encoding="utf-8")
+    atlas_match = re.search(r"A\.SQUADS\s*=\s*(\{.*?\});", atlas_text, re.S)
+    check(atlas_match is not None, "A.SQUADS registry is missing from squad-patches.js")
+    if atlas_match is not None:
+        atlas_squads = json.loads(atlas_match.group(1))
+        for squad in SQUADS:
+            entry = atlas_squads.get(squad)
+            check(entry is not None and bool(entry.get("layers")), f"atlas squad {squad} must declare vector layers")
+        hud_symbols = json.loads(HUD_SYMBOLS.read_text(encoding="utf-8"))
+        falcon_glyph = atlas_squads.get("falcon", {}).get("glyph")
+        hud_falcon = hud_symbols.get("icons", {}).get("squad_falcon", {}).get("svg")
+        check(bool(falcon_glyph) and falcon_glyph == hud_falcon,
+              "squad_falcon in hud_atlas_symbols.json must match A.SQUADS.falcon.glyph")
+
     try:
-        import PIL  # noqa: F401
+        from PIL import Image
     except ImportError:
         print("awakening_squad_patch_contract: Pillow unavailable, generator reproduction skipped")
     else:
@@ -124,6 +145,9 @@ def main() -> int:
                     fresh = hashlib.sha256((Path(out) / name).read_bytes()).hexdigest()
                     committed = hashlib.sha256((IMAGES / name).read_bytes()).hexdigest()
                     check(fresh == committed, f"generator does not reproduce {name}")
+                    im = Image.open(IMAGES / name).convert("RGB")
+                    corners = [im.getpixel(pt) for pt in ((0, 0), (255, 0), (0, 255), (255, 255))]
+                    check(all(c == (128, 128, 128) for c in corners), f"{name} corners must be exact 128 neutral grey")
 
     if failures:
         for failure in failures:

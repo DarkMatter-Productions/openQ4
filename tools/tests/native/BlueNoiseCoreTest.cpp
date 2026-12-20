@@ -150,12 +150,66 @@ void TestTemporalPhase() {
 	}
 }
 
+void TestTriangularDitherDistribution() {
+	// Zero-mean symmetric triangular PDF on [-1, +1] with variance ~1/6.
+	const std::vector<uint8_t> &bn = BlueNoiseCore_CachedRGBA8();
+	for ( int ch = 0; ch < 3; ++ch ) {
+		double sum = 0.0;
+		double sumSq = 0.0;
+		for ( int i = 0; i < OPENQ4_BLUE_NOISE_TEXELS; ++i ) {
+			const float u = static_cast<float>( bn[ static_cast<size_t>( i ) * 4u + static_cast<size_t>( ch ) ] ) * ( 1.0f / 255.0f );
+			const float tri = BlueNoiseCore_UniformToTriangular( u );
+			Check( tri >= -1.0f && tri <= 1.0f, "TPDF sample bounded in [-1, 1]" );
+			sum += tri;
+			sumSq += tri * tri;
+		}
+		const double mean = sum / static_cast<double>( OPENQ4_BLUE_NOISE_TEXELS );
+		const double var = sumSq / static_cast<double>( OPENQ4_BLUE_NOISE_TEXELS ) - mean * mean;
+		Check( std::fabs( mean ) < 0.01, "TPDF blue noise mean near zero" );
+		Check( std::fabs( var - ( 1.0 / 6.0 ) ) < 0.015, "TPDF blue noise variance near 1/6" );
+	}
+
+	// Sub-LSB midpoint ramp (k + 0.5)/255 quantized after TPDF blue noise must
+	// reproduce the true floating-point luminance cleanly without bias, while
+	// exact black (0.0) and exact white (1.0) remain untouched.
+	const float targetCode = 12.5f;
+	const float targetFloat = targetCode / 255.0f;
+	double quantSum = 0.0;
+	int countLo = 0, countHi = 0;
+	for ( int i = 0; i < OPENQ4_BLUE_NOISE_TEXELS; ++i ) {
+		float rgb[ 3 ] = { targetFloat, targetFloat, targetFloat };
+		const float sample[ 3 ] = {
+			static_cast<float>( bn[ static_cast<size_t>( i ) * 4u + 0u ] ) * ( 1.0f / 255.0f ),
+			static_cast<float>( bn[ static_cast<size_t>( i ) * 4u + 1u ] ) * ( 1.0f / 255.0f ),
+			static_cast<float>( bn[ static_cast<size_t>( i ) * 4u + 2u ] ) * ( 1.0f / 255.0f )
+		};
+		BlueNoiseCore_ApplyTriangularDither( rgb, sample, 0.0f, 1.0f / 255.0f );
+		const int q = static_cast<int>( std::floor( rgb[ 0 ] * 255.0f + 0.5f ) );
+		quantSum += q;
+		if ( q == 12 ) {
+			++countLo;
+		} else if ( q == 13 ) {
+			++countHi;
+		}
+	}
+	const double avgQuant = quantSum / static_cast<double>( OPENQ4_BLUE_NOISE_TEXELS );
+	Check( std::fabs( avgQuant - targetCode ) < 0.04, "TPDF dithered quantization reproduces sub-LSB midpoint without bias" );
+	Check( countLo > 1500 && countHi > 1500, "TPDF dither populates both neighboring 8-bit codes cleanly" );
+
+	float endpoints[ 3 ] = { 0.0f, 1.0f, 0.5f };
+	const float bnFixed[ 3 ] = { 0.9f, 0.1f, 0.8f };
+	BlueNoiseCore_ApplyTriangularDither( endpoints, bnFixed, 0.0f, 1.0f / 255.0f );
+	Check( endpoints[ 0 ] == 0.0f && endpoints[ 1 ] == 1.0f, "TPDF dither preserves exact black and white endpoints" );
+	Check( endpoints[ 2 ] != 0.5f, "TPDF dither perturbs interior codes" );
+}
+
 } // namespace
 
 int main() {
 	TestBlueNoiseDeterminismAndDistribution();
 	TestVogelDiskAndIncrementalStepping();
 	TestTemporalPhase();
+	TestTriangularDitherDistribution();
 	if ( gFailures != 0 ) {
 		std::fprintf( stderr, "BlueNoiseCoreTest: %d failure(s)\n", gFailures );
 		return 1;

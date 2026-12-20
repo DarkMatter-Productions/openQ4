@@ -12,6 +12,43 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Linux GCC build and MCC Landing cannon chair dismount fixes (#281, #282), 20 December 2026
+
+- **Fixed the Linux GCC release build failure in retained vector rendering (#281) and the `game/mcc_landing` cannon control chair dismount regression (#282) (zero savegame or network wire format changes).**
+  - **Issue #281 (`src/ui/retained/VectorElement.cpp`):** added the missing `#include <cstring>` header required by strict libstdc++ on Linux GCC for `std::memcpy` in `VectorGeometry::Render`, and guarded the copy against empty index arrays.
+  - **Issue #282 (`src/game/Player.cpp`, `src/game/Misc.cpp`):** converted world teleport destinations (and the single-player `GetFloorPos()` snap) through `GetLocalCoordinates()` before calling `SetOrigin()` in `idPlayer::Teleport()`, `idPlayer::Event_ExitTeleporter()`, and `idPlayerStart::Teleport()`. On `game/mcc_landing`, `gunChairDone()` triggers `$gunExitPoint` immediately after `$player1.exitVehicle(1)` without a `sys.waitFrame()` while `player1` is still bound to `gunChair`; after `ba691fc29` fixed `idPhysics_Player::SetOrigin()` to link the clip model at `current.origin`, passing world coordinates directly caused `SetOrigin()` to treat them as a bind-local offset (`(8080, -4021, 288.25)`), so the subsequent forced exit dropped the player outside world bounds at `(7980, -4021, 288.25)`.
+  - **Verification:** `tools/tests/bound_teleport_coordinates_contract.py`, `tools/tests/repository_path_portability.py`, `tools/tests/ai_combat_parity_contract.py`, and full Ubuntu 24.04 GCC 13.3.0 `--buildtype=release --wrap-mode=forcefallback` build pass; live Windows x64 `Cannon_Trouble.save` repro verified entering `gunChair`, destroying the doors, dismounting cleanly inside the control room at `(6028, 2000, 144.25)` (`bind=none`, zero out-of-bounds warnings), and walking freely across the floor (`(6028, 2000, 144.25)` → `(6147.88, 2000, 144.25)`).
+
+## Filmic blue-noise output dithering, selectable tone mappers, scotopic adaptation & 3D color-grading LUTs (REN-15, REN-27), 20 December 2026
+
+- **Added opt-in filmic blue-noise SDR output dithering (`REN-15`) and selectable filmic HDR tone-mapping curves, scotopic low-light eye adaptation, and 3D color-grading strip LUTs (`REN-27`) across OpenGL and Vulkan with byte-identical default rollback (`0` changed pixels) and `VK-08` HDR10/scRGB alignment.**
+  - **Shared clean-room math & native unit tests (`src/renderer/FilmicToneMapCore.h`, `src/renderer/BlueNoiseCore.h`, `src/renderer/HDRExposureCore.h`, `tools/tests/native/FilmicToneMapCoreTest.cpp`, `tools/tests/native/BlueNoiseCoreTest.cpp`):** added endpoint-preserving triangular-PDF (TPDF) blue-noise dithering on the shared 64×64 periodic Void-and-Cluster `_blueNoise` tile, selectable tone-mapping curves (**Stock 0**, **ACES 1**, **AgX 2**, **Khronos PBR Neutral 3**, **Extended Reinhard 4**) with configurable highlight knee (`r_hdrHighlightKnee`), additive overbright headroom (`r_hdrOverbrightHeadroom`), and `VK-08` shoulder-knee alignment (`FilmicToneMap_HDRExpansionKnee`), scotopic low-light Purkinje desaturation + dark blue-noise grain (`HDRExposure_ScotopicFactor`, `r_hdrScotopic*`), and a CPU-baked `256×16` RGBA8 3D-in-2D color-grading strip LUT generator (identity + 4 built-in presets: Strogg Cold Steel, Marine Warm Amber, High-Contrast Filmic, Bleach Bypass; custom 3-band shadows/midtones/highlights, black level, and Normal/Soft Light/Overlay blend modes).
+  - **OpenGL & Vulkan integration (`content/baseoq4/pak0/glprogs/bloom.fs`, `src/renderer/draw_common.cpp`, `src/renderer/ScenePackets.cpp`, `src/renderer/Vulkan/shaders/{post_bloom_composite,display_color_mapping,hdr_output}.frag`, `post_shaders_spv.h`, `display_color_mapping_spv.h`, `hdr_output_spv.h`, `vk_PostProcess.cpp`, `vk_GuiExecutor.cpp`, `vk_ExecutorHooks.h`):** wired all 16 default-off/neutral CVars (`r_dither*`, `r_hdrToneMapCurve`, `r_hdrHighlightKnee`, `r_hdrOverbrightHeadroom`, `r_hdrScotopic*`, `r_hdrColorGradeLut`, `r_hdrLut*`) into both backends using an 8-set-safe `set 7` auxiliary descriptor layout and stall-free active-cmd-buffer LUT upload with `VK_Device_DeferDestroy` retirement on Vulkan, automatic `VK-08` HDR10/scRGB bypass for `r_dither`, and `gfxInfo` / `rendererVulkanHDRInfo` reporting.
+  - **Verification:** `openq4-blue-noise-core`, `openq4-filmic-tonemap-core`, `vk_shader_header_pin.py`, `vk_display_color_mapping_shader_pin.py`, `vk_display_color_mapping.py`, `hdr_postprocess_math.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; staged Windows x64 OpenGL & Vulkan runs (RTX 4060, `r_vkValidation 1`, `r_ignoreGLErrors 0`, `0` errors) pass `tools/tests/renderer_filmic_tonemap_dither.py` (`0` changed pixels on live rollback, static repeats, and `vid_restart`; `-27.3%` GL / `-27.4%` Vulkan dark flat-banding reduction; `0.005–0.006` identity LUT drift; `0.25–0.74` level GL/Vulkan parity; byte-identical `VK-08` HDR10 PFM dither bypass; `+0.024–0.031 ms` dither and `+0.034–0.043 ms` AgX isolated 2560×1440 Vulkan composite cost) and `tools/tests/renderer_hdr_output.py` (`20/20` at `100.0000%`). See [REN-15 / REN-27](roadmap/modern-rendering.md) and [display-settings.md](../user/display-settings.md).
+
+## Level-load cache v2 single-container bundles and default-on promotion (CORE-10), 20 December 2026
+
+- **Promoted `com_levelLoadModernization` past experimental to default `1` via single-container per-map `.oqcb` cache bundles (`com_levelLoadCacheBundle 1`, zero `GAME_API_VERSION` / `RENDER_API_VERSION` / savegame / wire changes).**
+  - **Single-container `.oqcb` bundle format & zero-inflate VFS probe (`src/framework/LevelLoadCacheFormat.{h,cpp}`, `LevelLoadCacheManager.cpp`, `FileSystem.cpp`, `Common.cpp`):** consolidated generated render-model, render-world, collision and animation caches into one 4 KiB-aligned, `CRC32C`-verified, read-only memory-mapped bundle per map under `<fs_cachepath>/<gameDir>/generated/bundles/*.oqcb` (replacing ~1,018 loose NTFS files per map), written once asynchronously off the load critical path and cleanly unmapped prior to atomic promotion and in-game `clearCache`; added `FS_ProbeLevelLoadSourceIdentity` for zero-inflate VFS validation and Step 2 of `Common_MigrateLegacyReleaseDefaults` to migrate archived 0.15.0 `com_levelLoadModernization 0` configs to `1` once while honoring explicit `+set com_levelLoadModernization 0` command-line overrides.
+  - **Worker-parallel & zero-copy owner codecs (`src/game/anim/Anim.{h,cpp}`, `src/renderer/Model.{h,cpp}`, `Model_md5.cpp`, `Model_md5r.cpp`, `RenderWorld_load.cpp`, `src/cm/CollisionModel_files.cpp`):** added worker-safe `ParseGeneratedAnimFromBuffer` / `SerializeGeneratedAnimBuffer` for parallel `.oqcb` animation encode/decode inside `PrefetchAnimsParallel`, parallel `localModels` render-world encoding with zero-copy `ReadZeroCopySlice` warm reads, buffered 8 KiB / batched little-endian MD5 model encoding, and flat pointer-index / Floyd-cycle / zero-virtual-call collision caching.
+  - **Verification:** `openq4-level-load-cache-format`, `openq4-level-load-pipeline`, `level_load_cache.py`, `pure_level_load_cache_contract.py --mutations` (`25` mutations), `generated_animation_cache.py`, `performance_cvar_defaults.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; Windows x64 `game/airdefense1` cut cold overhead from `+38.2%` to within the `≤ 5%` promotion bar (`-5.68%` to `+0.52%` on Vulkan) while cutting warm load time **-27.3% to -42.3%** (Vulkan) and **-21.7% to -36.7%** (OpenGL) (`1,205/1,205` bundle hits, `1` `.oqcb` `99.85 MiB` + `1` `.oqpm` `0.56 MiB`); 24-load (3-lap × 8-map `mp/q4dm1..8`) dedicated tours ran **-21.2%** faster warm under normal LRU (`-60.7%` under `com_purgeAll 1`) and **-28.0%** faster on fresh `mp/q4dm1` boot; live payload bit-flip, half-truncation, corrupt manifest, multi-map + `clearCache` (`0` locked `.oqcb` files), and `si_pure 1` server/client (`0` hits/writes) drills plus Vulkan `0` vs `1` visual-parity captures all pass with `0` errors.
+
+## The Awakening’s Strogg chaingun turret, 19 December 2026
+
+- The turret in Stranarus Trench and the prison now shows its armour plates
+  and worn edges even in deep shadow. From the gunner’s seat you can see the
+  feed rails, brass cartridges and heat vents above the drum. The red sensor
+  sits inside its metal bezel.
+- Install the matching client and Awakening pack together. Your expansion
+  files, saves and controls stay as they are.
+
+## UI-driven Advanced Map Cycles, In-Game Queue & Match Summary Map Pick, 17 December 2026
+
+- **Delivered full, seamless UI-driven multi-mode map cycle authoring, runtime execution, in-game click-to-queue / cycle advancement, and interactive end-of-match Map Pick voting across desktop, touch (phone & tablet), and VR (zero network wire or savegame format changes).**
+  - **Shared `mpMapCycle` playlist core & live multi-mode execution (`src/idlib/MapCycle.{h,cpp}`, `src/game/mp/MapDatabaseHost.{h,cpp}`, `src/game/Game_local.cpp`, `src/game/MultiplayerGame.{h,cpp}`, `src/framework/async/AsyncNetwork.cpp`, `src/framework/ArenaCampaign.cpp`):** added structured `mapcycles/<slug>.cycle` playlists (`version 1`, title, `bounds 0|1`, up to 64 ordered steps with per-step `gametype`, `preset`, `scorelimit`, `timelimit`, `players <min> <max>`, `enabled`, and validated `set` overrides, supporting repeated maps with distinct rules); wired `g_mapCycleFile`, `si_nextMapInfo`, `si_mapPickVotes`, `si_mapQueue`, `si_mapQueueOpen`, `si_cycleMeta`, and `mapdb cycle`; ensured clean CVar reversion on every step transition and server shutdown, clean `MapRestart()` reloads across cross-mode and repeat-map cycle steps, `Net_CaptureServerReloadCVars` preservation across `game_sp -> game_mp` and `q4xbase` reloads, and offline Arena campaign isolation; and exposed in-game click-to-queue (`mpQueueMap`, `mpQueueClear`), admin cycle skip (`mpAdminNextMap`), and summary map voting (`mpSummaryPick`).
+  - **Start Server Map Cycle Builder & In-Game MP UI (`src/framework/Session_local.h`, `Session.cpp`, `Session_menu.cpp`, `UserInterfaceRetained.cpp`, `tools/ui/retained_create_server.py`, `retained_mp_menus.py`, `retained_mp_admin.py`, `retained_mp_summary.py`, `retained_touch_mp.py`, `retained_tooltips.py`, all 12 `*_openq4.lang` `#str_234300..#str_234348`, `docs/user/server-setup.md`, `docs/dev/roadmap/multiplayer.md`):** added the Start Server Map Cycle Builder drawer (and dedicated touch `CYCLE` tab) with 6 built-in templates + saved `.cycle` presets, automatic `_active.cycle` and legacy `si_mapCycle` sync, cross-mode **All Maps** browsing with live `#N` / `xN` badges, hero `+` quick-add and `CYCLE N` pill, concise icon-only toolbar (`+`, Shuffle, Save, Delete, Clear), `BOUNDS`/`QUEUE`/`PICK` toggle chips, 32-step playlist cards, and `STEP RULES`, `SAVE MAP CYCLE`, and `DELETE CYCLE` modals; upgraded Escape/Welcome **Server** with clickable rotation chips showing per-step mode/preset metadata, `NEXT` indicator, and live `QUEUE` summary + `CLEAR` bar; added **Next in Cycle** to Escape **Admin → Server**; and added the 3-card **VOTE NEXT MAP** levelshot strip with live vote badges to **Match Summary** (desktop & touch).
+  - **Verification:** `tools/tests/mp_map_cycle_contract.py` (wired into `tools/validation/openq4_validate.py`, including standalone `-Wall -Wextra -Werror` C++17 `MapCycle.cpp` test suite), `mp_map_database_contract.py`, `mp_create_server_contract.py`, `ui_retained_gate.py` (`1084` gate + `128` server card + `180` loading hold + `203` prompt glyph checks), `build_retained_screens.py --check`, `repository_path_portability.py`, and all 8/8 native Meson UI suites (`openq4-ui-retained-screens-{menus,pages,mp-pages,pointer-reach}`, `openq4-ui-retained-safe-area-{menus,pages}`, `openq4-ui-retained-touch`, `openq4-ui-retained-summary`) pass; live staged `.install/openQ4-client_x64.exe` & `openQ4-ded_x64.exe` runs verified `mp_map_rotation_smoke.py` (`47/47` checks), 4-step live multi-mode cycle launch & transitions (`DM q4dm1 -> CTF instactf q4ctf1 -> DM rocketarena q4dm1 (repeat map) -> Team DM q4dm5`) with full CVar reversion on step change and disconnect, live Escape Server queue bar & Admin Next in Cycle, live Match Summary 3-card `VOTE NEXT MAP` intermission voting (`0` retained-GUI errors), and visual inspection across 16:9, 21:9, 4:3, portrait 9:16, 150% text scale, VR, touch phone portrait, and touch tablet landscape.
+
 ## Weapon scope cold/warm optimization & cross-engine efficiency round, 15 December 2026
 
 - **Eliminated weapon scope cold-start hitches and steady-state framerate drops across Machinegun, Railgun, Nailgun, and vehicle scopes alongside a cross-engine renderer, game/BSE, collision, audio, and framework optimization round (zero savegame or network wire format changes).**
@@ -2502,8 +2539,9 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Viper to Falcon late in development, but its marines still wore the Viper
   squad's patch, and most marines from other squads wore Rhino's, Kane's squad
   from Quake 4. Every armoured marine now wears the patch of the squad shown
-  when you aim at them. Quake 4 never drew Falcon, Fox or Hades patches, so
-  openQ4 adds its own.
+  when you aim at them. Quake 4 never drew Falcon, Fox, Atlas, Hades or Razor
+  patches, so openQ4 adds its own in the flat-color military style of retail
+  Quake 4's squads, matching the Falcon radio stencil on the Remastered HUD.
 - **What to do.** Nothing. Marines already in a save keep the patch they had.
 - Evidence: hidden probes on m01, M03, m04, m06 and the m06 invasion, a
   Quake 4 control and screenshots; `awakening_squad_patch_contract.py`.
@@ -16051,6 +16089,26 @@ heading. It is not the contents of the 14 September 2026 release. See the
   shows its address, its players and its settings (map, time limit, the
   match's frag, capture or round limit, team damage, team autobalance, pure
   and spectators). openQ4 had kept the card hidden.
+
+- The rebuilt server browser has been streamlined to a modern widescreen-aware
+  Master-Detail workspace with a docked Server Inspector, a dedicated Favorites
+  tab alongside Internet and LAN, unified inline search (matching server names,
+  maps, game types and connected players), concise iconic toolbar actions with
+  tooltips in place of wordy button stacks, one-click Copy IP, and three layout
+  modes persisted in `ui_browserView` (`0` compact table, `1` media list, `2`
+  graphical map-art tiles) that adapt across 4:3, 16:9, 21:9/32:9, portrait,
+  mobile touch and VR.
+
+- The rebuilt Start Server and Demos menus share the same widescreen-aware
+  Master-Detail design across desktop, portrait, mobile touch and VR. Start
+  Server pairs an adaptive graphical Map Gallery (`ui_createMapView`: tile grid
+  or compact list with thumbnails and inline map search) and live match-briefing
+  card beside tabbed settings, replacing multi-word button plates with iconic
+  Reset and Ban List controls, a concise `START` action, and `UNBAN` in the
+  shared Ban List modal. The Demos browser adds inline search, iconic Refresh
+  and Open Folder actions, a docked Demo Inspector with `PLAY` and an iconic
+  Delete control, and three layout modes persisted in `ui_demosView` (`0` table,
+  `1` media list, `2` graphical tiles).
 
 - The rebuilt server browser shows the same server card: point at a server,
   or move to it with the keyboard or a controller, to see its address,

@@ -25,10 +25,8 @@ def srgb(c):
 
 
 TONES = {
-    "steel_light": srgb((112, 114, 111)),   # brushed cover plates
-    "khaki": srgb((100, 95, 80)),           # weathered Strogg field grey
-    "bone": srgb((128, 120, 101)),          # pale armour blocks
-    "chrome": srgb((172, 172, 167)),        # machined, polished
+    "steel_light": srgb((126, 131, 127)),   # brushed cover plates
+    "chrome": srgb((151, 151, 143)),        # machined, polished
     "rubber": srgb((27, 27, 28)),
     "hose": srgb((40, 39, 38)),
     "tag_amber": srgb((196, 150, 44)),
@@ -36,7 +34,7 @@ TONES = {
     "wire_orange": srgb((178, 84, 26)),
     "wire_red": srgb((132, 36, 26)),
     "brass": srgb((176, 132, 62)),
-    "oxblood": srgb((72, 42, 34)),
+    "oxblood": srgb((108, 49, 34)),
 }
 
 
@@ -150,9 +148,8 @@ def watershed(s, seeds, region):
 
 BOLTS = {
     "01": [(0.110, 0.175), (0.145, 0.173), (0.408, 0.165), (0.424, 0.090), (0.211, 0.038),
-           (0.241, 0.037), (0.268, 0.036), (0.788, 0.064), (0.812, 0.063), (0.836, 0.062),
-           (0.581, 0.221)],
-    "03": [(0.587, 0.285), (0.568, 0.447), (0.655, 0.456), (0.664, 0.298), (0.706, 0.598),
+           (0.241, 0.037), (0.268, 0.036), (0.581, 0.221)],
+    "03": [(0.586, 0.287), (0.568, 0.447), (0.658, 0.457), (0.669, 0.301), (0.706, 0.598),
            (0.798, 0.533), (0.513, 0.951), (0.676, 0.951), (0.760, 0.945), (0.926, 0.945)],
 }
 
@@ -163,17 +160,6 @@ def bolt_heads(s, mid, rad=0.0055):
     for cu, cv in BOLTS.get(mid, []):
         out = np.maximum(out, ring(s, cu, cv, -1, rad))
     return out
-
-
-COLUMN_BANDS = [(0.688, 0.702), (0.798, 0.812), (0.907, 0.919)]
-
-
-def column_rings(s, mask):
-    """The column's three machined bands, measured on its height field."""
-    out = np.zeros((s.res, s.res), bool)
-    for v0, v1 in COLUMN_BANDS:
-        out |= box(s, 0, v0, 1, v1)
-    return ndimage.gaussian_filter((out & mask).astype(np.float32), 0.7)
 
 
 def braid(s, scale=0.0045):
@@ -207,24 +193,11 @@ def tone_regions(s, mid):
             "base": [(0.55, 0.17), (0.45, 0.205), (0.25, 0.14), (0.05, 0.12), (0.68, 0.19),
                      (0.60, 0.10), (0.30, 0.10), (0.75, 0.18), (0.40, 0.08)],
         }, gun)
-        out["steel_light"] = (regions["steel_light"], False, 0.5)
+        out["steel_light"] = (regions["steel_light"], False, 0.38)
         out["oxblood"] = (regions["oxblood"], True, 0.22)
-        shield = s.mask("shield")
-        lower = shield & ~box(s, 0, 0, 1, 0.691)
-        out["khaki"] = (lower, True, 0.2)
-        out["chrome"] = (s.island == 1, False, 0.85)            # the hinge piston under the gun
+        out["chrome"] = (s.island == 1, False, 0.58)            # the hinge piston under the gun
     if mid == "02":
         out["oxblood"] = (s.mask("hub") & (s.island == 0), True, 0.22)
-        disc = (ring(s, 0.281, 0.262, -1, 0.085) + ring(s, 0.299, 0.751, -1, 0.085)) > 0.5
-        out["steel_light"] = (disc & s.mask("drum"), False, 0.5)
-    if mid == "03":
-        band = s.mask("base") & box(s, 0.49, 0.76, 0.99, 0.99)
-        regions = watershed(s, {
-            "bone": [(0.60, 0.85), (0.60, 0.90), (0.845, 0.85), (0.845, 0.90)],
-            "oxblood": [(0.72, 0.87), (0.52, 0.87), (0.955, 0.87), (0.72, 0.80), (0.60, 0.79),
-                        (0.85, 0.79), (0.72, 0.95), (0.60, 0.95), (0.85, 0.95)],
-        }, band)
-        out["bone"] = (regions["bone"], True, 0.22)
     return out
 
 
@@ -249,12 +222,7 @@ def accent_layers(s, mid):
         layers.append((polyline(s, [(0.6996, 0.0420), (0.7146, 0.0448), (0.7276, 0.0488),
                                     (0.7390, 0.0524), (0.7472, 0.0537)], 4.0), "wire_orange", 0.35, "wire"))
         layers.append((bolt_heads(s, mid), "bolt", 0.8, "bolt"))
-    if mid == "02":
-        layers.append((ring(s, 0.281, 0.262, 0.062, 0.074) + ring(s, 0.299, 0.751, 0.062, 0.074), "chrome", 0.85, "metal"))
-        layers.append((ring(s, 0.464, 0.482, -1, 0.03), "chrome", 0.85, "metal"))
     if mid == "03":
-        column = s.mask("column")
-        layers.append((column_rings(s, column), "chrome", 0.85, "metal"))
         for cu, cv, rad in ((0.343, 0.170, 0.07), (0.083, 0.515, 0.065)):
             layers.append((ring(s, cu, cv, rad * 0.62, rad * 0.86), "chrome", 0.85, "metal"))
             layers.append((ring(s, cu, cv, -1, rad * 0.28), "brass", 0.7, "metal"))

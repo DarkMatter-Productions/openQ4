@@ -32,11 +32,14 @@ GAME_LIBS_ROOT = Path(os.environ.get("OPENQ4_GAMELIBS_REPO", ROOT)).resolve()
 PLAYER_OUTLINE_MIN_WIDTH = 0.5
 PLAYER_OUTLINE_MAX_WIDTH = 6.0
 
-# Mirror of RB_PLAYER_RIMLIGHT_MIN/MAX_POWER and _FLOOR.
+# Mirror of RB_PLAYER_RIMLIGHT_MIN/MAX_POWER, _FLOOR, and _OCCLUDED_ALPHA.
 RIMLIGHT_MIN_POWER = 0.25
 RIMLIGHT_MAX_POWER = 8.0
 RIMLIGHT_MIN_FLOOR = 0.0
 RIMLIGHT_MAX_FLOOR = 1.0
+OUTLINE_MIN_OCCLUDED_ALPHA = 0.0
+OUTLINE_MAX_OCCLUDED_ALPHA = 1.0
+OUTLINE_DEFAULT_OCCLUDED_ALPHA = 0.55
 
 
 def read(path: Path) -> str:
@@ -203,28 +206,68 @@ def test_normalizing_in_clip_space_is_what_thinned_the_ring():
 
 
 def test_the_shader_normalizes_where_the_pixels_are():
-    program = read(GLPROGS / "player_outline.vs")
+    for label, program, params in (
+        ("glprogs/player_outline.vs", read(GLPROGS / "player_outline.vs"), "uOutlineParams"),
+        ("Vulkan/shaders/player_outline.vert", read(RENDERER / "Vulkan" / "shaders" / "player_outline.vert"), "pc.outlineParams"),
+    ):
+        assert_true(
+            "vec2 clipNormal = dclip.xy - clipPosition.xy * ( dclip.w / clipPosition.w );" in program,
+            f"{label}: must use the perspective quotient rule so off-center wide-FOV silhouettes stay perpendicular",
+        )
+        assert_true(
+            f"vec2 pixelsPerClip = vec2( 1.0 / {params}.y, 1.0 / {params}.z );" in program,
+            f"{label}: must convert the clip-space normal into pixels before choosing a direction",
+        )
+        assert_true(
+            "vec2 pixelNormal = clipNormal * pixelsPerClip;" in program,
+            f"{label}: the direction must be taken from the pixel-space normal",
+        )
+        assert_true(
+            "float pixelLength = length( pixelNormal );" in program,
+            f"{label}: the normalize must happen on the pixel-space normal, not the clip-space one",
+        )
+        assert_true(
+            f"( pixelNormal / pixelLength ) * vec2( {params}.y, {params}.z )" in program,
+            f"{label}: the unit pixel direction must be scaled back into clip space by the per-pixel scales",
+        )
+        assert_true(
+            "clipPosition.w > 0.01" in program and "offset * widthPx * clipPosition.w" in program,
+            f"{label}: must guard near/behind-camera vertices and cancel the perspective divide",
+        )
+        assert_true(
+            "float farWidth = min( widthPx, max( 1.0, widthPx * 0.45 ) );" in program,
+            f"{label}: distance fade must taper wide rings without thickening sub-pixel widths",
+        )
 
-    assert_true(
-        "vec2 pixelsPerClip = vec2( 1.0 / uOutlineParams.y, 1.0 / uOutlineParams.z );" in program,
-        "the extrusion must convert the clip-space normal into pixels before choosing a direction",
-    )
-    assert_true(
-        "vec2 pixelNormal = clipNormal * pixelsPerClip;" in program,
-        "the direction must be taken from the pixel-space normal",
-    )
-    assert_true(
-        "float pixelLength = length( pixelNormal );" in program,
-        "the normalize must happen on the pixel-space normal, not the clip-space one",
-    )
-    assert_true(
-        "( pixelNormal / pixelLength ) * vec2( uOutlineParams.y, uOutlineParams.z )" in program,
-        "the unit pixel direction must be scaled back into clip space by the per-pixel scales",
-    )
-    assert_true(
-        "max( clipPosition.w, 0.001 )" in program,
-        "the offset must cancel the perspective divide so the width stays a pixel count",
-    )
+
+def test_perspective_quotient_rule_fixes_off_center_wide_fov_silhouettes():
+    """Verify the quotient-rule normal derivative away from screen center and
+    confirm distance-fade tapering stays monotonic across all valid widths."""
+    # Off-center vertex at horizontal angle theta = 40 deg from view axis
+    # (eyePos = (d*tan(theta), 0, -d)). A normal pointing straight +Z in eye space
+    # moves the vertex closer to the eye and projects strictly RIGHT (+X), which
+    # dropping -clip.xy * dclip.w completely misses (giving 0).
+    d = 100.0
+    theta = math.radians(40.0)
+    x_eye = d * math.tan(theta)
+    p00, p11 = projection_scales(1920, 1080)
+    clip_x, clip_w = p00 * x_eye, d
+    # Eye normal (0, 0, 1) -> dclip = (0, 0, *, -1)
+    dclip_x, dclip_w = 0.0, -1.0
+    quotient_x = dclip_x - clip_x * (dclip_w / clip_w)
+    assert_true(quotient_x > 0.3, "off-center +Z normal must project positively along +X")
+
+    # Distance fade: close <= 320u keeps full width, far >= 1600u tapers wide
+    # widths cleanly without thickening sub-pixel widths.
+    for width_px in (0.5, 1.0, 2.0, 4.0, 6.0):
+        close_fade = max(0.0, min(1.0, (200.0 - 320.0) / 1280.0))
+        far_fade = max(0.0, min(1.0, (2000.0 - 320.0) / 1280.0))
+        far_w = min(width_px, max(1.0, width_px * 0.45))
+        assert_close(width_px + (far_w - width_px) * close_fade, width_px, "close width unchanged")
+        tapered = width_px + (far_w - width_px) * far_fade
+        assert_true(tapered <= width_px + 1e-9, "distance fade must never thicken an outline")
+        if width_px >= 2.0:
+            assert_true(1.0 <= tapered < width_px, "wide outlines must taper at long distance")
 
 
 # ---------------------------------------------------------------------------
@@ -290,48 +333,67 @@ def test_alpha_tested_surfaces_still_grow_a_shell():
 
 
 def test_see_through_and_depth_tested_outlines_get_separate_masks():
-    """A see-through body marks every pixel it covers, occluded ones included. On
-    one shared mask a teammate behind a wall erases the ring off an enemy in
-    front of it, and teammate outlines are always see-through, so any team mode
-    with both outlines on hits this."""
+    """Two dedicated stencil bits (LOS + XRAY) separate visible silhouettes from
+    through-wall rings in one stencil clear:
+      - Stage 1 masks all visible bodies into LOS|XRAY (LEQUAL), so behind-wall
+        teammates never erase a visible enemy's ring.
+      - Stage 2 draws depth-tested enemy shells where LOS==0 and stamps LOS|XRAY,
+        so visible enemy rings beat behind-wall teammate X-ray.
+      - Stage 3 masks through-wall bodies unconditionally into XRAY.
+      - Stage 4 draws visible X-ray segments at full alpha (LEQUAL).
+      - Stage 5 draws occluded behind-wall segments at dimmed alpha (GREATER)."""
 
     source = read(RENDERER / "draw_common.cpp")
-    group = cxx_function_body(source, "static bool RB_PlayerVisibilityDrawOutlineGroup(")
-
-    assert_true(
-        "glClear( GL_STENCIL_BUFFER_BIT );" in group,
-        "each group must start from a mask bit of its own",
+    outline_pass = cxx_function_body(
+        source,
+        "static bool RB_PlayerVisibilityDrawOutlinePass( drawSurf_t **drawSurfs, int numDrawSurfs, const rbPlayerVisibilityWork_t &work )",
     )
 
-    mask_list = cxx_function_body(
-        source, "static void RB_PlayerVisibilityMaskOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughGroup )"
+    assert_true(
+        "RB_PLAYER_OUTLINE_STENCIL_LOS_BIT = 1;" in source
+        and "RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT = 2;" in source
+        and "RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS" in source,
+        "OpenGL outline pass must reserve separate LOS and XRAY stencil bits",
     )
     assert_true(
-        "if ( !seeThroughGroup && RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) ) {" in mask_list,
-        "the depth tested group must not record see-through silhouettes in its mask",
+        outline_pass.count("glClear( GL_STENCIL_BUFFER_BIT );") == 1,
+        "the 2-bit stencil scheme should clear stencil once for all 5 stages",
+    )
+    assert_true(
+        "glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS, RB_PLAYER_OUTLINE_STENCIL_LOS_BIT );"
+        in outline_pass,
+        "Stage 2 must test LOS bit and stamp BOTH bits so visible enemy rings beat behind-wall X-ray",
+    )
+    assert_true(
+        "RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, true, true );" in outline_pass,
+        "Stage 3 must mask forced through-world surfaces unconditionally",
+    )
+    assert_true(
+        "GLS_DEPTHFUNC_LESS, 1.0f" in outline_pass and "GLS_DEPTHFUNC_GREATER, occludedAlpha" in outline_pass,
+        "Stages 4 and 5 must split see-through rings into visible (LEQUAL, full alpha) and occluded (GREATER, dimmed)",
+    )
+    assert_true(
+        "RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_GREATER, occludedAlpha )"
+        in outline_pass,
+        "forced through-world surfaces must draw in the occluded X-ray stage",
     )
 
-    shell_list = cxx_function_body(source, "static bool RB_PlayerVisibilityDrawOutlineList(")
-    assert_true(
-        "if ( RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) != seeThroughGroup ) {" in shell_list,
-        "each group must draw only its own shells, so no surface is inked twice",
-    )
-
-    mask_call = group.find("RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup );")
-    shell_call = group.find("RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup,")
-    assert_true(
-        0 <= mask_call < shell_call,
-        "the mask must be built before the shells that read it",
-    )
-    # Both lists have to go through both stages, or a forced surface either inks
-    # over the body it belongs to or never gets masked at all.
-    assert_true(
-        "RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup );" in group,
-        "forced surfaces must contribute to the silhouette mask",
+    vk_source = read(RENDERER / "Vulkan" / "vk_SceneEffects.cpp")
+    vk_pass = cxx_function_body(
+        vk_source,
+        "static bool VK_Player_DrawOutlinePass( const vkSceneOverlayPass_t &pass, drawSurf_t **drawSurfs,",
     )
     assert_true(
-        "RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup," in group,
-        "forced surfaces must have their shells drawn",
+        vk_pass.count("VK_Scene_ClearOutlineStencil( pass );") == 1,
+        "Vulkan outline pass must also clear stencil once across all 5 stages",
+    )
+    assert_true(
+        "VK_COMPARE_OP_LESS_OR_EQUAL" in vk_pass and "VK_COMPARE_OP_GREATER" in vk_pass,
+        "Vulkan outline pass must match OpenGL's visible (LEQUAL) and occluded (GREATER) split",
+    )
+    assert_true(
+        "r_playerOutlineOccludedAlpha.GetFloat()" in vk_pass,
+        "Vulkan occluded alpha must read the same renderer cvar as OpenGL",
     )
 
 
@@ -348,16 +410,24 @@ def test_the_depth_tested_group_is_drawn_first():
     assert_true(see_through >= 0, "the pass must gate the see-through group on gathered work")
     assert_true(
         depth_tested < see_through,
-        "the see-through group must land on top; it is the one meant to cut through geometry",
+        "depth-tested opponent shells must run before X-ray shells so visible enemies claim XRAY_BIT first",
     )
 
     assert_true(
-        "const bool maskSilhouette = glConfig.stencilBits > 0;" in body,
-        "the shell must still draw without a stencil buffer, just without the mask",
+        "const bool maskSilhouette = glConfig.stencilBits >= 2;" in body,
+        "2-bit stencil masking requires at least 2 stencil bits, degrading cleanly without them",
     )
     assert_true(
         "R_ValidateGLSLProgram( &rbPlayerOutlineStage )" in body,
         "the shell must fall back to the fixed-function hull when GLSL is unavailable",
+    )
+    shell = cxx_function_body(
+        source,
+        "static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const bool useGLSL, const bool maskSilhouette,",
+    )
+    assert_true(
+        "GL_Cull( maskSilhouette ? CT_TWO_SIDED : CT_BACK_SIDED );" in shell,
+        "masked shells must draw two-sided so open armor plates and near-wall silhouettes never drop edges",
     )
 
 
@@ -412,8 +482,16 @@ def test_only_the_outline_reads_through_geometry():
         source, "static bool RB_PlayerVisibilityDrawRimlightSurface( const drawSurf_t *surf )"
     )
     assert_true(
-        "GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE" in rimlight,
-        "the rimlight is additive; it must not start blending against the frame",
+        "GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA" in rimlight,
+        "the rimlight uses premultiplied mix+add blending to preserve hue on bright highlights",
+    )
+    vk_vis = cxx_function_body(
+        read(RENDERER / "Vulkan" / "vk_SceneEffects.cpp"),
+        "static bool VK_SceneEffects_DrawPlayerVisibility( const viewDef_t *viewDef, drawSurf_t **drawSurfs, int numDrawSurfs )",
+    )
+    assert_true(
+        "GLS_ALPHAMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA" in vk_vis,
+        "Vulkan rimlight must use the same premultiplied mix+add blend as OpenGL",
     )
 
 
@@ -474,11 +552,15 @@ def test_the_shared_shell_helper_does_not_impose_the_player_width_ladder():
     )
 
     uniforms = cxx_function_body(
-        source, "static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity )"
+        source, "static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity, const float alphaScale )"
     )
     assert_true(
         "RB_PlayerVisibilityOutlineWidth( renderEntity )" in uniforms,
         "the GLSL path and the fallback must clamp the width the same way",
+    )
+    assert_true(
+        "REF_OUTLINE_DIST_FADE" in uniforms,
+        "outline uniforms must forward the distance-fade flag in outlineParams.w",
     )
 
 
@@ -512,6 +594,9 @@ def test_the_rimlight_shape_is_tunable_and_defaults_to_the_old_look():
         ("RB_PLAYER_RIMLIGHT_MAX_POWER", RIMLIGHT_MAX_POWER),
         ("RB_PLAYER_RIMLIGHT_MIN_FLOOR", RIMLIGHT_MIN_FLOOR),
         ("RB_PLAYER_RIMLIGHT_MAX_FLOOR", RIMLIGHT_MAX_FLOOR),
+        ("RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA", OUTLINE_MIN_OCCLUDED_ALPHA),
+        ("RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA", OUTLINE_MAX_OCCLUDED_ALPHA),
+        ("RB_PLAYER_OUTLINE_DEFAULT_OCCLUDED_ALPHA", OUTLINE_DEFAULT_OCCLUDED_ALPHA),
     ):
         assert_true(
             f"const float {name} = {value}f;" in header,
@@ -527,6 +612,10 @@ def test_the_rimlight_shape_is_tunable_and_defaults_to_the_old_look():
         'idCVar r_playerRimlightFloor( "r_playerRimlightFloor", "0"' in init,
         "the default floor must leave the rim shape unchanged",
     )
+    assert_true(
+        'idCVar r_playerOutlineOccludedAlpha( "r_playerOutlineOccludedAlpha", "0.55"' in init,
+        "the occluded outline alpha cvar must default to 0.55 so behind-wall segments dim cleanly",
+    )
     for cvar in ("r_playerRimlightPower", "r_playerRimlightFloor"):
         line = next(line for line in init.splitlines() if f'idCVar {cvar}(' in line)
         assert_true("CVAR_ARCHIVE" in line, f"{cvar} must persist; it is a look preference")
@@ -537,24 +626,34 @@ def test_the_rimlight_shape_is_tunable_and_defaults_to_the_old_look():
 
 
 def test_the_rimlight_program_applies_the_floor_to_the_rim_term():
-    """Lifting the final colour instead would punch a fixed wash through a
-    rimlight the player asked to be faint, since the entity's strength is what
-    the alpha carries."""
+    """Verify both OpenGL and Vulkan rimlight shaders use safe normals,
+    abs(dot) for two-sided surfaces, smooth mix(floor, 1.0, fresnel) remapping,
+    and premultiplied mix+add output."""
 
-    program = read(GLPROGS / "player_rimlight.fs")
-
-    assert_true(
-        "rim = pow( max( rim, 0.0 ), max( uRimParams.x, 0.001 ) );" in program,
-        "the exponent must be applied to the rim term and guarded against zero",
-    )
-    assert_true(
-        "rim = clamp( rim + uRimParams.z, 0.0, 1.0 );" in program,
-        "the floor must lift the rim term, so it still scales with the entity's strength",
-    )
-    assert_true(
-        "float contribution = clamp( uColor.a * rim * uRimParams.y, 0.0, 1.0 );" in program,
-        "the entity's rimlight alpha must remain the outer strength control",
-    )
+    for label, program, color, params in (
+        ("glprogs/player_rimlight.fs", read(GLPROGS / "player_rimlight.fs"), "uColor", "uRimParams"),
+        ("Vulkan/shaders/player_rimlight.frag", read(RENDERER / "Vulkan" / "shaders" / "player_rimlight.frag"), "block.color", "block.rimParams"),
+    ):
+        assert_true(
+            "abs( dot( normal, viewDir ) )" in program,
+            f"{label}: must use abs(dot) so two-sided/grazing normals stay smooth",
+        )
+        assert_true(
+            f"pow( max( 1.0 - ndv, 0.0 ), max( {params}.x, 0.001 ) )" in program,
+            f"{label}: the exponent must be applied to the rim term and guarded against zero",
+        )
+        assert_true(
+            f"float rim = mix( clamp( {params}.z, 0.0, 1.0 ), 1.0, fresnel );" in program,
+            f"{label}: the floor must remap [0, 1] via mix() without clipping the upper gradient",
+        )
+        assert_true(
+            f"float weight = clamp( {color}.a * rim * {params}.y, 0.0, 1.0 );" in program,
+            f"{label}: the entity's rimlight alpha must remain the outer strength control",
+        )
+        assert_true(
+            "float mixWeight = 0.72 * weight;" in program and "float addWeight = 0.45 * weight;" in program,
+            f"{label}: must emit premultiplied mix+add weights matching fnTech2",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -597,16 +696,23 @@ def test_the_pass_hands_the_stencil_back():
         "the pass must restore the stencil clear value the rest of the frame expects",
     )
 
-    group = cxx_function_body(source, "static bool RB_PlayerVisibilityDrawOutlineGroup(")
     assert_true(
-        "glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BIT );" in group,
-        "the mask must claim a single stencil bit so shadow counts survive",
+        "glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS );" in outline,
+        "the pass must claim only the dedicated low LOS/XRAY stencil bits so shadow bit 7 survives",
     )
 
     safe = cxx_function_body(source, "static GLint RB_PlayerVisibilitySafeStencilClearValue( void )")
     assert_true(
         "glConfig.stencilBits" in safe,
         "the restored clear value must follow the buffer the driver actually gave us",
+    )
+
+    setup = cxx_function_body(
+        source, "static void RB_PlayerVisibilitySetSurfaceSetup( const drawSurf_t *surf, const float *modelViewMatrix, const bool useSurfaceScissor )"
+    )
+    assert_true(
+        "RB_SetSurfaceWinding( surf->space );" in setup,
+        "surface setup must honour surf->space winding for reflected/mirrored entities",
     )
 
 
@@ -891,14 +997,19 @@ def test_through_world_implies_no_depth_test():
         "the renderer must draw the implication itself rather than trusting the game to set both",
     )
 
-    group = cxx_function_body(source, "static bool RB_PlayerVisibilityDrawOutlineGroup(")
-    assert_true(
-        "if ( seeThroughGroup && maskSilhouette ) {" in group,
-        "forced surfaces are see-through only, and need a stencil buffer to mask against",
+    outline = cxx_function_body(
+        source,
+        "static bool RB_PlayerVisibilityDrawOutlinePass( drawSurf_t **drawSurfs, int numDrawSurfs, const rbPlayerVisibilityWork_t &work )",
     )
     assert_true(
-        "RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly )" in group,
-        "the see-through group must pick up the forced surfaces",
+        "if ( maskSilhouette ) {" in outline and "RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly )" in outline,
+        "forced surfaces are see-through only, and need a stencil buffer to mask against",
+    )
+
+    add_through = cxx_function_body(read(RENDERER / "tr_light.cpp"), "void R_AddThroughWorldOutlines( void )")
+    assert_true(
+        "tr.viewDef->isMirror" in add_through and "RF_PORTAL_SKY" in add_through,
+        "through-world outlines must not leak into mirror reflections or 3D skybox cameras",
     )
 
 
@@ -942,12 +1053,28 @@ def test_spectators_see_every_player_through_the_world():
     body = cxx_function_body(source, "void idPlayer::UpdateMultiplayerVisibilityEffects( renderEntity_t *headRenderEnt )")
 
     assert_true(
-        "const bool throughWorld = teamColor || spectatorView;" in body,
-        "allies always, and everyone once spectating, get a ring wherever they are",
+        "cl_player_outline_through_walls" in body
+        and "( throughWallMode == 1 && ( teamColor || spectatorView ) )" in body
+        and "( throughWallMode == 2 && spectatorView )" in body,
+        "through-wall outlines must default to allies + spectators and support never (0) and spectators-only (2)",
     )
     assert_true(
         "REF_OUTLINE_NODEPTH | REF_OUTLINE_THROUGH_WORLD" in body,
         "the through-world outline must carry both flags",
+    )
+    assert_true(
+        "cl_player_outline_distance_fade.GetBool()" in body and "REF_OUTLINE_DIST_FADE" in body,
+        "distance-fade cvar must drive REF_OUTLINE_DIST_FADE",
+    )
+    assert_true(
+        "!teamColor && !spectatorView && PowerUpActive( POWERUP_INVISIBILITY )" in body
+        and "PVR_INVISIBLE" in body,
+        "visibility overlays must never reveal an invisible opponent",
+    )
+    parser = cxx_function_body(source, "bool Player_ParseVisibilityColor( const char *text, idVec3 &color )")
+    assert_true(
+        "*text == '#'" in parser and '"cyan"' in parser and "1.0f / 255.0f" in parser,
+        "visibility color parser must accept #hex, named colors, and 0..255 triples",
     )
     # A free spectator used to be dropped outright.
     assert_true(
@@ -992,8 +1119,8 @@ def test_spectator_colours_mean_something_in_team_games():
         "team index so the assignment holds for a whole match",
     )
     assert_true(
-        "if ( !gameLocal.IsTeamGame() ) {" in colour,
-        "outside a team game there are no sides and everyone reads as an opponent",
+        "if ( !gameLocal.PlayersShareSide() ) {" in colour,
+        "outside a team game or Horde there are no shared sides and everyone reads as an opponent",
     )
 
     strength = cxx_function_body(
@@ -1031,8 +1158,8 @@ def test_pvs_replication_is_exempted_only_where_the_viewer_is_entitled():
         "a spectator watches the whole match",
     )
     assert_true(
-        "IsTeamGame() && exemptTeam != TEAM_NONE && other->team == exemptTeam" in body,
-        "a live player is entitled to its own team and to nothing more",
+        "PlayersShareSide() && exemptTeam != TEAM_NONE && other->team == exemptTeam" in body,
+        "a live player is entitled to its own team or Horde allies and to nothing more",
     )
     assert_true(
         "other->spectating || other->health <= 0" in body,
@@ -1048,8 +1175,8 @@ def test_pvs_replication_is_exempted_only_where_the_viewer_is_entitled():
         "the spectator exemption must key on the recipient, not on the player being written",
     )
     assert_true(
-        "spectated->team : TEAM_NONE" in server,
-        "a follow spectator must see what the player it follows would",
+        "PlayersShareSide() ) ? spectated->team : TEAM_NONE" in server,
+        "a follow spectator or live Horde/team player must replicate allies through walls",
     )
 
 
@@ -1059,6 +1186,7 @@ def main():
         test_the_extrusion_leaves_along_the_screen_normal,
         test_normalizing_in_clip_space_is_what_thinned_the_ring,
         test_the_shader_normalizes_where_the_pixels_are,
+        test_perspective_quotient_rule_fixes_off_center_wide_fov_silhouettes,
         test_translucent_and_depth_hacked_surfaces_never_participate,
         test_alpha_tested_surfaces_still_grow_a_shell,
         test_see_through_and_depth_tested_outlines_get_separate_masks,

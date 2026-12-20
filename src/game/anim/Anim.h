@@ -288,6 +288,14 @@ public:
 	bool					LoadAnim( const char *filename );
 	bool					TryLoadGeneratedAnim( const char *filename );
 	bool					ParseFromBuffer( const char *buffer, int length, const char *filename, idList<idStr> &outJointNames );
+	bool					ParseGeneratedAnimFromBuffer( const byte *diskBytes, int diskLength, const char *filename,
+								const char *expectedNormalizedSourcePath, int expectedContainerChecksum,
+								bool hasExactSourceInfo, int expectedSourceLength, ID_TIME_T expectedSourceTimestamp,
+								unsigned int expectedContentChecksum, idList<idStr> &outJointNames );
+	bool					SerializeGeneratedAnimBuffer( const idList<idStr> *jointNamesOverride,
+								const char *normalizedSourcePath, int sourceLength, ID_TIME_T sourceTimestamp,
+								int sourceContainerChecksum, unsigned int sourceContentChecksum,
+								idList<byte> &outBytes ) const;
 	void					FinalizeParsedJointNames( const idList<idStr> &jointNames );
 	void					WriteGeneratedAnimIfEnabled( const char *filename ) const;
 	bool					FromGeneratedCache( void ) const { return fromGeneratedCache; }

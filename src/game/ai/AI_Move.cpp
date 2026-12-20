@@ -1287,6 +1287,54 @@ bool idAI::MoveToEnemy( void ) {
 	if ( aas ) {
 		const idVec3 myOrigin = physicsObj.GetOrigin();
 		const int myArea = PointReachableAreaNum( myOrigin );
+
+		// Helper to start or maintain movement toward a Horde jump pad or teleporter link.
+		auto tryHordeLinkRoute = [&]( const idVec3 &goalPos ) -> bool {
+			idVec3 via;
+			int viaArea = 0;
+			if ( !hordeTargeting || !gameLocal.mpGame.HordeRouteVia( this, goalPos, via, viaArea ) ) {
+				return false;
+			}
+			if ( move.moveCommand == MOVE_TO_POSITION && hordeRoutingLink && hordeLinkEntryPos.Compare( via, 1.0f ) && move.fl.moving ) {
+				return true;
+			}
+			// Avoid 60Hz spin when already standing right beside the link entry waiting
+			// for a jump pad or teleporter trigger: push goal slightly across the center.
+			idVec3 linkDest = via;
+			idVec3 toVia = via - myOrigin;
+			toVia.z = 0.0f;
+			if ( toVia.LengthSqr() < Square( 24.0f ) ) {
+				idVec3 stepDir = ( toVia.LengthSqr() > 1.0f ) ? toVia : viewAxis[0];
+				stepDir.z = 0.0f;
+				if ( stepDir.Normalize() > 0.01f ) {
+					idVec3 across = via + stepDir * 24.0f;
+					const int acrossArea = PointReachableAreaNum( across );
+					if ( acrossArea > 0 ) {
+						aas->PushPointIntoAreaNum( acrossArea, across );
+						linkDest = across;
+						viaArea = acrossArea;
+					}
+				}
+			}
+			if ( StartMove( MOVE_TO_POSITION, linkDest, viaArea, NULL, NULL, 8.0f ) ) {
+				hordeRoutingLink = true;
+				hordeLinkEntryPos = via;
+				hordeLinkEntryTime = gameLocal.time;
+				return true;
+			}
+			return false;
+		};
+
+		// openQ4 MP-26: when the enemy is out of sight or across the arena (for
+		// example, right after fleeing through a teleporter), check whether a
+		// teleporter or jump pad beats a long walk around the map before committing
+		// to a direct or flank walking path.
+		if ( hordeTargeting && ( !IsEnemyVisible() || ( pos - myOrigin ).LengthSqr() > Square( 384.0f ) ) ) {
+			if ( tryHordeLinkRoute( pos ) ) {
+				return true;
+			}
+		}
+
 		if ( hordeSwarm ) {
 			idVec3 flankPos;
 			int flankArea = 0;
@@ -1323,37 +1371,8 @@ bool idAI::MoveToEnemy( void ) {
 				// openQ4 MP-26: no walk reaches the enemy, but a jump pad or a
 				// teleporter may: Horde names the one to head for, and walking
 				// into it carries the monster the rest of the way
-				idVec3 via;
-				int viaArea = 0;
-				if ( hordeTargeting && gameLocal.mpGame.HordeRouteVia( this, pos, via, viaArea ) ) {
-					if ( move.moveCommand == MOVE_TO_POSITION && hordeRoutingLink && hordeLinkEntryPos.Compare( via, 1.0f ) && move.fl.moving ) {
-						return true;
-					}
-					// Avoid 60Hz spin when already standing right beside the link entry waiting
-					// for a jump pad or teleporter trigger: push goal slightly across the center.
-					idVec3 linkDest = via;
-					idVec3 toVia = via - myOrigin;
-					toVia.z = 0.0f;
-					if ( toVia.LengthSqr() < Square( 24.0f ) ) {
-						idVec3 stepDir = ( toVia.LengthSqr() > 1.0f ) ? toVia : viewAxis[0];
-						stepDir.z = 0.0f;
-						if ( stepDir.Normalize() > 0.01f ) {
-							idVec3 across = via + stepDir * 24.0f;
-							const int acrossArea = PointReachableAreaNum( across );
-							if ( acrossArea > 0 ) {
-								aas->PushPointIntoAreaNum( acrossArea, across );
-								linkDest = across;
-								viaArea = acrossArea;
-							}
-						}
-					}
-					if ( StartMove( MOVE_TO_POSITION, linkDest, viaArea, NULL, NULL, 8.0f ) ) {
-						hordeRoutingLink = true;
-						hordeLinkEntryPos = via;
-						hordeLinkEntryTime = gameLocal.time;
-						return true;
-					}
-					return false;
+				if ( tryHordeLinkRoute( pos ) ) {
+					return true;
 				}
 				return false;
 			}
@@ -5552,7 +5571,8 @@ void idAI::OnJumpPadLaunch( rvJumpPad *pad, const idVec3 &launchVel ) {
 			apex = pad->targets[ 0 ].GetEntity()->GetPhysics()->GetOrigin();
 		}
 		idVec3 horiz( launchVel.x, launchVel.y, 0.0f );
-		if ( horiz.Normalize() < 0.05f ) {
+		const float horizSpeed = horiz.Normalize();
+		if ( horizSpeed < 0.05f ) {
 			idEntity *enemyEnt = GetEnemy();
 			if ( enemyEnt != NULL ) {
 				horiz = enemyEnt->GetPhysics()->GetOrigin() - padCenter;
@@ -5566,9 +5586,18 @@ void idAI::OnJumpPadLaunch( rvJumpPad *pad, const idVec3 &launchVel ) {
 				}
 			}
 		}
-		const float padRadius = Max( 48.0f, 0.5f * ( padBounds[ 1 ] - padBounds[ 0 ] ).ToVec2().Length() );
-		chosenLanding = idVec3( apex.x + horiz.x * ( padRadius + 72.0f ), apex.y + horiz.y * ( padRadius + 72.0f ), apex.z - 32.0f );
-		chosenSteered = true;
+		if ( horizSpeed >= 200.0f ) {
+			// Directional jump pad or accel pad: project along the natural ballistic arc
+			// and coast instead of braking back toward an estimated point near the apex.
+			const float grav = physicsObj.GetGravity().Length();
+			const float flightTime = ( grav > 1.0f && launchVel.z > 0.0f ) ? ( 2.0f * launchVel.z / grav ) : 0.8f;
+			chosenLanding = idVec3( padCenter.x + launchVel.x * flightTime, padCenter.y + launchVel.y * flightTime, padCenter.z );
+			chosenSteered = false;
+		} else {
+			const float padRadius = Max( 48.0f, 0.5f * ( padBounds[ 1 ] - padBounds[ 0 ] ).ToVec2().Length() );
+			chosenLanding = idVec3( apex.x + horiz.x * ( padRadius + 72.0f ), apex.y + horiz.y * ( padRadius + 72.0f ), apex.z - 32.0f );
+			chosenSteered = true;
+		}
 	}
 
 	// If the monster bounced back onto the same pad, push the aim point slightly
@@ -5630,7 +5659,10 @@ bool idAI::UpdateJumpPadFlight( void ) {
 
 	const idVec3 oldOrigin = physicsObj.GetOrigin();
 	idVec3 vel = physicsObj.GetLinearVelocity();
-	const float gravity = gameLocal.GetCurrentGravity( this ).Length();
+	float gravity = physicsObj.GetGravity().Length();
+	if ( gravity <= 1.0f ) {
+		gravity = gameLocal.GetCurrentGravity( this ).Length();
+	}
 	const float dt = MS2SEC( gameLocal.msec );
 
 	// Mirror BotRidesPadArc: ride a directional pad's natural arc without

@@ -584,9 +584,16 @@ Step 1:
   only while all four hold the 0.15.0 values: one changed value means the set
   was tuned by hand.
 - com_levelLoadPreloadMaxEntries 64, 0.15.0's default and maximum, -> 512.
+
+Step 2:
+- com_levelLoadModernization was 0 (experimental) in 0.15.0 and is now on by
+  default after consolidating per-map caches into a single memory-mapped .oqcb
+  bundle. Move an archived 0 to 1 once unless com_levelLoadModernization was
+  given on the command line (in which case leave this step pending so a
+  diagnostic +set com_levelLoadModernization 0 run does not skip migration).
 ==================
 */
-static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 1;
+static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 2;
 
 static void Common_MigrateLegacyReleaseDefaults( void ) {
 	const int applied = com_releaseDefaultsMigrated.GetInteger();
@@ -608,6 +615,21 @@ static void Common_MigrateLegacyReleaseDefaults( void ) {
 			common->Printf( "Migrating legacy level-load config: com_levelLoadPreloadMaxEntries 64 -> 512\n" );
 			cvarSystem->SetCVarInteger( "com_levelLoadPreloadMaxEntries", 512, CVAR_ARCHIVE );
 		}
+	}
+	bool deferredLevelLoadStep = false;
+	if ( applied < 2 ) {
+		if ( Common_HasStartupVariable( "com_levelLoadModernization" ) ) {
+			deferredLevelLoadStep = true;
+		} else if ( !cvarSystem->GetCVarBool( "com_levelLoadModernization" ) ) {
+			common->Printf( "Migrating legacy level-load config: com_levelLoadModernization 0 -> 1\n" );
+			cvarSystem->SetCVarBool( "com_levelLoadModernization", true, CVAR_ARCHIVE );
+		}
+	}
+	if ( deferredLevelLoadStep ) {
+		if ( applied < 1 ) {
+			com_releaseDefaultsMigrated.SetInteger( 1 );
+		}
+		return;
 	}
 	com_releaseDefaultsMigrated.SetInteger( OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS );
 }
@@ -678,7 +700,9 @@ static int Common_GetRequestedPresentationCap( void ) {
 	// com_hiddenWindowCap 0 lifts that for a headless measurement: under the cap
 	// a GPU with time to spare lowers its clock, an integrated one by a lot, and
 	// every pass then times longer the less work the frame holds (FPS-10).
-	return openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const int windowCap = openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const bool vrrActive = cvarSystem != NULL && cvarSystem->GetCVarBool( "r_vrr" ) && Common_IsGameWindowShown();
+	return openq4::ApplyVrrPresentationCap( windowCap, vrrActive, openQ4_GetDisplayRefreshHz() );
 }
 
 // Whether the limiter waits on the high-resolution timer (PresentationPacing.h).
@@ -8079,6 +8103,14 @@ void idCommonLocal::Frame( void ) {
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();
 		Common_PresentationStallProbe();
+#ifndef ID_DEDICATED
+		if ( renderSystem != NULL && idAsyncNetwork::serverDedicated.GetInteger() != 1
+				&& ( vrSystem == NULL || !vrSystem->IsPacing() )
+				&& !idAsyncNetwork::multiViewDemo.IsTimeDemo()
+				&& Common_IsGameWindowShown() ) {
+			renderSystem->BeginLowLatencyFrame();
+		}
+#endif
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Wait);
 
 		// pump all the events

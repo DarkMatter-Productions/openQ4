@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 
@@ -714,7 +715,9 @@ void VectorGeometry::Render(Rml::Element& element, bool inheritOpacity) {
 			const size_t oldIndexCount = mesh.indices.size();
 			mesh.indices.resize(oldIndexCount + cached.indices.size());
 			if (base == 0) {
-				std::memcpy(mesh.indices.data() + oldIndexCount, cached.indices.data(), cached.indices.size() * sizeof(int));
+				if (!cached.indices.empty()) {
+					std::memcpy(mesh.indices.data() + oldIndexCount, cached.indices.data(), cached.indices.size() * sizeof(int));
+				}
 			} else {
 				int* dst = mesh.indices.data() + oldIndexCount;
 				for (size_t k = 0; k < cached.indices.size(); ++k) dst[k] = base + cached.indices[k];
