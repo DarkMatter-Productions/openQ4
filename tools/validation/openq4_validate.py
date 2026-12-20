@@ -865,6 +865,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "ai_medic_combat_stance_restore.py",
         root / "tools" / "tests" / "ai_cover_move_watchdog.py",
         root / "tools" / "tests" / "ai_combat_parity_contract.py",
+        root / "tools" / "tests" / "bound_teleport_coordinates_contract.py",
         root / "tools" / "tests" / "savegame_corruption_contract.py",
         root / "tools" / "tests" / "savegame_gui_layout_contract.py",
         root / "tools" / "tests" / "weapon_gui_event_queue_contract.py",

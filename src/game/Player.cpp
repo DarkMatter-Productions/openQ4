@@ -14934,13 +14934,17 @@ void idPlayer::Teleport( const idVec3 &origin, const idAngles &angles, idEntity 
  		weapon->LowerWeapon();
  	}
  
-	if ( !spectating ) {
-		SetOrigin( origin + idVec3( 0, 0, CM_CLIP_EPSILON ) );
-	} else {
-		SetOrigin( origin + idVec3( 0, 0, CM_CLIP_EPSILON ) + idVec3( 0, 0, SPECTATE_RAISE ) );
+	idVec3 targetOrigin = origin + idVec3( 0, 0, CM_CLIP_EPSILON );
+	if ( spectating ) {
+		targetOrigin.z += SPECTATE_RAISE;
 	}
+	// Teleport receives world coordinates; convert through GetLocalCoordinates so
+	// a player who is still bound (for example during a deferred exitVehicle) is
+	// placed at the intended world position rather than using world coords as a
+	// bind-local offset.
+	SetOrigin( GetLocalCoordinates( targetOrigin ) );
  	if ( !gameLocal.isMultiplayer && GetFloorPos( 16.0f, org ) ) {
- 		SetOrigin( org );
+ 		SetOrigin( GetLocalCoordinates( org ) );
  	}
 
  	// clear the ik heights so model doesn't appear in the wrong place
@@ -19215,7 +19219,7 @@ void idPlayer::Event_ExitTeleporter( void ) {
 
 	SetPrivateCameraView( NULL );
 	// setup origin and push according to the exit target
-	SetOrigin( exitEnt->GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) );
+	SetOrigin( GetLocalCoordinates( exitEnt->GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) ) );
 	SetViewAngles( exitEnt->GetPhysics()->GetAxis().ToAngles() );
 	physicsObj.SetLinearVelocity( exitEnt->GetPhysics()->GetAxis()[ 0 ] * pushVel );
 	physicsObj.ClearPushedVelocity( );

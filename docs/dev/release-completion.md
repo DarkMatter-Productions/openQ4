@@ -12,6 +12,13 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Linux GCC build and MCC Landing cannon chair dismount fixes (#281, #282), 20 December 2026
+
+- **Fixed the Linux GCC release build failure in retained vector rendering (#281) and the `game/mcc_landing` cannon control chair dismount regression (#282) (zero savegame or network wire format changes).**
+  - **Issue #281 (`src/ui/retained/VectorElement.cpp`):** added the missing `#include <cstring>` header required by strict libstdc++ on Linux GCC for `std::memcpy` in `VectorGeometry::Render`, and guarded the copy against empty index arrays.
+  - **Issue #282 (`src/game/Player.cpp`, `src/game/Misc.cpp`):** converted world teleport destinations (and the single-player `GetFloorPos()` snap) through `GetLocalCoordinates()` before calling `SetOrigin()` in `idPlayer::Teleport()`, `idPlayer::Event_ExitTeleporter()`, and `idPlayerStart::Teleport()`. On `game/mcc_landing`, `gunChairDone()` triggers `$gunExitPoint` immediately after `$player1.exitVehicle(1)` without a `sys.waitFrame()` while `player1` is still bound to `gunChair`; after `ba691fc29` fixed `idPhysics_Player::SetOrigin()` to link the clip model at `current.origin`, passing world coordinates directly caused `SetOrigin()` to treat them as a bind-local offset (`(8080, -4021, 288.25)`), so the subsequent forced exit dropped the player outside world bounds at `(7980, -4021, 288.25)`.
+  - **Verification:** `tools/tests/bound_teleport_coordinates_contract.py`, `tools/tests/repository_path_portability.py`, `tools/tests/ai_combat_parity_contract.py`, and full Ubuntu 24.04 GCC 13.3.0 `--buildtype=release --wrap-mode=forcefallback` build pass; live Windows x64 `Cannon_Trouble.save` repro verified entering `gunChair`, destroying the doors, dismounting cleanly inside the control room at `(6028, 2000, 144.25)` (`bind=none`, zero out-of-bounds warnings), and walking freely across the floor (`(6028, 2000, 144.25)` → `(6147.88, 2000, 144.25)`).
+
 ## Filmic blue-noise output dithering, selectable tone mappers, scotopic adaptation & 3D color-grading LUTs (REN-15, REN-27), 20 December 2026
 
 - **Added opt-in filmic blue-noise SDR output dithering (`REN-15`) and selectable filmic HDR tone-mapping curves, scotopic low-light eye adaptation, and 3D color-grading strip LUTs (`REN-27`) across OpenGL and Vulkan with byte-identical default rollback (`0` changed pixels) and `VK-08` HDR10/scRGB alignment.**

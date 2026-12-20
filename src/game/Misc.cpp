@@ -219,7 +219,7 @@ For non-players
 ================
 */
 void idPlayerStart::Teleport( idEntity* other ) {
-	other->SetOrigin( GetPhysics()->GetOrigin() );
+	other->SetOrigin( other->GetLocalCoordinates( GetPhysics()->GetOrigin() ) );
 	idVec3 vel = other->GetPhysics()->GetLinearVelocity();
 	vel *= GetPhysics()->GetAxis();
 	other->GetPhysics()->SetLinearVelocity( vel );
