@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 
 static ID_INLINE void R_ClearGuiTextureAxes( idVec3 &origin, idVec3 axis[3] ) {
 	origin.Zero();
@@ -455,6 +456,9 @@ void R_RenderGuiSurf( idUserInterface *gui, drawSurf_t *drawSurf, int entityGui 
 		// the GUI plane's texture axes reflect it; only a mirrored host turns it
 		emitted->EmitToCurrentView( modelMatrix, drawSurf->space->weaponDepthHack,
 			R_SpaceWindsReflected( drawSurf->space ) );
+	}
+	if ( r_emissiveFillLights.GetBool() ) {
+		R_EmissiveFill_RecordGuiSurface( drawSurf, origin, axis, emitted );
 	}
 	tr.guiModel->Clear();
 	R_UpdateGuiScreenRectState( gui, drawSurf );

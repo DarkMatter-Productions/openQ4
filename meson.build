@@ -1305,6 +1305,18 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_emissive_fill_light_core_test = executable(
+    'openq4-emissive-fill-light-core-test',
+    files('tools/tests/native/EmissiveFillLightCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-emissive-fill-light-core',
+    openq4_emissive_fill_light_core_test,
+    timeout: 30,
+  )
+
   openq4_shadow_map_adaptive_core_test = executable(
     'openq4-shadow-map-adaptive-core-test',
     files('tools/tests/native/ShadowMapAdaptiveCoreTest.cpp'),

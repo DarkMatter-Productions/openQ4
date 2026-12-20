@@ -3227,6 +3227,9 @@ static bool PrepareSurfacePrimitives(
 				break;
 			}
 			case SL_SPECULAR: {
+				if ( viewLight->noSpecular ) {
+					break;
+				}
 				if ( work.specularImage != NULL
 						&& !SubmitPrimitive( base, work, surface,
 							lightArenaBase, surfaceArenaBase, error ) ) {

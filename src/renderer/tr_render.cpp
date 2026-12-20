@@ -820,8 +820,10 @@ static void RB_SubmittInteraction( drawInteraction_t *din, void (*DrawInteractio
 	if ( !din->diffuseImage || r_skipDiffuse.GetBool() ) {
 		din->diffuseImage = globalImages->blackImage;
 	}
-	if ( !din->specularImage || r_skipSpecular.GetBool() || din->ambientLight ) {
+	if ( !din->specularImage || r_skipSpecular.GetBool() || din->ambientLight
+			|| ( backEnd.vLight != NULL && backEnd.vLight->noSpecular ) ) {
 		din->specularImage = globalImages->blackImage;
+		din->specularColor.Zero();
 	}
 	if ( !din->bumpImage || r_skipBump.GetBool() ) {
 		din->bumpImage = globalImages->flatNormalMap;

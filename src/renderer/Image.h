@@ -166,6 +166,7 @@ struct imageFilterState_t {
 imageFilterState_t R_GetDefaultImageFilterState();
 
 #include "ImageOpts.h"
+#include "EmissiveFillLightCore.h"
 #include "../imagetools/BinaryImage.h"
 #include "../imagetools/ImageTools.h"
 #include <atomic>
@@ -284,6 +285,10 @@ public:
 	void		ClearUseCount() { useCount = 0; }
 	void		AddUseCount( int count ) { useCount += count; }
 	int			GetUseCount() const { return useCount; }
+	const openq4::EmissiveImageSummary_t &GetEmissiveSummary() const { return emissiveSummary; }
+	void		UpdateEmissiveSummaryFromBinaryImage( const idBinaryImage &im );
+	void		UpdateEmissiveSummaryFromRgba8( const byte *rgba, int width, int height );
+	void		ClearEmissiveSummary() { openq4::EmissiveFill_ClearImageSummary( emissiveSummary ); }
 	void		ActuallyLoadImage(bool fromBackEnd);
 	void		MakeLayeredDefault( cubeFiles_t request );
 	// The DDS file ActuallyLoadImage will read whole, when it reads one, so a
@@ -466,6 +471,9 @@ private:
 	float				mipStreamLastVisibleDistSq = 1e30f;
 	uint64_t			lruTransitionSeq = 0;
 	bool				retainedInLru = false;
+
+	// Cached coarse-mip emissive color/coverage summary for REN-25 fill-light synthesis.
+	openq4::EmissiveImageSummary_t emissiveSummary{};
 
 
 };
@@ -728,6 +736,8 @@ public:
 	idImage* rampImage;
 	idImage* alphaRampImage;
 	idImage* blueNoiseImage;				// 64x64 periodic Void-and-Cluster RGBA8 blue noise (REN-17 / REN-15)
+	idImage* emissiveFillProjImage;			// 64x64 radial smooth cone projection for REN-25 emissive fill lights
+	idImage* emissiveFillFalloffImage;		// 256x16 forward distance falloff LUT for REN-25 emissive fill lights
 
 	//--------------------------------------------------------
 

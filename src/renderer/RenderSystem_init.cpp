@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 #include "MaterialLightingHelpers.h"
 #include "VolumetricLighting.h"
 #if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GLES_MODULE )
@@ -555,6 +556,21 @@ idCVar r_hdrOutputPeak( "r_hdrOutputPeak", "0", CVAR_RENDERER | CVAR_ARCHIVE | C
 idCVar r_hdrOutputPaperWhite( "r_hdrOutputPaperWhite", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "brightness of SDR white (the interface and everything below the tone curve's shoulder) on an HDR display, in nits; 0 = the operating system's SDR content brightness, or 200 when it reports nothing", 0.0f, 1000.0f );
 idCVar r_hdrOutputSDRCurve( "r_hdrOutputSDRCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "how HDR output decodes the SDR composition: 0 = gamma 2.2, as an SDR monitor shows it, 1 = piecewise sRGB, as the Windows desktop shows SDR applications in HDR mode", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
 idCVar r_hdrOutputCalibration( "r_hdrOutputCalibration", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR calibration pattern: 0 = off, 1 = top reference strip over the frame (peak clip and paper white), 2 = dedicated full-screen calibration screen (peak clip, paper white, mid-grey/shadow detail, highlight & colour ramps above the bottom UI dock)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+// Opt-in auto-synthesized emissive-surface and in-world GUI fill lights (REN-25).
+idCVar r_emissiveFillLights( "r_emissiveFillLights", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in auto-synthesized projected fill lights from bright in-world GUI consoles, emissive panels, and view weapons" );
+idCVar r_emissiveFillMaxLights( "r_emissiveFillMaxLights", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "maximum auto-synthesized emissive fill lights injected per view", 1, 32, idCmdSystem::ArgCompletion_Integer<1,32> );
+idCVar r_emissiveFillRadius( "r_emissiveFillRadius", "128.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum forward reach / radius soft cap in world units for emissive and GUI fill lights", 24.0f, 384.0f );
+idCVar r_emissiveFillCone( "r_emissiveFillCone", "120.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected cone spread angle in degrees for auto-synthesized emissive fill lights", 45.0f, 155.0f );
+idCVar r_emissiveFillFalloff( "r_emissiveFillFalloff", "2.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "forward distance attenuation exponent for auto-synthesized emissive fill lights (1 = linear, 2 = quadratic)", 0.5f, 4.0f );
+idCVar r_emissiveFillIntensity( "r_emissiveFillIntensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall intensity scale for auto-synthesized emissive fill lights", 0.0f, 2.0f );
+idCVar r_emissiveFillSaturation( "r_emissiveFillSaturation", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "color saturation multiplier for auto-synthesized emissive fill lights", 0.0f, 2.0f );
+idCVar r_emissiveFillSpecular( "r_emissiveFillSpecular", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "allow specular highlights from auto-synthesized emissive fill lights (0 = diffuse-only bounce)" );
+idCVar r_emissiveFillGui( "r_emissiveFillGui", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize fill lights from bright in-world GUI consoles and screens when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillSurfaces( "r_emissiveFillSurfaces", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize fill lights from emissive world and prop surfaces when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillWeapon( "r_emissiveFillWeapon", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize short-range emissive fill from glowing view-weapon displays and coils when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillWeaponRadius( "r_emissiveFillWeaponRadius", "56.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "short-range reach cap in world units for view-weapon emissive fill lights", 16.0f, 160.0f );
+idCVar r_emissiveFillMaxDist( "r_emissiveFillMaxDist", "768.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum camera distance in world units for auto-synthesized emissive fill lights (smooth fade over outer 30%)", 128.0f, 4096.0f );
+idCVar r_showEmissiveFillLights( "r_showEmissiveFillLights", "0", CVAR_RENDERER | CVAR_BOOL, "debug overlay drawing origins, forward normals, and bounds of synthesized emissive fill lights" );
 idCVar r_crt( "r_crt", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable CRT monitor post-process" );
 idCVar r_crtAmount( "r_crtAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall blend amount for the CRT monitor post-process", 0.0f, 1.0f );
 idCVar r_crtScanlineStrength( "r_crtScanlineStrength", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scanline intensity for the CRT monitor post-process", 0.0f, 1.0f );
@@ -7160,6 +7176,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "rendererShaderLibraryReload", R_RendererShaderLibraryReload_f, CMD_FL_RENDERER, "reload the internal modern GL shader library when r_rendererShaderReload is enabled" );
 	cmdSystem->AddCommand( "rendererModernGLDrawPlanSelfTest", R_RendererModernGLDrawPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL draw-plan self tests" );
 	cmdSystem->AddCommand( "rendererModernGLSubmitPlanSelfTest", R_RendererModernGLSubmitPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL submit-plan self tests" );
+	cmdSystem->AddCommand( "rendererEmissiveFillStatus", R_EmissiveFill_Status_f, CMD_FL_RENDERER, "prints status and active candidate diagnostics for REN-25 emissive fill lights (pass 'verbose' for per-light details)" );
 	cmdSystem->AddCommand( "modulateLights", R_ModulateLights_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "modifies shader parms on all lights" );
 	cmdSystem->AddCommand( "testImage", R_TestImage_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given image centered on screen", idCmdSystem::ArgCompletion_ImageName );
 	cmdSystem->AddCommand( "testVideo", R_TestVideo_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given cinematic", idCmdSystem::ArgCompletion_VideoName );
@@ -7406,6 +7423,7 @@ void idRenderSystemLocal::Shutdown( void ) {
 
 	delete guiModel;
 	R_ShutdownStereoGuiShare();
+	R_EmissiveFill_ClearCache();
 	delete demoGuiModel;
 	delete demoFrameGuiModel;
 	demoFrameGuiModel = NULL;

@@ -74,7 +74,7 @@ The list reads **Custom** when your shadow settings match none of these, which o
 - **Contact Shadows** (`r_contactShadows 1`): adds short per-light screen-space shadows that ground small geometry — feet, pickups, pipes, trim and view-weapon crevices — where shadow-map resolution leaves small contact gaps. Automatically stands down when hardware ray-traced shadows (`r_rayTracing 1`) are active; waits on OpenGL ES.
 - **Skin Subsurface** (`r_skinSubsurface 1`): softens and warms lighting on character skin and organic Strogg flesh with RGB wrapped diffuse and red-shifted shadow-edge scattering while leaving armor, glass and world architecture untouched. Works across classic, PBR and hybrid ray-traced lighting; waits on OpenGL ES.
 - **Lit Decal Highlights** (`r_decalLitHighlights 1`): modulates bright additive bullet-hole and cracked-glass decal highlight stages by the lit surface underneath so impacts do not glow uniformly in dark rooms.
-- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`.
+- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`, and `r_emissiveFillLights 1` synthesizes bounded projected fill lights from bright in-world GUI consoles, emissive panels and glowing view weapons without editing maps.
 
 ### Custom settings
 
@@ -658,6 +658,21 @@ All off (`0`) or neutral (`1.0`) by default; changes apply on the next frame (af
 | `r_skinSubsurfaceScatter` | `0.35` | Warm subsurface scattering intensity (`0.0` to `1.0`). |
 | `r_skinSubsurfaceShadowTint` | `0.45` | Warm red-shifted shadow-edge penumbra tint strength (`0.0` to `1.0`). |
 | `r_decalLitHighlights` | `0` | Modulates bright additive bullet-hole and cracked-glass decal highlights by the lit surface underneath (`1` on) so impacts stay dark in unlit areas. |
+| `r_emissiveFillLights` | `0` | Auto-synthesizes bounded dynamic projected fill lights from bright in-world GUI screens, emissive world/prop panels and glowing view weapons (`1` on, OpenGL and Vulkan; auto-bypassed when `r_rayTracing 2` path tracing is active). |
+| `r_emissiveFillMaxLights` | `8` | Maximum synthesized emissive fill lights per view (`1` to `32`), ranked by proximity, portal area and brightness. |
+| `r_emissiveFillRadius` | `128.0` | Forward reach soft cap in world units for console and surface fill lights (`24.0` to `384.0`; automatically clamped against facing walls). |
+| `r_emissiveFillCone` | `120.0` | Projected spotlight cone spread in degrees (`45.0` to `155.0`). |
+| `r_emissiveFillFalloff` | `2.0` | Forward distance falloff exponent (`0.5` to `4.0`; `1.0` linear, `2.0` quadratic). |
+| `r_emissiveFillIntensity` | `0.65` | Overall fill-light brightness scale (`0.0` to `2.0`). |
+| `r_emissiveFillSaturation` | `1.15` | Fill-light color saturation multiplier (`0.0` grayscale to `2.0` vivid). |
+| `r_emissiveFillSpecular` | `1` | `1` allows specular highlights from synthesized fill lights; `0` restricts them to diffuse-only local bounce. |
+| `r_emissiveFillGui` | `1` | `1` synthesizes fill lights from bright in-world GUI consoles and screens. |
+| `r_emissiveFillSurfaces` | `1` | `1` synthesizes fill lights from emissive world and prop surfaces. |
+| `r_emissiveFillWeapon` | `1` | `1` synthesizes short-range fill light from glowing view-weapon displays and coils. |
+| `r_emissiveFillWeaponRadius` | `56.0` | Reach soft cap in world units for view-weapon emissive fill (`16.0` to `160.0`). |
+| `r_emissiveFillMaxDist` | `768.0` | Maximum camera distance in world units for synthesized fill lights (`128.0` to `4096.0`, smoothly faded over the outer 30%). |
+| `r_showEmissiveFillLights` | `0` | Debug overlay drawing origins, forward normals and bounding volumes of active synthesized fill lights. |
+| `rendererEmissiveFillStatus` | | Console command printing active fill-light settings, candidate counts, linked receivers and CPU time (`verbose` lists each active light). |
 
 ### Tone mapping, color grading and dithering
 

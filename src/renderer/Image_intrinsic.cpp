@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 #include "RendererResourceSettings.h"
 #include "../external/smaa/AreaTex.h"
 #include "../external/smaa/SearchTex.h"
@@ -670,6 +671,8 @@ void idImageManager::CreateIntrinsicImages() {
 	ImageFromFunction("_smaaArea", R_SMAAAreaImage);
 	ImageFromFunction("_smaaSearch", R_SMAASearchImage);
 	blueNoiseImage = ImageFromFunction("_blueNoise", R_BlueNoiseImage);
+	emissiveFillProjImage = ImageFromFunction("_emissiveFillProj", R_EmissiveFill_ProjImageGenerator);
+	emissiveFillFalloffImage = ImageFromFunction("_emissiveFillFalloff", R_EmissiveFill_FalloffImageGenerator);
 
 	// placeholders for runtime render targets referenced by materials
 	ImageFromFunction("_forwardRenderResolvedAlbedo", R_RGBA16FImage);

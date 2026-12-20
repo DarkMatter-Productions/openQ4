@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 #include "RayTracingScene.h"
 #include "LevelShotDepth.h"
 #include "RendererMetrics.h"
@@ -1541,6 +1542,7 @@ void R_RenderView( viewDef_t *parms ) {
 
 	tr.viewDef = parms;
 	parms->hasSubviewSurfaces = false;
+	parms->emissiveFillGuiRecords = NULL;
 
 	tr.sortOffset = 0;
 
@@ -1644,6 +1646,9 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// submit dynamic effect surfaces after the model pass has initialized drawSurf lists
 	R_AddEffectSurfaces();
+	if ( r_emissiveFillLights.GetBool() ) {
+		R_EmissiveFill_SynthesizeViewLights( tr.viewDef );
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildEffectMsec = now - viewBuildLastMark;

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 #include "Model_local.h"
 
 #include <vector>
@@ -1562,6 +1563,7 @@ void idRenderWorldLocal::FreeWorld() {
 	// entries point at are freed (also keeps FreeEntityDef's memo scan trivial
 	// during mass teardown)
 	R_ClearDrawSurfAreaMemo();
+	R_EmissiveFill_ClearCache();
 
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
@@ -2254,6 +2256,7 @@ void idRenderWorldLocal::FreeDefs() {
 	// of scanning a still-populated memo thousands of times (e.g. same-map restart
 	// via InitFromMap's retain path, which frees defs without FreeWorld's clear).
 	R_ClearDrawSurfAreaMemo();
+	R_EmissiveFill_ClearCache();
 
 	if ( interactionTable ) {
 		R_StaticFree( interactionTable );
@@ -2402,8 +2405,9 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 		return true;
 	}
 
-	// parse the r_forceAmbient light shader inside the level load
+	// parse the r_forceAmbient and r_emissiveFillLights shaders inside the level load
 	R_ForcedAmbientLightMaterial();
+	R_EmissiveFill_LightMaterial();
 
 	// load it
 	filename = name;

@@ -55,6 +55,7 @@ public:
 	void	Swap( idGuiModel &other );
 	const idList<idDrawVert> &	Verts() const { return verts; }
 	const idList<glIndex_t> &	Indexes() const { return indexes; }
+	const idList<guiModelSurface_t> &	Surfaces() const { return surfaces; }
 
 	// Appends another model's surfaces to a render demo's frame model. Scene
 	// composition (post-process sorts) and surfaces that sample a runtime-only

@@ -5140,7 +5140,7 @@ void VK_PostProcess_DrawVolumetricLights( const viewDef_t *viewDef, const char *
 	// hero lights and sunlight ahead of distant fill lights).
 	int candidateCount = 0;
 	for ( const viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
-		if ( vLight->lightShader == NULL || vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() ) {
+		if ( vLight->isEmissiveFillLight || vLight->lightShader == NULL || vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() ) {
 			continue;
 		}
 		if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL

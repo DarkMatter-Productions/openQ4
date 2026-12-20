@@ -968,7 +968,7 @@ took the shadow-map path but has no map this view.
 void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricShadowParams_t *shadow,
 		bool stencilShadowed, bool mapExpected ) {
 	rbVolumetricView_t &state = rbVolumetricView;
-	if ( !state.began || !state.settings.active || vLight == NULL || vLight->scissorRect.IsEmpty() ) {
+	if ( !state.began || !state.settings.active || vLight == NULL || vLight->isEmissiveFillLight || vLight->scissorRect.IsEmpty() ) {
 		return;
 	}
 	volumetricLightRecord_t record;

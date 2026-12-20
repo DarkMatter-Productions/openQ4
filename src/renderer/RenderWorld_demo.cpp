@@ -1101,9 +1101,10 @@ void	idRenderWorldLocal::WriteVisibleDefs( const viewDef_t *viewDef ) {
 	for ( viewLight_t *viewLight = viewDef->viewLights ; viewLight ; viewLight = viewLight->next ) {
 		idRenderLightLocal *light = viewLight->lightDef;
 
-		// the r_forceAmbient light belongs to the viewer's settings, not the
-		// scene: playback adds its own when that viewer has the setting on
-		if ( IsForcedAmbientLight( light ) ) {
+		// Viewer-only synthesized lights (r_forceAmbient and REN-25 emissive
+		// fill lights) belong to the viewer's settings, not the scene: playback
+		// adds its own when that viewer has the setting on.
+		if ( light == NULL || viewLight->isEmissiveFillLight || IsForcedAmbientLight( light ) ) {
 			continue;
 		}
 		if ( light->archived ) {

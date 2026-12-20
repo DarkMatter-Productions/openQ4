@@ -672,6 +672,7 @@ void idImage::GenerateImage( const byte *pic, int width, int height, textureFilt
 		const byte * data = im.GetImageData( i );
 		SubImageUpload( img.level, 0, 0, img.destZ, img.width, img.height, data );
 	}
+	UpdateEmissiveSummaryFromRgba8( pic, width, height );
 }
 
 /*
@@ -718,6 +719,7 @@ void idImage::GenerateCubeImage( const byte *pic[6], int size, textureFilter_t f
 		const byte * data = im.GetImageData( i );
 		SubImageUpload( img.level, 0, 0, img.destZ, img.width, img.height, data );
 	}
+	ClearEmissiveSummary();
 }
 
 /*
@@ -1701,6 +1703,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd ) {
 	}
 
 	consumedLoad.Content(im,consumedSource);
+	UpdateEmissiveSummaryFromBinaryImage( im );
 	{
 		idScopedImageLoadPhase uploadPhase( imageLoadPhaseTimings.uploadMsec, imageLoadPhaseTimings.uploadCount );
 		idImageUploadErrorScope uploadErrors;
@@ -3059,6 +3062,79 @@ void idImage::UploadScratch( const byte * data, int cols, int rows ) {
 		}
 		SetSamplerState( TF_LINEAR, TR_REPEAT );
 		SubImageUpload( 0, 0, 0, 0, opts.width, opts.height, data );
+		UpdateEmissiveSummaryFromRgba8( data, opts.width, opts.height );
+	}
+}
+
+/*
+==================
+UpdateEmissiveSummaryFromRgba8
+==================
+*/
+void idImage::UpdateEmissiveSummaryFromRgba8( const byte *rgba, int width, int height ) {
+	if ( rgba == NULL || width <= 0 || height <= 0 || opts.textureType != TT_2D
+		|| usage == TD_BUMP || usage == TD_DEPTH || usage == TD_COVERAGE
+		|| usage == TD_LIGHTGRID || usage == TD_LIGHTGRID_VISIBILITY || usage == TD_LIGHTGRID_PROBE ) {
+		ClearEmissiveSummary();
+		return;
+	}
+	openq4::EmissiveFill_ComputeRgba8Summary( rgba, width, height, emissiveSummary );
+}
+
+/*
+==================
+UpdateEmissiveSummaryFromBinaryImage
+
+Samples a single coarse mip (<= 16x16 when present) once at load time so
+REN-25 emissive fill-light synthesis knows each texture's true color and
+bright-pixel coverage without GPU readbacks or per-frame texture walks.
+==================
+*/
+void idImage::UpdateEmissiveSummaryFromBinaryImage( const idBinaryImage &im ) {
+	ClearEmissiveSummary();
+	if ( opts.textureType != TT_2D || im.NumImages() <= 0
+		|| usage == TD_BUMP || usage == TD_DEPTH || usage == TD_COVERAGE
+		|| usage == TD_LIGHTGRID || usage == TD_LIGHTGRID_VISIBILITY || usage == TD_LIGHTGRID_PROBE ) {
+		return;
+	}
+	const bimageFile_t &hdr = im.GetFileHeader();
+	const textureFormat_t fmt = static_cast<textureFormat_t>( hdr.format );
+	int bestIdx = -1;
+	int bestDim = 0x7FFFFFFF;
+	for ( int i = 0; i < im.NumImages(); ++i ) {
+		const bimageImage_t &img = im.GetImageHeader( i );
+		if ( img.destZ != 0 || img.width <= 0 || img.height <= 0 || im.GetImageData( i ) == NULL ) {
+			continue;
+		}
+		const int maxDim = Max( img.width, img.height );
+		if ( maxDim <= 16 ) {
+			// Prefer the largest mip <= 16px (e.g. 16x16 or 8x8) to preserve color detail.
+			if ( bestIdx < 0 || bestDim > 16 || maxDim > bestDim ) {
+				bestIdx = i;
+				bestDim = maxDim;
+			}
+		} else if ( bestIdx < 0 || ( bestDim > 16 && maxDim < bestDim ) ) {
+			bestIdx = i;
+			bestDim = maxDim;
+		}
+	}
+	if ( bestIdx < 0 ) {
+		return;
+	}
+	const bimageImage_t &mip = im.GetImageHeader( bestIdx );
+	const byte *data = im.GetImageData( bestIdx );
+	if ( fmt == FMT_RGBA8 || fmt == FMT_SRGBA8 ) {
+		if ( mip.dataSize >= mip.width * mip.height * 4 ) {
+			openq4::EmissiveFill_ComputeRgba8Summary( data, mip.width, mip.height, emissiveSummary );
+		}
+	} else if ( fmt == FMT_DXT1 ) {
+		openq4::EmissiveFill_ComputeDxt1Summary( data, mip.width, mip.height, mip.dataSize, emissiveSummary );
+	} else if ( fmt == FMT_DXT5 ) {
+		openq4::EmissiveFill_ComputeDxt5Summary( data, mip.width, mip.height, mip.dataSize, emissiveSummary );
+	} else if ( fmt == FMT_LUM8 || fmt == FMT_INT8 ) {
+		openq4::EmissiveFill_ComputeLumaSummary( data, mip.width, mip.height, false, mip.dataSize, emissiveSummary );
+	} else if ( fmt == FMT_L8A8 ) {
+		openq4::EmissiveFill_ComputeLumaSummary( data, mip.width, mip.height, true, mip.dataSize, emissiveSummary );
 	}
 }
 

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
 
 /*
 
@@ -619,6 +620,7 @@ void R_ReCreateWorldReferences( void ) {
 	// and memoized draw-surf areas can depend on the old ref chains through the
 	// solid-bounds fallback path
 	R_ClearDrawSurfAreaMemo();
+	R_EmissiveFill_ClearCache();
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	extern void VK_RayTracing_OnWorldChanged( void );
 	VK_RayTracing_OnWorldChanged();

@@ -291,9 +291,11 @@ static void GLESD3_SubmitInteraction( drawInteraction_t *din ) {
 	if ( !din->diffuseImage || r_skipDiffuse.GetBool() ) {
 		din->diffuseImage = globalImages->blackImage;
 	}
-	// an ambient light has no specular term at all
-	if ( !din->specularImage || r_skipSpecular.GetBool() || din->ambientLight ) {
+	// an ambient light or noSpecular fill light has no specular term at all
+	if ( !din->specularImage || r_skipSpecular.GetBool() || din->ambientLight
+			|| ( backEnd.vLight != NULL && backEnd.vLight->noSpecular ) ) {
 		din->specularImage = globalImages->blackImage;
+		din->specularColor.Zero();
 	}
 	if ( r_skipBump.GetBool() ) {
 		din->bumpImage = globalImages->flatNormalMap;
