@@ -9,6 +9,11 @@
    "new": "0"
   },
   {
+   "name": "com_levelLoadModernization",
+   "old": "0",
+   "new": "1"
+  },
+  {
    "name": "com_levelLoadPreloadMaxEntries",
    "old": "64",
    "new": "512"
@@ -101,10 +106,11 @@
   "com_levelLoadAssetRetentionMB": "128",
   "com_levelLoadCache": "1",
   "com_levelLoadCacheAsyncWrite": "1",
+  "com_levelLoadCacheBundle": "1",
   "com_levelLoadCacheReport": "0",
   "com_levelLoadCacheSync": "0",
   "com_levelLoadCacheWrite": "1",
-  "com_levelLoadModernization": "0",
+  "com_levelLoadModernization": "1",
   "com_levelLoadPreload": "1",
   "com_levelLoadPreloadDecodeChunkKB": "256",
   "com_levelLoadPreloadMaxDecodeMB": "384",

@@ -31,7 +31,9 @@ namespace idLevelLoadCache {
 
 static constexpr std::uint32_t CACHE_FORMAT_VERSION = 2;
 static constexpr std::uint32_t MANIFEST_FORMAT_VERSION = 2;
+static constexpr std::uint32_t BUNDLE_FORMAT_VERSION = 1;
 static constexpr std::size_t HASH_BYTES = 32;
+static constexpr std::size_t BUNDLE_PAYLOAD_ALIGNMENT = 16;
 
 static constexpr std::size_t DEFAULT_MAX_PATH_BYTES = 1024;
 static constexpr std::size_t DEFAULT_MAX_MAP_KEY_BYTES = 512;
@@ -40,9 +42,11 @@ static constexpr std::size_t DEFAULT_MAX_ENTRY_OPTIONS_BYTES = 4096;
 static constexpr std::size_t DEFAULT_MAX_PAYLOAD_BYTES = 512u * 1024u * 1024u;
 static constexpr std::size_t DEFAULT_MAX_DECODED_PAYLOAD_BYTES = 1024u * 1024u * 1024u;
 static constexpr std::size_t DEFAULT_MAX_MANIFEST_ENTRIES = 65536;
+static constexpr std::size_t DEFAULT_MAX_BUNDLE_ENTRIES = 16384;
 static constexpr std::size_t DEFAULT_MAX_AGGREGATE_STRING_BYTES = 16u * 1024u * 1024u;
 static constexpr std::size_t DEFAULT_MAX_ENVELOPE_BYTES = DEFAULT_MAX_PAYLOAD_BYTES + 16384u;
 static constexpr std::size_t DEFAULT_MAX_MANIFEST_BYTES = 64u * 1024u * 1024u;
+static constexpr std::size_t DEFAULT_MAX_BUNDLE_BYTES = 1024u * 1024u * 1024u;
 
 using Hash = std::array<std::uint8_t, HASH_BYTES>;
 
@@ -97,9 +101,11 @@ struct DecodeLimits {
 	std::size_t	maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES;
 	std::size_t	maxDecodedPayloadBytes = DEFAULT_MAX_DECODED_PAYLOAD_BYTES;
 	std::size_t	maxManifestEntries = DEFAULT_MAX_MANIFEST_ENTRIES;
+	std::size_t	maxBundleEntries = DEFAULT_MAX_BUNDLE_ENTRIES;
 	std::size_t	maxAggregateStringBytes = DEFAULT_MAX_AGGREGATE_STRING_BYTES;
 	std::size_t	maxEnvelopeBytes = DEFAULT_MAX_ENVELOPE_BYTES;
 	std::size_t	maxManifestBytes = DEFAULT_MAX_MANIFEST_BYTES;
+	std::size_t	maxBundleBytes = DEFAULT_MAX_BUNDLE_BYTES;
 };
 
 enum class SourceContainerKind : std::uint32_t {
@@ -120,7 +126,8 @@ struct SourceIdentity {
 enum class CacheKind : std::uint32_t {
 	RENDER_MODEL = 1,
 	RENDER_WORLD = 2,
-	COLLISION_MODEL = 3
+	COLLISION_MODEL = 3,
+	ANIMATION = 4
 };
 
 enum class CompressionCodec : std::uint32_t {
@@ -208,6 +215,51 @@ struct ManifestExpectation {
 	Hash		settingsSignature{};
 };
 
+struct BundleEntryMetadata {
+	CacheKind		kind = CacheKind::RENDER_MODEL;
+	std::uint32_t		parserVersion = 0;
+	CompressionCodec	codec = CompressionCodec::NONE;
+	SourceIdentity		source;
+	Hash			settingsSignature{};
+	std::uint64_t		payloadOffset = 0;
+	std::uint64_t		payloadBytes = 0;
+	Hash			payloadHash{};
+
+	bool operator==( const BundleEntryMetadata &other ) const = default;
+};
+
+struct BundleWriteEntry {
+	CacheKind		kind = CacheKind::RENDER_MODEL;
+	std::uint32_t		parserVersion = 0;
+	CompressionCodec	codec = CompressionCodec::NONE;
+	SourceIdentity		source;
+	Hash			settingsSignature{};
+	std::vector<std::uint8_t> payload;
+};
+
+struct BundleExpectation {
+	std::string		mapKey;
+	Hash			gameMode{};
+	Hash			entityFilter{};
+	Hash			contentSignature{};
+	Hash			settingsSignature{};
+};
+
+struct BundleIndex {
+	std::string		mapKey;
+	Hash			gameMode{};
+	Hash			entityFilter{};
+	Hash			contentSignature{};
+	Hash			settingsSignature{};
+	std::uint64_t		payloadRegionStart = 0;
+	std::uint64_t		directoryOffset = 0;
+	std::uint64_t		directoryBytes = 0;
+	std::uint64_t		totalFileBytes = 0;
+	std::vector<BundleEntryMetadata> entries;
+
+	bool operator==( const BundleIndex &other ) const = default;
+};
+
 // Virtual paths are lowercase, slash-separated, relative paths without empty,
 // dot, or parent segments.  The result is unchanged when the input is already
 // canonical.  Normalization never consults the host filesystem.
@@ -255,6 +307,34 @@ Result DecodeManifestForKey( const void *data, std::size_t bytes,
 Result DecodeManifestForKey( const std::vector<std::uint8_t> &encoded,
 	const ManifestExpectation &expected, Manifest &manifest,
 	const DecodeLimits &limits = DecodeLimits() );
+
+// Single-file per-map cache bundle (.oqcb) format.  Header + directory are
+// authenticated independently of payload pages so opening a memory-mapped
+// bundle validates structure in O(directory) without faulting payload pages;
+// each entry's payload is verified on demand with ValidateBundleEntryPayload.
+Result BuildBundleLayout( const BundleExpectation &header,
+	std::vector<BundleWriteEntry> &entries,
+	std::vector<std::uint8_t> &headerBytes,
+	std::vector<std::uint8_t> &directoryAndTrailerBytes,
+	std::vector<BundleEntryMetadata> &metadataOut,
+	const DecodeLimits &limits = DecodeLimits() );
+Result EncodeBundle( const BundleExpectation &header,
+	const std::vector<BundleWriteEntry> &entries,
+	std::vector<std::uint8_t> &encoded,
+	const DecodeLimits &limits = DecodeLimits() );
+Result DecodeBundleIndex( const void *data, std::size_t bytes, BundleIndex &index,
+	const DecodeLimits &limits = DecodeLimits() );
+Result DecodeBundleIndex( const std::vector<std::uint8_t> &encoded, BundleIndex &index,
+	const DecodeLimits &limits = DecodeLimits() );
+Result ValidateBundleKey( const BundleIndex &index, const BundleExpectation &expected );
+Result DecodeBundleIndexForKey( const void *data, std::size_t bytes,
+	const BundleExpectation &expected, BundleIndex &index,
+	const DecodeLimits &limits = DecodeLimits() );
+Result DecodeBundleIndexForKey( const std::vector<std::uint8_t> &encoded,
+	const BundleExpectation &expected, BundleIndex &index,
+	const DecodeLimits &limits = DecodeLimits() );
+Result ValidateBundleEntryPayload( const BundleEntryMetadata &entry,
+	const void *bundleData, std::size_t bundleBytes );
 
 } // namespace idLevelLoadCache
 

@@ -52,10 +52,63 @@ bool R_RenderModelCacheFloatIsFinite( float value ) {
 }
 
 idRenderModelCacheReader::idRenderModelCacheReader( idFile &source ) :
-	file( source ),
+	file( &source ),
+	fastData( reinterpret_cast<const byte *>( source.GetDataPtr() ) ),
+	fastPos( 0 ),
+	fastLen( 0 ),
 	transferBytes( 0 ),
 	allocationBytes( 0 ),
 	valid( true ) {
+	if ( fastData != NULL ) {
+		fastPos = source.Tell();
+		fastLen = source.Length();
+		if ( fastPos < 0 || fastLen < fastPos ) {
+			fastData = NULL;
+			fastPos = 0;
+			fastLen = 0;
+		}
+	}
+}
+
+idRenderModelCacheReader::idRenderModelCacheReader( const byte *sliceData, int sliceLength ) :
+	file( NULL ),
+	fastData( sliceData ),
+	fastPos( 0 ),
+	fastLen( sliceLength ),
+	transferBytes( 0 ),
+	allocationBytes( 0 ),
+	valid( sliceData != NULL && sliceLength >= 0 ) {
+}
+
+idRenderModelCacheReader::~idRenderModelCacheReader() {
+	SyncFilePosition();
+}
+
+int idRenderModelCacheReader::Tell() const {
+	return fastData != NULL ? fastPos : ( file != NULL ? file->Tell() : 0 );
+}
+
+int idRenderModelCacheReader::Length() const {
+	return fastData != NULL ? fastLen : ( file != NULL ? file->Length() : 0 );
+}
+
+void idRenderModelCacheReader::SyncFilePosition() {
+	if ( file != NULL && fastData != NULL ) {
+		file->Seek( fastPos, FS_SEEK_SET );
+	}
+}
+
+bool idRenderModelCacheReader::ReadZeroCopySlice( int length, const byte *&outData ) {
+	outData = NULL;
+	if ( !valid || fastData == NULL || length < 0
+		|| length > fastLen - fastPos
+		|| static_cast<uint64_t>( length ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
+		return false;
+	}
+	outData = fastData + fastPos;
+	fastPos += length;
+	transferBytes += static_cast<uint64_t>( length );
+	return true;
 }
 
 bool idRenderModelCacheReader::ReadBytes( void *data, int length ) {
@@ -64,17 +117,37 @@ bool idRenderModelCacheReader::ReadBytes( void *data, int length ) {
 		valid = false;
 		return false;
 	}
-	if ( length > 0 && file.Read( data, length ) != length ) {
-		valid = false;
-		return false;
+	if ( length > 0 ) {
+		if ( fastData != NULL ) {
+			if ( length > fastLen - fastPos ) {
+				valid = false;
+				return false;
+			}
+			memcpy( data, fastData + fastPos, static_cast<size_t>( length ) );
+			fastPos += length;
+		} else if ( file == NULL || file->Read( data, length ) != length ) {
+			valid = false;
+			return false;
+		}
 	}
 	transferBytes += static_cast<uint64_t>( length );
 	return true;
 }
 
 bool idRenderModelCacheReader::ReadInt( int &value ) {
-	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.ReadInt( value ) != sizeof( value ) ) {
+	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
+		valid = false;
+		return false;
+	}
+	if ( fastData != NULL ) {
+		if ( static_cast<int>( sizeof( value ) ) > fastLen - fastPos ) {
+			valid = false;
+			return false;
+		}
+		memcpy( &value, fastData + fastPos, sizeof( value ) );
+		fastPos += static_cast<int>( sizeof( value ) );
+		value = LittleLong( value );
+	} else if ( file == NULL || file->ReadInt( value ) != sizeof( value ) ) {
 		valid = false;
 		return false;
 	}
@@ -83,8 +156,20 @@ bool idRenderModelCacheReader::ReadInt( int &value ) {
 }
 
 bool idRenderModelCacheReader::ReadUnsignedInt( unsigned int &value ) {
-	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.ReadUnsignedInt( value ) != sizeof( value ) ) {
+	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
+		valid = false;
+		return false;
+	}
+	if ( fastData != NULL ) {
+		if ( static_cast<int>( sizeof( value ) ) > fastLen - fastPos ) {
+			valid = false;
+			return false;
+		}
+		int raw = 0;
+		memcpy( &raw, fastData + fastPos, sizeof( raw ) );
+		fastPos += static_cast<int>( sizeof( raw ) );
+		value = static_cast<unsigned int>( LittleLong( raw ) );
+	} else if ( file == NULL || file->ReadUnsignedInt( value ) != sizeof( value ) ) {
 		valid = false;
 		return false;
 	}
@@ -103,8 +188,17 @@ bool idRenderModelCacheReader::ReadUnsigned64( uint64_t &value ) {
 }
 
 bool idRenderModelCacheReader::ReadByte( byte &value ) {
-	if ( !valid || transferBytes >= RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES
-		|| file.ReadUnsignedChar( value ) != sizeof( value ) ) {
+	if ( !valid || transferBytes >= RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES ) {
+		valid = false;
+		return false;
+	}
+	if ( fastData != NULL ) {
+		if ( fastPos >= fastLen ) {
+			valid = false;
+			return false;
+		}
+		value = fastData[fastPos++];
+	} else if ( file == NULL || file->ReadUnsignedChar( value ) != sizeof( value ) ) {
 		valid = false;
 		return false;
 	}
@@ -123,8 +217,23 @@ bool idRenderModelCacheReader::ReadBool( bool &value ) {
 }
 
 bool idRenderModelCacheReader::ReadFloat( float &value ) {
-	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.ReadFloat( value ) != sizeof( value ) || !R_RenderModelCacheFloatIsFinite( value ) ) {
+	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
+		valid = false;
+		return false;
+	}
+	if ( fastData != NULL ) {
+		if ( static_cast<int>( sizeof( value ) ) > fastLen - fastPos ) {
+			valid = false;
+			return false;
+		}
+		memcpy( &value, fastData + fastPos, sizeof( value ) );
+		fastPos += static_cast<int>( sizeof( value ) );
+		value = LittleFloat( value );
+		if ( !R_RenderModelCacheFloatIsFinite( value ) ) {
+			valid = false;
+			return false;
+		}
+	} else if ( file == NULL || file->ReadFloat( value ) != sizeof( value ) || !R_RenderModelCacheFloatIsFinite( value ) ) {
 		valid = false;
 		return false;
 	}
@@ -244,9 +353,80 @@ bool idRenderModelCacheReader::Reserve( int count, size_t elementSize ) {
 }
 
 idRenderModelCacheWriter::idRenderModelCacheWriter( idFile &destination ) :
-	file( destination ),
+	file( &destination ),
+	buffer( NULL ),
+	inlinePos( 0 ),
 	transferBytes( 0 ),
 	valid( true ) {
+}
+
+idRenderModelCacheWriter::idRenderModelCacheWriter( std::vector<byte> &destination ) :
+	file( NULL ),
+	buffer( &destination ),
+	inlinePos( 0 ),
+	transferBytes( 0 ),
+	valid( true ) {
+}
+
+idRenderModelCacheWriter::~idRenderModelCacheWriter() {
+	Flush();
+}
+
+bool idRenderModelCacheWriter::FlushInlineBuffer() {
+	if ( inlinePos <= 0 ) {
+		return valid;
+	}
+	const int pending = inlinePos;
+	inlinePos = 0;
+	if ( !valid ) {
+		return false;
+	}
+	if ( buffer != NULL ) {
+		const size_t offset = buffer->size();
+		buffer->resize( offset + static_cast<size_t>( pending ) );
+		memcpy( buffer->data() + offset, inlineBuf, static_cast<size_t>( pending ) );
+		return true;
+	}
+	if ( file == NULL || file->Write( inlineBuf, pending ) != pending ) {
+		valid = false;
+		return false;
+	}
+	return true;
+}
+
+bool idRenderModelCacheWriter::Flush() {
+	return FlushInlineBuffer();
+}
+
+bool idRenderModelCacheWriter::AppendRaw( const void *data, int length ) {
+	if ( length <= 0 ) {
+		return true;
+	}
+	const int cap = static_cast<int>( sizeof( inlineBuf ) );
+	if ( length <= cap - inlinePos ) {
+		memcpy( inlineBuf + inlinePos, data, static_cast<size_t>( length ) );
+		inlinePos += length;
+		return true;
+	}
+	if ( !FlushInlineBuffer() ) {
+		return false;
+	}
+	if ( length < cap ) {
+		memcpy( inlineBuf, data, static_cast<size_t>( length ) );
+		inlinePos = length;
+		return true;
+	}
+	if ( buffer != NULL ) {
+		const size_t offset = buffer->size();
+		buffer->resize( offset + static_cast<size_t>( length ) );
+		memcpy( buffer->data() + offset, data, static_cast<size_t>( length ) );
+		return true;
+	}
+	if ( file == NULL || file->Write( data, length ) != length ) {
+		valid = false;
+		return false;
+	}
+	return true;
 }
 
 bool idRenderModelCacheWriter::WriteBytes( const void *data, int length ) {
@@ -255,8 +435,7 @@ bool idRenderModelCacheWriter::WriteBytes( const void *data, int length ) {
 		valid = false;
 		return false;
 	}
-	if ( length > 0 && file.Write( data, length ) != length ) {
-		valid = false;
+	if ( length > 0 && !AppendRaw( data, length ) ) {
 		return false;
 	}
 	transferBytes += static_cast<uint64_t>( length );
@@ -264,9 +443,12 @@ bool idRenderModelCacheWriter::WriteBytes( const void *data, int length ) {
 }
 
 bool idRenderModelCacheWriter::WriteInt( int value ) {
-	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.WriteInt( value ) != sizeof( value ) ) {
+	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
 		valid = false;
+		return false;
+	}
+	const int encoded = LittleLong( value );
+	if ( !AppendRaw( &encoded, static_cast<int>( sizeof( encoded ) ) ) ) {
 		return false;
 	}
 	transferBytes += sizeof( value );
@@ -274,9 +456,12 @@ bool idRenderModelCacheWriter::WriteInt( int value ) {
 }
 
 bool idRenderModelCacheWriter::WriteUnsignedInt( unsigned int value ) {
-	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.WriteUnsignedInt( value ) != sizeof( value ) ) {
+	if ( !valid || sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
 		valid = false;
+		return false;
+	}
+	const unsigned int encoded = static_cast<unsigned int>( LittleLong( static_cast<int>( value ) ) );
+	if ( !AppendRaw( &encoded, static_cast<int>( sizeof( encoded ) ) ) ) {
 		return false;
 	}
 	transferBytes += sizeof( value );
@@ -289,9 +474,11 @@ bool idRenderModelCacheWriter::WriteUnsigned64( uint64_t value ) {
 }
 
 bool idRenderModelCacheWriter::WriteByte( byte value ) {
-	if ( !valid || transferBytes >= RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES
-		|| file.WriteUnsignedChar( value ) != sizeof( value ) ) {
+	if ( !valid || transferBytes >= RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES ) {
 		valid = false;
+		return false;
+	}
+	if ( !AppendRaw( &value, 1 ) ) {
 		return false;
 	}
 	++transferBytes;
@@ -304,9 +491,12 @@ bool idRenderModelCacheWriter::WriteBool( bool value ) {
 
 bool idRenderModelCacheWriter::WriteFloat( float value ) {
 	if ( !R_RenderModelCacheFloatIsFinite( value ) || !valid
-		|| sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes
-		|| file.WriteFloat( value ) != sizeof( value ) ) {
+		|| sizeof( value ) > RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES - transferBytes ) {
 		valid = false;
+		return false;
+	}
+	const float encoded = LittleFloat( value );
+	if ( !AppendRaw( &encoded, static_cast<int>( sizeof( encoded ) ) ) ) {
 		return false;
 	}
 	transferBytes += sizeof( value );
@@ -1278,12 +1468,16 @@ renderModelCacheType_t idRenderModelStatic::LevelLoadCachePayloadType() const {
 }
 
 bool idRenderModelStatic::WriteLevelLoadCachePayload( idFile &file ) const {
+	idRenderModelCacheWriter writer( file );
+	return WriteStaticLevelLoadCachePayload( writer ) && writer.Flush();
+}
+
+bool idRenderModelStatic::WriteStaticLevelLoadCachePayload( idRenderModelCacheWriter &writer ) const {
 	if ( defaulted || purged || !R_ModelCacheBoundsCanWrite( bounds )
 		|| surfaces.Num() < 0 || surfaces.Num() > MODEL_CACHE_MAX_SURFACES ) {
 		return false;
 	}
 
-	idRenderModelCacheWriter writer( file );
 	if ( !writer.WriteUnsignedInt( STATIC_MODEL_CACHE_MAGIC ) || !writer.WriteInt( STATIC_MODEL_CACHE_VERSION )
 		|| !writer.WriteString( name.c_str(), MODEL_CACHE_MAX_NAME )
 		|| !writer.WriteUnsigned64( static_cast<uint64_t>( static_cast<int64_t>( timeStamp ) ) )
@@ -1315,6 +1509,10 @@ bool idRenderModelStatic::WriteLevelLoadCachePayload( idFile &file ) const {
 
 bool idRenderModelStatic::ReadLevelLoadCachePayload( idFile &file ) {
 	idRenderModelCacheReader reader( file );
+	return ReadStaticLevelLoadCachePayload( reader );
+}
+
+bool idRenderModelStatic::ReadStaticLevelLoadCachePayload( idRenderModelCacheReader &reader ) {
 	unsigned int magic = 0;
 	int version = 0;
 	idStr decodedName;

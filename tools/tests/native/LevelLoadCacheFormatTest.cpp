@@ -573,6 +573,179 @@ static void ExerciseManifestCanonicalRejection() {
 		"reject non-canonical manifest entry order" );
 }
 
+static cache::BundleExpectation ExampleBundleExpectation() {
+	cache::BundleExpectation expected;
+	expected.mapKey = "maps/game/airdefense1";
+	expected.gameMode = HashText( "singleplayer" );
+	expected.entityFilter = HashText( "default" );
+	expected.contentSignature = HashText( "ordered stock PK4 inventory" );
+	expected.settingsSignature = HashText( "level-load-settings-v2" );
+	return expected;
+}
+
+static std::vector<cache::BundleWriteEntry> ExampleBundleEntries() {
+	std::vector<cache::BundleWriteEntry> entries;
+	cache::BundleWriteEntry anim;
+	anim.kind = cache::CacheKind::ANIMATION;
+	anim.parserVersion = 3;
+	anim.source = ArchiveSource( "models/md5/marine/idle.md5anim", 8192, 0, 0x11223344u );
+	anim.settingsSignature = HashText( "anim-v3" );
+	anim.payload = { 'O', 'Q', '4', 'A', 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+	entries.push_back( std::move( anim ) );
+
+	cache::BundleWriteEntry world;
+	world.kind = cache::CacheKind::RENDER_WORLD;
+	world.parserVersion = 4;
+	world.source = ArchiveSource( "maps/game/airdefense1.proc", 40960, 0, 0x22334455u );
+	world.settingsSignature = HashText( "world-v4" );
+	world.payload = { 0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03 };
+	entries.push_back( std::move( world ) );
+
+	cache::BundleWriteEntry model;
+	model.kind = cache::CacheKind::RENDER_MODEL;
+	model.parserVersion = 0x00010004u;
+	model.source = ArchiveSource( "models/mapobjects/crate.lwo", 2048, 0, 0x33445566u );
+	model.settingsSignature = HashText( "static-model" );
+	model.payload = { 0x10, 0x20, 0x30, 0x40, 0x50 };
+	entries.push_back( std::move( model ) );
+
+	cache::BundleWriteEntry cm;
+	cm.kind = cache::CacheKind::COLLISION_MODEL;
+	cm.parserVersion = 2;
+	cm.source = ArchiveSource( "maps/game/airdefense1.cm", 16384, 0, 0x44556677u );
+	cm.settingsSignature = HashText( "cm-v2" );
+	cm.payload = { 0xaa, 0xbb, 0xcc, 0xdd };
+	entries.push_back( std::move( cm ) );
+
+	return entries;
+}
+
+static void ExerciseBundleRoundTripAndFailures() {
+	const cache::BundleExpectation expected = ExampleBundleExpectation();
+	const std::vector<cache::BundleWriteEntry> entries = ExampleBundleEntries();
+
+	std::vector<std::uint8_t> encoded;
+	ExpectStatus( cache::EncodeBundle( expected, entries, encoded ), cache::Status::OK,
+		"encode cache bundle" );
+	Expect( encoded.size() >= 16 && encoded[0] == 'O' && encoded[1] == 'Q' &&
+		encoded[2] == '4' && encoded[3] == 'B', "bundle magic wire bytes" );
+
+	// Reversed input order must produce byte-identical canonical bundle output.
+	std::vector<cache::BundleWriteEntry> reversedEntries = entries;
+	std::reverse( reversedEntries.begin(), reversedEntries.end() );
+	std::vector<std::uint8_t> encodedReversed;
+	ExpectStatus( cache::EncodeBundle( expected, reversedEntries, encodedReversed ), cache::Status::OK,
+		"encode reordered cache bundle" );
+	Expect( encoded == encodedReversed, "canonical deterministic bundle bytes" );
+
+	// Duplicate entry keys must be rejected on encode.
+	std::vector<cache::BundleWriteEntry> dupEntries = entries;
+	dupEntries.push_back( entries.front() );
+	std::vector<std::uint8_t> dupEncoded;
+	ExpectStatus( cache::EncodeBundle( expected, dupEntries, dupEncoded ), cache::Status::DUPLICATE_ENTRY,
+		"reject duplicate bundle entries on encode" );
+
+	cache::BundleIndex index;
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, expected, index ), cache::Status::OK,
+		"decode cache bundle index" );
+	Expect( index.entries.size() == entries.size(), "decoded bundle entry count" );
+	Expect( index.totalFileBytes == encoded.size(), "decoded bundle total bytes" );
+
+	for ( const cache::BundleEntryMetadata &meta : index.entries ) {
+		Expect( ( meta.payloadOffset % cache::BUNDLE_PAYLOAD_ALIGNMENT ) == 0,
+			"bundle entry payload offset is 16-byte aligned" );
+		ExpectStatus( cache::ValidateBundleEntryPayload( meta, encoded.data(), encoded.size() ),
+			cache::Status::OK, "validate bundle entry payload" );
+	}
+
+	// Verify truncation at every single byte offset fails cleanly.
+	cache::BundleIndex failed;
+	for ( std::size_t bytes = 0; bytes < encoded.size(); ++bytes ) {
+		const cache::Result result = cache::DecodeBundleIndex( encoded.data(), bytes, failed );
+		if ( result.Ok() ) {
+			std::fprintf( stderr, "level-load cache format failed: bundle truncation accepted at %zu/%zu\n",
+				bytes, encoded.size() );
+			failures++;
+			break;
+		}
+	}
+
+	std::vector<std::uint8_t> damaged = encoded;
+	damaged[0] ^= 0xffu;
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::INVALID_MAGIC,
+		"reject corrupt bundle magic" );
+
+	damaged = encoded;
+	WriteU32( damaged, 4, cache::BUNDLE_FORMAT_VERSION + 1 );
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::UNSUPPORTED_VERSION,
+		"reject unsupported bundle version" );
+
+	damaged = encoded;
+	WriteU32( damaged, 8, 1u );
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::INVALID_FIELD,
+		"reject non-zero bundle flags" );
+
+	damaged = encoded;
+	damaged[damaged.size() - 1] ^= 0x01u;
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::INVALID_END_MARKER,
+		"reject corrupt bundle end marker" );
+
+	damaged = encoded;
+	damaged[damaged.size() - cache::HASH_BYTES - 4] ^= 0x80u;
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::INTEGRITY_MISMATCH,
+		"reject corrupt bundle metadata integrity hash" );
+
+	damaged = encoded;
+	damaged.push_back( 0x55u );
+	ExpectStatus( cache::DecodeBundleIndex( damaged, failed ), cache::Status::TRAILING_DATA,
+		"reject trailing bundle garbage" );
+
+	// Bit-flip inside one entry's payload: index still validates without touching
+	// payload pages, and per-entry ValidateBundleEntryPayload catches the flip.
+	damaged = encoded;
+	const cache::BundleEntryMetadata &targetMeta = index.entries[1];
+	damaged[static_cast<std::size_t>( targetMeta.payloadOffset )] ^= 0x40u;
+	cache::BundleIndex payloadDamagedIndex;
+	ExpectStatus( cache::DecodeBundleIndexForKey( damaged, expected, payloadDamagedIndex ),
+		cache::Status::OK, "bundle index validates independently of payload pages" );
+	ExpectStatus( cache::ValidateBundleEntryPayload( payloadDamagedIndex.entries[1], damaged.data(), damaged.size() ),
+		cache::Status::PAYLOAD_HASH_MISMATCH, "reject bit-flipped bundle entry payload" );
+	ExpectStatus( cache::ValidateBundleEntryPayload( payloadDamagedIndex.entries[0], damaged.data(), damaged.size() ),
+		cache::Status::OK, "unaffected bundle entry remains valid" );
+
+	// Key mismatches.
+	cache::BundleExpectation wrong = expected;
+	wrong.mapKey = "maps/game/airdefense2";
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, wrong, failed ),
+		cache::Status::MAP_KEY_MISMATCH, "bundle map key mismatch" );
+	wrong = expected;
+	wrong.gameMode[0] ^= 1;
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, wrong, failed ),
+		cache::Status::GAME_MODE_MISMATCH, "bundle game mode mismatch" );
+	wrong = expected;
+	wrong.entityFilter[31] ^= 1;
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, wrong, failed ),
+		cache::Status::ENTITY_FILTER_MISMATCH, "bundle entity filter mismatch" );
+	wrong = expected;
+	wrong.contentSignature[0] ^= 1;
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, wrong, failed ),
+		cache::Status::CONTENT_SIGNATURE_MISMATCH, "bundle content key mismatch" );
+	wrong = expected;
+	wrong.settingsSignature[0] ^= 1;
+	ExpectStatus( cache::DecodeBundleIndexForKey( encoded, wrong, failed ),
+		cache::Status::SETTINGS_SIGNATURE_MISMATCH, "bundle settings key mismatch" );
+
+	// Caller limits.
+	cache::DecodeLimits limits;
+	limits.maxBundleEntries = entries.size() - 1;
+	ExpectStatus( cache::DecodeBundleIndex( encoded, failed, limits ),
+		cache::Status::SIZE_LIMIT_EXCEEDED, "caller bundle entry limit" );
+	limits = cache::DecodeLimits();
+	limits.maxBundleBytes = encoded.size() - 1;
+	ExpectStatus( cache::DecodeBundleIndex( encoded, failed, limits ),
+		cache::Status::SIZE_LIMIT_EXCEEDED, "caller bundle byte limit" );
+}
+
 int main() {
 	ExerciseHashAndPathPrimitives();
 
@@ -591,6 +764,7 @@ int main() {
 		ExerciseManifestFailures( manifestBytes, canonicalManifest );
 	}
 	ExerciseManifestCanonicalRejection();
+	ExerciseBundleRoundTripAndFailures();
 
 	if ( failures != 0 ) {
 		std::fprintf( stderr, "level-load cache format native test: %d failure(s)\n", failures );

@@ -1553,6 +1553,9 @@ public:
 								const char *entityFilter, const char *settingsKey );
 	virtual void			FinishLevelLoadCache( bool successful );
 	void					ReleaseLevelLoadCache( void );
+	bool					ProbeLevelLoadSourceIdentity( const char *relativePath,
+								uint64_t &outSize, uint64_t &outTimestamp,
+								uint32_t &outContainerPk4Checksum );
 	virtual void			CancelLevelLoadCache( void );
 	virtual void			RecordLevelLoadResource( levelLoadResourceType_t type,
 								const char *name, const char *options,
@@ -1977,6 +1980,55 @@ void idFileSystemLocal::ReleaseLevelLoadCache( void ) {
 // exposing coordinator internals to renderer or game modules.
 void FS_ReleaseLevelLoadCache( void ) {
 	fileSystemLocal.ReleaseLevelLoadCache();
+}
+
+// Engine-only authoritative VFS source-identity probe for level-load caches.
+// Resolves loose-over-PK4 search precedence and pure rules through
+// OpenFileReadSearch without inflating or allocating zlib state for PK4 members.
+bool idFileSystemLocal::ProbeLevelLoadSourceIdentity( const char *relativePath,
+		uint64_t &outSize, uint64_t &outTimestamp, uint32_t &outContainerPk4Checksum ) {
+	outSize = 0;
+	outTimestamp = 0;
+	outContainerPk4Checksum = 0;
+	if ( relativePath == NULL || relativePath[0] == '\0' ) {
+		return false;
+	}
+	const idScopedLevelLoadHookSuppression suppressHooks( suppressLevelLoadHookDepth );
+	pack_t *foundInPak = NULL;
+	packMemberProbe_t probe;
+	idFile *looseFile = OpenFileReadSearch( relativePath,
+		FSFLAG_SEARCH_DIRS | FSFLAG_SEARCH_PAKS, &foundInPak, false, NULL, &probe );
+	if ( looseFile != NULL ) {
+		const int len = looseFile->Length();
+		const ID_TIME_T ts = looseFile->Timestamp();
+		const int checksum = looseFile->GetContainerChecksum();
+		CloseFile( looseFile );
+		if ( len < 0 ) {
+			return false;
+		}
+		outSize = static_cast<uint64_t>( len );
+		if ( checksum != 0 ) {
+			outTimestamp = 0;
+			outContainerPk4Checksum = static_cast<uint32_t>( checksum );
+		} else {
+			outTimestamp = static_cast<uint64_t>( ts );
+			outContainerPk4Checksum = 0;
+		}
+		return true;
+	}
+	if ( probe.found && foundInPak != NULL && probe.length >= 0 ) {
+		outSize = static_cast<uint64_t>( probe.length );
+		outTimestamp = 0;
+		outContainerPk4Checksum = static_cast<uint32_t>( foundInPak->checksum );
+		return true;
+	}
+	return false;
+}
+
+bool FS_ProbeLevelLoadSourceIdentity( const char *relativePath,
+		uint64_t &outSize, uint64_t &outTimestamp, uint32_t &outContainerPk4Checksum ) {
+	return fileSystemLocal.ProbeLevelLoadSourceIdentity( relativePath,
+		outSize, outTimestamp, outContainerPk4Checksum );
 }
 
 void idFileSystemLocal::CancelLevelLoadCache( void ) {

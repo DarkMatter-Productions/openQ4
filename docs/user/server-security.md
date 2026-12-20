@@ -385,11 +385,11 @@ those images are rebuilt; the engine does not restart. A loose file read from
 a game folder before connecting, such as an extracted texture or map, still
 makes the game restart into pure mode.
 
-The experimental faster level loading (`com_levelLoadModernization 1`, off by
-default) keeps similar caches of models, maps, collision data and animations
-under `generated/`. Players on a pure server never read those either; anything
-loaded from them before connecting is loaded again from the original game files
-when the server's map loads.
+Faster level loading (`com_levelLoadModernization 1`, on by default) keeps
+per-map bundles and caches of models, maps, collision data and animations under
+`generated/`. Players on a pure server never read or write those either;
+anything loaded from them before connecting is loaded again from the original
+game files when the server's map loads.
 
 **Wide loading screens.** In a window that is not 4:3, openQ4 widens each map's
 loading screen to fit. It builds the picture in memory from the game files the

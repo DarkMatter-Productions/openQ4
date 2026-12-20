@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "GpuSkinning.h"
 #include "PosedBoundsCore.h"
 
+#include <vector>
+
 // Cache payload capabilities belong to renderer-owned concrete models.  Keep
 // them out of the public idRenderModel ABI shared with game modules.
 typedef enum {
@@ -55,8 +57,11 @@ typedef enum {
 class idRenderModelCacheReader {
 public:
 								idRenderModelCacheReader( idFile &source );
+								idRenderModelCacheReader( const byte *sliceData, int sliceLength );
+								~idRenderModelCacheReader();
 
 	bool					ReadBytes( void *data, int length );
+	bool					ReadZeroCopySlice( int length, const byte *&outData );
 	bool					ReadInt( int &value );
 	bool					ReadUnsignedInt( unsigned int &value );
 	bool					ReadUnsigned64( uint64_t &value );
@@ -72,10 +77,16 @@ public:
 	bool					ReadString( idStr &value, int maxLength );
 	bool					ReadCount( int &value, int maxCount, size_t elementSize = 0 );
 	bool					Reserve( int count, size_t elementSize );
+	int						Tell() const;
+	int						Length() const;
+	void					SyncFilePosition();
 	bool					IsValid() const { return valid; }
 
 private:
-	idFile &					file;
+	idFile *				file;
+	const byte *			fastData;
+	int						fastPos;
+	int						fastLen;
 	uint64_t				transferBytes;
 	uint64_t				allocationBytes;
 	bool					valid;
@@ -84,6 +95,8 @@ private:
 class idRenderModelCacheWriter {
 public:
 								idRenderModelCacheWriter( idFile &destination );
+	explicit					idRenderModelCacheWriter( std::vector<byte> &destination );
+								~idRenderModelCacheWriter();
 
 	bool					WriteBytes( const void *data, int length );
 	bool					WriteInt( int value );
@@ -99,10 +112,17 @@ public:
 	bool					WriteIntArray( const int *values, int count );
 	bool					WriteBounds( const idBounds &value );
 	bool					WriteString( const char *value, int maxLength );
+	bool					Flush();
 	bool					IsValid() const { return valid; }
 
 private:
-	idFile &					file;
+	bool					FlushInlineBuffer();
+	bool					AppendRaw( const void *data, int length );
+
+	idFile *				file;
+	std::vector<byte> *		buffer;
+	byte					inlineBuf[8192];
+	int						inlinePos;
 	uint64_t				transferBytes;
 	bool					valid;
 };
@@ -164,6 +184,8 @@ public:
 	virtual renderModelCacheType_t LevelLoadCachePayloadType() const;
 	virtual bool				WriteLevelLoadCachePayload( idFile &file ) const;
 	virtual bool				ReadLevelLoadCachePayload( idFile &file );
+	bool						WriteStaticLevelLoadCachePayload( idRenderModelCacheWriter &writer ) const;
+	bool						ReadStaticLevelLoadCachePayload( idRenderModelCacheReader &reader );
 	virtual float				DepthHack() const;
 	virtual int					GetSurfaceMask( const char *surface ) const;
 
@@ -331,6 +353,8 @@ public:
 	virtual renderModelCacheType_t LevelLoadCachePayloadType() const;
 	virtual bool				WriteLevelLoadCachePayload( idFile &file ) const;
 	virtual bool				ReadLevelLoadCachePayload( idFile &file );
+	bool						WriteStaticLevelLoadCachePayload( idRenderModelCacheWriter &writer ) const;
+	bool						ReadStaticLevelLoadCachePayload( idRenderModelCacheReader &reader );
 
 	// Renderer-internal refinement queries (outside public idRenderModel ABI).
 	bool						HasRefinedVisualSurfaces( void ) const;
@@ -639,6 +663,8 @@ public:
 	virtual renderModelCacheType_t LevelLoadCachePayloadType() const;
 	virtual bool				WriteLevelLoadCachePayload( idFile &file ) const;
 	virtual bool				ReadLevelLoadCachePayload( idFile &file );
+	bool						WriteStaticLevelLoadCachePayload( idRenderModelCacheWriter &writer ) const;
+	bool						ReadStaticLevelLoadCachePayload( idRenderModelCacheReader &reader );
 
 	bool						InitFromMD5Model( const idRenderModelMD5 &sourceModel );
 	bool						InitFromStaticModel( const idRenderModelStatic &sourceModel, rvMD5RSource_t sourceType );

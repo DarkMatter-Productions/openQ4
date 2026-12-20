@@ -584,9 +584,16 @@ Step 1:
   only while all four hold the 0.15.0 values: one changed value means the set
   was tuned by hand.
 - com_levelLoadPreloadMaxEntries 64, 0.15.0's default and maximum, -> 512.
+
+Step 2:
+- com_levelLoadModernization was 0 (experimental) in 0.15.0 and is now on by
+  default after consolidating per-map caches into a single memory-mapped .oqcb
+  bundle. Move an archived 0 to 1 once unless com_levelLoadModernization was
+  given on the command line (in which case leave this step pending so a
+  diagnostic +set com_levelLoadModernization 0 run does not skip migration).
 ==================
 */
-static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 1;
+static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 2;
 
 static void Common_MigrateLegacyReleaseDefaults( void ) {
 	const int applied = com_releaseDefaultsMigrated.GetInteger();
@@ -608,6 +615,21 @@ static void Common_MigrateLegacyReleaseDefaults( void ) {
 			common->Printf( "Migrating legacy level-load config: com_levelLoadPreloadMaxEntries 64 -> 512\n" );
 			cvarSystem->SetCVarInteger( "com_levelLoadPreloadMaxEntries", 512, CVAR_ARCHIVE );
 		}
+	}
+	bool deferredLevelLoadStep = false;
+	if ( applied < 2 ) {
+		if ( Common_HasStartupVariable( "com_levelLoadModernization" ) ) {
+			deferredLevelLoadStep = true;
+		} else if ( !cvarSystem->GetCVarBool( "com_levelLoadModernization" ) ) {
+			common->Printf( "Migrating legacy level-load config: com_levelLoadModernization 0 -> 1\n" );
+			cvarSystem->SetCVarBool( "com_levelLoadModernization", true, CVAR_ARCHIVE );
+		}
+	}
+	if ( deferredLevelLoadStep ) {
+		if ( applied < 1 ) {
+			com_releaseDefaultsMigrated.SetInteger( 1 );
+		}
+		return;
 	}
 	com_releaseDefaultsMigrated.SetInteger( OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS );
 }

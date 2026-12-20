@@ -439,7 +439,7 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 
 	idRenderModelCacheWriter writer( file );
 	if ( !writer.WriteUnsignedInt( MD5_MODEL_CACHE_MAGIC ) || !writer.WriteInt( MD5_MODEL_CACHE_VERSION )
-		|| !idRenderModelStatic::WriteLevelLoadCachePayload( file ) || !writer.WriteInt( joints.Num() ) ) {
+		|| !idRenderModelStatic::WriteStaticLevelLoadCachePayload( writer ) || !writer.WriteInt( joints.Num() ) ) {
 		return false;
 	}
 
@@ -545,22 +545,82 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 		if ( !writer.WriteInt( mesh.numWeights ) || !writer.WriteInt( storedWeightCount ) ) {
 			return false;
 		}
-		for ( int i = 0; i < storedWeightCount; ++i ) {
-			const jointWeight_t &weight = mesh.weights[i];
-			if ( weight.weight < 0.0f || weight.jointMatOffset < 0
-				|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
-				|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
-				|| weight.nextVertexOffset <= 0
-				|| !writer.WriteFloat( weight.weight ) || !writer.WriteInt( weight.jointMatOffset )
-				|| !writer.WriteInt( weight.nextVertexOffset ) || !writer.WriteVec4( mesh.scaledBaseVectors[i] ) ) {
+		if ( !Swap_IsBigEndian() ) {
+			byte weightChunk[256 * 28];
+			int chunkBytes = 0;
+			for ( int i = 0; i < storedWeightCount; ++i ) {
+				const jointWeight_t &weight = mesh.weights[i];
+				const idVec4 &baseVec = mesh.scaledBaseVectors[i];
+				if ( weight.weight < 0.0f || weight.jointMatOffset < 0
+					|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
+					|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
+					|| weight.nextVertexOffset <= 0
+					|| !R_RenderModelCacheFloatIsFinite( weight.weight )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.x )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.y )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.z )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.w ) ) {
+					return false;
+				}
+				byte *dst = weightChunk + chunkBytes;
+				memcpy( dst + 0, &weight.weight, 4 );
+				memcpy( dst + 4, &weight.jointMatOffset, 4 );
+				memcpy( dst + 8, &weight.nextVertexOffset, 4 );
+				memcpy( dst + 12, &baseVec.x, 16 );
+				chunkBytes += 28;
+				if ( chunkBytes == sizeof( weightChunk ) ) {
+					if ( !writer.WriteBytes( weightChunk, chunkBytes ) ) {
+						return false;
+					}
+					chunkBytes = 0;
+				}
+			}
+			if ( chunkBytes > 0 && !writer.WriteBytes( weightChunk, chunkBytes ) ) {
 				return false;
 			}
-		}
-		for ( int i = 0; i < mesh.numWeights; ++i ) {
-			if ( !writer.WriteVec4( mesh.scaledWeights[i] )
-				|| !writer.WriteInt( mesh.weightIndex[i * 2 + 0] )
-				|| !writer.WriteInt( mesh.weightIndex[i * 2 + 1] ) ) {
+
+			byte scaledChunk[256 * 24];
+			chunkBytes = 0;
+			for ( int i = 0; i < mesh.numWeights; ++i ) {
+				const idVec4 &sw = mesh.scaledWeights[i];
+				if ( !R_RenderModelCacheFloatIsFinite( sw.x )
+					|| !R_RenderModelCacheFloatIsFinite( sw.y )
+					|| !R_RenderModelCacheFloatIsFinite( sw.z )
+					|| !R_RenderModelCacheFloatIsFinite( sw.w ) ) {
+					return false;
+				}
+				byte *dst = scaledChunk + chunkBytes;
+				memcpy( dst + 0, &sw.x, 16 );
+				memcpy( dst + 16, &mesh.weightIndex[i * 2 + 0], 8 );
+				chunkBytes += 24;
+				if ( chunkBytes == sizeof( scaledChunk ) ) {
+					if ( !writer.WriteBytes( scaledChunk, chunkBytes ) ) {
+						return false;
+					}
+					chunkBytes = 0;
+				}
+			}
+			if ( chunkBytes > 0 && !writer.WriteBytes( scaledChunk, chunkBytes ) ) {
 				return false;
+			}
+		} else {
+			for ( int i = 0; i < storedWeightCount; ++i ) {
+				const jointWeight_t &weight = mesh.weights[i];
+				if ( weight.weight < 0.0f || weight.jointMatOffset < 0
+					|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
+					|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
+					|| weight.nextVertexOffset <= 0
+					|| !writer.WriteFloat( weight.weight ) || !writer.WriteInt( weight.jointMatOffset )
+					|| !writer.WriteInt( weight.nextVertexOffset ) || !writer.WriteVec4( mesh.scaledBaseVectors[i] ) ) {
+					return false;
+				}
+			}
+			for ( int i = 0; i < mesh.numWeights; ++i ) {
+				if ( !writer.WriteVec4( mesh.scaledWeights[i] )
+					|| !writer.WriteInt( mesh.weightIndex[i * 2 + 0] )
+					|| !writer.WriteInt( mesh.weightIndex[i * 2 + 1] ) ) {
+					return false;
+				}
 			}
 		}
 
@@ -584,14 +644,22 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 				return false;
 			}
 		}
-		idList<int> indexPairs;
-		indexPairs.SetNum( deform.numIndexes * 2 );
-		for ( int i = 0; i < deform.numIndexes; ++i ) {
-			indexPairs[i * 2 + 0] = deform.indexes[i];
-			indexPairs[i * 2 + 1] = deform.silIndexes[i];
-		}
-		if ( !writer.WriteIntArray( indexPairs.Ptr(), indexPairs.Num() ) ) {
-			return false;
+		{
+			int pairChunk[512];
+			int chunkCount = 0;
+			for ( int i = 0; i < deform.numIndexes; ++i ) {
+				pairChunk[chunkCount++] = deform.indexes[i];
+				pairChunk[chunkCount++] = deform.silIndexes[i];
+				if ( chunkCount == 512 ) {
+					if ( !writer.WriteIntArray( pairChunk, chunkCount ) ) {
+						return false;
+					}
+					chunkCount = 0;
+				}
+			}
+			if ( chunkCount > 0 && !writer.WriteIntArray( pairChunk, chunkCount ) ) {
+				return false;
+			}
 		}
 		if ( !writer.WriteInt( deform.numMirroredVerts ) ) {
 			return false;
@@ -682,7 +750,7 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 			return false;
 		}
 	}
-	return writer.IsValid();
+	return writer.Flush() && writer.IsValid();
 }
 
 bool idRenderModelMD5::ReadLevelLoadCachePayload( idFile &file ) {
@@ -695,7 +763,7 @@ bool idRenderModelMD5::ReadLevelLoadCachePayload( idFile &file ) {
 	}
 
 	idRenderModelMD5 staged;
-	if ( !staged.idRenderModelStatic::ReadLevelLoadCachePayload( file ) || staged.surfaces.Num() != 0 ) {
+	if ( !staged.idRenderModelStatic::ReadStaticLevelLoadCachePayload( reader ) || staged.surfaces.Num() != 0 ) {
 		return false;
 	}
 

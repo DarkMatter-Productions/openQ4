@@ -362,7 +362,7 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   DEFLATED retail PK4 members (`2,700.1 -> 7,716.5 MiB`), full `airdefense1`
   texture decode is already `357.9 ms` off the main thread via SIMD `zlib-ng` +
   parallel prefetch (< 1% potential gain), so adding `libdeflate` is declined.
-- [ ] **CORE-10 — P2, implementation: fast generated-cache pipeline
+- [x] **CORE-10 — P2, implementation: fast generated-cache pipeline
   (`com_levelLoadModernization` v2) and single-pass image identity.** Resolve
   the three measured bottlenecks recorded under CORE-02
   ([loading-cache-modernization.md](../loading-cache-modernization.md)) that
@@ -389,19 +389,30 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   `.oqgc` v2 `CRC32C` envelope, async post-load cache writer, 512 lazy preload
   scaling, zero-copy cache reads, single-pass worker-offloaded DDS SHA-256,
   `CreateOSPath` negative-directory cache preservation (`9,901 -> 171` checks),
-  and `com_levelLoadCacheSync 0` + `MAX_OPEN_FILES 32` landed. Contract suites,
-  real corrupt `.oqgc`/`.banim` fallback, and `si_pure 1` refusal pass on
-  Windows x64 and Linux x64. Warm 24-load (3-lap × 8-map) dedicated tours run
-  **-42.3%** faster on Windows (`12,968 -> 7,483 ms`, cold `+2.0%`), **-20.2%**
-  faster on Linux (`30,035 -> 23,972 ms`, cold `+6.3%`), and **-59.3%** faster on
-  Linux ARM64 `qemu-aarch64`; warm SP VK `game/airdefense1` cuts `renderWorld`
-  `-33.0%` and `collision` `-41.4%` (`-3.2%` total). **Recorded promotion
-  decision:** keep `com_levelLoadModernization` default `0` (opt-in, recommended
-  for repeat-rotation dedicated servers) because creating ~1,018 loose `.banim`
-  + `.oqgc` NTFS files on cold first-visit SP loads still adds `+38.2%`
-  (`7,593 -> 10,526 ms`), above the `≤ 5%` promotion bar. Remaining: single-file
-  per-map cache container if default-on promotion is later pursued, plus macOS
-  preview check.
+  and `com_levelLoadCacheSync 0` + `MAX_OPEN_FILES 32` landed; kept default `0`
+  while ~1,018 loose files still added `+38.2%` cold SP overhead.
+  Closed, 20 December
+  ([evidence](../loading-cache-modernization.md#single-container-per-map-oqcb-bundles-and-default-on-promotion-core-10-20-december-2026)):
+  consolidated all four generated cache kinds (`RENDER_MODEL`, `RENDER_WORLD`,
+  `COLLISION_MODEL`, `ANIMATION`) into one 4 KiB-aligned, `CRC32C`-verified,
+  read-only memory-mapped per-map `.oqcb` bundle (`com_levelLoadCacheBundle 1`,
+  under `fs_cachepath`) with zero-inflate `FS_ProbeLevelLoadSourceIdentity`
+  verification, worker-parallel animation/world encode & decode, zero-copy
+  model/collision/bundle slices, and clean unmapping before promotion and
+  in-game `clearCache`. Windows x64 `game/airdefense1` consolidated 1,018 loose
+  files into 1 `.oqcb` (`99.85 MiB`) + 1 `.oqpm` (`0.56 MiB`), cutting cold
+  overhead from `+38.2%` to `-5.68%` to `+0.52%` on Vulkan (`≤ 5%` bar met)
+  with warm speedups of **-27.3% to -42.3%** (VK) and **-21.7% to -36.7%** (GL)
+  (`1,205/1,205` bundle hits); 24-load (3-lap × 8-map `mp/q4dm1..8`) dedicated
+  tours ran **-21.2%** faster warm under normal LRU (`-60.7%` with
+  `com_purgeAll 1`) and **-28.0%** faster on fresh `mp/q4dm1` boot; single-entry
+  bit-flip, half-truncation, corrupt manifest, multi-map + `clearCache` (`0`
+  locked `.oqcb` files), and live `si_pure 1` server/client (`0` hits/writes)
+  drills plus native tests and `pure_level_load_cache_contract.py --mutations`
+  (`25` mutations) all passed. Promoted `com_levelLoadModernization` default
+  `0 -> 1` with CLI-respecting `Common_MigrateLegacyReleaseDefaults` Step 2.
+  Physical Apple-hardware macOS runtime validation remains tracked under
+  `PLAT-*`.
 - [x] **CORE-11 — P2, implementation: Vulkan persistent staging ring,
   whole-texture uploads and shader/BLAS load pre-warming.** Replace per-mip
   `vmaCreateBuffer`/`vmaDestroyBuffer` staging allocations and per-mip

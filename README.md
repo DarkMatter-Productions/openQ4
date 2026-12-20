@@ -134,7 +134,7 @@ These guides describe 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**
 **Look and feel**
 - [Shadow Mapping](docs/user/shadow-mapping.md) · [Light Grids](docs/user/light-grids.md) · [Classic Dynamic Lights](docs/user/classic-dynamic-lights.md) · [Cel Shading](docs/user/cel-shading.md)
 - [Temporal AA and Dynamic Resolution](docs/user/temporal-presentation.md) · [Advanced Screen-Space Lighting](docs/user/advanced-screen-space-lighting.md) (both experimental)
-- [DDS Texture Replacements](docs/user/texture-replacements.md) · [Level-Load Cache](docs/user/level-load-cache.md) (experimental)
+- [DDS Texture Replacements](docs/user/texture-replacements.md) · [Level-Load Cache](docs/user/level-load-cache.md)
 
 **Host and create**
 - [Server Setup](docs/user/server-setup.md) · [Server Security](docs/user/server-security.md)

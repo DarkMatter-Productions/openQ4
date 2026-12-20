@@ -2944,7 +2944,7 @@ bool rvRenderModelMD5R::WriteLevelLoadCachePayload( idFile &file ) const {
 			}
 		}
 	}
-	return writer.IsValid();
+	return writer.Flush() && writer.IsValid();
 }
 
 bool rvRenderModelMD5R::ReadLevelLoadCachePayload( idFile &file ) {
