@@ -631,6 +631,29 @@ Settings ("console variables") can be typed in the console or added to your conf
 | `in_presentationView` | `0` | `1` turns on late look. |
 | `com_latencyFlash` | `0` | Draws a white bar down the left edge on the first frame after you fire, for click-to-screen latency testers such as NVIDIA LDAT or OSLTT. Leave off for play. |
 
+### Tone mapping, color grading and dithering
+
+All off (`0`) or neutral by default; changes apply on the next frame across OpenGL and Vulkan (after 0.15.0).
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `r_dither` | `0` | Opt-in 64×64 triangular-PDF blue-noise output dithering (`1` on) that removes 8-bit luminance banding in dark interiors, fog, and volumetric haze. Automatically bypassed when HDR10/scRGB display output (`r_hdrOutput`) is active. |
+| `r_ditherStrength` | `1.0` | Blue-noise dithering amplitude in 8-bit quantization steps (`0.0` to `2.0`; `1.0` = `±1/255` TPDF). |
+| `r_hdrToneMapCurve` | `0` | Filmic tone-mapping curve when `r_hdrToneMap 1`: `0` Stock (default), `1` ACES Filmic, `2` AgX, `3` Khronos PBR Neutral, `4` Extended Reinhard. |
+| `r_hdrHighlightKnee` | `0.5` | Highlight compression shoulder start (`0.1` to `0.95`), also aligned with Vulkan HDR10/scRGB shoulder expansion. |
+| `r_hdrOverbrightHeadroom` | `0.0` | Additive self-illumination/emissive overbright headroom (`0.0` to `1.0`) preserving detail in very bright plasma, fire and strobe peaks. |
+| `r_hdrScotopic` | `0` | Opt-in scotopic low-light eye-adaptation cues (`1` on): subtle cool Purkinje shadow desaturation and fine low-light blue-noise grain coupled to adapted exposure. |
+| `r_hdrScotopicStrength` | `0.35` | Maximum scotopic Purkinje shadow desaturation strength (`0.0` to `1.0`). |
+| `r_hdrScotopicGrain` | `0.018` | Low-light scotopic blue-noise grain amplitude (`0.0` to `0.15`). |
+| `r_hdrScotopicThreshold` | `0.12` | Adapted scene luminance threshold below which scotopic cues ramp in when `r_hdrAutoExposure 1` (`0.01` to `1.0`). |
+| `r_hdrColorGradeLut` | `0` | Opt-in CPU-baked 3D color-grading strip LUT: `0` Off, `1` Identity / Custom 3-Band, `2` Strogg Cold Steel, `3` Marine Warm Amber, `4` High-Contrast Filmic, `5` Bleach Bypass. |
+| `r_hdrLutStrength` | `1.0` | Blend factor for the active 3D color-grading LUT (`0.0` to `1.0`). |
+| `r_hdrLutBlackLevel` | `0.0` | Black-level lift/crush inside the baked 3D LUT (`-0.25` to `0.25`). |
+| `r_hdrLutShadows` | `"1.0 1.0 1.0"` | 3-band shadow RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutMidtones` | `"1.0 1.0 1.0"` | 3-band midtone RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutHighlights` | `"1.0 1.0 1.0"` | 3-band highlight RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutBlendMode` | `0` | 3D LUT blend operator: `0` Normal, `1` Soft Light, `2` Overlay. |
+
 ### Renderer
 
 | Setting or command | Default | What it does |

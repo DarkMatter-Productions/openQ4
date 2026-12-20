@@ -53,6 +53,7 @@
 #include "../CelShading.h"
 #include "../ScenePackets.h"
 #include "../HDRExposureCore.h"
+#include "../FilmicToneMapCore.h"
 #include "../ModernGLExecutor.h"
 #include "../TemporalPresentation.h"
 #include "../MotionBlurCore.h"
@@ -107,6 +108,22 @@ extern idCVar r_hdrSaturation;
 extern idCVar r_hdrContrast;
 extern idCVar r_hdrHighlightDesaturation;
 extern idCVar r_hdrGamutCompression;
+extern idCVar r_dither;
+extern idCVar r_ditherStrength;
+extern idCVar r_hdrToneMapCurve;
+extern idCVar r_hdrHighlightKnee;
+extern idCVar r_hdrOverbrightHeadroom;
+extern idCVar r_hdrScotopic;
+extern idCVar r_hdrScotopicStrength;
+extern idCVar r_hdrScotopicGrain;
+extern idCVar r_hdrScotopicThreshold;
+extern idCVar r_hdrColorGradeLut;
+extern idCVar r_hdrLutStrength;
+extern idCVar r_hdrLutBlackLevel;
+extern idCVar r_hdrLutShadows;
+extern idCVar r_hdrLutMidtones;
+extern idCVar r_hdrLutHighlights;
+extern idCVar r_hdrLutBlendMode;
 extern idCVar r_hdrDebugView;
 extern idCVar r_hdrSceneTarget;
 extern idCVar r_hdrAutoExposure;
@@ -366,9 +383,16 @@ static const idRenderWorldLocal *vkPortalSkyWorld = NULL;
 static idRenderTexture *vkPortalSkyTarget = NULL;
 static const viewDef_t *vkPortalSkyOwner = NULL;
 
+static bool VK_Post_FilmicAuxRequested( void ) {
+	const bool hdrOutActive = VK_HDROutput_Active() || vkCtx.hdrOutput;
+	return ( r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f && !hdrOutActive )
+		|| ( r_hdrScotopic.GetBool() && ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f ) )
+		|| ( r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f );
+}
+
 bool VK_PostProcess_HDRSceneRequested( void ) {
 	return !r_skipPostProcess.GetBool() && r_hdrSceneTarget.GetBool()
-		&& ( r_hdrToneMap.GetBool() || r_hdrDebugView.GetInteger() > 0 );
+		&& ( r_hdrToneMap.GetBool() || r_hdrDebugView.GetInteger() > 0 || VK_Post_FilmicAuxRequested() );
 }
 
 static int vkHDRSyncedFrame = -1;
@@ -401,12 +425,19 @@ int VK_PostProcess_SceneSamples( void ) {
 
 void R_RendererVulkanHDRInfo_f( const idCmdArgs &args ) {
 	(void)args;
-	common->Printf( "Vulkan HDR: sceneRequested=%d sceneFormat=%s samples=%d autoExposure=%d initialized=%d generation=%u queued=%u completed=%u average=%g target=%g exposure=%g extent=%dx%d async=%d skyPreserved=%d linearScene=%d\n",
+	const int curve = FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() );
+	const int lutPreset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	common->Printf( "Vulkan HDR: sceneRequested=%d sceneFormat=%s samples=%d autoExposure=%d initialized=%d generation=%u queued=%u completed=%u average=%g target=%g exposure=%g extent=%dx%d async=%d skyPreserved=%d linearScene=%d curve=%s(%d) knee=%.2f headroom=%.2f scotopic=%d lut=%s(%d) dither=%d\n",
 		(int)VK_PostProcess_HDRSceneRequested(), vkHDR.sceneFloat ? "RGBA16F" : "LDR", vkHDR.sceneSamples,
 		(int)vkHDR.enabled, (int)vkHDR.adaptation.initialized,
 		vkHDR.generation, vkHDR.queuedSamples, vkHDR.completedSamples, vkHDR.adaptation.averageLuminance,
 		vkHDR.adaptation.targetExposure, vkHDR.adaptation.exposure, vkHDR.width, vkHDR.height,
-		(int)r_hdrAutoExposureAsync.GetBool(), (int)vkHDR.skyPreserved, int( vkHDR.sceneLinear ) );
+		(int)r_hdrAutoExposureAsync.GetBool(), (int)vkHDR.skyPreserved, int( vkHDR.sceneLinear ),
+		FilmicToneMap_CurveName( curve ), curve,
+		idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() ),
+		(int)r_hdrScotopic.GetBool(), FilmicToneMap_LutPresetName( lutPreset ), lutPreset,
+		(int)( r_dither.GetBool() && !VK_HDROutput_Active() && !vkCtx.hdrOutput ) );
 	common->Printf( "Vulkan HDR domain changes: %u (each resumes that domain's exposure and invalidates temporal history)\n",
 		vkHDRDomainChanges );
 	VK_HDRScene_PrintInfo();
@@ -1102,7 +1133,8 @@ static bool VK_Post_BloomRequested( void ) {
 static bool VK_Post_BloomPassRequested( const viewDef_t *viewDef ) {
 	return !r_skipPostProcess.GetBool() && VK_Post_IsMainSceneView( viewDef )
 		&& ( VK_Post_BloomRequested() || r_hdrToneMap.GetBool()
-			|| idMath::ClampInt( 0, 2, r_hdrDebugView.GetInteger() ) > 0 );
+			|| idMath::ClampInt( 0, 2, r_hdrDebugView.GetInteger() ) > 0
+			|| VK_Post_FilmicAuxRequested() );
 }
 
 // RB_CelWorldOutlineRequestedForCurrentView
@@ -1419,8 +1451,10 @@ static void VK_Post_ResetDrawState( VkCommandBuffer cmd ) {
 }
 
 static void VK_Post_BindAndDraw( VkCommandBuffer cmd, VkPipeline pipeline,
-		const VkDescriptorSet *imageSets, int numSets, int uniformOffset ) {
-	const VkPipelineLayout layout = VK_Exec_InteractionPipelineLayout();
+		const VkDescriptorSet *imageSets, int numSets, int uniformOffset,
+		VkDescriptorSet auxSet = VK_NULL_HANDLE ) {
+	const VkPipelineLayout layout = auxSet != VK_NULL_HANDLE
+		? VK_Exec_PostCompositePipelineLayout() : VK_Exec_InteractionPipelineLayout();
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 	if ( numSets > 0 ) {
 		vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
@@ -1430,6 +1464,10 @@ static void VK_Post_BindAndDraw( VkCommandBuffer cmd, VkPipeline pipeline,
 	const uint32_t dynamicOffset = (uint32_t)uniformOffset;
 	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 			6, 1, &uniformSet, 1, &dynamicOffset );
+	if ( auxSet != VK_NULL_HANDLE ) {
+		vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+				7, 1, &auxSet, 0, NULL );
+	}
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 }
 
@@ -1457,7 +1495,8 @@ scene, regardless of the attachment's stored row order.
 ====================
 */
 static bool VK_Post_DrawSceneRect( const viewDef_t *viewDef, VkPipeline pipeline,
-		const VkDescriptorSet *imageSets, int numSets, int uniformOffset, bool preserveFarDepth = false ) {
+		const VkDescriptorSet *imageSets, int numSets, int uniformOffset,
+		bool preserveFarDepth = false, VkDescriptorSet auxSet = VK_NULL_HANDLE ) {
 	VkCommandBuffer cmd = VK_Exec_ActiveCmd();
 	if ( cmd == VK_NULL_HANDLE || !VK_Post_SetsReady( pipeline, imageSets, numSets, uniformOffset ) ) {
 		return false;
@@ -1480,7 +1519,7 @@ static bool VK_Post_DrawSceneRect( const viewDef_t *viewDef, VkPipeline pipeline
 		vkCmdSetDepthTestEnable( cmd, VK_TRUE );
 		vkCmdSetDepthCompareOp( cmd, VK_COMPARE_OP_GREATER );
 	}
-	VK_Post_BindAndDraw( cmd, pipeline, imageSets, numSets, uniformOffset );
+	VK_Post_BindAndDraw( cmd, pipeline, imageSets, numSets, uniformOffset, auxSet );
 	VK_Exec_MarkCanonicalWrites();
 	if ( preserveFarDepth ) {
 		viewport.minDepth = 0.0f;
@@ -3104,6 +3143,8 @@ typedef struct vkPostBloomCompositeBlock_s {
 	float	highlight[ 4 ];
 	float	weights[ 4 ];
 	float	weights2[ 4 ];
+	float	filmic[ 4 ];
+	float	scotopic[ 4 ];
 } vkPostBloomCompositeBlock_t;
 
 // RB_GetBloomLevelSize: level 0 is the view, each next level halves, rounding up
@@ -3453,8 +3494,8 @@ static bool VK_Post_BuildBloomPyramid( const viewDef_t *viewDef, idImage *scene,
 	return true;
 }
 
-static void VK_Post_BloomCompositeBlock( vkPostBloomCompositeBlock_t &block, bool bloomRequested,
-		bool bloomEnabled, int levelCount, float adaptedExposure, bool linearScene ) {
+static void VK_Post_BloomCompositeBlock( const viewDef_t *viewDef, vkPostBloomCompositeBlock_t &block, bool bloomRequested,
+		bool bloomEnabled, int levelCount, float adaptedExposure, bool linearScene, bool lutActive ) {
 	memset( &block, 0, sizeof( block ) );
 	block.bloom[0] = bloomRequested ? r_bloomIntensity.GetFloat() : 0.0f;
 	block.bloom[1] = bloomEnabled ? 1.0f : 0.0f;
@@ -3479,6 +3520,32 @@ static void VK_Post_BloomCompositeBlock( vkPostBloomCompositeBlock_t &block, boo
 		}
 	}
 	block.weights2[1] = linearScene ? 1.0f : 0.0f;
+
+	const bool blueNoiseReady = globalImages != NULL && globalImages->blueNoiseImage != NULL
+		&& globalImages->blueNoiseImage->IsLoaded();
+	const bool ditherAllowed = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f
+		&& blueNoiseReady && !VK_HDROutput_Active();
+	block.filmic[0] = float( FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() ) );
+	block.filmic[1] = idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() );
+	block.filmic[2] = idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() );
+	block.filmic[3] = ditherAllowed ? ( idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f ) : 0.0f;
+
+	const bool autoExp = vkHDR.enabled && r_hdrAutoExposure.GetBool() && r_hdrToneMap.GetBool();
+	const float scotopicWeight = FilmicToneMap_ComputeScotopicWeight(
+		r_hdrScotopic.GetBool(), r_hdrScotopicStrength.GetFloat(),
+		autoExp, vkHDR.adaptation.initialized,
+		vkHDR.adaptation.averageLuminance, r_hdrScotopicThreshold.GetFloat() );
+	const float scotopicGrain = ( r_hdrScotopic.GetBool() && blueNoiseReady )
+		? ( idMath::ClampFloat( 0.0f, 0.15f, r_hdrScotopicGrain.GetFloat() )
+			* ( ( autoExp && vkHDR.adaptation.initialized )
+				? HDRExposure_ScotopicFactor( vkHDR.adaptation.averageLuminance, r_hdrScotopicThreshold.GetFloat() )
+				: 1.0f ) )
+		: 0.0f;
+	const bool temporalJitter = viewDef != NULL && viewDef->temporalJitterEnabled;
+	block.scotopic[0] = scotopicWeight;
+	block.scotopic[1] = scotopicGrain;
+	block.scotopic[2] = BlueNoiseCore_ShadowTemporalPhase( temporalJitter, backEnd.frameCount );
+	block.scotopic[3] = lutActive ? idMath::ClampFloat( 0.0f, 1.0f, r_hdrLutStrength.GetFloat() ) : 0.0f;
 }
 
 // A complete linear scene must have a usable output before it takes ownership.
@@ -3492,6 +3559,7 @@ static struct vkLinearOutputPlan_t {
 	idRenderTexture *target;
 	VkPipeline pipeline;
 	VkDescriptorSet sets[1 + VK_POST_BLOOM_MAX_LEVELS];
+	VkDescriptorSet auxSet;
 	int uniformOffset;
 	vkPostBloomCompositeBlock_t block;
 	vkPostPreparedSteps_t exposureSteps;
@@ -3499,6 +3567,7 @@ static struct vkLinearOutputPlan_t {
 	idImage *luminance;
 	int uniformCheckpoint;
 	bool consumed;
+	bool lutActive;
 } vkLinearOutputPlan;
 
 void VK_PostProcess_DiscardLinearOutput() {
@@ -3539,17 +3608,23 @@ const char *VK_PostProcess_PrepareLinearOutput( const viewDef_t *view ) {
 	}
 	if ( !VK_Exec_SetRenderTarget( target ) ) { failure = "output-target"; }
 	if ( failure != NULL ) { VK_PostProcess_DiscardLinearOutput(); return failure; }
-	VK_Post_BloomCompositeBlock( vkLinearOutputPlan.block, bloom, bloom, levelCount, 1.0f, true );
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
+	vkLinearOutputPlan.auxSet = VK_Exec_PostCompositeAuxSet(
+		globalImages != NULL ? globalImages->blueNoiseImage : NULL, lutRequested );
+	vkLinearOutputPlan.lutActive = lutRequested && vkLinearOutputPlan.auxSet != VK_NULL_HANDLE;
+	VK_Post_BloomCompositeBlock( view, vkLinearOutputPlan.block, bloom, bloom, levelCount, 1.0f, true, vkLinearOutputPlan.lutActive );
 	vkLinearOutputPlan.uniformOffset = VK_Exec_InteractionUniformAlloc( &vkLinearOutputPlan.block, sizeof( vkLinearOutputPlan.block ) );
 	vkLinearOutputPlan.sets[0] = VK_Post_Descriptor( scene );
 	for ( int i = 1; i <= VK_POST_BLOOM_MAX_LEVELS; ++i ) {
 		vkLinearOutputPlan.sets[i] = VK_Post_Descriptor( i <= levelCount
 			? vkPostScene.bloomImages[i - 1][0] : globalImages->blackImage );
 	}
-	vkLinearOutputPlan.pipeline = VK_Exec_PostPipeline( VK_POST_BLOOM_COMPOSITE, vkPost.fullscreenVert,
-		VK_Post_SceneModule( VK_POST_MODULE_BLOOM_COMPOSITE ), GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-	if ( !VK_Post_SetsReady( vkLinearOutputPlan.pipeline, vkLinearOutputPlan.sets,
-			1 + VK_POST_BLOOM_MAX_LEVELS, vkLinearOutputPlan.uniformOffset )
+	vkLinearOutputPlan.pipeline = VK_Exec_ExtraPipeline( VK_POST_BLOOM_COMPOSITE, vkPost.fullscreenVert,
+		VK_Post_SceneModule( VK_POST_MODULE_BLOOM_COMPOSITE ), GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO,
+		VK_EXTRA_VERTEX_NONE, VK_EXTRA_PIPELINE_POST_COMPOSITE );
+	if ( vkLinearOutputPlan.auxSet == VK_NULL_HANDLE
+			|| !VK_Post_SetsReady( vkLinearOutputPlan.pipeline, vkLinearOutputPlan.sets,
+				1 + VK_POST_BLOOM_MAX_LEVELS, vkLinearOutputPlan.uniformOffset )
 			|| r_vkHDRPrepareFailure.GetInteger() == 3 ) {
 		VK_PostProcess_DiscardLinearOutput();
 		return "output-resources";
@@ -3571,10 +3646,23 @@ static bool VK_Post_DrawPreparedLinearOutput( const viewDef_t *view, idRenderTex
 	const bool bloomReady = VK_Post_ExecuteSteps( vkLinearOutputPlan.bloomSteps );
 	if ( !VK_Exec_SetRenderTarget( target ) || !bloomReady ) { return false; }
 	vkLinearOutputPlan.block.exposure[0] = r_hdrExposure.GetFloat() * exposure;
+	const bool autoExp = vkHDR.enabled && r_hdrAutoExposure.GetBool() && r_hdrToneMap.GetBool();
+	const bool blueNoiseReady = globalImages != NULL && globalImages->blueNoiseImage != NULL
+		&& globalImages->blueNoiseImage->IsLoaded();
+	vkLinearOutputPlan.block.scotopic[0] = FilmicToneMap_ComputeScotopicWeight(
+		r_hdrScotopic.GetBool(), r_hdrScotopicStrength.GetFloat(),
+		autoExp, vkHDR.adaptation.initialized,
+		vkHDR.adaptation.averageLuminance, r_hdrScotopicThreshold.GetFloat() );
+	vkLinearOutputPlan.block.scotopic[1] = ( r_hdrScotopic.GetBool() && blueNoiseReady )
+		? ( idMath::ClampFloat( 0.0f, 0.15f, r_hdrScotopicGrain.GetFloat() )
+			* ( ( autoExp && vkHDR.adaptation.initialized )
+				? HDRExposure_ScotopicFactor( vkHDR.adaptation.averageLuminance, r_hdrScotopicThreshold.GetFloat() )
+				: 1.0f ) )
+		: 0.0f;
 	const bool submitted = VK_Exec_UpdateInteractionUniform( vkLinearOutputPlan.uniformOffset,
 			&vkLinearOutputPlan.block, sizeof( vkLinearOutputPlan.block ) )
 		&& VK_Post_DrawSceneRect( view, vkLinearOutputPlan.pipeline, vkLinearOutputPlan.sets,
-			1 + VK_POST_BLOOM_MAX_LEVELS, vkLinearOutputPlan.uniformOffset );
+			1 + VK_POST_BLOOM_MAX_LEVELS, vkLinearOutputPlan.uniformOffset, false, vkLinearOutputPlan.auxSet );
 	if ( submitted && VK_HDRScene_LinearActive() ) {
 		const vkImageEntry_t *entry = VK_Image_GetEntry( scene->GetDeviceHandle() );
 		vkLinearCapture.valid = entry != NULL;
@@ -3621,8 +3709,16 @@ static bool VK_Post_DrawBloom( const viewDef_t *viewDef, idRenderTexture *sceneT
 		}
 	}
 
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
+	const VkDescriptorSet auxSet = VK_Exec_PostCompositeAuxSet(
+		globalImages != NULL ? globalImages->blueNoiseImage : NULL, lutRequested );
+	if ( auxSet == VK_NULL_HANDLE ) {
+		return false;
+	}
+
 	vkPostBloomCompositeBlock_t block;
-	VK_Post_BloomCompositeBlock( block, bloomRequested, bloomEnabled, levelCount, adaptedExposure, linearScene );
+	VK_Post_BloomCompositeBlock( viewDef, block, bloomRequested, bloomEnabled, levelCount,
+		adaptedExposure, linearScene, lutRequested );
 
 	VkDescriptorSet sets[ 1 + VK_POST_BLOOM_MAX_LEVELS ];
 	sets[ 0 ] = VK_Post_Descriptor( scene );
@@ -3630,8 +3726,9 @@ static bool VK_Post_DrawBloom( const viewDef_t *viewDef, idRenderTexture *sceneT
 		sets[ 1 + i ] = VK_Post_Descriptor( bloomImages[ i ] );
 	}
 	const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
-	const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_BLOOM_COMPOSITE, vkPost.fullscreenVert,
-			fragModule, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	const VkPipeline pipeline = VK_Exec_ExtraPipeline( VK_POST_BLOOM_COMPOSITE, vkPost.fullscreenVert,
+			fragModule, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO,
+			VK_EXTRA_VERTEX_NONE, VK_EXTRA_PIPELINE_POST_COMPOSITE );
 	// The portal sky is an already composed backdrop. OpenGL preserves its
 	// far-depth pixels at scene presentation; do the equivalent here before
 	// authored post effects or game-owned presentation can consume this target.
@@ -3645,7 +3742,8 @@ static bool VK_Post_DrawBloom( const viewDef_t *viewDef, idRenderTexture *sceneT
 		}
 	}
 	vkHDR.skyPreserved = preserveSky;
-	return VK_Post_DrawSceneRect( viewDef, pipeline, sets, 1 + VK_POST_BLOOM_MAX_LEVELS, uniformOffset, preserveSky );
+	return VK_Post_DrawSceneRect( viewDef, pipeline, sets, 1 + VK_POST_BLOOM_MAX_LEVELS,
+		uniformOffset, preserveSky, auxSet );
 }
 
 // ---- cel world ink (RB_STD_CelWorldOutline) ----
@@ -3662,8 +3760,10 @@ typedef struct vkPostCelOutlineBlock_s {
 static bool VK_Post_TestToneMapping( viewDef_t &view ) {
 	idCVar *settings[] = { &r_bloom, &r_hdrAutoExposure, &r_hdrExposure, &r_hdrWhitePoint,
 		&r_hdrLift, &r_hdrPostGamma, &r_hdrGain, &r_hdrVibrance, &r_hdrSaturation,
-		&r_hdrContrast, &r_hdrHighlightDesaturation, &r_hdrGamutCompression, &r_hdrDebugView };
-	const float controls[] = { 0, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0 };
+		&r_hdrContrast, &r_hdrHighlightDesaturation, &r_hdrGamutCompression, &r_hdrDebugView,
+		&r_dither, &r_hdrToneMapCurve, &r_hdrHighlightKnee, &r_hdrOverbrightHeadroom,
+		&r_hdrScotopic, &r_hdrColorGradeLut };
+	const float controls[] = { 0, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0.5f, 0, 0, 0 };
 	idStr previous[ sizeof( settings ) / sizeof( settings[0] ) ];
 	for ( unsigned int i = 0; i < sizeof( settings ) / sizeof( settings[0] ); ++i ) {
 		previous[i] = settings[i]->GetString();
@@ -3914,8 +4014,10 @@ static bool VK_Post_TestLinearToneMapping( viewDef_t &view ) {
 	idCVar *settings[] = { &r_bloom, &r_bloomIntensity, &r_bloomThreshold, &r_bloomSoftKnee,
 		&r_bloomMipCount, &r_bloomRadius, &r_hdrAutoExposure, &r_hdrExposure, &r_hdrWhitePoint,
 		&r_hdrLift, &r_hdrPostGamma, &r_hdrGain, &r_hdrVibrance, &r_hdrSaturation,
-		&r_hdrContrast, &r_hdrHighlightDesaturation, &r_hdrGamutCompression, &r_hdrDebugView, &r_hdrToneMap };
-	const float controls[] = { 0, .5f, 0, 0, 5, 1, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1 };
+		&r_hdrContrast, &r_hdrHighlightDesaturation, &r_hdrGamutCompression, &r_hdrDebugView, &r_hdrToneMap,
+		&r_dither, &r_hdrToneMapCurve, &r_hdrHighlightKnee, &r_hdrOverbrightHeadroom,
+		&r_hdrScotopic, &r_hdrColorGradeLut };
+	const float controls[] = { 0, .5f, 0, 0, 5, 1, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0.5f, 0, 0, 0 };
 	idStr previous[ sizeof( settings ) / sizeof( settings[0] ) ];
 	for ( unsigned int i = 0; i < sizeof( settings ) / sizeof( settings[0] ); ++i ) {
 		previous[i] = settings[i]->GetString();
@@ -3998,8 +4100,9 @@ static bool VK_Post_TestPreparedHDR( viewDef_t &view ) {
 		&r_hdrExposure, &r_hdrWhitePoint, &r_hdrLift, &r_hdrPostGamma, &r_hdrGain,
 		&r_hdrVibrance, &r_hdrSaturation, &r_hdrContrast, &r_hdrHighlightDesaturation,
 		&r_hdrGamutCompression, &r_hdrDebugView, &r_hdrToneMap, &r_ssao, &r_motionBlur,
-		&r_vkHDRPrepareFailure };
-	const float controls[] = { 0, .5f, 0, 0, 5, 1, 0, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0 };
+		&r_vkHDRPrepareFailure, &r_dither, &r_hdrToneMapCurve, &r_hdrHighlightKnee,
+		&r_hdrOverbrightHeadroom, &r_hdrScotopic, &r_hdrColorGradeLut };
+	const float controls[] = { 0, .5f, 0, 0, 5, 1, 0, 0, 1, 6, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.5f, 0, 0, 0 };
 	static_assert( sizeof( settings ) / sizeof( settings[0] ) == sizeof( controls ) / sizeof( controls[0] ), "HDR test settings" );
 	idStr previous[sizeof( settings ) / sizeof( settings[0] )];
 	for ( unsigned int i = 0; i < sizeof( settings ) / sizeof( settings[0] ); ++i ) {

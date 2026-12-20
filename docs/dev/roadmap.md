@@ -14,7 +14,7 @@ Status reconciled on 29 November 2026 against the task checkboxes, the UI regist
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **75 / 207** (132 open) |
+| Roadmap tasks closed | **77 / 207** (130 open) |
 | Categories | 21: 1 complete, 19 partial, 1 not started; the nine OPT decisions are not scored |
 | UI requirements | 0 / 317 verified (120 partial, 197 pending); 0 / 358 migration variants and 0 / 7 final gates accepted |
 | Quality frame-time gate | Failing: p99 of 7.30-8.40 ms on Vulkan and 9.25-10.90 ms on OpenGL against 6.67 ms (28 November) |
@@ -30,7 +30,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [High refresh (HF)](#high-refresh-presentation-and-input) | 82% | 6 / 9 | Quality p99 floor, physical latency and motion review |
 | [Vulkan (VK)](#vulkan-rendering) | 88% | 5 / 8 | Driver breadth, pacing, HDR display check |
 | [Ray tracing (RT)](#vulkan-ray-tracing) | 92% | 13 / 14 | Linux/second-vendor RT, Awakening, remaining stock-map Rule 6 breadth |
-| [Modern rendering (REN)](#modern-rendering-engine) | 43% | 8 / 30 | Lighting ownership, shadow caching/contact/material upgrades, G-buffer GTAO/SSR, lit smoke, emissive fill, reactive decals, tone mappers/LUTs, auto-PBR, transparency overdraw capping, IES lights |
+| [Modern rendering (REN)](#modern-rendering-engine) | 46% | 10 / 30 | Lighting ownership, shadow caching/contact/material upgrades, G-buffer GTAO/SSR, lit smoke, emissive fill, reactive decals, auto-PBR, transparency overdraw capping, IES lights |
 | [Frame rate (FPS)](#frame-rate-recovery-and-performance-budgets) | 80% | 7 / 10 | 0.13.2 regressions, one stall, CPU cost |
 | [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 9 | Real-headset gameplay, comfort and budgets |
 | [Android (AND)](#android-and-mobile-rendering) | 70% | 1 / 5 | Device breadth, setup upgrades, Quest headset |
@@ -109,7 +109,7 @@ Checkpoints, acceptance and evidence: [roadmap/ray-tracing.md](roadmap/ray-traci
 
 ## Modern rendering engine
 
-Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, parallax occlusion, opt-in character mesh refinement, blue-noise Vogel-disk shadow PCF, and adaptive shadow-map resolution tiers with VRAM-aware cache budgeting are closed. Open: aggregate lighting ownership, combined-effect and performance qualification, platform breadth, shadowed volumetrics, depth of field, filmic blue-noise dithering, outdoor/stereo occlusion culling, shadow caching/contact/material upgrades, G-buffer GTAO and material-aware SSR, environment-aware raster smoke, synthesized emissive fill lights, physically reactive decals, selectable filmic tone mappers with 3D color-grading LUTs, stock-asset auto-PBR with drop-in sidecars, screen-tile transparency overdraw capping, and IES photometric light profiles.
+Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, parallax occlusion, opt-in character mesh refinement, filmic blue-noise output dithering, blue-noise Vogel-disk shadow PCF, adaptive shadow-map resolution tiers with VRAM-aware cache budgeting, and selectable filmic tone mappers with scotopic adaptation and 3D color-grading LUTs are closed. Open: aggregate lighting ownership, combined-effect and performance qualification, platform breadth, shadowed volumetrics, depth of field, outdoor/stereo occlusion culling, shadow caching/contact/material upgrades, G-buffer GTAO and material-aware SSR, environment-aware raster smoke, synthesized emissive fill lights, physically reactive decals, stock-asset auto-PBR with drop-in sidecars, screen-tile transparency overdraw capping, and IES photometric light profiles.
 
 - **REN-02** Finish aggregate modern lit-frame ownership. *P2, partial.*
 - **REN-03** Shadow production scope. *P1, partial.*
@@ -119,7 +119,6 @@ Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, paral
 - **REN-09** Shadowed volumetric lighting. *P2, partial.*
 - **REN-12** Depth of field. *P2, partial.*
 - **REN-13** Dynamic depth of field in the campaign's cinematics. *P2, partial.*
-- **REN-15** Filmic blue-noise output dithering. *P2, not started.*
 - **REN-16** Software and hierarchical-Z occlusion culling for open scenes and stereo views. *P2, not started.*
 - **REN-19** Screen-space contact shadows. *P2, not started.*
 - **REN-20** Copy-free dual-cube static/dynamic point-shadow split. *P2, not started.*
@@ -129,12 +128,11 @@ Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, paral
 - **REN-24** Environment-aware lit and absorbing raster smoke. *P2, not started.*
 - **REN-25** Auto-synthesized emissive-surface and in-world GUI fill lights. *P2, not started.*
 - **REN-26** Physically reactive surface-modifying decals. *P2, not started.*
-- **REN-27** Selectable filmic tone mappers, scotopic eye adaptation and 3D color-grading LUTs. *P2, not started.*
 - **REN-28** Stock-asset auto-PBR classification and drop-in sidecar texture maps. *P2, not started.*
 - **REN-29** Screen-tile transparency overdraw capping and cross-emitter particle batching. *P2, not started.*
 - **REN-30** IES photometric light profiles. *P2, not started.*
 
-Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-17, REN-18.
+Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-15, REN-17, REN-18, REN-27.
 
 Checkpoints, acceptance and evidence: [roadmap/modern-rendering.md](roadmap/modern-rendering.md).
 

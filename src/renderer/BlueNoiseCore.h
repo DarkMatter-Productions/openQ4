@@ -279,4 +279,36 @@ static inline void BlueNoiseCore_VogelDiskOffset( int sampleIndex, int sampleCou
 	outY = std::sin( theta ) * radius;
 }
 
+// Maps a uniform [0, 1] blue-noise sample to a zero-mean symmetric triangular
+// probability density function (TPDF) on [-1, +1] for 8-bit SDR output
+// dithering (REN-15) and subtle scotopic low-light grain (REN-27).
+static inline float BlueNoiseCore_UniformToTriangular( float u ) {
+	const float clamped = u < 0.0f ? 0.0f : ( u > 1.0f ? 1.0f : u );
+	const float orig = clamped * 2.0f - 1.0f;
+	const float rem = 1.0f - std::fabs( orig );
+	const float mag = 1.0f - std::sqrt( rem > 0.0f ? rem : 0.0f );
+	return orig < 0.0f ? -mag : mag;
+}
+
+// Applies per-channel triangular-distribution blue-noise dithering in 8-bit SDR
+// code units (ditherScale = strength / 255.0). Exact black (0.0) and exact
+// white (1.0) channels stay clean while every intermediate sub-LSB gradient
+// dithers smoothly without bias.
+static inline void BlueNoiseCore_ApplyTriangularDither( float rgb[ 3 ], const float blueNoise01[ 3 ],
+		float temporalPhase, float ditherScale ) {
+	if ( ditherScale <= 0.0f ) {
+		return;
+	}
+	for ( int c = 0; c < 3; ++c ) {
+		if ( rgb[ c ] <= 1.0e-6f || rgb[ c ] >= 1.0f - 1.0e-6f ) {
+			continue;
+		}
+		float u = blueNoise01[ c ] + temporalPhase;
+		u -= std::floor( u );
+		const float tri = BlueNoiseCore_UniformToTriangular( u );
+		const float dithered = rgb[ c ] + tri * ditherScale;
+		rgb[ c ] = dithered < 0.0f ? 0.0f : ( dithered > 1.0f ? 1.0f : dithered );
+	}
+}
+
 #endif // __RENDERER_BLUE_NOISE_CORE_H__

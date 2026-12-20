@@ -49,6 +49,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ScenePackets.h"
 #include "MotionBlurCore.h"
 #include "DepthOfFieldCore.h"
+#include "FilmicToneMapCore.h"
 #include "ARBHeatHazeDepthReject.h"
 
 #ifndef GL_FRAMEBUFFER_SRGB
@@ -1970,6 +1971,10 @@ static bool RB_ViewRequestsSceneRenderTarget( const viewDef_t *viewDef ) {
 	const bool toneMapRequested = r_hdrToneMap.GetBool();
 	const bool autoExposureRequested = RB_HDRAutoExposureRequested();
 	const bool hdrDebugRequested = RB_HDRDebugViewValue() > 0;
+	const bool ditherRequested = r_dither.GetBool();
+	const bool scotopicRequested = r_hdrScotopic.GetBool()
+		&& ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f );
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
 	const bool modernVisibleSceneTargetRequested = RB_ModernVisibleSceneTargetRequested();
 
 	// Bloom now always routes through the resolved scene target. The direct
@@ -1981,6 +1986,9 @@ static bool RB_ViewRequestsSceneRenderTarget( const viewDef_t *viewDef ) {
 		|| toneMapRequested
 		|| autoExposureRequested
 		|| hdrDebugRequested
+		|| ditherRequested
+		|| scotopicRequested
+		|| lutRequested
 		|| modernVisibleSceneTargetRequested
 		|| temporalRequested
 		|| screenSpaceRequested
@@ -5211,6 +5219,8 @@ enum rbBloomCompositeUniformIndex_t {
 	RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT3,
 	RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4,
 	RB_BLOOM_COMPOSITE_UNIFORM_LINEAR_SCENE,
+	RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS,
+	RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS,
 	RB_BLOOM_COMPOSITE_UNIFORM_COUNT
 };
 
@@ -5225,6 +5235,52 @@ static idRenderTexture *rbBloomRenderTextures[RB_BLOOM_MAX_LEVELS][2];
 static idImage *rbHDRExposureImages[RB_HDR_EXPOSURE_MAX_LEVELS];
 static idRenderTexture *rbHDRExposureRenderTextures[RB_HDR_EXPOSURE_MAX_LEVELS];
 static int rbHDRExposureLevelCount = 0;
+static idImage *rbColorGradeLutImage = NULL;
+static filmicColorGradeParams_t rbColorGradeLutParams = {};
+static bool rbColorGradeLutValid = false;
+static int rbColorGradeLutContextGeneration = -1;
+
+static void RB_FillColorGradeParams( filmicColorGradeParams_t &out ) {
+	out.preset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	out.blendMode = idMath::ClampInt( 0, FILMIC_LUT_BLEND_COUNT - 1, r_hdrLutBlendMode.GetInteger() );
+	out.blackLevel = idMath::ClampFloat( -0.1f, 0.15f, r_hdrLutBlackLevel.GetFloat() );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutShadows.GetString(), out.shadows );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutMidtones.GetString(), out.midtones );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutHighlights.GetString(), out.highlights );
+}
+
+static idImage *RB_EnsureColorGradeLutImage( void ) {
+	filmicColorGradeParams_t desired;
+	RB_FillColorGradeParams( desired );
+	if ( desired.preset <= FILMIC_LUT_OFF || globalImages == NULL ) {
+		return NULL;
+	}
+	if ( rbColorGradeLutValid && rbColorGradeLutImage != NULL && rbColorGradeLutImage->IsLoaded()
+			&& rbColorGradeLutContextGeneration == tr.glContextGeneration
+			&& FilmicToneMap_ColorGradeParamsEqual( rbColorGradeLutParams, desired ) ) {
+		return rbColorGradeLutImage;
+	}
+	idImageOpts opts;
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = OPENQ4_COLOR_GRADE_LUT_WIDTH;
+	opts.height = OPENQ4_COLOR_GRADE_LUT_HEIGHT;
+	opts.numLevels = 1;
+	opts.isPersistant = true;
+	rbColorGradeLutImage = globalImages->ScratchImage( "_openq4ColorGradeLut", &opts, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA );
+	if ( rbColorGradeLutImage == NULL ) {
+		rbColorGradeLutValid = false;
+		return NULL;
+	}
+	std::vector<uint8_t> pixels;
+	FilmicToneMap_BakeColorGradeLutRGBA8( desired, pixels );
+	rbColorGradeLutImage->SubImageUpload( 0, 0, 0, 0,
+		OPENQ4_COLOR_GRADE_LUT_WIDTH, OPENQ4_COLOR_GRADE_LUT_HEIGHT, pixels.data() );
+	rbColorGradeLutParams = desired;
+	rbColorGradeLutContextGeneration = tr.glContextGeneration;
+	rbColorGradeLutValid = true;
+	return rbColorGradeLutImage;
+}
 
 static void RB_InitBloomStages( void ) {
 	if ( rbBloomStagesInitialized ) {
@@ -5325,7 +5381,9 @@ static void RB_InitBloomStages( void ) {
 		{ "bloomWeight2", 1 },
 		{ "bloomWeight3", 1 },
 		{ "bloomWeight4", 1 },
-		{ "hdrLinearScene", 1 }
+		{ "hdrLinearScene", 1 },
+		{ "hdrFilmicParams", 4 },
+		{ "hdrScotopicParams", 4 }
 	};
 
 	rbBloomCompositeStage.numShaderParms = RB_BLOOM_COMPOSITE_UNIFORM_COUNT;
@@ -5333,11 +5391,13 @@ static void RB_InitBloomStages( void ) {
 		idStr::Copynz( rbBloomCompositeStage.shaderParmNames[i], compositeUniforms[i].name, sizeof( rbBloomCompositeStage.shaderParmNames[i] ) );
 		rbBloomCompositeStage.shaderParmNumRegisters[i] = compositeUniforms[i].components;
 	}
-	rbBloomCompositeStage.numShaderTextures = 1 + RB_BLOOM_MAX_LEVELS;
+	rbBloomCompositeStage.numShaderTextures = 1 + RB_BLOOM_MAX_LEVELS + 2;
 	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[0], "Scene", sizeof( rbBloomCompositeStage.shaderTextureNames[0] ) );
 	for ( int i = 0; i < RB_BLOOM_MAX_LEVELS; i++ ) {
 		idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[i + 1], va( "BloomTex%d", i ), sizeof( rbBloomCompositeStage.shaderTextureNames[i + 1] ) );
 	}
+	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[1 + RB_BLOOM_MAX_LEVELS], "BlueNoiseMap", sizeof( rbBloomCompositeStage.shaderTextureNames[1 + RB_BLOOM_MAX_LEVELS] ) );
+	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[2 + RB_BLOOM_MAX_LEVELS], "ColorGradeLutMap", sizeof( rbBloomCompositeStage.shaderTextureNames[2 + RB_BLOOM_MAX_LEVELS] ) );
 
 	rbBloomStagesInitialized = true;
 }
@@ -5636,14 +5696,21 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 
 void RB_HDRPrintGfxInfo( void ) {
 	const bool automatic = RB_HDRAutoExposureEnabled();
-	common->Printf( "OpenGL HDR: linear=%d toneMap=%d auto=%d initialized=%d luminance=%.7f target=%.7f adapted=%.7f effective=%.7f levels=%d async=%d\n",
+	const int curve = FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() );
+	const int lutPreset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	common->Printf( "OpenGL HDR: linear=%d toneMap=%d curve=%s(%d) knee=%.2f headroom=%.2f auto=%d initialized=%d luminance=%.7f target=%.7f adapted=%.7f effective=%.7f levels=%d async=%d scotopic=%d lut=%s(%d) dither=%d\n",
 		R_ModernGLExecutor_PBRLinearSceneActive() ? 1 : 0,
-		r_hdrToneMap.GetBool() ? 1 : 0, automatic ? 1 : 0,
+		r_hdrToneMap.GetBool() ? 1 : 0, FilmicToneMap_CurveName( curve ), curve,
+		idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() ),
+		automatic ? 1 : 0,
 		rbHDRExposureInitialized ? 1 : 0, rbHDRLastAverageLuminance,
 		rbHDRLastTargetExposure, rbHDRAdaptedExposure,
 		r_hdrExposure.GetFloat() * ( automatic ? rbHDRAdaptedExposure : 1.0f ),
 		rbHDRExposureLevelCount,
-		( r_hdrAutoExposureAsync.GetBool() && glConfig.pixelBufferObjectAvailable ) ? 1 : 0 );
+		( r_hdrAutoExposureAsync.GetBool() && glConfig.pixelBufferObjectAvailable ) ? 1 : 0,
+		r_hdrScotopic.GetBool() ? 1 : 0, FilmicToneMap_LutPresetName( lutPreset ), lutPreset,
+		r_dither.GetBool() ? 1 : 0 );
 }
 
 static void RB_STD_Bloom( void ) {
@@ -5654,7 +5721,12 @@ static void RB_STD_Bloom( void ) {
 	const bool bloomRequested = RB_PostProcessBloomRequested();
 	const bool toneMapEnabled = r_hdrToneMap.GetBool();
 	const int hdrDebugView = RB_HDRDebugViewValue();
-	if ( !bloomRequested && !toneMapEnabled && hdrDebugView == 0 ) {
+	const bool ditherRequested = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f;
+	const bool scotopicRequested = r_hdrScotopic.GetBool()
+		&& ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f );
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
+	if ( !bloomRequested && !toneMapEnabled && hdrDebugView == 0
+			&& !ditherRequested && !scotopicRequested && !lutRequested ) {
 		return;
 	}
 
@@ -5845,11 +5917,46 @@ static void RB_STD_Bloom( void ) {
 		backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1,
 		backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
 
+	const bool auxUnitsAvailable = glConfig.maxTextureImageUnits >= ( 1 + RB_BLOOM_MAX_LEVELS + 2 );
+	idImage *blueNoiseImage = ( auxUnitsAvailable && globalImages->blueNoiseImage != NULL )
+		? globalImages->blueNoiseImage : globalImages->blackImage;
+	idImage *lutImage = ( auxUnitsAvailable && lutRequested ) ? RB_EnsureColorGradeLutImage() : NULL;
+	const bool lutActive = ( lutImage != NULL );
+	const bool blueNoiseActive = ( auxUnitsAvailable && globalImages->blueNoiseImage != NULL );
+
+	const float filmicCurve = static_cast<float>( FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() ) );
+	const float highlightKnee = idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() );
+	const float overbrightHeadroom = idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() );
+	const float ditherScale = ( ditherRequested && blueNoiseActive )
+		? ( idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f )
+		: 0.0f;
+	const float scotopicWeight = FilmicToneMap_ComputeScotopicWeight(
+		r_hdrScotopic.GetBool(), r_hdrScotopicStrength.GetFloat(),
+		RB_HDRAutoExposureEnabled(), rbHDRExposureInitialized,
+		rbHDRLastAverageLuminance, r_hdrScotopicThreshold.GetFloat() );
+	const float scotopicGrain = ( r_hdrScotopic.GetBool() && blueNoiseActive )
+		? ( idMath::ClampFloat( 0.0f, 0.15f, r_hdrScotopicGrain.GetFloat() )
+			* ( ( RB_HDRAutoExposureEnabled() && rbHDRExposureInitialized )
+				? HDRExposure_ScotopicFactor( rbHDRLastAverageLuminance, r_hdrScotopicThreshold.GetFloat() )
+				: 1.0f ) )
+		: 0.0f;
+	const float blueNoisePhase = BlueNoiseCore_ShadowTemporalPhase(
+		backEnd.viewDef->temporalJitterEnabled, backEnd.frameCount );
+	const float lutStrength = lutActive ? idMath::ClampFloat( 0.0f, 1.0f, r_hdrLutStrength.GetFloat() ) : 0.0f;
+	const GLfloat filmicParams[4] = { filmicCurve, highlightKnee, overbrightHeadroom, ditherScale };
+	const GLfloat scotopicParams[4] = { scotopicWeight, scotopicGrain, blueNoisePhase, lutStrength };
+
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	for ( int level = 0; level < RB_BLOOM_MAX_LEVELS; level++ ) {
 		GL_SelectTexture( level + 1 );
 		bloomImages[level]->Bind();
+	}
+	if ( auxUnitsAvailable ) {
+		GL_SelectTexture( 1 + RB_BLOOM_MAX_LEVELS );
+		blueNoiseImage->Bind();
+		GL_SelectTexture( 2 + RB_BLOOM_MAX_LEVELS );
+		( lutImage != NULL ? lutImage : globalImages->blackImage )->Bind();
 	}
 	GL_SelectTexture( 0 );
 
@@ -5920,6 +6027,12 @@ static void RB_STD_Bloom( void ) {
 	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4] >= 0 ) {
 		glUniform1fARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4], bloomWeights[4] );
 	}
+	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS] >= 0 ) {
+		glUniform4fvARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS], 1, filmicParams );
+	}
+	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS] >= 0 ) {
+		glUniform4fvARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS], 1, scotopicParams );
+	}
 
 	if ( originalRenderTexture == NULL ) {
 		RB_SetFramebufferSRGBEnabled( true );
@@ -5929,8 +6042,9 @@ static void RB_STD_Bloom( void ) {
 		RB_SetFramebufferSRGBEnabled( false );
 	}
 	glUseProgramObjectARB( 0 );
-	for ( int level = RB_BLOOM_MAX_LEVELS; level >= 1; level-- ) {
-		GL_SelectTexture( level );
+	const int maxUnbindUnit = auxUnitsAvailable ? ( 2 + RB_BLOOM_MAX_LEVELS ) : RB_BLOOM_MAX_LEVELS;
+	for ( int unit = maxUnbindUnit; unit >= 1; unit-- ) {
+		GL_SelectTexture( unit );
 		globalImages->BindNull();
 	}
 	GL_SelectTexture( 0 );
@@ -8147,6 +8261,8 @@ static int rbColorMappingProgramGeneration = 0;
 static GLint rbColorMappingSceneLocation = -1;
 static GLint rbColorMappingBrightnessLocation = -1;
 static GLint rbColorMappingGammaLocation = -1;
+static GLint rbColorMappingBlueNoiseLocation = -1;
+static GLint rbColorMappingDitherParamsLocation = -1;
 // The context a build of the program failed in. Without it a program that
 // would not compile or link was built again, with its warning, at every swap
 // while gamma or brightness was off neutral.
@@ -8172,6 +8288,8 @@ static void RB_FreeColorMappingProgram( void ) {
 	rbColorMappingSceneLocation = -1;
 	rbColorMappingBrightnessLocation = -1;
 	rbColorMappingGammaLocation = -1;
+	rbColorMappingBlueNoiseLocation = -1;
+	rbColorMappingDitherParamsLocation = -1;
 }
 
 static bool RB_EnsureColorMappingProgram( void ) {
@@ -8197,14 +8315,24 @@ static bool RB_EnsureColorMappingProgram( void ) {
 		"}\n";
 	static const char *colorMappingFragmentSource =
 		"uniform sampler2D Scene;\n"
+		"uniform sampler2D BlueNoiseMap;\n"
 		"uniform float brightness;\n"
 		"uniform float gamma;\n"
+		"uniform vec2 ditherParams;\n"
 		"\n"
 		"void main() {\n"
 		"	vec4 sampleColor = texture2D( Scene, gl_TexCoord[0].st );\n"
 		"	vec3 color = clamp( sampleColor.rgb * brightness, 0.0, 1.0 );\n"
 		"	float safeGamma = max( gamma, 0.001 );\n"
 		"	color = pow( color, vec3( 1.0 / safeGamma ) );\n"
+		"	if ( ditherParams.x > 0.0 ) {\n"
+		"		vec3 bn = fract( texture2D( BlueNoiseMap, gl_FragCoord.xy * ( 1.0 / 64.0 ) ).rgb + vec3( ditherParams.y ) );\n"
+		"		vec3 orig = bn * 2.0 - 1.0;\n"
+		"		vec3 mag = vec3( 1.0 ) - sqrt( max( vec3( 0.0 ), vec3( 1.0 ) - abs( orig ) ) );\n"
+		"		vec3 tri = mix( mag, -mag, step( orig, vec3( 0.0 ) ) );\n"
+		"		vec3 interior = step( vec3( 1.0e-6 ), color ) * step( color, vec3( 1.0 - 1.0e-6 ) );\n"
+		"		color = clamp( color + tri * ditherParams.x * interior, 0.0, 1.0 );\n"
+		"	}\n"
 		"	gl_FragColor = vec4( color, sampleColor.a );\n"
 		"}\n";
 
@@ -8267,6 +8395,8 @@ static bool RB_EnsureColorMappingProgram( void ) {
 	rbColorMappingSceneLocation = glGetUniformLocationARB( programObject, "Scene" );
 	rbColorMappingBrightnessLocation = glGetUniformLocationARB( programObject, "brightness" );
 	rbColorMappingGammaLocation = glGetUniformLocationARB( programObject, "gamma" );
+	rbColorMappingBlueNoiseLocation = glGetUniformLocationARB( programObject, "BlueNoiseMap" );
+	rbColorMappingDitherParamsLocation = glGetUniformLocationARB( programObject, "ditherParams" );
 	if ( rbColorMappingSceneLocation < 0 || rbColorMappingBrightnessLocation < 0 || rbColorMappingGammaLocation < 0 ) {
 		common->Warning( "GLSL builtin/final_color_mapping is missing required uniforms" );
 		RB_FreeColorMappingProgram();
@@ -8304,7 +8434,10 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	// brightness is in [0, 2], scale RGB directly in-place via hardware blend
 	// (ZERO, SRC_COLOR for <=1; DST_COLOR, ONE for 1..2) while preserving alpha,
 	// avoiding the full-window RGBA16F CopyFramebuffer and GLSL sampling pass.
-	if ( idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
+	const bool ditherActive = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f
+		&& glConfig.maxTextureImageUnits >= 2
+		&& globalImages != NULL && globalImages->blueNoiseImage != NULL;
+	if ( !ditherActive && idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
 		RB_LogComment( "---------- RB_ApplyColorMappingsToBackBuffer (brightness-only) ----------\n" );
 		idRenderTexture::BindNull();
 		backEnd.renderTexture = NULL;
@@ -8368,14 +8501,34 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	GL_TexEnv( GL_MODULATE );
+	if ( ditherActive ) {
+		GL_SelectTexture( 1 );
+		globalImages->blueNoiseImage->Bind();
+		GL_SelectTexture( 0 );
+	}
 
 	glUseProgramObjectARB( rbColorMappingProgram );
 	glUniform1iARB( rbColorMappingSceneLocation, 0 );
 	glUniform1fARB( rbColorMappingBrightnessLocation, brightness );
 	glUniform1fARB( rbColorMappingGammaLocation, gamma );
+	if ( rbColorMappingBlueNoiseLocation >= 0 ) {
+		glUniform1iARB( rbColorMappingBlueNoiseLocation, ditherActive ? 1 : 0 );
+	}
+	if ( rbColorMappingDitherParamsLocation >= 0 ) {
+		const GLfloat ditherParams[2] = {
+			ditherActive ? ( idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f ) : 0.0f,
+			0.0f
+		};
+		glUniform2fvARB( rbColorMappingDitherParamsLocation, 1, ditherParams );
+	}
 
 	RB_DrawFullscreenPostProcessQuad( viewportWidth, viewportHeight, textureWidth, textureHeight );
 	glUseProgramObjectARB( 0 );
+	if ( ditherActive ) {
+		GL_SelectTexture( 1 );
+		globalImages->BindNull();
+		GL_SelectTexture( 0 );
+	}
 	globalImages->BindNull();
 	RB_EndFullscreenPostProcessPass();
 }
@@ -9638,6 +9791,9 @@ void RB_ShutdownScenePostProcess( void ) {
 		rbHDRExposureImages[level] = NULL;
 	}
 	rbHDRExposureLevelCount = 0;
+	rbColorGradeLutImage = NULL;
+	rbColorGradeLutValid = false;
+	rbColorGradeLutContextGeneration = -1;
 	rbHDRAdaptedExposure = 1.0f;
 	rbHDRLastAverageLuminance = 1.0f;
 	rbHDRLastTargetExposure = 1.0f;

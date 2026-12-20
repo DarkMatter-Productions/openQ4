@@ -1535,6 +1535,22 @@ extern idCVar r_hdrAdaptUpSpeed;		// adaptation speed when moving toward a brigh
 extern idCVar r_hdrAdaptDownSpeed;		// adaptation speed when moving toward a darker exposure
 extern idCVar r_hdrHighlightDesaturation;	// desaturate highlights before the final clamp
 extern idCVar r_hdrGamutCompression;	// compress saturated highlights before the final clamp
+extern idCVar r_dither;					// opt-in triangular-PDF blue-noise SDR output dithering (REN-15)
+extern idCVar r_ditherStrength;			// blue-noise dither amplitude in 8-bit quantization steps
+extern idCVar r_hdrToneMapCurve;		// filmic tone-mapping curve (0=Stock, 1=ACES, 2=AgX, 3=PBR Neutral, 4=Reinhard; REN-27)
+extern idCVar r_hdrHighlightKnee;		// highlight shoulder start knee (0.5 = stock default)
+extern idCVar r_hdrOverbrightHeadroom;	// extra headroom for additive self-illuminated peaks above 1.0
+extern idCVar r_hdrScotopic;			// opt-in scotopic low-light eye adaptation and dark-room grain
+extern idCVar r_hdrScotopicStrength;	// maximum scotopic desaturation / Purkinje cool shift
+extern idCVar r_hdrScotopicGrain;		// low-light blue-noise film grain amplitude
+extern idCVar r_hdrScotopicThreshold;	// adapted scene luminance below which scotopic vision engages
+extern idCVar r_hdrColorGradeLut;		// opt-in CPU-baked 3D-in-2D color-grading strip LUT preset (0=off, 1=custom, 2..5=presets)
+extern idCVar r_hdrLutStrength;			// 3D color-grading LUT blend strength
+extern idCVar r_hdrLutBlackLevel;		// black-point lift/crush baked into the color-grading LUT
+extern idCVar r_hdrLutShadows;			// RGB 3-band shadow tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutMidtones;			// RGB 3-band midtone tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutHighlights;		// RGB 3-band highlight tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutBlendMode;		// 3D color-grading LUT blend operator (0=Normal, 1=Soft Light, 2=Overlay)
 extern idCVar r_hdrSRGBTextures;		// store diffuse material textures in sRGB formats when available
 extern idCVar r_hdrSRGB;				// enable final framebuffer sRGB conversion when available
 extern idCVar r_hdrDebugView;			// 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance view

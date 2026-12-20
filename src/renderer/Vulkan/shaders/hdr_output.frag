@@ -25,7 +25,7 @@ layout(set = 1, binding = 0) uniform sampler2D SceneReference;
 layout(std140, set = 6, binding = 0) uniform HDROutputBlock {
     vec4 levels;    // x: paper white (nits), y: peak (nits), z: 1 = HDR10 (PQ, Rec. 2020), 0 = scRGB, w: 1 = piecewise sRGB decode
     vec4 mapping;   // x: r_brightness, y: r_gamma, z: 1 = the composition is not display-mapped yet, w: 1 = scene reference valid
-    vec4 options;   // x: 0 = off, 1 = top calibration strip, 2 = full-screen calibration screen
+    vec4 options;   // x: 0 = off, 1 = top calibration strip, 2 = full-screen calibration screen, y: encoded shoulder knee (0 = default 0.5)
 } block;
 
 layout(location = 0) in vec2 fragUV;    // image-memory coordinates, (0,0) top-left
@@ -190,7 +190,8 @@ void main() {
         vec3 high = max(composition, scene) + MATCH_FLOOR;
         vec3 ratio = low / high;
         float match = clamp(min(ratio.r, min(ratio.g, ratio.b)) / MATCH_TOLERANCE, 0.0, 1.0);
-        float knee = DecodeSDR(vec3(KNEE_ENCODED)).r;
+        float kneeEncoded = block.options.y > 0.001 ? block.options.y : KNEE_ENCODED;
+        float knee = DecodeSDR(vec3(kneeEncoded)).r;
         float luminance = DecodeSDR(vec3(max(toneMapped.r, max(toneMapped.g, toneMapped.b)))).r;
         // one at and below the knee, exactly: no division by a near-black value
         if (luminance > knee) {

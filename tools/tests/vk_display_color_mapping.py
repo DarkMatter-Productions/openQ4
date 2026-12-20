@@ -44,16 +44,32 @@ struct ivec2 {
 vec2::vec2(ivec2 v):x(float(v.x)),y(float(v.y)){}
 vec2 operator*(vec2 a,vec2 b){return {a.x*b.x,a.y*b.y};}
 vec3 operator*(vec3 a,float b) { for(float& c:a.v)c*=b;return a; }
+vec3 operator*(vec3 a,vec3 b) { return {a.v[0]*b.v[0],a.v[1]*b.v[1],a.v[2]*b.v[2]}; }
+vec3 operator+(vec3 a,vec3 b) { return {a.v[0]+b.v[0],a.v[1]+b.v[1],a.v[2]+b.v[2]}; }
+vec3 operator-(vec3 a,vec3 b) { return {a.v[0]-b.v[0],a.v[1]-b.v[1],a.v[2]-b.v[2]}; }
+vec3 operator-(vec3 a,float b) { return {a.v[0]-b,a.v[1]-b,a.v[2]-b}; }
+vec3 operator-(vec3 a) { return {-a.v[0],-a.v[1],-a.v[2]}; }
 vec3 clamp(vec3 a,float lo,float hi) { for(float& c:a.v)c=std::clamp(c,lo,hi);return a; }
 vec3 pow(vec3 a,vec3 b) { for(int i=0;i<3;++i)a.v[i]=std::pow(a.v[i],b.v[i]);return a; }
+vec3 abs(vec3 a) { return {std::abs(a.v[0]),std::abs(a.v[1]),std::abs(a.v[2])}; }
+vec3 sqrt(vec3 a) { return {std::sqrt(a.v[0]),std::sqrt(a.v[1]),std::sqrt(a.v[2])}; }
+vec3 fract(vec3 a) { return {a.v[0]-std::floor(a.v[0]),a.v[1]-std::floor(a.v[1]),a.v[2]-std::floor(a.v[2])}; }
+vec3 max(vec3 a,vec3 b) { return {std::max(a.v[0],b.v[0]),std::max(a.v[1],b.v[1]),std::max(a.v[2],b.v[2])}; }
+vec3 step(vec3 edge,vec3 x) { return {x.v[0]<edge.v[0]?0.f:1.f,x.v[1]<edge.v[1]?0.f:1.f,x.v[2]<edge.v[2]?0.f:1.f}; }
+vec3 mix(vec3 a,vec3 b,vec3 t) { return {a.v[0]+(b.v[0]-a.v[0])*t.v[0],a.v[1]+(b.v[1]-a.v[1])*t.v[1],a.v[2]+(b.v[2]-a.v[2])*t.v[2]}; }
 float max(float a,float b) { return std::max(a,b); }
-struct { struct { vec2 xy; } settings; } pc;
+struct { struct { vec2 xy; float z=0,w=0; } settings; } pc;
 vec2 fragUV;
 vec4 outColor;
-int scene=0,textureWidth=0,textureHeight=0;
+int scene=0,blueNoise=1,textureWidth=0,textureHeight=0;
 std::vector<vec4> pixels,sourcePixels;
-ivec2 textureSize(int,int) { return {textureWidth,textureHeight}; }
-vec4 texelFetch(int,ivec2 p,int) {
+ivec2 textureSize(int s,int) { return s==blueNoise ? ivec2{64,64} : ivec2{textureWidth,textureHeight}; }
+vec4 texelFetch(int s,ivec2 p,int) {
+    if(s==blueNoise){
+        assert(p.x>=0 && p.x<64 && p.y>=0 && p.y<64);
+        const float v=float(((p.y*64+p.x)*37+19)&255)/255.f;
+        return {vec3(v,std::fmod(v+0.33f,1.f),std::fmod(v+0.67f,1.f)),1.f};
+    }
     assert(p.x>=0 && p.x<textureWidth && p.y>=0 && p.y<textureHeight);
     return sourcePixels[p.y*textureWidth+p.x];
 }
@@ -89,7 +105,7 @@ struct {
     unsigned displayColorVRMapped=0;
     bool windowless=false;
     bool frameOpen=true,temporalScenePendingComposite=false,mainScopeOpen=true;
-    int frameSlot=0,cmd=1,pipelineLayout=7;
+    int frameSlot=0,cmd=1,pipelineLayout=7,interactionPipelineLayout=8;
 } vkExec;
 struct { int device=1,graphicsQueue=5; bool swapchainTransferSrc=true,depthBoundsSupported=true,presentationBlocked=false; VkExtent2D swapchainExtent; } vkCtx;
 // The default output: the window, or a VR eye or virtual screen standing in
@@ -97,12 +113,14 @@ struct { int device=1,graphicsQueue=5; bool swapchainTransferSrc=true,depthBound
 constexpr int VK_EXEC_VR_TARGETS=3;
 struct { int colorFormat=44; bool premultipliedAlpha=false; int vrTarget=0; } vkExecVROutput;
 static bool vkExecVROutputActive=false;
+static bool vkHDROutputActiveStub=false;
+static bool VK_HDROutput_Active(){return vkHDROutputActiveStub;}
 static VkExtent2D VK_Exec_DefaultExtent(){return vkCtx.swapchainExtent;}
 static bool VK_Exec_DefaultTransferSrc(){return vkExecVROutputActive||(!vkExec.windowless&&vkCtx.swapchainTransferSrc);}
 int queueIdles=0,pipelineDestroys=0;
 int vkQueueWaitIdle(int){++queueIdles;return VK_SUCCESS;}
 void vkDestroyPipeline(int,VkPipeline,void*){++pipelineDestroys;}
-struct CVar {float value=1;float GetFloat()const{return value;}} r_brightness,r_gamma;
+struct CVar {float value=1;float GetFloat()const{return value;}bool GetBool()const{return value!=0.f;}} r_brightness,r_gamma,r_dither{0},r_ditherStrength{1};
 namespace idMath {
 float ClampFloat(float a,float b,float v){return std::clamp(v,a,b);}
 float Fabs(float v){return std::abs(v);}
@@ -117,6 +135,8 @@ std::map<std::string,idImage> images;
 const char* va(const char* format,int slot){static char name[80];std::snprintf(name,sizeof(name),format,slot);return name;}
 const char* va(const char* format,int slot,int target){static char name[80];std::snprintf(name,sizeof(name),format,slot,target);return name;}
 struct Images {
+    idImage blueNoiseStorage{true,99,{64,64,FMT_RGBA8,1,0,true}};
+    idImage* blueNoiseImage=&blueNoiseStorage;
     idImage* ScratchImage(const char* name,idImageOpts* opts,int filter,int repeat,int usage) {
         calls.push_back("image");++imageCreates;
         assert(opts->format==FMT_RGBA8 && opts->numLevels==1 && opts->numMSAASamples==0 && opts->isPersistant);
@@ -136,7 +156,7 @@ int VK_Exec_SwapchainPipelineTarget(){return 19;}
 VkPipeline VK_Exec_CreatePipeline(VkShaderModule vert,VkShaderModule frag,const VkPipelineVertexInputStateCreateInfo*,int bits,int layout,bool depth,bool masked,int target) {
     ++pipelineCreates;calls.push_back("pipeline");
     assert(vert==11 && frag==12 && bits==(GLS_SRCBLEND_ONE|GLS_DSTBLEND_ZERO));
-    assert(layout==7 && !depth && !masked && target==19);return failure=="pipeline"?0:13;
+    assert(layout==8 && !depth && !masked && target==19);return failure=="pipeline"?0:13;
 }
 bool VK_TemporalPresentation_CompositePendingScene(){calls.push_back("compose");if(failure=="compose")return false;vkExec.temporalScenePendingComposite=false;return true;}
 bool VK_Exec_SetRenderTarget(void* target){assert(!target);calls.push_back("target");if(failure=="target")return false;vkExec.mainScopeOpen=true;return true;}
@@ -148,7 +168,7 @@ bool VK_Exec_CopyRender(idImage* source,int x,int y,int w,int h,int face,bool de
     for(int y=0;y<h;++y)for(int x=0;x<w;++x)sourcePixels[y*w+x]=pixels[(h-1-y)*w+x];
     return true;
 }
-VkDescriptorSet VK_GuiExecutor_GetImageDescriptor(unsigned handle){calls.push_back("descriptor");assert(handle==unsigned(vkExec.frameSlot+20));return failure=="descriptor"?0:handle;}
+VkDescriptorSet VK_GuiExecutor_GetImageDescriptor(unsigned handle){calls.push_back("descriptor");assert(handle==unsigned(vkExec.frameSlot+20)||handle==99u);return failure=="descriptor"?0:handle;}
 static void R_RenderThread_Sync(const char*){} // no render thread in this harness
 void vkCmdSetViewport(int,int,int,const VkViewport* v){assert(v->x==0 && v->y==0 && v->width==textureWidth && v->height==textureHeight && v->maxDepth==1);}
 void vkCmdSetScissor(int,int,int,const VkRect2D* r){assert(r->offset.x==0 && r->offset.y==0 && int(r->extent.width)==textureWidth && int(r->extent.height)==textureHeight);}
@@ -161,10 +181,10 @@ void vkCmdSetDepthBiasEnable(int,int value){assert(value==VK_FALSE);}
 void vkCmdSetStencilTestEnable(int,int value){assert(value==VK_FALSE);}
 void vkCmdSetDepthBoundsTestEnable(int,int value){assert(value==VK_FALSE);}
 void vkCmdBindPipeline(int,int,VkPipeline pipeline){assert(pipeline==13);}
-void vkCmdBindDescriptorSets(int,int,int layout,int first,int count,const VkDescriptorSet* set,int dynamicCount,void*){assert(layout==7 && first==0 && count==1 && *set && dynamicCount==0);}
+void vkCmdBindDescriptorSets(int,int,int layout,int first,int count,const VkDescriptorSet* sets,int dynamicCount,void*){assert(layout==8 && first==0 && count==2 && sets[0] && sets[1] && dynamicCount==0);}
 void vkCmdPushConstants(int,int layout,int stages,int offset,size_t size,const void* value){
-    assert(layout==7 && stages==3 && offset==0 && size==16);
-    const auto* mapping=static_cast<const float*>(value);pc.settings.xy={mapping[0],mapping[1]};
+    assert(layout==8 && stages==3 && offset==0 && size==16);
+    const auto* mapping=static_cast<const float*>(value);pc.settings.xy={mapping[0],mapping[1]};pc.settings.z=mapping[2];pc.settings.w=mapping[3];
 }
 void vkCmdDraw(int,int count,int instances,int first,int base){
     assert(count==3 && instances==1 && first==0 && base==0);++draws;calls.push_back("draw");
@@ -266,7 +286,26 @@ int main(){
     assert(vkExec.frameOpen && !vkExec.displayColorMapped);
     vkCtx.presentationBlocked=false;
     assert(VK_GuiExecutor_EndFrameAndPresent());CheckMapping(original,1.25f,1.6f);
-    std::puts("Vulkan display mapping: production pass/GLSL math, orientation/alpha, neutral bypass, composition, one-time mapping, slot reuse and reported failures passed");
+    // REN-15: r_dither 1 applies bounded TPDF blue-noise perturbation in SDR
+    // mode and automatically bypasses when VK-08 HDR display output is active.
+    NewComposition();original=pixels;r_brightness.value=1.2f;r_gamma.value=1.4f;r_dither.value=1.f;
+    vkHDROutputActiveStub=true;
+    assert(VK_DisplayColorMapping_Apply());CheckMapping(original,1.2f,1.4f);assert(pc.settings.z==0.f);
+    vkHDROutputActiveStub=false;
+    NewComposition();original=pixels;assert(VK_DisplayColorMapping_Apply());assert(pc.settings.z>0.f);
+    int perturbed=0;
+    for(size_t i=0;i<pixels.size();++i){
+        for(int c=0;c<3;++c){
+            const double base=std::pow(std::clamp(double(original[i].rgb.v[c])*1.2,0.,1.),1./1.4);
+            const double diff=std::abs(pixels[i].rgb.v[c]-base);
+            assert(diff<=1.01/255.0);
+            if(diff>1e-5)++perturbed;
+        }
+        assert(pixels[i].a==original[i].a);
+    }
+    assert(perturbed>0);
+    r_dither.value=0.f;
+    std::puts("Vulkan display mapping: production pass/GLSL math, orientation/alpha, neutral bypass, composition, one-time mapping, slot reuse, REN-15 blue-noise dithering, HDR bypass and reported failures passed");
 }
 '''
 

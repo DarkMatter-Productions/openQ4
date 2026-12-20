@@ -2476,7 +2476,10 @@ static bool R_ScenePackets_IsMainScenePostProcessView( const viewDef_t *viewDef 
 static bool R_ScenePackets_PostProcessBloomOrToneMapRequested( void ) {
 	return ( r_bloom.GetBool() && r_bloomIntensity.GetFloat() > 0.0001f )
 		|| r_hdrToneMap.GetBool()
-		|| r_hdrDebugView.GetInteger() > 0;
+		|| r_hdrDebugView.GetInteger() > 0
+		|| r_dither.GetBool()
+		|| ( r_hdrScotopic.GetBool() && ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f ) )
+		|| ( r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f );
 }
 
 static bool R_ScenePackets_PostProcessMotionBlurRequested( void ) {

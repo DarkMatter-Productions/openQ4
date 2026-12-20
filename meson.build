@@ -1293,6 +1293,18 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_filmic_tonemap_core_test = executable(
+    'openq4-filmic-tonemap-core-test',
+    files('tools/tests/native/FilmicToneMapCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-filmic-tonemap-core',
+    openq4_filmic_tonemap_core_test,
+    timeout: 30,
+  )
+
   openq4_shadow_map_adaptive_core_test = executable(
     'openq4-shadow-map-adaptive-core-test',
     files('tools/tests/native/ShadowMapAdaptiveCoreTest.cpp'),

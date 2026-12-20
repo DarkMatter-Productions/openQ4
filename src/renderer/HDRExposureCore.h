@@ -78,4 +78,24 @@ inline bool HDRExposure_DecodeHalf( unsigned short bits, float &value ) {
 	return true;
 }
 
+// Smooth scotopic dark-adaptation factor in [0, 1] coupled to adapted scene
+// luminance (REN-27): 0 at or above threshold (bright photopic scenes), rising
+// smoothly to 1 in deep dark interiors (<= 15% of threshold).
+inline float HDRExposure_ScotopicFactor( float averageLuminance, float threshold ) {
+	if ( !std::isfinite( averageLuminance ) || !std::isfinite( threshold ) || threshold <= 0.0001f ) {
+		return 0.0f;
+	}
+	const float lo = threshold * 0.15f;
+	const float hi = threshold;
+	const float lum = averageLuminance < 0.0f ? 0.0f : averageLuminance;
+	if ( lum >= hi ) {
+		return 0.0f;
+	}
+	if ( lum <= lo ) {
+		return 1.0f;
+	}
+	const float t = ( hi - lum ) / ( hi - lo );
+	return t * t * ( 3.0f - 2.0f * t );
+}
+
 #endif

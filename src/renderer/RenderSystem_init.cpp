@@ -527,6 +527,23 @@ idCVar r_hdrAdaptUpSpeed( "r_hdrAdaptUpSpeed", "3.0", CVAR_RENDERER | CVAR_ARCHI
 idCVar r_hdrAdaptDownSpeed( "r_hdrAdaptDownSpeed", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adaptation speed when exposure needs to darken", 0.01f, 16.0f );
 idCVar r_hdrHighlightDesaturation( "r_hdrHighlightDesaturation", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "desaturate tone-mapped highlights before the final clamp", 0.0f, 1.0f );
 idCVar r_hdrGamutCompression( "r_hdrGamutCompression", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "compress saturated highlights before the final clamp", 0.0f, 4.0f );
+// Opt-in filmic tone-mapping curves, scotopic low-light adaptation, 3D color-grading LUTs (REN-27) and SDR blue-noise dithering (REN-15).
+idCVar r_dither( "r_dither", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in triangular-distribution 64x64 blue-noise output dithering on 8-bit SDR frames (auto-bypassed on HDR10/scRGB output)" );
+idCVar r_ditherStrength( "r_ditherStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blue-noise output dithering amplitude in 8-bit quantization steps (1.0 = +/-1/255 TPDF)", 0.0f, 2.0f );
+idCVar r_hdrToneMapCurve( "r_hdrToneMapCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "filmic tone-mapping curve when r_hdrToneMap is enabled: 0 = Stock (default), 1 = ACES Filmic, 2 = AgX, 3 = Khronos PBR Neutral, 4 = Extended Reinhard", 0, 4, idCmdSystem::ArgCompletion_Integer<0,4> );
+idCVar r_hdrHighlightKnee( "r_hdrHighlightKnee", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "highlight shoulder start knee for filmic tone mapping (0.5 keeps stock curve byte-identical)", 0.1f, 0.95f );
+idCVar r_hdrOverbrightHeadroom( "r_hdrOverbrightHeadroom", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "extra highlight headroom preserved for additive self-illuminated peaks above 1.0 (0.0 = off)", 0.0f, 1.0f );
+idCVar r_hdrScotopic( "r_hdrScotopic", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in scotopic low-light eye-adaptation desaturation and dark-room film grain" );
+idCVar r_hdrScotopicStrength( "r_hdrScotopicStrength", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum scotopic low-light desaturation and Purkinje cool shift in dark interiors", 0.0f, 1.0f );
+idCVar r_hdrScotopicGrain( "r_hdrScotopicGrain", "0.018", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "low-light blue-noise film grain amplitude when r_hdrScotopic is enabled", 0.0f, 0.15f );
+idCVar r_hdrScotopicThreshold( "r_hdrScotopicThreshold", "0.12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adapted scene luminance threshold below which scotopic cues smoothly engage", 0.01f, 1.0f );
+idCVar r_hdrColorGradeLut( "r_hdrColorGradeLut", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "opt-in CPU-baked 3D-in-2D color-grading strip LUT: 0 = Off, 1 = Custom, 2 = Strogg Cold Steel, 3 = Marine Warm Amber, 4 = High-Contrast Filmic, 5 = Bleach Bypass", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
+idCVar r_hdrLutStrength( "r_hdrLutStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blend amount for the 3D color-grading LUT", 0.0f, 1.0f );
+idCVar r_hdrLutBlackLevel( "r_hdrLutBlackLevel", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "black-point floor / cinema lift baked into the 3D color-grading LUT", -0.1f, 0.15f );
+idCVar r_hdrLutShadows( "r_hdrLutShadows", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band shadow tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutMidtones( "r_hdrLutMidtones", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band midtone tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutHighlights( "r_hdrLutHighlights", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band highlight tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutBlendMode( "r_hdrLutBlendMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "blend operator baked into the 3D color-grading LUT: 0 = Normal, 1 = Soft Light, 2 = Overlay", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_hdrSRGBTextures( "r_hdrSRGBTextures", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental strict sRGB texture decode path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrSRGB( "r_hdrSRGB", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental final framebuffer sRGB conversion path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrDebugView( "r_hdrDebugView", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR debug view: 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance grayscale", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );

@@ -33,6 +33,7 @@
 #include "../Model_local.h"
 #include "../RenderModuleAPI.h"
 #include "../HDRExposureCore.h"
+#include "../FilmicToneMapCore.h"
 #include "../BuiltinModelPreviewShader.h"
 
 #undef snprintf
@@ -665,6 +666,7 @@ typedef struct vkGuiExecutor_s {
 	// shadow receiver set: binding 0 = atlas + compare sampler (fragment),
 	// binding 1 = dynamic uniform buffer (per-space shadow block ring slice)
 	VkDescriptorSetLayout shadowSetLayout;
+	VkDescriptorSetLayout postAuxSetLayout;		// binding 0: BlueNoiseMap, binding 1: ColorGradeLutMap (REN-15/27)
 	VkDescriptorSetLayout gpuSkinningSetLayout;
 	VkDescriptorPool	descriptorPool;
 	VkPipelineLayout	pipelineLayout;
@@ -673,6 +675,7 @@ typedef struct vkGuiExecutor_s {
 	// interactions: 6 single-combined-sampler sets (0=specTable, 1=bump,
 	// 2=falloff, 3=lightProjection, 4=diffuse, 5=specular) + set 6 dynamic UBO
 	VkPipelineLayout	interactionPipelineLayout;
+	VkPipelineLayout	postCompositePipelineLayout; // sets 0..6 interaction + set 7 postAuxSetLayout
 	VkPipelineLayout	probeEnvironmentPipelineLayout;
 	// shadow-receiving interactions add set 7 (atlas compare sampler + shadow UBO)
 	VkPipelineLayout	shadowInteractionPipelineLayout;
@@ -695,6 +698,17 @@ typedef struct vkGuiExecutor_s {
 	VkSampler			shadowMomentSampler;
 	VkImageView			shadowBlueNoiseView;
 	VkSampler			shadowBlueNoiseSampler;
+	// REN-15 / REN-27 post-composite aux descriptor sets (per frame slot) and
+	// lazily baked 256x16 RGBA8 3D-in-2D color-grading strip LUT
+	VkDescriptorSet		postCompositeAuxSets[ VK_FRAMES_IN_FLIGHT ];
+	VkImageView			postCompositeAuxViews[ VK_FRAMES_IN_FLIGHT ][ 2 ];
+	VkSampler			postCompositeAuxSamplers[ VK_FRAMES_IN_FLIGHT ][ 2 ];
+	VkImage				colorGradeLutImage;
+	VmaAllocation		colorGradeLutAllocation;
+	VkImageView			colorGradeLutView;
+	VkSampler			colorGradeLutSampler;
+	filmicColorGradeParams_t colorGradeLutParams;
+	bool				colorGradeLutValid;
 	vkSpecialPipeline_t	specialPipelines[ VK_MAX_SPECIAL_PIPELINES ];
 	int					numSpecialPipelines;
 	vkGuiPipeline_t		pipelines[ VK_MAX_GUI_PIPELINES ];
@@ -5702,6 +5716,21 @@ static bool VK_GuiExecutor_Init( void ) {
 		common->Warning( "Vulkan: shadow descriptor set layout creation failed" );
 		return false;
 	}
+
+	VkDescriptorSetLayoutBinding postAuxBindings[ 2 ];
+	memset( postAuxBindings, 0, sizeof( postAuxBindings ) );
+	for ( int b = 0; b < 2; b++ ) {
+		postAuxBindings[ b ].binding = (uint32_t)b;
+		postAuxBindings[ b ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		postAuxBindings[ b ].descriptorCount = 1;
+		postAuxBindings[ b ].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	}
+	dslci.bindingCount = 2;
+	dslci.pBindings = postAuxBindings;
+	if ( vkCreateDescriptorSetLayout( vkCtx.device, &dslci, NULL, &vkExec.postAuxSetLayout ) != VK_SUCCESS ) {
+		common->Warning( "Vulkan: post auxiliary descriptor set layout creation failed" );
+		return false;
+	}
 	dslci.bindingCount = 1;
 
 	// Shadow-set budget: the atlas set plus scratch and identity-resident
@@ -5714,9 +5743,9 @@ static bool VK_GuiExecutor_Init( void ) {
 	const int retiredSetBudget = VK_MAX_RETIRED_SETS * VK_FRAMES_IN_FLIGHT;
 	VkDescriptorPoolSize poolSizes[ 3 ];
 	poolSizes[ 0 ].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	// + the HDR output pass's composition set of each frame slot
+	// + the HDR output pass's composition set + 2 post-composite aux samplers per frame slot
 	poolSizes[ 0 ].descriptorCount = VK_MAX_DESCRIPTOR_SETS + 6 * shadowSetBudget + retiredSetBudget
-		+ VK_FRAMES_IN_FLIGHT;
+		+ 3 * VK_FRAMES_IN_FLIGHT;
 	poolSizes[ 0 ].descriptorCount += 6 * composeSetBudget;
 	poolSizes[ 1 ].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 	poolSizes[ 1 ].descriptorCount = VK_FRAMES_IN_FLIGHT + shadowSetBudget;
@@ -5727,7 +5756,7 @@ static bool VK_GuiExecutor_Init( void ) {
 	memset( &dpci, 0, sizeof( dpci ) );
 	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 	dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-	dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 3 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;
+	dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 4 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;
 	dpci.maxSets += composeSetBudget;
 	dpci.poolSizeCount = 3;
 	dpci.pPoolSizes = poolSizes;
@@ -5767,6 +5796,14 @@ static bool VK_GuiExecutor_Init( void ) {
 		common->Warning( "Vulkan: interaction pipeline layout creation failed" );
 		return false;
 	}
+
+	interactionSetLayouts[ 7 ] = vkExec.postAuxSetLayout;
+	plci.setLayoutCount = 8;
+	if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkExec.postCompositePipelineLayout ) != VK_SUCCESS ) {
+		common->Warning( "Vulkan: post composite pipeline layout creation failed" );
+		return false;
+	}
+	plci.setLayoutCount = 7;
 
 	if ( !VK_Exec_BakedCreateLayout( interactionSetLayouts, plci ) ) { return false; }
 	const VkDescriptorSetLayout probeSetLayout = VK_PBRProbes_CreateLayout();
@@ -5826,6 +5863,7 @@ static bool VK_GuiExecutor_Init( void ) {
 	}
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.pipelineLayout, "vk.guiPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.interactionPipelineLayout, "vk.interactionPipelineLayout" );
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.postCompositePipelineLayout, "vk.postCompositePipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.probeEnvironmentPipelineLayout, "vk.probeEnvPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.shadowInteractionPipelineLayout, "vk.shadowInteractionPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.shadowOverlayPipelineLayout, "vk.shadowOverlayPipelineLayout" );
@@ -6524,6 +6562,18 @@ void VK_GuiExecutor_Shutdown( void ) {
 	if ( vkExec.interactionPipelineLayout != VK_NULL_HANDLE ) {
 		vkDestroyPipelineLayout( vkCtx.device, vkExec.interactionPipelineLayout, NULL );
 	}
+	if ( vkExec.postCompositePipelineLayout != VK_NULL_HANDLE ) {
+		vkDestroyPipelineLayout( vkCtx.device, vkExec.postCompositePipelineLayout, NULL );
+	}
+	if ( vkExec.colorGradeLutView != VK_NULL_HANDLE ) {
+		vkDestroyImageView( vkCtx.device, vkExec.colorGradeLutView, NULL );
+	}
+	if ( vkExec.colorGradeLutImage != VK_NULL_HANDLE ) {
+		vmaDestroyImage( vkCtx.allocator, vkExec.colorGradeLutImage, vkExec.colorGradeLutAllocation );
+	}
+	if ( vkExec.colorGradeLutSampler != VK_NULL_HANDLE ) {
+		vkDestroySampler( vkCtx.device, vkExec.colorGradeLutSampler, NULL );
+	}
 	if ( vkExec.probeEnvironmentPipelineLayout != VK_NULL_HANDLE ) {
 		vkDestroyPipelineLayout( vkCtx.device, vkExec.probeEnvironmentPipelineLayout, NULL );
 	}
@@ -6551,6 +6601,9 @@ void VK_GuiExecutor_Shutdown( void ) {
 	}
 	if ( vkExec.shadowSetLayout != VK_NULL_HANDLE ) {
 		vkDestroyDescriptorSetLayout( vkCtx.device, vkExec.shadowSetLayout, NULL );
+	}
+	if ( vkExec.postAuxSetLayout != VK_NULL_HANDLE ) {
+		vkDestroyDescriptorSetLayout( vkCtx.device, vkExec.postAuxSetLayout, NULL );
 	}
 	if ( vkExec.vertModule != VK_NULL_HANDLE ) {
 		vkDestroyShaderModule( vkCtx.device, vkExec.vertModule, NULL );
@@ -10551,7 +10604,7 @@ static VkPipeline VK_DisplayColorMapping_GetPipeline( void ) {
 	*cached = VK_Exec_CreatePipeline(
 		vkExec.temporalResolveVertModule, vkExec.displayColorFragModule,
 		&vertexInput, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO,
-		vkExec.pipelineLayout, false, false, VK_Exec_SwapchainPipelineTarget() );
+		vkExec.interactionPipelineLayout, false, false, VK_Exec_SwapchainPipelineTarget() );
 	return *cached;
 }
 
@@ -10641,10 +10694,22 @@ static bool VK_DisplayColorMapping_Apply( void ) {
 	vkCmdSetStencilTestEnable( vkExec.cmd, VK_FALSE );
 	if ( vkCtx.depthBoundsSupported ) vkCmdSetDepthBoundsTestEnable( vkExec.cmd, VK_FALSE );
 	vkCmdBindPipeline( vkExec.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
+	const bool wantDither = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f && !VK_HDROutput_Active();
+	VkDescriptorSet blueNoiseSet = sourceSet;
+	float ditherScale = 0.0f;
+	if ( wantDither && globalImages != NULL && globalImages->blueNoiseImage != NULL
+			&& globalImages->blueNoiseImage->IsLoaded() ) {
+		const VkDescriptorSet bn = VK_GuiExecutor_GetImageDescriptor( globalImages->blueNoiseImage->GetDeviceHandle() );
+		if ( bn != VK_NULL_HANDLE ) {
+			blueNoiseSet = bn;
+			ditherScale = idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f;
+		}
+	}
+	const VkDescriptorSet displaySets[ 2 ] = { sourceSet, blueNoiseSet };
 	vkCmdBindDescriptorSets( vkExec.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-		vkExec.pipelineLayout, 0, 1, &sourceSet, 0, NULL );
-	const float mapping[ 4 ] = { brightness, gamma, 0, 0 };
-	vkCmdPushConstants( vkExec.cmd, vkExec.pipelineLayout,
+		vkExec.interactionPipelineLayout, 0, 2, displaySets, 0, NULL );
+	const float mapping[ 4 ] = { brightness, gamma, ditherScale, 0.0f };
+	vkCmdPushConstants( vkExec.cmd, vkExec.interactionPipelineLayout,
 		VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( mapping ), mapping );
 	vkCmdDraw( vkExec.cmd, 3, 1, 0, 0 );
 	if ( vrTarget >= 0 ) {
@@ -11734,6 +11799,7 @@ static VkImage VK_HDROutput_Encode( void ) {
 	block.mapping[ 2 ] = vkExec.displayColorMapped ? 0.0f : 1.0f;
 	block.mapping[ 3 ] = reference != NULL ? 1.0f : 0.0f;
 	block.options[ 0 ] = static_cast<float>( idMath::ClampInt( 0, 2, r_hdrOutputCalibration.GetInteger() ) );
+	block.options[ 1 ] = FilmicToneMap_HDRExpansionKnee( r_hdrToneMapCurve.GetInteger(), r_hdrHighlightKnee.GetFloat() );
 	const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 	const VkPipeline pipeline = VK_HDROutput_GetPipeline();
 	const bool ready = pipeline != VK_NULL_HANDLE && uniformOffset >= 0
@@ -13572,8 +13638,10 @@ VkPipeline VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
 	} else if ( flags & VK_EXTRA_PIPELINE_POINTS ) {
 		topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
 	}
+	const VkPipelineLayout pipelineLayout = ( flags & VK_EXTRA_PIPELINE_POST_COMPOSITE ) != 0
+		? vkExec.postCompositePipelineLayout : vkExec.interactionPipelineLayout;
 	const VkPipeline pipeline = VK_Exec_CreatePipeline( vertModule, fragModule,
-		&vertexInput, stateBits, vkExec.interactionPipelineLayout,
+		&vertexInput, stateBits, pipelineLayout,
 		false, ( flags & VK_EXTRA_PIPELINE_COLOR_OFF ) != 0, target, false,
 		topology, ( flags & VK_EXTRA_PIPELINE_ALPHA_TO_COVERAGE ) != 0 );
 	if ( pipeline == VK_NULL_HANDLE ) {
@@ -13595,6 +13663,256 @@ VkPipeline VK_Exec_PostPipeline( int kind, VkShaderModule vertModule,
 		VkShaderModule fragModule, int stateBits ) {
 	return VK_Exec_ExtraPipeline( kind, vertModule, fragModule, stateBits,
 		VK_EXTRA_VERTEX_NONE, 0 );
+}
+
+VkPipelineLayout VK_Exec_PostCompositePipelineLayout( void ) {
+	return vkExec.postCompositePipelineLayout;
+}
+
+static bool VK_Exec_UpdateColorGradeLut( void ) {
+	filmicColorGradeParams_t desired;
+	desired.preset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	desired.blendMode = idMath::ClampInt( 0, FILMIC_LUT_BLEND_COUNT - 1, r_hdrLutBlendMode.GetInteger() );
+	desired.blackLevel = idMath::ClampFloat( -0.1f, 0.15f, r_hdrLutBlackLevel.GetFloat() );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutShadows.GetString(), desired.shadows );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutMidtones.GetString(), desired.midtones );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutHighlights.GetString(), desired.highlights );
+	if ( desired.preset <= FILMIC_LUT_OFF ) {
+		return false;
+	}
+	if ( vkExec.colorGradeLutSampler == VK_NULL_HANDLE ) {
+		VkSamplerCreateInfo sci;
+		memset( &sci, 0, sizeof( sci ) );
+		sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+		sci.magFilter = VK_FILTER_LINEAR;
+		sci.minFilter = VK_FILTER_LINEAR;
+		sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+		sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.maxLod = 0.0f;
+		if ( vkCreateSampler( vkCtx.device, &sci, NULL, &vkExec.colorGradeLutSampler ) != VK_SUCCESS ) {
+			vkExec.colorGradeLutSampler = VK_NULL_HANDLE;
+			return false;
+		}
+	}
+	if ( vkExec.colorGradeLutValid && vkExec.colorGradeLutView != VK_NULL_HANDLE
+			&& FilmicToneMap_ColorGradeParamsEqual( vkExec.colorGradeLutParams, desired ) ) {
+		return true;
+	}
+	if ( vkExec.cmd == VK_NULL_HANDLE || !vkExec.frameOpen ) {
+		return vkExec.colorGradeLutValid && vkExec.colorGradeLutView != VK_NULL_HANDLE;
+	}
+
+	std::vector<uint8_t> pixels;
+	FilmicToneMap_BakeColorGradeLutRGBA8( desired, pixels );
+	const VkDeviceSize uploadBytes = (VkDeviceSize)pixels.size();
+
+	VkImage newImage = VK_NULL_HANDLE;
+	VmaAllocation newAlloc = NULL;
+	VkImageView newView = VK_NULL_HANDLE;
+	VkImageCreateInfo ici;
+	memset( &ici, 0, sizeof( ici ) );
+	ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	ici.imageType = VK_IMAGE_TYPE_2D;
+	ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+	ici.extent.width = (uint32_t)OPENQ4_COLOR_GRADE_LUT_WIDTH;
+	ici.extent.height = (uint32_t)OPENQ4_COLOR_GRADE_LUT_HEIGHT;
+	ici.extent.depth = 1;
+	ici.mipLevels = 1;
+	ici.arrayLayers = 1;
+	ici.samples = VK_SAMPLE_COUNT_1_BIT;
+	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo vaci;
+	memset( &vaci, 0, sizeof( vaci ) );
+	vaci.usage = VMA_MEMORY_USAGE_AUTO;
+	if ( vmaCreateImage( vkCtx.allocator, &ici, &vaci, &newImage, &newAlloc, NULL ) != VK_SUCCESS ) {
+		return false;
+	}
+	VkImageViewCreateInfo ivci;
+	memset( &ivci, 0, sizeof( ivci ) );
+	ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	ivci.image = newImage;
+	ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+	ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	ivci.subresourceRange.levelCount = 1;
+	ivci.subresourceRange.layerCount = 1;
+	if ( vkCreateImageView( vkCtx.device, &ivci, NULL, &newView ) != VK_SUCCESS ) {
+		vmaDestroyImage( vkCtx.allocator, newImage, newAlloc );
+		return false;
+	}
+
+	VkBuffer staging = VK_NULL_HANDLE;
+	VmaAllocation stagingAlloc = NULL;
+	VmaAllocationInfo stagingInfo;
+	memset( &stagingInfo, 0, sizeof( stagingInfo ) );
+	VkBufferCreateInfo bci;
+	memset( &bci, 0, sizeof( bci ) );
+	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bci.size = uploadBytes;
+	bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VmaAllocationCreateInfo sbaci;
+	memset( &sbaci, 0, sizeof( sbaci ) );
+	sbaci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+	sbaci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	if ( vmaCreateBuffer( vkCtx.allocator, &bci, &sbaci, &staging, &stagingAlloc, &stagingInfo ) != VK_SUCCESS
+			|| stagingInfo.pMappedData == NULL ) {
+		if ( staging != VK_NULL_HANDLE ) {
+			vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );
+		}
+		vkDestroyImageView( vkCtx.device, newView, NULL );
+		vmaDestroyImage( vkCtx.allocator, newImage, newAlloc );
+		return false;
+	}
+	memcpy( stagingInfo.pMappedData, pixels.data(), pixels.size() );
+	vmaFlushAllocation( vkCtx.allocator, stagingAlloc, 0, uploadBytes );
+
+	// Record the 16 KiB upload directly on the active frame command buffer so
+	// both inline and r_vkRenderThread 1/2 paths stay stall-free and race-free.
+	const bool resumeScope = vkExec.mainScopeOpen;
+	if ( resumeScope ) {
+		VK_Exec_EndMainRendering();
+	}
+	VkImageMemoryBarrier2 toDst;
+	memset( &toDst, 0, sizeof( toDst ) );
+	toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	toDst.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+	toDst.srcAccessMask = 0;
+	toDst.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	toDst.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toDst.image = newImage;
+	toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	toDst.subresourceRange.levelCount = 1;
+	toDst.subresourceRange.layerCount = 1;
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1;
+	dep.pImageMemoryBarriers = &toDst;
+	vkCmdPipelineBarrier2( vkExec.cmd, &dep );
+
+	VkBufferImageCopy region;
+	memset( &region, 0, sizeof( region ) );
+	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.imageSubresource.layerCount = 1;
+	region.imageExtent.width = (uint32_t)OPENQ4_COLOR_GRADE_LUT_WIDTH;
+	region.imageExtent.height = (uint32_t)OPENQ4_COLOR_GRADE_LUT_HEIGHT;
+	region.imageExtent.depth = 1;
+	vkCmdCopyBufferToImage( vkExec.cmd, staging, newImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
+
+	VkImageMemoryBarrier2 toSample;
+	memset( &toSample, 0, sizeof( toSample ) );
+	toSample.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	toSample.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	toSample.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	toSample.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+	toSample.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+	toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	toSample.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toSample.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toSample.image = newImage;
+	toSample.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	toSample.subresourceRange.levelCount = 1;
+	toSample.subresourceRange.layerCount = 1;
+	dep.pImageMemoryBarriers = &toSample;
+	vkCmdPipelineBarrier2( vkExec.cmd, &dep );
+	if ( resumeScope ) {
+		VK_Exec_BeginMainRendering( false );
+	}
+
+	VK_Device_DeferDestroy( VK_NULL_HANDLE, VK_NULL_HANDLE, staging, stagingAlloc );
+	if ( vkExec.colorGradeLutImage != VK_NULL_HANDLE || vkExec.colorGradeLutView != VK_NULL_HANDLE ) {
+		VK_Device_DeferDestroy( vkExec.colorGradeLutImage, vkExec.colorGradeLutView,
+			VK_NULL_HANDLE, vkExec.colorGradeLutAllocation );
+	}
+	vkExec.colorGradeLutImage = newImage;
+	vkExec.colorGradeLutAllocation = newAlloc;
+	vkExec.colorGradeLutView = newView;
+	vkExec.colorGradeLutParams = desired;
+	vkExec.colorGradeLutValid = true;
+	return true;
+}
+
+VkDescriptorSet VK_Exec_PostCompositeAuxSet( idImage *blueNoise, bool lutRequested ) {
+	if ( vkExec.postAuxSetLayout == VK_NULL_HANDLE || vkExec.descriptorPool == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+	const int slot = vkExec.frameSlot;
+	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return VK_NULL_HANDLE;
+	}
+	idImage *fallback = globalImages != NULL ? globalImages->blackImage : NULL;
+	vkImageEntry_t *fallbackEntry = fallback != NULL ? VK_Image_GetEntry( fallback->GetDeviceHandle() ) : NULL;
+	if ( fallbackEntry == NULL || fallbackEntry->view == VK_NULL_HANDLE || fallbackEntry->sampler == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+	vkImageEntry_t *bnEntry = ( blueNoise != NULL && blueNoise->IsLoaded() )
+		? VK_Image_GetEntry( blueNoise->GetDeviceHandle() ) : NULL;
+	if ( bnEntry == NULL || bnEntry->view == VK_NULL_HANDLE || bnEntry->sampler == VK_NULL_HANDLE ) {
+		bnEntry = fallbackEntry;
+	} else {
+		VK_Exec_TransitionImageForSampling( blueNoise );
+	}
+
+	const bool lutReady = lutRequested && VK_Exec_UpdateColorGradeLut();
+	const VkImageView views[ 2 ] = {
+		bnEntry->view,
+		lutReady ? vkExec.colorGradeLutView : fallbackEntry->view
+	};
+	const VkSampler samplers[ 2 ] = {
+		bnEntry->sampler,
+		lutReady ? vkExec.colorGradeLutSampler : fallbackEntry->sampler
+	};
+
+	if ( vkExec.postCompositeAuxSets[ slot ] == VK_NULL_HANDLE ) {
+		VkDescriptorSetAllocateInfo dsai;
+		memset( &dsai, 0, sizeof( dsai ) );
+		dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		dsai.descriptorPool = vkExec.descriptorPool;
+		dsai.descriptorSetCount = 1;
+		dsai.pSetLayouts = &vkExec.postAuxSetLayout;
+		if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, &vkExec.postCompositeAuxSets[ slot ] ) != VK_SUCCESS ) {
+			vkExec.postCompositeAuxSets[ slot ] = VK_NULL_HANDLE;
+			return VK_NULL_HANDLE;
+		}
+		vkExec.postCompositeAuxViews[ slot ][ 0 ] = VK_NULL_HANDLE;
+		vkExec.postCompositeAuxViews[ slot ][ 1 ] = VK_NULL_HANDLE;
+	}
+
+	if ( vkExec.postCompositeAuxViews[ slot ][ 0 ] != views[ 0 ]
+			|| vkExec.postCompositeAuxViews[ slot ][ 1 ] != views[ 1 ]
+			|| vkExec.postCompositeAuxSamplers[ slot ][ 0 ] != samplers[ 0 ]
+			|| vkExec.postCompositeAuxSamplers[ slot ][ 1 ] != samplers[ 1 ] ) {
+		VkDescriptorImageInfo imageInfos[ 2 ];
+		VkWriteDescriptorSet writes[ 2 ];
+		memset( imageInfos, 0, sizeof( imageInfos ) );
+		memset( writes, 0, sizeof( writes ) );
+		for ( int b = 0; b < 2; b++ ) {
+			imageInfos[ b ].sampler = samplers[ b ];
+			imageInfos[ b ].imageView = views[ b ];
+			imageInfos[ b ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			writes[ b ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[ b ].dstSet = vkExec.postCompositeAuxSets[ slot ];
+			writes[ b ].dstBinding = (uint32_t)b;
+			writes[ b ].descriptorCount = 1;
+			writes[ b ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[ b ].pImageInfo = &imageInfos[ b ];
+		}
+		vkUpdateDescriptorSets( vkCtx.device, 2, writes, 0, NULL );
+		vkExec.postCompositeAuxViews[ slot ][ 0 ] = views[ 0 ];
+		vkExec.postCompositeAuxViews[ slot ][ 1 ] = views[ 1 ];
+		vkExec.postCompositeAuxSamplers[ slot ][ 0 ] = samplers[ 0 ];
+		vkExec.postCompositeAuxSamplers[ slot ][ 1 ] = samplers[ 1 ];
+	}
+	return vkExec.postCompositeAuxSets[ slot ];
 }
 
 // the target the executor is drawing into (NULL: the swapchain image)
