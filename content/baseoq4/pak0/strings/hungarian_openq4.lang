@@ -2825,4 +2825,10 @@
 	"#str_234356"	"AMD Anti-Lag támogatott."
 	"#str_234357"	"A Vulkan megjelenítő szükséges hozzá."
 	"#str_234358"	"Ez a grafikus eszköz nem támogatja."
+	"#str_234359"	"Kontaktárnyékok"
+	"#str_234360"	"Rövid képernyőtérbeli árnyékokkal rögzíti az apró részleteket, például a lábakat, tárgyakat és peremeket az egyes fények irányába. Ray tracing árnyékok mellett automatikusan kikapcsol. Azonnal érvénybe lép."
+	"#str_234361"	"Bőr alatti szóródás"
+	"#str_234362"	"Lágyítja és melegíti a fényt a karakterek bőrén és szerves felületein körbefutó szórt fénnyel és meleg árnyékszélekkel. Azonnal érvénybe lép."
+	"#str_234363"	"Megvilágított matrica-fények"
+	"#str_234364"	"A lövésnyomok és repedt üveg világos csillanásait az alatta lévő felület megvilágításához igazítja, így a nyomok nem világítanak sötét helyiségekben. Azonnal érvénybe lép."
 }

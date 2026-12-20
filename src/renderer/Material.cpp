@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "MaterialLightingHelpers.h"
 #include "RendererResourceSettings.h"
 
 #include <atomic>
@@ -4686,6 +4687,23 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		portalImage = globalImages->blackImage;
 	}
 
+	// Cache analytical skin subsurface scattering eligibility once at parse time
+	// (REN-22) so interaction rendering never runs string heuristics per draw.
+	const bool receivesLighting = ( numAmbientStages != numStages ) || pbrInfo.enabled;
+	const bool isDecalOrSubview = sort == SS_SUBVIEW || sort == SS_PORTAL_SKY
+		|| ( sort >= SS_DECAL && sort < SS_FAR );
+	if ( openq4::material_lighting::MaterialEligibleForSkinSubsurfaceSpec(
+			GetName(),
+			materialType != NULL ? materialType->GetName() : NULL,
+			GetSurfaceType() == SURFTYPE_FLESH,
+			receivesLighting,
+			coverage == MC_TRANSLUCENT,
+			isDecalOrSubview ) ) {
+		SetMaterialFlag( MF_SKIN_SUBSURFACE );
+	} else {
+		ClearMaterialFlag( MF_SKIN_SUBSURFACE );
+	}
+
 	// add a tiny offset to the sort orders, so that different materials
 	// that have the same sort value will at least sort consistantly, instead
 	// of flickering back and forth
@@ -5462,6 +5480,12 @@ bool idMaterial::SetDefaultText( void ) {
 	// R_ForcedAmbientLightMaterial in RenderWorld.cpp
 	if ( idStr::Icmp( GetName(), "_forcedAmbientLight" ) == 0 ) {
 		SetText( "material _forcedAmbientLight { ambientLight lightFalloffImage _noFalloff { map _white colored zeroClamp } }" );
+		return true;
+	}
+	// openQ4: projected fill-light material for auto-synthesized emissive-surface
+	// and in-world GUI fill lights (REN-25, r_emissiveFillLights).
+	if ( idStr::Icmp( GetName(), "_emissiveFillLight" ) == 0 ) {
+		SetText( "material _emissiveFillLight { noShadows lightFalloffImage _emissiveFillFalloff { map _emissiveFillProj colored zeroClamp } }" );
 		return true;
 	}
 	// openQ4: a skipped cinematic's captured picture and its blurred copy, added

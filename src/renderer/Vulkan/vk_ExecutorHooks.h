@@ -112,11 +112,15 @@ bool				VK_Exec_ResolveRenderTargets( idRenderTexture *sourceRenderTexture,
 bool				VK_Exec_CaptureViewDepth( const viewDef_t *viewDef );
 
 VkPipelineLayout	VK_Exec_InteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_DirectInteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_DirectShadowInteractionPipelineLayout( void );
 VkPipelineLayout	VK_Exec_PostCompositePipelineLayout( void );
 VkDescriptorSet		VK_Exec_PostCompositeAuxSet( idImage *blueNoise, bool lutRequested );
 VkDescriptorSetLayout VK_Exec_SingleImageSetLayout( void );
 VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void );
+VkDescriptorSetLayout VK_Exec_InteractionEffectsSetLayout( void );
+VkDescriptorSet		VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage );
 VkPipeline			VK_Exec_CreateRTShadowInteractionPipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkShaderModule hdrFragModule,
 							VkPipelineLayout layout, bool transparent, bool pbrBlend );

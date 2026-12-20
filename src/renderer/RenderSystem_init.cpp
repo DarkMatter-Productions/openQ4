@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "MaterialLightingHelpers.h"
 #include "VolumetricLighting.h"
 #if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GLES_MODULE )
 #include "draw_pbr.h"
@@ -615,6 +616,7 @@ idCVar r_ttfFontDebug( "r_ttfFontDebug", "0", CVAR_RENDERER | CVAR_BOOL, "dump e
 idCVar r_useShadowMap( "r_useShadowMap", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use a simple shadow-map path for projected and point lights when supported" );
 idCVar r_shadowMapCSM( "r_shadowMapCSM", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use projected-light cascaded shadow maps when shadow maps are enabled" );
 idCVar r_shadowMapHashedAlpha( "r_shadowMapHashedAlpha", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use hashed alpha testing for perforated shadow-map casters when supported" );
+idCVar r_shadowMapAlphaDensity( "r_shadowMapAlphaDensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "perforated shadow-map caster density multiplier for grates and foliage (1.0 = exact stock coverage, lower values dither perforations)", 0.0f, 1.0f );
 idCVar r_shadowMapCharacterSelfShadow( "r_shadowMapCharacterSelfShadow", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "under shadow-mapped lights, animated characters shadow themselves, each other and props although their materials say noSelfShadow; 0 keeps the original rule" );
 idCVar r_shadowMapTranslucentMoments( "r_shadowMapTranslucentMoments", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "accumulate experimental translucent shadow moments for blended casters" );
 idCVar r_shadowMapTranslucentDensity( "r_shadowMapTranslucentDensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "density scale applied when resolving translucent shadow moments", 0.0f, 8.0f );
@@ -775,6 +777,55 @@ idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARC
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
 idCVar r_enhancedMaterialSpecularBoost( "r_enhancedMaterialSpecularBoost", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "specular intensity scale when enhanced material shading is enabled", 0.0f, 4.0f );
 idCVar r_enhancedMaterialFresnel( "r_enhancedMaterialFresnel", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "grazing-angle fresnel contribution when enhanced material shading is enabled", 0.0f, 1.0f );
+idCVar r_decalLitHighlights( "r_decalLitHighlights", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "scale non-glowing _add decal rim highlight stages (such as bullet holes) by underlying surface light instead of glowing in darkness" );
+idCVar r_contactShadows( "r_contactShadows", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable per-light screen-space contact shadows in direct lighting to ground fine crevices and prop contacts (auto-bypassed when ray-traced shadows are active)" );
+idCVar r_contactShadowsLength( "r_contactShadowsLength", "12.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "screen-space contact shadow ray march length in world units", 1.0f, 64.0f );
+idCVar r_contactShadowsThickness( "r_contactShadowsThickness", "4.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "screen-space contact shadow occluder thickness in world units", 0.5f, 32.0f );
+idCVar r_contactShadowsSteps( "r_contactShadowsSteps", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "screen-space contact shadow ray march steps (4..16)", 4, 16, idCmdSystem::ArgCompletion_Integer<4,16> );
+idCVar r_contactShadowsStrength( "r_contactShadowsStrength", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum darkening applied by screen-space contact shadows", 0.0f, 1.0f );
+idCVar r_contactShadowsSoftness( "r_contactShadowsSoftness", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "edge softness for screen-space contact shadow transitions", 0.0f, 1.0f );
+idCVar r_contactShadowsBias( "r_contactShadowsBias", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "depth bias in world units along the ray to prevent contact shadow self-occlusion", 0.0f, 4.0f );
+idCVar r_contactShadowsFadeDist( "r_contactShadowsFadeDist", "768.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "view distance over which screen-space contact shadows smoothly fade out", 64.0f, 4096.0f );
+idCVar r_skinSubsurface( "r_skinSubsurface", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable asset-free analytical skin and flesh subsurface scattering (RGB wrapped diffuse and warm shadow penumbra scatter)" );
+idCVar r_skinSubsurfaceWrap( "r_skinSubsurfaceWrap", "0.42", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "RGB wrapped diffuse width for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_skinSubsurfaceScatter( "r_skinSubsurfaceScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm terminator scatter intensity for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_skinSubsurfaceShadowTint( "r_skinSubsurfaceShadowTint", "0.45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm red-shifted shadow penumbra transmission for analytical skin subsurface scattering", 0.0f, 1.0f );
+
+bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage ) {
+	if ( !r_decalLitHighlights.GetBool() || shader == NULL || stage == NULL ) {
+		return false;
+	}
+	const idImage *image = stage->texture.image;
+	const char *imageName = image != NULL ? image->GetName() : NULL;
+	const bool isDecalSort = shader->GetSort() >= SS_DECAL && shader->GetSort() < SS_FAR;
+	return openq4::material_lighting::DecalStageUsesLitHighlightBlendSpec(
+		isDecalSort,
+		stage->lighting == SL_AMBIENT,
+		stage->texture.texgen == TG_EXPLICIT,
+		stage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ),
+		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
+		imageName,
+		shader->GetName() );
+}
+
+bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive ) {
+	if ( !r_contactShadows.GetBool() || rtShadowsActive || viewDef == NULL ) {
+		return false;
+	}
+	if ( r_contactShadowsStrength.GetFloat() <= 0.001f || r_contactShadowsLength.GetFloat() <= 0.01f ) {
+		return false;
+	}
+	return openq4::material_lighting::ContactShadowsProjectionSupported(
+		viewDef->projectionMatrix,
+		viewDef->obliqueNearPlane,
+		viewDef->isSubview || viewDef->superView != NULL || viewDef->isXraySubview,
+		viewDef->isMirror,
+		false );
+}
+
+bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader ) {
+	return r_skinSubsurface.GetBool() && shader != NULL && shader->EligibleForSkinSubsurface();
+}
 idCVar r_useShadowSurfaceScissor( "r_useShadowSurfaceScissor", "0", CVAR_RENDERER | CVAR_BOOL, "scissor shadows by the scissor rect of the interaction surfaces" );
 idCVar r_useInteractionTable( "r_useInteractionTable", "1", CVAR_RENDERER | CVAR_BOOL, "create a full entityDefs * lightDefs table to make finding interactions faster" );
 idCVar r_useTurboShadow( "r_useTurboShadow", "1", CVAR_RENDERER | CVAR_BOOL, "use the infinite projection with W technique for dynamic shadows" );

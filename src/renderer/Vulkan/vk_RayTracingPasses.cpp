@@ -242,6 +242,9 @@ struct vkRTPassState_t {
 	// Hybrid shadow interaction & RT volumetric pipeline layouts (classic + 2-layer PBR blend)
 	VkPipelineLayout      shadowInterLayout;
 	VkPipelineLayout      shadowBlendInterLayout;
+	// Direct-light RT shadow interaction layouts using interactionEffectsSetLayout at set 6 (REN-22)
+	VkPipelineLayout      directShadowInterLayout;
+	VkPipelineLayout      directShadowBlendInterLayout;
 
 	// G-buffer graphics pipelines (static/rigid & posed previous-position stream)
 	VkPipeline            gbufPipeline;
@@ -1255,8 +1258,9 @@ bool VK_RT_InitPasses( void ) {
 		VkDescriptorSetLayout imgLayout   = VK_Exec_SingleImageSetLayout();
 		VkDescriptorSetLayout blendLayout = VK_Exec_PBRBlendSetLayout();
 		VkDescriptorSetLayout uboLayout   = VK_Exec_InteractionUniformSetLayout();
+		VkDescriptorSetLayout fxLayout    = VK_Exec_InteractionEffectsSetLayout();
 		VkDescriptorSetLayout rtLayout    = VK_RT_GetSceneSetLayout();
-		if ( imgLayout == VK_NULL_HANDLE || uboLayout == VK_NULL_HANDLE || rtLayout == VK_NULL_HANDLE ) {
+		if ( imgLayout == VK_NULL_HANDLE || uboLayout == VK_NULL_HANDLE || fxLayout == VK_NULL_HANDLE || rtLayout == VK_NULL_HANDLE ) {
 			return failPasses( "missing descriptor set layouts for RT hybrid shadow pipeline layout" );
 		}
 		VkDescriptorSetLayout sets[ 8 ] = {
@@ -1275,6 +1279,10 @@ bool VK_RT_InitPasses( void ) {
 		if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkRTPass.shadowInterLayout ) != VK_SUCCESS ) {
 			return failPasses( "failed to create RT hybrid shadow pipeline layout" );
 		}
+		sets[ 6 ] = fxLayout;
+		if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkRTPass.directShadowInterLayout ) != VK_SUCCESS ) {
+			return failPasses( "failed to create RT direct shadow interaction pipeline layout" );
+		}
 		if ( blendLayout != VK_NULL_HANDLE ) {
 			VkDescriptorSetLayout blendSets[ 8 ] = {
 				blendLayout, imgLayout, imgLayout, imgLayout, imgLayout, imgLayout,
@@ -1283,6 +1291,10 @@ bool VK_RT_InitPasses( void ) {
 			plci.pSetLayouts = blendSets;
 			if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkRTPass.shadowBlendInterLayout ) != VK_SUCCESS ) {
 				return failPasses( "failed to create RT hybrid PBR-blend shadow pipeline layout" );
+			}
+			blendSets[ 6 ] = fxLayout;
+			if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkRTPass.directShadowBlendInterLayout ) != VK_SUCCESS ) {
+				return failPasses( "failed to create RT direct PBR-blend shadow pipeline layout" );
 			}
 		}
 	}
@@ -1587,6 +1599,14 @@ void VK_RT_ShutdownPasses( void ) {
 		if ( vkRTPass.passSetLayout != VK_NULL_HANDLE ) {
 			vkDestroyDescriptorSetLayout( vkCtx.device, vkRTPass.passSetLayout, NULL );
 			vkRTPass.passSetLayout = VK_NULL_HANDLE;
+		}
+		if ( vkRTPass.directShadowBlendInterLayout != VK_NULL_HANDLE ) {
+			vkDestroyPipelineLayout( vkCtx.device, vkRTPass.directShadowBlendInterLayout, NULL );
+			vkRTPass.directShadowBlendInterLayout = VK_NULL_HANDLE;
+		}
+		if ( vkRTPass.directShadowInterLayout != VK_NULL_HANDLE ) {
+			vkDestroyPipelineLayout( vkCtx.device, vkRTPass.directShadowInterLayout, NULL );
+			vkRTPass.directShadowInterLayout = VK_NULL_HANDLE;
 		}
 		if ( vkRTPass.shadowBlendInterLayout != VK_NULL_HANDLE ) {
 			vkDestroyPipelineLayout( vkCtx.device, vkRTPass.shadowBlendInterLayout, NULL );
@@ -1938,13 +1958,17 @@ bool VK_RayTracing_HybridShadowsActive( const viewDef_t *viewDef ) {
 		&& VK_RT_FrameSnapshot().shadows
 		&& VK_RayTracing_ViewReady( viewDef )
 		&& vkRTPass.initialized
-		&& vkRTPass.shadowInterLayout != VK_NULL_HANDLE;
+		&& vkRTPass.directShadowInterLayout != VK_NULL_HANDLE;
 }
 
 VkPipelineLayout VK_RayTracing_ShadowInteractionPipelineLayout( bool pbrBlend ) {
 	if ( pbrBlend ) {
-		return vkRTPass.shadowBlendInterLayout;
+		return vkRTPass.directShadowBlendInterLayout;
 	}
+	return vkRTPass.directShadowInterLayout;
+}
+
+VkPipelineLayout VK_RayTracing_AuxPipelineLayout( void ) {
 	return vkRTPass.shadowInterLayout;
 }
 

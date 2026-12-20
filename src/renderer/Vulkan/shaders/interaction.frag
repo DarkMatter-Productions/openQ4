@@ -90,6 +90,8 @@ vec3 ApplyFlatDiffuseSweep(vec3 diffuse, float localZ) {
     return mix(diffuse, vec3(1.0), inter.flatDiffuseParams.x * band);
 }
 
+#define VK_INTERACTION_EFFECTS 1
+#include "interaction_effects.glsl"
 #include "pbr_direct.glsl"
 #include "pbr_environment.glsl"
 #include "pbr_debug.glsl"
@@ -153,6 +155,8 @@ layout(location = 1) out vec4 outPBRColor;
 
 void main() {
     PBRParallaxBegin(pc.d.x > 0.5);
+    float contactShadow = (ContactShadowsActive() && pc.a.z <= 0.5 && pc.d.x <= 1.5)
+        ? EvaluateContactShadow() : 1.0;
     if (pc.d.x > 4.5) {
         outColor = vec4(EvaluatePBRDebug(), PBRTransparentAlpha(vDiffuseTexCoord));
         return;
@@ -178,7 +182,7 @@ void main() {
     if (pc.d.x > 0.5) {
         vec3 localNormal = PBRDirectNormal(bumpTexCoord);
         outColor = vec4(EvaluatePBRDirect(localNormal,
-            diffuseTexCoord, specularTexCoord, 1.0),
+            diffuseTexCoord, specularTexCoord, contactShadow),
             PBRTransparentAlpha(diffuseTexCoord));
         return;
     }
@@ -199,10 +203,12 @@ void main() {
 
     vec3 lightDir = (pc.a.z > 0.5) ? pc.b.xyz : SafeNormalize(vLightVector);
     float ndotl = max(dot(lightDir, localNormal), 0.0);
+    bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
+    vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(dot(lightDir, localNormal)) : vec3(ndotl);
 
-    vec3 light = vec3(ndotl)
-        * textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
+    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
         * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+    vec3 light = diffuseNdotL * falloffProj;
 
     vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;
     vec3 specularSample = RetailTexture(specularMap, specularTexCoord, gPBRDataDx, gPBRDataDy).rgb;
@@ -224,9 +230,16 @@ void main() {
     specularTerm = CelSpecularTerm(specularTerm);
     vec3 specular = specularSample * inter.specularColor.rgb * specularTerm;
 
-    light *= RetailParallaxShadow();
-    light = CelQuantizeLight(light);
-    outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    float directVis = contactShadow * RetailParallaxShadow();
+    if (sssOn) {
+        vec3 diffuseLight = CelQuantizeLight(diffuseNdotL * falloffProj * EvaluateSkinSubsurfaceShadow(directVis));
+        vec3 specLight = CelQuantizeLight(vec3(ndotl) * falloffProj * directVis);
+        outColor = vec4((diffuse * diffuseLight + specular * specLight) * vVertexColor, 0.0);
+    } else {
+        light *= directVis;
+        light = CelQuantizeLight(light);
+        outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    }
 }
 
 #ifdef VK_HDR_DOMAIN_MRT

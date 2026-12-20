@@ -659,6 +659,10 @@ static bool R_ClassicWorldAmbientDomain_PrepareView(
 		return FailView( view,
 			CLASSIC_WORLD_AMBIENT_FAILURE_UNPACKETIZED_VIEW_EFFECT, 3 );
 	}
+	if ( r_decalLitHighlights.GetBool() ) {
+		return FailView( view,
+			CLASSIC_WORLD_AMBIENT_FAILURE_UNPACKETIZED_VIEW_EFFECT, 4 );
+	}
 	if ( viewDef->numDrawSurfs < 0
 			|| ( viewDef->numDrawSurfs > 0 && viewDef->drawSurfs == NULL ) ) {
 		return FailView( view, CLASSIC_WORLD_AMBIENT_FAILURE_INVALID_DRAW_RANGE,

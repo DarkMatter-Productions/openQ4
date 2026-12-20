@@ -12,12 +12,13 @@ Sources: [modernization history](../archive/2026-10-18/idtech5-modernization-roa
 
 ## REN completion checkpoints
 
-**Estimate: 46%; 10/30 tasks closed (20 December 2026).** PBR, temporal features, qualified shared
+**Estimate: 52%; 12/30 tasks closed (20 December 2026).** PBR, temporal features, qualified shared
 rendering domains (REN-01), opt-in shape-preserving character mesh refinement
 (REN-14), opt-in filmic blue-noise output dithering (REN-15), opt-in blue-noise
 Vogel-disk shadow PCF (REN-17), adaptive shadow-map tiers with VRAM auto-budgeting
-(REN-18), and selectable filmic tone mappers with scotopic adaptation and 3D
-color-grading LUTs (REN-27) exist. Aggregate modern lighting still has
+(REN-18), opt-in screen-space contact shadows (REN-19), perforated shadow density
+dithering and analytical skin subsurface scattering (REN-22), and selectable filmic
+tone mappers with scotopic adaptation and 3D color-grading LUTs (REN-27) exist. Aggregate modern lighting still has
 `MODERN_LIGHTING_PARITY_PROVEN_DOMAINS=0`; neither feature presence nor domain
 diagnostics establish whole-frame ownership or production performance. REN-15
 through REN-30 add filmic blue-noise output dithering, opt-in outdoor/stereo
@@ -51,10 +52,10 @@ capping with cross-emitter batching, and IES photometric light profiles.
 | REN-16 — Not started | None yet. | Opt-in, backend-neutral software/Hi-Z occlusion culling pass (SIMD masked software rasterizer on `idJobSystem` or conservative Hi-Z visibility culling) reducing entity, light and shadow-caster work in open outdoor scenes, Horde arenas and dual-eye VR (`VR-04`) with exact opt-off rollback. |
 | REN-17 — Closed | Shared clean-room 64×64 periodic Void-and-Cluster blue-noise generator (`BlueNoiseCore.h`, `openq4-blue-noise-core` native test) feeding OpenGL (`_blueNoise` on texture unit 11 with IGN fallback when `maxTextureImageUnits <= 11`) and Vulkan (`set 7, binding 6` persistent RGBA8 `NEAREST`/`REPEAT` tile). Opt-in golden-angle Vogel-disk PCF on point-light depth cubes (`r_shadowMapPointFilterMode 2`) and non-PCSS projected shadow maps (`r_shadowMapFilterMode 3`) with deterministic static spatial rotation when `!viewDef->temporalJitterEnabled` and 64-frame golden-ratio temporal phase stepping under `REN-04` TAA. Validated 10 December 2026 on Windows x64 OpenGL and Vulkan (`r_vkValidation 1`, `0` errors) across stock `game/airdefense2` (point & spotlight) and `game/airdefense1` (projected/CSM) via `tools/tests/renderer_shadow_vogel_pcf.py`: `0` changed pixels on live opt-off rollback and static non-TAA repeats, improved 5- and 9-tap penumbra gradation (`12.92 -> 14.01` Vulkan / `13.66 -> 14.86` GL 8×8 levels at 5 taps), `90/90` live TAA history resolves (`0` fallbacks), and steady-state 1280×720 GPU parity (`6.327` vs `6.388 ms` Vulkan 9-tap point, `6.515` vs `6.753 ms` Vulkan 5-tap projected, `4.957` vs `4.987 ms` GL 9-tap point). | Physical Linux/macOS/Android GLES runs and default-preset review belong to platform qualification (GLES and Apple GL 2.1 decline shadow maps to stencil automatically). |
 | REN-18 — Not started | None yet. | Opt-in per-light radius-adaptive and distance/screen-coverage shadow-map resolution tiers plus VRAM-aware auto-budgeting with dual-watermark (e.g., 80%–90%) hysteresis-smoothed farthest-light downscaling to preserve world-space texel density and prevent point-cache thrash/spill while keeping near-light sharpness and exact uniform-size rollback. |
-| REN-19 — Not started | None yet. | Opt-in noise-free per-light screen-space contact shadows (`r_contactShadows`) folded into the OpenGL and Vulkan interaction passes via a short view-space depth march with soft occlusion ramps and 2×2 quad-staggered derivative averaging, auto-bypassed when `r_rayTracing 1` hardware RT shadows are active, with exact `0` rollback. |
+| REN-19 — Closed | Shared backend-neutral contact-shadow projection/light packing (`MaterialLightingHelpers.h`, `openq4-material-lighting-helpers`) folded directly into OpenGL (`draw_common.cpp`, `draw_arb2.cpp`, `draw_pbr.cpp`, `material_interaction.fs`, `shadow_interaction.fs`, `shadow_point_interaction.fs`, depth unit 12) and Vulkan (`vk_GuiExecutor.cpp`, `vk_Interactions.cpp`, `interaction_effects.glsl`, `interaction.frag`, `interaction_shadow.frag`, `interaction_shadow_point.frag`, `pbr_direct.glsl`, isolated per-slot set-6 effects layout) behind opt-in `r_contactShadows` (default `0`, **Settings → Display → Effects → Contact Shadows** across all 12 locales) plus length/thickness/steps/strength/softness/bias/fade CVars. Uses soft per-step occlusion ramps and 2×2 quad-staggered Bayer offsets with depth-guarded derivative quad averaging, preserves weapon `[0,0.5]` depth-hack and off-axis VR projections, skips subviews/mirrors/ambient lights, degrades cleanly on GLES/Apple GL 2.1, and auto-bypasses when `r_rayTracing 1` hardware RT shadows are active. Validated 20 December 2026 on Windows x64 OpenGL (`r_ignoreGLErrors 0`) and Vulkan (`r_vkValidation 1`, inline + `r_vkRenderThread 2`, `0` errors): `0` changed pixels on live opt-off rollback on both backends, `0` changed pixels (`maxAbsDiff=0`) under `r_rayTracing 1` RT auto-bypass, and matching GL/Vulkan grounding on studio boots/crates (`-0.0430/-0.0341/-0.0254` GL vs `-0.0419/-0.0332/-0.0249` VK mean dRGB, `0` brighter px) and `game/airdefense2` corridor/weapon trim (`25,576` px, `0` brighter px). | Physical Linux/macOS/Android GLES runs and default-preset review belong to platform qualification. |
 | REN-20 — Not started | None yet. | Opt-in copy-free dual-cube static/dynamic point-shadow split rendering live moving casters into a separate scratch cube (optionally 1–2 resolution tiers coarser with proportionally scaled PCF and bias) and taking `min(staticCube, dynCube)` in OpenGL and Vulkan receivers instead of copying resident static cubes per frame, preserving `LOCAL`/`GLOBAL` ownership and exact rollback. |
 | REN-21 — Not started | None yet. | Opt-in per-face point-cube cache invalidation hashing casters per face (`0..5`) so warm misses re-render only dirtied faces rather than all six, coordinating with Vulkan single-pass layered point rendering and OpenGL face passes, with exact full-cube invalidation rollback. |
-| REN-22 — Not started | None yet. | Opt-in material lighting and shadow couplings on OpenGL and Vulkan: ordered/blue-noise dithered partial-opacity density control for alpha-tested perforated casters (grates/fences/foliage) and asset-free analytical skin/flesh subsurface scattering (per-channel RGB wrapped diffuse + warm penumbra scatter) on eligible character materials, each with exact opt-off rollback. |
+| REN-22 — Closed | Shared material classifiers and analytical SSS math (`MaterialLightingHelpers.h`, `MF_SKIN_SUBSURFACE` cached in `idMaterial::Parse()`, `openq4-material-lighting-helpers`) wired identically on OpenGL (`draw_arb2.cpp`, `draw_pbr.cpp`, `shadow_proj_caster.fs`, `shadow_point_caster.fs`, `material_interaction.fs`, `shadow_interaction.fs`, `shadow_point_interaction.fs`) and Vulkan (`vk_ShadowMap.cpp`, `vk_Interactions.cpp`, `vk_RayTracingPasses.cpp`, `shadow_caster.frag`, `shadow_point_caster.frag`, `interaction_effects.glsl`, `interaction.frag`, `interaction_shadow.frag`, `interaction_shadow_point.frag`, `interaction_rt_shadow.glsl`, `pbr_direct.glsl`): (1) 4×4 Bayer ordered partial coverage on alpha-tested cutout casters (`r_shadowMapAlphaDensity`, default `1.0`, hashed into static shadow-cache signatures); and (2) asset-free analytical skin/flesh SSS (`r_skinSubsurface`, default `0`, **Settings → Display → Effects → Skin Subsurface** across all 12 locales, plus wrap/scatter/shadowTint CVars) applying RGB wrapped diffuse and warm red-shifted shadow penumbra scatter across classic, PBR, 2-layer blend, and Hybrid RT receivers while isolating inorganic armor/world geometry (plus per-surface GL routing so non-skin surfaces remain untouched). Validated 20 December 2026 on Windows x64 OpenGL (`r_ignoreGLErrors 0`) and Vulkan (`r_vkValidation 1`, inline + `r_vkRenderThread 2` + `r_rayTracing 1`, `0` errors): `0` changed pixels on live opt-off rollback for both features on both backends, matching GL/Vulkan cutout density softening at `0.45` (`+1.91/+1.43/+1.00` GL vs `+1.89/+1.44/+1.02` VK mean dRGB, `0` darker px), and matching skin-only SSS warming on `char_marinehead_kane` (`17,669` px GL / `16,916` px VK, `0` darker px, `0` armor/background changes). | Physical Linux/macOS/Android GLES runs and default-preset review belong to platform qualification. |
 | REN-23 — Not started | None yet. | Opt-in lightweight normal + roughness/metalness G-buffer feeding bump-normal, depth-mip, bent-normal, temporally accumulated GTAO (`REN-10`) and material-aware SSR (`REN-06`) with full-resolution Fresnel × gloss compositing, Vulkan `terminateInvocation` early-out, and baked room cubemap fallbacks on OpenGL and Vulkan, with exact rollback. |
 | REN-24 — Not started | None yet. | Opt-in environment-aware raster lighting and atmospheric blending for soft smoke, steam, dust and haze particles on OpenGL and Vulkan (darkness opacity fade, 6-axis directional ambient-cube + prime-light scene tint/scattering, and absorbing soot density) without requiring hardware RT, cooperating with `r_rtLitParticles` and `REN-29` while keeping exact `0` rollback. |
 | REN-25 — Not started | None yet. | Opt-in bounded synthesis of dynamic projected fill lights from bright in-world GUI screens, emissive world/prop surfaces and view-weapon emissives on OpenGL and Vulkan without map edits, with reach/cone/budget caps and exact `0` rollback. |
@@ -1711,7 +1712,7 @@ capping with cross-emitter batching, and IES photometric light profiles.
   sharpness (`0.0000`–`0.0031` mean abs crop delta), and uncapped A-B-A 1280×720
   multi-light shadow update speedups (`-23.1%` shadow GPU / `-20.0%` shadow CPU
   on OpenGL, `-13.3%` settled shadow GPU / `-30.4%` shadow CPU on Vulkan).
-- [ ] **REN-19 — P2, implementation: screen-space contact shadows.** Add an
+- [x] **REN-19 — P2, implementation: screen-space contact shadows.** Add an
   opt-in per-light screen-space contact shadow term (`r_contactShadows`, default
   `0`) folded directly into the OpenGL and Vulkan interaction shaders to ground
   small geometry—feet, pickups, pipes, trim and view-model details—where finite
@@ -1730,6 +1731,26 @@ capping with cross-emitter batching, and IES photometric light profiles.
   across scripted camera motion on both backends, stays within declared frame
   budgets (`FPS-01`), passes `r_vkValidation 1` with zero errors, and leaves
   hardware RT shadows unchanged.
+  Completed 20 December 2026 on Windows x64 OpenGL and Vulkan. Implemented
+  backend-neutral projection validation and view-space light packing in
+  `src/renderer/MaterialLightingHelpers.h` (`openq4-material-lighting-helpers`),
+  exposed **Contact Shadows** in **Settings → Display → Effects** across all 12
+  language tables (`#str_234359`–`#str_234360`, VR-scoped in
+  `VRConfigProfilePolicy.h`, `openq4-ui-system-presets` `539,898` checks PASS),
+  and wired the short view-space depth march with 2×2 Bayer stagger and
+  depth-guarded `dFdx`/`dFdy` quad averaging directly into both OpenGL (depth
+  capture to `_currentDepth` on texture unit 12 across `material_interaction.fs`,
+  `shadow_interaction.fs`, `shadow_point_interaction.fs`, and `draw_pbr.cpp`)
+  and Vulkan (`interaction_effects.glsl`, isolated per-slot set-6 effects layout
+  and descriptor pool across classic, shadow-mapped, PBR, and 2-layer blend
+  receivers, auto-bypassed under `VK_RT_SHADOW_SHADER` / `r_rayTracing 1`).
+  Validated live on RTX 4060 (`r_vkValidation 1` inline + `r_vkRenderThread 2`,
+  `r_ignoreGLErrors 0`, `0` errors): `0` changed pixels on live opt-off rollback
+  on both backends, `0` changed pixels (`maxAbsDiff=0`) under `r_rayTracing 1`
+  hardware RT shadow auto-bypass, and matching GL/Vulkan contact grounding on
+  studio boots/crates (`5,987` VK / `6,235` GL changed px, `0` brighter px) and
+  `game/airdefense2` corridor/view-weapon trim (`25,576` changed px, `0` brighter
+  px).
 - [ ] **REN-20 — P2, implementation: copy-free dual-cube static/dynamic
   point-shadow split.** Extend the cached point-light shadow path on OpenGL and
   Vulkan so that when live moving/animated casters enter a cached static point
@@ -1764,7 +1785,7 @@ capping with cross-emitter batching, and IES photometric light profiles.
   fresh 6-face renders across moving-door and single-quadrant mover fixtures on
   OpenGL and Vulkan, demonstrably cut cached point-cube face renders per warm
   miss in telemetry/counters, and pass `r_vkValidation 1` with zero errors.
-- [ ] **REN-22 — P2, implementation: perforated shadow density dithering and
+- [x] **REN-22 — P2, implementation: perforated shadow density dithering and
   analytical skin subsurface scattering.** Add two opt-in material-coupled
   lighting and shadow refinements on OpenGL and Vulkan: (1) ordered Bayer or
   `REN-15` blue-noise dithered partial coverage in alpha-tested cutout caster
@@ -1784,6 +1805,25 @@ capping with cross-emitter batching, and IES photometric light profiles.
   materials without altering inorganic world geometry, blowing out specular
   energy, or breaking `LOCAL`/`GLOBAL` self-shadow rules; zero Vulkan
   validation errors and clean GLES/Apple GL 2.1 fallback.
+  Completed 20 December 2026 on Windows x64 OpenGL and Vulkan. Implemented the
+  parse-time skin/flesh classifier (`MF_SKIN_SUBSURFACE`,
+  `MaterialEligibleForSkinSubsurfaceSpec`), 4×4 Bayer cutout density encoding,
+  and analytical RGB wrapped-diffuse + warm shadow-penumbra scattering helpers
+  in `src/renderer/MaterialLightingHelpers.h` (`openq4-material-lighting-helpers`),
+  hashed `r_shadowMapAlphaDensity` into static shadow-cache signatures on both
+  backends, exposed **Skin Subsurface** (`r_skinSubsurface`, `#str_234361`–`#str_234362`)
+  and **Lit Decal Highlights** (`r_decalLitHighlights`, `#str_234363`–`#str_234364`)
+  under **Settings → Display → Effects** across all 12 language tables, and wired
+  both OpenGL (including per-surface unshadowed GLSL routing so inorganic
+  surfaces stay on untouched ARB2) and Vulkan (classic, shadow-mapped, PBR,
+  2-layer blend, and Hybrid RT `interaction_rt_shadow.glsl`). Validated live on
+  RTX 4060 (`r_vkValidation 1` inline + `r_vkRenderThread 2` + `r_rayTracing 1`,
+  `r_ignoreGLErrors 0`, `0` errors): `0` changed pixels on live opt-off rollback
+  for all features on both backends, matching GL/Vulkan cutout shadow softening
+  on `textures/terminal/square_hole` at `r_shadowMapAlphaDensity 0.45` (`82,764`
+  VK / `77,486` GL px, `0` darker px), and razor-clean skin-only SSS warming on
+  `char_marinehead_kane` (`16,916` VK / `17,669` GL px, `0` darker px, zero
+  armor or wall tinting).
 - [ ] **REN-23 — P2, implementation: G-buffer-backed GTAO and material-aware
   SSR.** Add an opt-in lightweight view-space normal (bump-mapped) and
   roughness/metalness G-buffer pass on OpenGL and Vulkan (merged into the depth

@@ -504,7 +504,8 @@ typedef enum {
 	MF_EDITOR_VISIBLE = BIT(6),	// in use (visible) per editor
 	MF_SKY = BIT(7),
 	MF_NEED_CURRENT_RENDER = BIT(8),
-	MF_NOSHADOWS_EXPLICIT = BIT(9) // authored noShadows/DECAL_MACRO, not inferred from translucent coverage
+	MF_NOSHADOWS_EXPLICIT = BIT(9), // authored noShadows/DECAL_MACRO, not inferred from translucent coverage
+	MF_SKIN_SUBSURFACE = BIT(10) // cached parse-time eligibility for opt-in analytical skin SSS (REN-22)
 } materialFlags_t;
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
@@ -727,6 +728,10 @@ public:
 	// Many special effect surfaces don't have any bump/diffuse/specular
 	// stages, and don't interact with lights at all
 	bool				ReceivesLighting(void) const { return numAmbientStages != numStages; }
+
+	// Cached parse-time eligibility for opt-in analytical skin/flesh subsurface
+	// scattering (REN-22, r_skinSubsurface).
+	bool				EligibleForSkinSubsurface(void) const { return TestMaterialFlag(MF_SKIN_SUBSURFACE); }
 
 	// returns true if the material should generate interactions on sides facing away
 	// from light centers, as with noshadow and noselfshadow options

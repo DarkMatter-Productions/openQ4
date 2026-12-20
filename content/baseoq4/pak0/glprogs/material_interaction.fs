@@ -16,6 +16,15 @@ uniform float uAmbientLight;
 uniform samplerCube uAmbientNormalMap;
 uniform vec4 uCelParams;
 uniform vec4 uFlatDiffuseParams;
+uniform sampler2D uContactShadowDepthMap;
+uniform vec4 uContactShadowLightView;
+uniform vec4 uContactShadowProj;
+uniform vec4 uContactShadowDepth;
+uniform vec4 uContactShadowViewport;
+uniform vec4 uContactShadowDepthRect;
+uniform vec4 uContactShadowParams0;
+uniform vec4 uContactShadowParams1;
+uniform vec4 uSkinSubsurfaceParams;
 
 varying vec2 vBumpTexCoord;
 varying vec2 vDiffuseTexCoord;
@@ -135,7 +144,136 @@ float StockSpecularTerm( vec3 halfAngle, vec3 localNormal ) {
 	return specular * specular * 2.0;
 }
 
+float ContactShadowViewZ( float depth01 ) {
+	float ndcZ = depth01 * 2.0 - 1.0;
+	float denom = ndcZ + uContactShadowDepth.x;
+	if ( abs( denom ) < 1.0e-5 ) {
+		denom = ( denom < 0.0 ) ? -1.0e-5 : 1.0e-5;
+	}
+	return ( -uContactShadowDepth.y ) / denom;
+}
+
+float EvaluateContactShadow() {
+	if ( uContactShadowParams0.x <= 0.001 ) {
+		return 1.0;
+	}
+
+	vec2 vpUV = ( gl_FragCoord.xy - uContactShadowViewport.xy ) * uContactShadowViewport.zw;
+	float weaponScale = uContactShadowDepth.z;
+	bool weaponMode = weaponScale > 1.5;
+	float fragDepth = clamp( gl_FragCoord.z * weaponScale, 0.0, 0.999999 );
+	float viewZ = ContactShadowViewZ( fragDepth );
+	float viewDist = -viewZ;
+	float distFade = 1.0 - smoothstep( 0.65, 1.0, viewDist * uContactShadowParams1.z );
+
+	float occlusion = 0.0;
+	if ( distFade > 0.001 && vpUV.x >= 0.0 && vpUV.y >= 0.0 && vpUV.x <= 1.0 && vpUV.y <= 1.0 ) {
+		vec2 ndc = vpUV * 2.0 - 1.0;
+		vec3 viewPos = vec3(
+			-viewZ * ( ndc.x + uContactShadowProj.z ) / uContactShadowProj.x,
+			-viewZ * ( ndc.y + uContactShadowProj.w ) / uContactShadowProj.y,
+			viewZ );
+
+		vec3 toLight = ( uContactShadowLightView.w > 0.5 )
+			? ( uContactShadowLightView.xyz - viewPos )
+			: uContactShadowLightView.xyz;
+		float lightDist = length( toLight );
+		if ( lightDist > 1.0e-4 ) {
+			vec3 rayDir = toLight / lightDist;
+			float spaceScale = weaponMode ? 0.35 : 1.0;
+			float rayLen = uContactShadowParams0.y * spaceScale;
+			if ( uContactShadowLightView.w > 0.5 ) {
+				rayLen = min( rayLen, lightDist * 0.85 );
+			}
+			float thickness = max( uContactShadowParams0.z * spaceScale, 0.25 );
+			float bias = uContactShadowParams1.y * spaceScale + viewDist * ( weaponMode ? 0.0015 : 0.0025 );
+			float softness = clamp( uContactShadowParams1.x, 0.0, 1.0 );
+			int stepCount = int( clamp( uContactShadowParams0.w + 0.5, 4.0, 16.0 ) );
+			float invSteps = 1.0 / float( stepCount );
+
+			vec2 q = mod( floor( gl_FragCoord.xy ), 2.0 );
+			float jitter = ( q.x * 2.0 + abs( q.x - q.y ) ) * 0.25 + 0.125;
+
+			float edgeSoft = max( thickness * ( 0.15 + 0.55 * softness ), 0.15 );
+			for ( int i = 0; i < 16; ++i ) {
+				if ( i >= stepCount ) {
+					break;
+				}
+				float t = ( float( i ) + jitter ) * invSteps;
+				vec3 samplePos = viewPos + rayDir * ( bias + rayLen * t );
+				if ( samplePos.z >= -0.25 ) {
+					break;
+				}
+				vec2 sampleNdc = vec2(
+					samplePos.x * uContactShadowProj.x / ( -samplePos.z ) - uContactShadowProj.z,
+					samplePos.y * uContactShadowProj.y / ( -samplePos.z ) - uContactShadowProj.w );
+				vec2 sampleVpUV = sampleNdc * 0.5 + 0.5;
+				if ( sampleVpUV.x < 0.0 || sampleVpUV.y < 0.0 || sampleVpUV.x > 1.0 || sampleVpUV.y > 1.0 ) {
+					break;
+				}
+				vec2 depthUV = clamp( sampleVpUV * uContactShadowDepthRect.xy, vec2( 0.0 ), uContactShadowDepthRect.zw );
+				float rawDepth = texture2D( uContactShadowDepthMap, depthUV ).r;
+				if ( weaponMode && rawDepth >= 0.4995 ) {
+					continue;
+				}
+				float sampleDepthZ = ContactShadowViewZ( clamp( rawDepth * weaponScale, 0.0, 0.999999 ) );
+				float delta = sampleDepthZ - samplePos.z;
+				if ( delta > bias * 0.35 && delta < thickness + edgeSoft ) {
+					float nearHit = smoothstep( bias * 0.35, bias + edgeSoft * 0.5, delta );
+					float farHit = 1.0 - smoothstep( thickness * 0.55, thickness + edgeSoft, delta );
+					float rayEndFade = 1.0 - smoothstep( 0.70, 1.0, t );
+					vec2 border = min( sampleVpUV, vec2( 1.0 ) - sampleVpUV );
+					float screenFade = smoothstep( 0.0, 0.04, min( border.x, border.y ) );
+					occlusion = max( occlusion, nearHit * farHit * rayEndFade * screenFade );
+				}
+			}
+		}
+	}
+
+	vec2 quadSign = vec2( 1.0 ) - 2.0 * mod( floor( gl_FragCoord.xy ), 2.0 );
+	float depthTol = max( abs( viewZ ) * 0.025, 0.5 );
+	float occX = occlusion + dFdx( occlusion ) * quadSign.x;
+	float zX = viewZ + dFdx( viewZ ) * quadSign.x;
+	float wX = exp( -abs( zX - viewZ ) / depthTol );
+	float occH = ( occlusion + occX * wX ) / ( 1.0 + wX );
+
+	float occY = occH + dFdy( occH ) * quadSign.y;
+	float zY = viewZ + dFdy( viewZ ) * quadSign.y;
+	float wY = exp( -abs( zY - viewZ ) / depthTol );
+	occlusion = ( occH + occY * wY ) / ( 1.0 + wY );
+
+	return 1.0 - clamp( occlusion, 0.0, 1.0 ) * uContactShadowParams0.x * distFade;
+}
+
+vec3 EvaluateSkinSubsurfaceDiffuse( float rawNdotL ) {
+	float base = max( rawNdotL, 0.0 );
+	float s = clamp( uSkinSubsurfaceParams.x, 0.0, 1.0 );
+	if ( s <= 0.001 ) {
+		return vec3( base );
+	}
+	float wrap = clamp( uSkinSubsurfaceParams.y, 0.0, 1.0 );
+	float scatter = clamp( uSkinSubsurfaceParams.z, 0.0, 1.0 );
+	vec3 w = wrap * vec3( 1.0, 0.52, 0.24 );
+	vec3 wrapped = max( vec3( rawNdotL ) + w, vec3( 0.0 ) ) / ( vec3( 1.0 ) + w );
+	float termBand = clamp( 1.0 - abs( rawNdotL ), 0.0, 1.0 );
+	float terminator = termBand * termBand * smoothstep( -wrap - 0.15, 0.25, rawNdotL );
+	vec3 sssDiffuse = wrapped + vec3( 1.0, 0.30, 0.12 ) * ( scatter * 0.45 * terminator );
+	return mix( vec3( base ), sssDiffuse, s );
+}
+
+vec3 EvaluateSkinSubsurfaceShadow( float shadowFactor ) {
+	float sh = clamp( shadowFactor, 0.0, 1.0 );
+	float t = clamp( uSkinSubsurfaceParams.x, 0.0, 1.0 ) * clamp( uSkinSubsurfaceParams.w, 0.0, 1.0 );
+	if ( t <= 0.001 || sh <= 0.0001 || sh >= 0.9999 ) {
+		return vec3( sh );
+	}
+	vec3 gammaRgb = mix( vec3( 1.0 ), vec3( 0.65, 0.90, 1.12 ), t );
+	return pow( vec3( sh ), gammaRgb );
+}
+
 void main() {
+	float contactShadow = ( uContactShadowParams0.x > 0.001 && uAmbientLight <= 0.5 )
+		? EvaluateContactShadow() : 1.0;
 	vec3 lightAtten = texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb
 		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb;
 	if ( max( lightAtten.r, max( lightAtten.g, lightAtten.b ) ) <= 0.0 ) {
@@ -154,9 +292,12 @@ void main() {
 	vec3 lightDir = ( uAmbientLight > 0.5 )
 		? ( textureCube( uAmbientNormalMap, vec3( 0.0, 0.0, 1.0 ) ).rgb * 2.0 - 1.0 )
 		: SafeNormalize( vLightVector );
-	float ndotl = max( dot( lightDir, localNormal ), 0.0 );
+	float rawNdotL = dot( lightDir, localNormal );
+	float ndotl = max( rawNdotL, 0.0 );
+	bool sssOn = ( uAmbientLight <= 0.5 ) && ( uSkinSubsurfaceParams.x > 0.001 );
+	vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse( rawNdotL ) : vec3( ndotl );
 
-	vec3 light = lightAtten * ndotl;
+	vec3 light = lightAtten * diffuseNdotL;
 	if ( max( light.r, max( light.g, light.b ) ) <= 0.0 ) {
 		discard;
 	}
@@ -179,6 +320,12 @@ void main() {
 		: EnhancedSpecularTerm( halfAngle, viewDir, localNormal, specularSample );
 	vec3 specular = specularSample * uSpecularColor.rgb * CelSpecularTerm( specularTerm );
 
-	vec3 color = ( diffuse + specular ) * CelQuantizeLight( light ) * vVertexColor;
-	gl_FragColor = vec4( color, 0.0 );
+	if ( sssOn ) {
+		vec3 diffuseLight = CelQuantizeLight( lightAtten * diffuseNdotL * EvaluateSkinSubsurfaceShadow( contactShadow ) );
+		vec3 specLight = CelQuantizeLight( lightAtten * ( ndotl * contactShadow ) );
+		gl_FragColor = vec4( ( diffuse * diffuseLight + specular * specLight ) * vVertexColor, 0.0 );
+	} else {
+		vec3 color = ( diffuse + specular ) * CelQuantizeLight( light * contactShadow ) * vVertexColor;
+		gl_FragColor = vec4( color, 0.0 );
+	}
 }

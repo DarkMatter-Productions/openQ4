@@ -96,6 +96,9 @@ vec3 ApplyFlatDiffuseSweep(vec3 diffuse, float localZ) {
     return mix(diffuse, vec3(1.0), inter.flatDiffuseParams.x * band);
 }
 
+#define VK_INTERACTION_EFFECTS 1
+#define VK_RT_SHADOW_SHADER 1
+#include "interaction_effects.glsl"
 #include "pbr_direct.glsl"
 #include "pbr_environment.glsl"
 #include "pbr_debug.glsl"
@@ -335,9 +338,12 @@ void main() {
             SafeNormalize(vPBRTangent0) * localNormal.x
             + SafeNormalize(vPBRTangent1) * localNormal.y
             + SafeNormalize(vPBRNormal) * localNormal.z);
-        float pbrNdotL = (pc.a.z > 0.5) ? 1.0 : max(dot(objectNormal, SafeNormalize(vLightVector)), 0.0);
-        bool pbrLit = litProj && pbrNdotL > 1e-4
-            && (rtDraw.shadowBias.w > 0.5 || pbrNdotL * scaledProjPeak > 0.0015);
+        float rawPbrNdotL = (pc.a.z > 0.5) ? 1.0 : dot(objectNormal, SafeNormalize(vLightVector));
+        float pbrNdotL = max(rawPbrNdotL, 0.0);
+        bool pbrSssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
+        float pbrDiffPeak = pbrSssOn ? EvaluateSkinSubsurfaceDiffuse(rawPbrNdotL).r : pbrNdotL;
+        bool pbrLit = litProj && pbrDiffPeak > 1e-4
+            && (rtDraw.shadowBias.w > 0.5 || pbrDiffPeak * scaledProjPeak > 0.0015);
         float shadowFactor = pbrLit ? EvaluateRTShadow(faceCross) : 0.0;
         if (rtDraw.shadowBias.w > 0.5 && rtDraw.shadowBias.w < 1.5) {
             outColor = vec4(PBRDisplayOutput(vec3(shadowFactor) * falloffProj),
@@ -364,8 +370,12 @@ void main() {
         : vec3(bumpSample.a, bumpSample.g, bumpSample.b) * 2.0 - 1.0;
 
     vec3 lightDir = (pc.a.z > 0.5) ? pc.b.xyz : SafeNormalize(vLightVector);
-    float ndotl = max(dot(lightDir, localNormal), 0.0);
-    if (ndotl <= 1e-4 || (rtDraw.shadowBias.w <= 0.5 && ndotl * scaledProjPeak <= 0.0015)) {
+    float rawNdotL = dot(lightDir, localNormal);
+    float ndotl = max(rawNdotL, 0.0);
+    bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
+    vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(rawNdotL) : vec3(ndotl);
+    float diffPeak = max(diffuseNdotL.r, ndotl);
+    if (diffPeak <= 1e-4 || (rtDraw.shadowBias.w <= 0.5 && diffPeak * scaledProjPeak <= 0.0015)) {
         discard;
     }
 
@@ -377,8 +387,6 @@ void main() {
     if (shadowFactor <= 0.0) {
         discard;
     }
-
-    vec3 light = vec3(ndotl) * falloffProj * shadowFactor;
 
     vec3 diffuse = textureGrad(diffuseMap, diffuseTexCoord, diffDx, diffDy).rgb * inter.diffuseColor.rgb;
     diffuse = ApplyFlatDiffuseSweep(diffuse, vLightFalloffTexCoord.z);
@@ -395,9 +403,16 @@ void main() {
     specularTerm = CelSpecularTerm(specularTerm);
     vec3 specular = specularSample * inter.specularColor.rgb * specularTerm;
 
-    light *= RetailParallaxShadow();
-    light = CelQuantizeLight(light);
-    outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    float directVis = shadowFactor * RetailParallaxShadow();
+    if (sssOn) {
+        vec3 diffuseLight = CelQuantizeLight(diffuseNdotL * falloffProj * EvaluateSkinSubsurfaceShadow(directVis));
+        vec3 specLight = CelQuantizeLight(vec3(ndotl) * falloffProj * directVis);
+        outColor = vec4((diffuse * diffuseLight + specular * specLight) * vVertexColor, 0.0);
+    } else {
+        vec3 light = vec3(ndotl) * falloffProj * directVis;
+        light = CelQuantizeLight(light);
+        outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    }
 }
 
 #ifdef VK_HDR_DOMAIN_MRT

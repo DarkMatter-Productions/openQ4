@@ -7,6 +7,7 @@ uniform float uAlphaTestMode;
 uniform float uAlphaScale;
 uniform float uAlphaHashEnabled;
 uniform float uAlphaHashStable;
+uniform float uAlphaDensity;
 uniform vec2 uShadowCasterDepthOffset;
 
 varying vec2 vAlphaTexCoord;
@@ -39,17 +40,35 @@ bool AlphaTestPass( float alpha ) {
 	return alpha > uAlphaRef;
 }
 
+float AlphaDensityBayer4x4( vec2 fragmentCoord ) {
+	vec2 p = mod( floor( fragmentCoord ), 4.0 );
+	vec2 hi = floor( p * 0.5 );
+	vec2 lo = p - hi * 2.0;
+	float b0 = mod( lo.x + lo.y, 2.0 ) * 2.0 + lo.y;
+	float b1 = mod( hi.x + hi.y, 2.0 ) * 2.0 + hi.y;
+	return ( b0 * 4.0 + b1 + 0.5 ) / 16.0;
+}
+
 void main() {
 	if ( uAlphaTestEnabled > 0.5 ) {
 		float alpha = texture2D( uAlphaMap, vAlphaTexCoord ).a * uAlphaScale;
+		float density = clamp( uAlphaDensity, 0.0, 1.0 );
 		if ( uAlphaHashEnabled > 0.5 && uAlphaTestMode > 0.5 ) {
-			float coverage = AlphaCoverage( alpha );
+			float coverage = AlphaCoverage( alpha ) * density;
 			float threshold = ( uAlphaHashStable > 0.5 ) ? StableAlphaHashThreshold( vAlphaHashCoord ) : AlphaHashThreshold( gl_FragCoord.xy );
 			if ( coverage <= 0.0 || coverage <= threshold ) {
 				discard;
 			}
-		} else if ( !AlphaTestPass( alpha ) ) {
-			discard;
+		} else {
+			if ( !AlphaTestPass( alpha ) ) {
+				discard;
+			}
+			if ( uAlphaTestMode > 0.5 && density < 0.999 ) {
+				float threshold = ( uAlphaHashStable > 0.5 ) ? StableAlphaHashThreshold( vAlphaHashCoord ) : AlphaDensityBayer4x4( gl_FragCoord.xy );
+				if ( density <= threshold ) {
+					discard;
+				}
+			}
 		}
 	}
 

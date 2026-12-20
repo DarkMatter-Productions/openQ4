@@ -2839,4 +2839,10 @@
 	"#str_234356"	"AMD Anti-Lag supportato."
 	"#str_234357"	"Richiede il backend di rendering Vulkan."
 	"#str_234358"	"Non supportato da questa scheda grafica."
+	"#str_234359"	"Ombre di contatto"
+	"#str_234360"	"Ancora i piccoli dettagli come piedi, oggetti e bordi con brevi ombre in spazio schermo verso ogni luce. Saltato automaticamente quando sono attive le ombre ray tracing. Ha effetto immediato."
+	"#str_234361"	"Subsuperficie pelle"
+	"#str_234362"	"Ammorbidisce e scalda la luce sulla pelle dei personaggi e sui tessuti organici con diffusione avvolgente e bordi d'ombra caldi. Ha effetto immediato."
+	"#str_234363"	"Riflessi decal illuminati"
+	"#str_234364"	"Modula i riflessi chiari dei fori di proiettile e del vetro incrinato in base alla superficie illuminata sottostante, evitando che brillino al buio. Ha effetto immediato."
 }

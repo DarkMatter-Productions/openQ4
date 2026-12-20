@@ -2825,4 +2825,10 @@
 	"#str_234356"	"AMD Anti-Lag unterstützt."
 	"#str_234357"	"Erfordert das Vulkan-Rendering-Backend."
 	"#str_234358"	"Von dieser Grafikkarte nicht unterstützt."
+	"#str_234359"	"Kontaktschatten"
+	"#str_234360"	"Erdet kleine Details wie Füße, Gegenstände und Kanten mit kurzen Bildschirmraum-Schatten in Richtung jeder Lichtquelle. Wird bei aktiven Raytracing-Schatten automatisch übersprungen. Wirkt sofort."
+	"#str_234361"	"Haut-Streuung"
+	"#str_234362"	"Weicht Licht auf Charakterhaut und organischem Fleisch mit umhüllender Streuung und warm getönten Schattenkanten auf. Wirkt sofort."
+	"#str_234363"	"Beleuchtete Decal-Glanzlichter"
+	"#str_234364"	"Passt helle Glanzlichter von Einschusslöchern und gesprungenem Glas an die beleuchtete Oberfläche darunter an, damit Treffer in dunklen Räumen nicht leuchten. Wirkt sofort."
 }

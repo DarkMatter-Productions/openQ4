@@ -17,7 +17,7 @@ The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
 | **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, Variable Refresh Rate (VRR), HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate, Low Latency (NVIDIA Reflex / AMD Anti-Lag on Vulkan) |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
-| **Effects** | Lighting: Shadows, character self-shadows, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
+| **Effects** | Lighting: Shadows, character self-shadows, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
 | **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
 
 **Frame Rate Cap**, **Anisotropic Filtering**, **Shadow Maps** and **Motion Blur** are not in 0.14.1, where only the presets and the console set them. Choosing a preset still sets all four; change one afterwards and the rest of the preset stays as it was.
@@ -68,6 +68,13 @@ Brightness, exposure, CRT emulation and the experimental rendering modes are sep
 | **Soft (Ultra)** | Every shadow setting at its highest, including sharper point-light shadows. The most expensive. | Maximum |
 
 The list reads **Custom** when your shadow settings match none of these, which only happens if you set the shadow console variables yourself. Choosing a level replaces them with that level's values. [Shadow mapping](shadow-mapping.md) explains each level's settings.
+
+**After 0.15.0: lighting refinements.** Three opt-in lighting controls on **Settings → Display → Effects** apply immediately without **Apply Changes** and are left alone by presets (all off by default):
+
+- **Contact Shadows** (`r_contactShadows 1`): adds short per-light screen-space shadows that ground small geometry — feet, pickups, pipes, trim and view-weapon crevices — where shadow-map resolution leaves small contact gaps. Automatically stands down when hardware ray-traced shadows (`r_rayTracing 1`) are active; waits on OpenGL ES.
+- **Skin Subsurface** (`r_skinSubsurface 1`): softens and warms lighting on character skin and organic Strogg flesh with RGB wrapped diffuse and red-shifted shadow-edge scattering while leaving armor, glass and world architecture untouched. Works across classic, PBR and hybrid ray-traced lighting; waits on OpenGL ES.
+- **Lit Decal Highlights** (`r_decalLitHighlights 1`): modulates bright additive bullet-hole and cracked-glass decal highlight stages by the lit surface underneath so impacts do not glow uniformly in dark rooms.
+- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`.
 
 ### Custom settings
 
@@ -630,6 +637,27 @@ Settings ("console variables") can be typed in the console or added to your conf
 | `g_presentationInterpolation` | `1` | Draws motion between game ticks; `0` returns to the 60 Hz tick. |
 | `in_presentationView` | `0` | `1` turns on late look. |
 | `com_latencyFlash` | `0` | Draws a white bar down the left edge on the first frame after you fire, for click-to-screen latency testers such as NVIDIA LDAT or OSLTT. Leave off for play. |
+
+### Lighting refinements
+
+All off (`0`) or neutral (`1.0`) by default; changes apply on the next frame (after 0.15.0).
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `r_contactShadows` | `0` | Per-light screen-space contact shadows (`1` on, OpenGL and Vulkan; automatically bypassed when `r_rayTracing 1` RT shadows are active). |
+| `r_contactShadowsLength` | `12.0` | View-space ray march length in world units (`1.0` to `48.0`). |
+| `r_contactShadowsThickness` | `4.5` | Assumed occluder depth thickness in world units (`0.25` to `32.0`). |
+| `r_contactShadowsSteps` | `8` | Depth march samples per light interaction (`4` to `16`). |
+| `r_contactShadowsStrength` | `0.85` | Maximum contact-shadow darkening (`0.0` to `1.0`). |
+| `r_contactShadowsSoftness` | `0.35` | Soft occlusion ramp transition (`0.05` to `1.0`). |
+| `r_contactShadowsBias` | `0.35` | Grazing-angle start bias in world units (`0.0` to `4.0`). |
+| `r_contactShadowsFadeDist` | `768.0` | World-space distance fade-out end in units (`64.0` to `4096.0`). |
+| `r_shadowMapAlphaDensity` | `1.0` | Perforated cutout shadow-caster density (`0.0` to `1.0`). `1.0` keeps solid alpha-tested cutouts; lower values use ordered dithering so grates and fences cast tunable partial-opacity shadows through PCF. |
+| `r_skinSubsurface` | `0` | Analytical skin/flesh subsurface scattering on eligible character and organic Strogg materials (`1` on, OpenGL and Vulkan). |
+| `r_skinSubsurfaceWrap` | `0.42` | RGB wrapped-diffuse factor across the terminator (`0.0` to `1.0`). |
+| `r_skinSubsurfaceScatter` | `0.35` | Warm subsurface scattering intensity (`0.0` to `1.0`). |
+| `r_skinSubsurfaceShadowTint` | `0.45` | Warm red-shifted shadow-edge penumbra tint strength (`0.0` to `1.0`). |
+| `r_decalLitHighlights` | `0` | Modulates bright additive bullet-hole and cracked-glass decal highlights by the lit surface underneath (`1` on) so impacts stay dark in unlit areas. |
 
 ### Tone mapping, color grading and dithering
 

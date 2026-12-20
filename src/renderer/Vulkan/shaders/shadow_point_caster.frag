@@ -53,6 +53,16 @@ float AlphaCoverage(float alpha) {
         / max(1.0 - alphaRef, 1.0e-4), 0.0, 1.0);
 }
 
+float AlphaDensityBayer4x4(vec2 fragmentCoord) {
+    ivec2 p = ivec2(floor(fragmentCoord)) & 3;
+    const float bayer[16] = float[16](
+         0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
+        12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
+         3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
+        15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0);
+    return bayer[p.x + p.y * 4];
+}
+
 void main() {
     if (pc.depthRow.z <= 0.0) {
         discard;
@@ -61,10 +71,16 @@ void main() {
     float rawDepth = PointShadowRadialDepth(vPointShadowVector, pc.depthRow.z);
     float depthSlope = max(abs(dFdx(rawDepth)), abs(dFdy(rawDepth)));
     if (pc.params.x != 0.0) {
+        float alphaMode = pc.params.x;
+        float alphaDensity = 1.0;
+        if (alphaMode >= 9.5) {
+            alphaDensity = clamp(alphaMode - 10.0, 0.0, 1.0);
+            alphaMode = 1.0;
+        }
         float alpha = texture(alphaMap, vAlphaTexCoord).a * pc.params.z;
-        if (pc.params.w > 0.5 && pc.params.x > 0.5
-                && pc.params.x < 1.5) {
-            float coverage = AlphaCoverage(alpha);
+        if (pc.params.w > 0.5 && alphaMode > 0.5
+                && alphaMode < 1.5) {
+            float coverage = AlphaCoverage(alpha) * alphaDensity;
             float threshold = pc.params.w > 1.5
                 ? StableAlphaHashThreshold(vAlphaHashCoord, fract(pc.params.w))
                 : AlphaHashThreshold(gl_FragCoord.xy);
@@ -73,12 +89,20 @@ void main() {
             }
         } else {
             bool testPassed;
-            if (pc.params.x < -0.5) {
+            if (alphaMode < -0.5) {
                 testPassed = alpha < pc.params.y;
-            } else if (pc.params.x > 1.5) {
+            } else if (alphaMode > 1.5) {
                 testPassed = abs(alpha - pc.params.y) <= (0.5 / 255.0);
             } else {
                 testPassed = alpha > pc.params.y;
+            }
+            if (testPassed && alphaDensity < 0.999) {
+                float threshold = pc.params.w > 1.5
+                    ? StableAlphaHashThreshold(vAlphaHashCoord, fract(pc.params.w))
+                    : AlphaDensityBayer4x4(gl_FragCoord.xy);
+                if (alphaDensity <= threshold) {
+                    testPassed = false;
+                }
             }
             if (!testPassed) {
                 discard;

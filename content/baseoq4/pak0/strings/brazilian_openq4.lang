@@ -2825,4 +2825,10 @@
 	"#str_234356"	"AMD Anti-Lag suportado."
 	"#str_234357"	"Requer o renderizador Vulkan."
 	"#str_234358"	"Não suportado por este dispositivo gráfico."
+	"#str_234359"	"Sombras de Contato"
+	"#str_234360"	"Apoia pequenos detalhes como pés, itens e relevos com sombras curtas em espaço de tela na direção de cada luz. Ignorado automaticamente quando sombras por ray tracing estão ativas. Entra em vigor imediatamente."
+	"#str_234361"	"Subsuperfície da Pele"
+	"#str_234362"	"Suaviza e aquece a luz na pele dos personagens e tecidos orgânicos com difusão envolvente e bordas de sombra avermelhadas. Entra em vigor imediatamente."
+	"#str_234363"	"Destaques de Decalques Iluminados"
+	"#str_234364"	"Modula os destaques brilhantes de marcas de tiro e vidro rachado pela superfície iluminada abaixo para que impactos não brilhem em salas escuras. Entra em vigor imediatamente."
 }

@@ -340,10 +340,11 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
     rawRoughness = mix(r1, rawRoughness, blendW);
     aoValue = mix(clamp(ao1, 0.0, 1.0), aoValue, blendW);
 #endif
-    vec3 radiance = PBRClassicLightIrradianceColor(
+    vec3 baseRadiance = PBRClassicLightIrradianceColor(
         textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
         * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb
-        * inter.diffuseColor.rgb) * shadowFactor;
+        * inter.diffuseColor.rgb);
+    vec3 radiance = baseRadiance * shadowFactor;
     float roughness = PBRRoughness(rawRoughness);
     // A flat tangent-space normal still varies across a curved surface.
     // Measure the final normal in object space; rigid model rotation leaves
@@ -376,15 +377,23 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
     }
     vec3 lightDir = SafeNormalize(vLightVector);
     vec3 halfDir = SafeNormalize(lightDir + viewDir);
-    float ndotl = max(dot(objectNormal, lightDir), 0.0);
+    float rawNdotL = dot(objectNormal, lightDir);
+    float ndotl = max(rawNdotL, 0.0);
     float ndotv = PBRShadingNoV(dot(objectNormal, viewDir));
     float ndoth = max(dot(objectNormal, halfDir), 0.0);
     float vdoth = max(dot(viewDir, halfDir), 0.0);
+#ifdef VK_INTERACTION_EFFECTS
+    bool sssOn = SkinSubsurfaceActive();
+    if ((!sssOn && ndotl <= 0.0) || dot(lightDir + viewDir, lightDir + viewDir) <= 1.0e-8) {
+        return vec3(0.0);
+    }
+#else
     if (ndotl <= 0.0 || dot(lightDir + viewDir, lightDir + viewDir) <= 1.0e-8) {
         return vec3(0.0);
     }
+#endif
     float distribution = PBRDistributionGGX(ndoth, roughness);
-    float visibility = PBRVisibilitySmithGGX(ndotv, ndotl, roughness);
+    float visibility = PBRVisibilitySmithGGX(ndotv, max(ndotl, 1.0e-4), roughness);
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
     vec3 fresnel = f0 + (vec3(1.0) - f0) * PBRFresnelWeight(vdoth);
     // Single scattering loses up to 69% of a rough conductor's energy. No
@@ -393,8 +402,16 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
         * PBREnergyCompensationColor(f0, PBRSpecularAlbedo(ndotv, roughness));
     vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic)
         * albedo * (1.0 / 3.14159265);
+    float parallaxVis = PBRParallaxShadow(vLightVector);
+#ifdef VK_INTERACTION_EFFECTS
+    if (sssOn) {
+        float directVis = shadowFactor * parallaxVis;
+        vec3 sssDiff = EvaluateSkinSubsurfaceDiffuse(rawNdotL) * EvaluateSkinSubsurfaceShadow(directVis);
+        return PBRDisplayOutput((diffuse * sssDiff + specular * (ndotl * directVis)) * baseRadiance * vertexTint);
+    }
+#endif
     // Authored AO modulates indirect irradiance, never this direct light.
     // The parallax self-shadow is direct visibility, like the shadow factor.
     return PBRDisplayOutput((diffuse + specular) * radiance * ndotl * vertexTint
-        * PBRParallaxShadow(vLightVector));
+        * parallaxVis);
 }

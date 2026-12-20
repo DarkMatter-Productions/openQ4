@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "tr_local.h"
+#include "MaterialLightingHelpers.h"
 #include "draw_pbr.h"
 #include "PBRMath.h"
 #include "ParallaxOcclusion.h"
@@ -376,10 +377,11 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	vec3 albedo = PBRSampleAlbedo( vDiffuseTexCoord, blendW );\n"
 		"	vec3 data = PBRMaterialData( vSpecularTexCoord, blendW );\n"
 		"	float metallic = data.x;\n"
-		"	vec3 radiance = PBRClassicLightIrradianceColor(\n"
+		"	vec3 baseRadiance = PBRClassicLightIrradianceColor(\n"
 		"		texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb\n"
 		"		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb\n"
-		"		* uDiffuseColor.rgb ) * shadow;\n"
+		"		* uDiffuseColor.rgb );\n"
+		"	vec3 radiance = baseRadiance * shadow;\n"
 		"	float roughness = PBRRoughness( data.y );\n"
 		// A flat tangent-space normal still varies across a curved surface:
 		// measure the final normal in object space for specular AA.
@@ -397,15 +399,23 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	}\n"
 		"	vec3 lightDir = PBRSafeNormalize( vLightVector );\n"
 		"	vec3 halfDir = PBRSafeNormalize( lightDir + viewDir );\n"
-		"	float ndotl = max( dot( objectNormal, lightDir ), 0.0 );\n"
+		"	float rawNdotL = dot( objectNormal, lightDir );\n"
+		"	float ndotl = max( rawNdotL, 0.0 );\n"
 		"	float ndotv = PBRShadingNoV( dot( objectNormal, viewDir ) );\n"
 		"	float ndoth = max( dot( objectNormal, halfDir ), 0.0 );\n"
 		"	float vdoth = max( dot( viewDir, halfDir ), 0.0 );\n"
+		"#ifdef OPENQ4_PBR_SKIN_SSS\n"
+		"	bool sssOn = uSkinSubsurfaceParams.x > 0.001;\n"
+		"	if ( ( !sssOn && ndotl <= 0.0 ) || dot( lightDir + viewDir, lightDir + viewDir ) <= 1.0e-8 ) {\n"
+		"		return vec3( 0.0 );\n"
+		"	}\n"
+		"#else\n"
 		"	if ( ndotl <= 0.0 || dot( lightDir + viewDir, lightDir + viewDir ) <= 1.0e-8 ) {\n"
 		"		return vec3( 0.0 );\n"
 		"	}\n"
+		"#endif\n"
 		"	float distribution = PBRDistributionGGX( ndoth, roughness );\n"
-		"	float visibility = PBRVisibilitySmithGGX( ndotv, ndotl, roughness );\n"
+		"	float visibility = PBRVisibilitySmithGGX( ndotv, max( ndotl, 1.0e-4 ), roughness );\n"
 		"	vec3 f0 = mix( vec3( 0.04 ), albedo, metallic );\n"
 		"	vec3 fresnel = f0 + ( vec3( 1.0 ) - f0 ) * PBRFresnelWeight( vdoth );\n"
 		// Single scattering loses up to 69% of a rough conductor's energy; no
@@ -413,16 +423,21 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	vec3 specular = distribution * visibility * fresnel\n"
 		"		* PBREnergyCompensationColor( f0, PBRSpecularAlbedo( ndotv, roughness ) );\n"
 		"	vec3 diffuse = ( vec3( 1.0 ) - fresnel ) * ( 1.0 - metallic ) * albedo * ( 1.0 / 3.14159265 );\n"
-		// Authored AO modulates indirect irradiance, never this direct light.
-		// The parallax self-shadow is direct visibility, like the shadow factor.
+		"	float parallaxVis = 1.0;\n"
 		"#ifdef OPENQ4_PBR_PARALLAX\n"
 		"	if ( gPBRParallax ) {\n"
-		"		return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint\n"
-		"			* OpenQ4ParallaxShadow( vSpecularTexCoord, gPBRParallaxHit, PBRParallaxTangent( vLightVector ),\n"
-		"				gPBRParallaxEffective, gPBRDataDx, gPBRDataDy ) );\n"
+		"		parallaxVis = OpenQ4ParallaxShadow( vSpecularTexCoord, gPBRParallaxHit, PBRParallaxTangent( vLightVector ),\n"
+		"			gPBRParallaxEffective, gPBRDataDx, gPBRDataDy );\n"
 		"	}\n"
 		"#endif\n"
-		"	return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint );\n"
+		"#ifdef OPENQ4_PBR_SKIN_SSS\n"
+		"	if ( sssOn ) {\n"
+		"		float shadowScalar = clamp( max( shadow.r, max( shadow.g, shadow.b ) ) * parallaxVis, 0.0, 1.0 );\n"
+		"		vec3 sssDiff = EvaluateSkinSubsurfaceDiffuse( rawNdotL ) * EvaluateSkinSubsurfaceShadow( shadowScalar );\n"
+		"		return PBRDisplayOutput( ( diffuse * sssDiff + specular * ( ndotl * shadow * parallaxVis ) ) * baseRadiance * vertexTint );\n"
+		"	}\n"
+		"#endif\n"
+		"	return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint * parallaxVis );\n"
 		"}\n";
 }
 
@@ -552,6 +567,15 @@ typedef struct {
 	GLint		modelMatrixRow[3];
 	GLint		probeHeader;
 	GLint		bakedGrid;
+	// direct-light contact shadows (REN-19) and analytical skin SSS (REN-22)
+	GLint		csLightView;
+	GLint		csProj;
+	GLint		csDepth;
+	GLint		csViewport;
+	GLint		csDepthRect;
+	GLint		csParams0;
+	GLint		csParams1;
+	GLint		sssParams;
 } glPBRProgram_t;
 
 static glPBRProgram_t g_glPBRUnshadowed;
@@ -747,6 +771,14 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 	program.modelMatrixRow[2] = glGetUniformLocationARB( object, "uModelMatrixRow2" );
 	program.probeHeader = glGetUniformLocationARB( object, "uProbeHeader[0]" );
 	program.bakedGrid = glGetUniformLocationARB( object, "uBakedGrid[0]" );
+	program.csLightView = glGetUniformLocationARB( object, "uContactShadowLightView" );
+	program.csProj = glGetUniformLocationARB( object, "uContactShadowProj" );
+	program.csDepth = glGetUniformLocationARB( object, "uContactShadowDepth" );
+	program.csViewport = glGetUniformLocationARB( object, "uContactShadowViewport" );
+	program.csDepthRect = glGetUniformLocationARB( object, "uContactShadowDepthRect" );
+	program.csParams0 = glGetUniformLocationARB( object, "uContactShadowParams0" );
+	program.csParams1 = glGetUniformLocationARB( object, "uContactShadowParams1" );
+	program.sssParams = glGetUniformLocationARB( object, "uSkinSubsurfaceParams" );
 	RB_GLPBR_LookupReceiverUniforms( object, program.pbr );
 
 	static const struct { const char *name; int unit; } samplers[] = {
@@ -759,6 +791,7 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 		// distinct units keep sampler types from colliding.
 		{ "uShadowMap", 5 }, { "uTranslucentShadowMapR", 6 }, { "uTranslucentShadowMapG", 7 },
 		{ "uTranslucentShadowMapB", 8 }, { "uShadowBlueNoiseMap", 11 },
+		{ "uContactShadowDepthMap", 12 },
 		// The environment program has no shadow maps: its baked light-grid
 		// atlases take those units.
 		{ "uBakedIrradiance", GL_PBR_UNIT_BAKED_IRRADIANCE }, { "uBakedVisibility", GL_PBR_UNIT_BAKED_VISIBILITY },
@@ -1815,6 +1848,71 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 	glUseProgramObjectARB( program.program );
 	RB_GLPBR_EnableVertexArrays( true );
 	RB_GLPBR_BeginNativePass();
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const viewLight_t *vLight = backEnd.vLight;
+	bool contactShadowsActive = viewDef != NULL && vLight != NULL && vLight->lightShader != NULL
+		&& !vLight->lightShader->IsAmbientLight() && vLight->lightShader->LightCastsShadows()
+		&& ( vLight->lightDef == NULL || !vLight->lightDef->parms.noShadows )
+		&& glConfig.maxTextureImageUnits > 12 && backEnd.currentDepthCopied
+		&& globalImages != NULL && globalImages->currentDepthImage != NULL
+		&& R_ContactShadowsViewActive( viewDef, false );
+	if ( glConfig.maxTextureImageUnits > 12 && globalImages != NULL ) {
+		idImage *bindImg = contactShadowsActive ? globalImages->currentDepthImage : globalImages->whiteImage;
+		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, bindImg != NULL ? bindImg->GetDeviceHandle() : 0 );
+	}
+	if ( contactShadowsActive ) {
+		idImage *depthImg = globalImages->currentDepthImage;
+		const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+		const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+		const int texW = depthImg->GetUploadWidth();
+		const int texH = depthImg->GetUploadHeight();
+		if ( vpW > 0 && vpH > 0 && texW > 0 && texH > 0 ) {
+			idVec3 lightPosOrDir = vLight->globalLightOrigin;
+			if ( vLight->parallel ) {
+				const idVec3 refOrigin = vLight->lightDef != NULL
+					? vLight->lightDef->parms.origin : viewDef->renderView.vieworg;
+				lightPosOrDir = vLight->globalLightOrigin - refOrigin;
+			}
+			float lightView[4];
+			openq4::material_lighting::ContactShadowsPackViewLight(
+				viewDef->worldSpace.modelViewMatrix, lightPosOrDir.ToFloatPtr(),
+				vLight->parallel, lightView );
+			if ( program.csLightView >= 0 ) { glUniform4fvARB( program.csLightView, 1, lightView ); }
+			if ( program.csProj >= 0 ) {
+				glUniform4fARB( program.csProj, viewDef->projectionMatrix[0], viewDef->projectionMatrix[5],
+					viewDef->projectionMatrix[8], viewDef->projectionMatrix[9] );
+			}
+			if ( program.csDepth >= 0 ) {
+				glUniform4fARB( program.csDepth, viewDef->projectionMatrix[10], viewDef->projectionMatrix[14], 1.0f, 0.0f );
+			}
+			if ( program.csViewport >= 0 ) {
+				glUniform4fARB( program.csViewport, (float)viewDef->viewport.x1, (float)viewDef->viewport.y1,
+					1.0f / (float)vpW, 1.0f / (float)vpH );
+			}
+			if ( program.csDepthRect >= 0 ) {
+				glUniform4fARB( program.csDepthRect, (float)vpW / (float)texW, (float)vpH / (float)texH,
+					Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW ), Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH ) );
+			}
+			if ( program.csParams0 >= 0 ) {
+				glUniform4fARB( program.csParams0,
+					idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsStrength.GetFloat() ),
+					idMath::ClampFloat( 1.0f, 64.0f, r_contactShadowsLength.GetFloat() ),
+					idMath::ClampFloat( 0.5f, 32.0f, r_contactShadowsThickness.GetFloat() ),
+					(float)idMath::ClampInt( 4, 16, r_contactShadowsSteps.GetInteger() ) );
+			}
+			if ( program.csParams1 >= 0 ) {
+				glUniform4fARB( program.csParams1,
+					idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsSoftness.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 4.0f, r_contactShadowsBias.GetFloat() ),
+					1.0f / Max( 64.0f, r_contactShadowsFadeDist.GetFloat() ), 0.0f );
+			}
+		} else {
+			contactShadowsActive = false;
+		}
+	}
+	if ( !contactShadowsActive && program.csParams0 >= 0 ) {
+		glUniform4fARB( program.csParams0, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
 	for ( const drawSurf_t *surf = chain; surf != NULL; surf = surf->nextOnLight ) {
 		if ( !RB_GLPBR_SurfaceOwned( surf ) ) {
 			continue;
@@ -1823,8 +1921,29 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 		if ( !RB_GLSLInteractionVertexCache( surf, ac ) ) {
 			continue;
 		}
+		if ( contactShadowsActive && program.csDepth >= 0 && viewDef != NULL ) {
+			const bool weaponHack = surf->space != NULL && surf->space->weaponDepthHack
+				&& surf->space->modelDepthHack == 0.0f;
+			glUniform4fARB( program.csDepth, viewDef->projectionMatrix[10], viewDef->projectionMatrix[14],
+				weaponHack ? 2.0f : 1.0f, 0.0f );
+		}
+		if ( program.sssParams >= 0 ) {
+			const bool sss = ( vLight == NULL || vLight->lightShader == NULL || !vLight->lightShader->IsAmbientLight() )
+				&& R_SkinSubsurfaceActiveForMaterial( surf->material );
+			if ( sss ) {
+				glUniform4fARB( program.sssParams, 1.0f,
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceWrap.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceScatter.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceShadowTint.GetFloat() ) );
+			} else {
+				glUniform4fARB( program.sssParams, 0.0f, 0.0f, 0.0f, 0.0f );
+			}
+		}
 		RB_GLPBR_SetSurfaceVertexPointers( ac );
 		RB_CreateSingleDrawInteractions( surf, RB_GLPBR_DrawUnshadowedInteraction );
+	}
+	if ( glConfig.maxTextureImageUnits > 12 ) {
+		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, 0 );
 	}
 	RB_GLPBR_EndNativePass();
 	RB_GLPBR_EnableVertexArrays( false );

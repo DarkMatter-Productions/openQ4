@@ -376,7 +376,7 @@ def validate_shared_interaction_consumer() -> None:
         "R_ClassicInteractionDomain_FindView(",
         "VK_Exec_SharedInteractionTargetReady()",
         "VK_Exec_InteractionPipeline(",
-        "VK_Exec_InteractionPipelineLayout(",
+        "VK_Exec_DirectInteractionPipelineLayout(",
         "VK_Exec_SharedInteractionGeometryCheckpoint()",
         "VK_Exec_PrepareTriGeometry(",
         "VK_ClassicInteraction_ResolveDescriptor(",
@@ -554,7 +554,7 @@ def validate_shared_interaction_consumer() -> None:
         "prepared.pointInteractionPipeline",
         "prepared.mappedInteractionLayout",
         "totalSets = plan.mappedShadowMode != 0 ? 8 : 7",
-        "plan.mappedShadowMode != 0 ? 2u : 1u",
+        "plan.mappedShadowMode != 0 ? 3u : 2u",
     ):
         require(receiver_draw, token, "Vulkan sealed shared receiver draw")
     # Sets 0-5 (image samplers) rebind only from the first one that changed via

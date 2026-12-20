@@ -2825,4 +2825,10 @@
 	"#str_234356"	"AMD Anti-Lag destekleniyor."
 	"#str_234357"	"Vulkan işleme arka ucunu gerektirir."
 	"#str_234358"	"Bu grafik aygıtı tarafından desteklenmiyor."
+	"#str_234359"	"Temas Gölgeleri"
+	"#str_234360"	"Ayaklar, yerdeki eşyalar ve kenar ayrıntıları gibi küçük parçaları her ışığa doğru kısa ekran alanı gölgeleriyle zemine oturtur. Işın izlemeli gölgeler etkinken otomatik olarak atlanır. Hemen uygulanır."
+	"#str_234361"	"Cilt Altı Saçılımı"
+	"#str_234362"	"Sarıcı yayılım ve sıcak gölge kenarlarıyla karakter cildi ve organik dokular üzerindeki ışığı yumuşatır ve ısıtır. Hemen uygulanır."
+	"#str_234363"	"Aydınlatmalı İz Parlamaları"
+	"#str_234364"	"Mermi deliği ve çatlak cam izlerindeki parlak vurguları altındaki aydınlatılmış yüzeye göre ayarlayarak izlerin karanlık odalarda parlamasını önler. Hemen uygulanır."
 }

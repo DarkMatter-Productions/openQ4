@@ -49,7 +49,7 @@ inline bool EqualIgnoreCase( std::string_view a, std::string_view b ) noexcept {
 // flatscreen Ultra/RT/monitor settings and VR headset settings never overwrite
 // each other. Shared identity, language, storage, network, and vr_* settings
 // intentionally stay in openQ4Config.cfg.
-inline constexpr std::array<const char *, 86> kVRScopedCVars = {{
+inline constexpr std::array<const char *, 88> kVRScopedCVars = {{
 	// Performance preset targets (kept in sync with PerformancePreset.cpp)
 	"com_performancePreset",
 	"com_machineSpec",
@@ -114,6 +114,8 @@ inline constexpr std::array<const char *, 86> kVRScopedCVars = {{
 	"r_ssaoMethod",
 	"r_temporalAA",
 	"r_enhancedMaterials",
+	"r_contactShadows",
+	"r_skinSubsurface",
 	"r_softParticles",
 	"r_screenFraction",
 	"r_lightDetailLevel",

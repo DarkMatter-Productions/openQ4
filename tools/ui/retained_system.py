@@ -1222,6 +1222,20 @@ def system_document(touch: bool = False) -> dict:
     # it means nothing while shadows or shadow maps are off.
     self_shadow = row(doc, "settings_character_self_shadow", "#str_232513", "toggle", x,
                       value=draft("r_shadowMapCharacterSelfShadow"), action=edit("r_shadowMapCharacterSelfShadow"))
+    # Opt-in live lighting refinements (REN-19 contact shadows, REN-22 analytical skin SSS,
+    # and lit decal highlights): applied on the next frame and left alone by presets.
+    for cvar in ("r_contactShadows", "r_skinSubsurface", "r_decalLitHighlights"):
+        doc.actions[f"set.{cvar}"] = {"operation": "settings.player.set", "input": "boolean",
+                                      "arguments": {"cvar": cvar, "value": {"input": "value"}}}
+    contact_shadows = row(doc, "settings_contact_shadows", "#str_234359", "toggle", x,
+                          value=live_setting("r_contactShadows", "boolean"), action="set.r_contactShadows")
+    skin_subsurface = row(doc, "settings_skin_subsurface", "#str_234361", "toggle", x,
+                          value=live_setting("r_skinSubsurface", "boolean"), action="set.r_skinSubsurface")
+    decal_lit_highlights = row(doc, "settings_decal_lit_highlights", "#str_234363", "toggle", x,
+                               value=live_setting("r_decalLitHighlights", "boolean"), action="set.r_decalLitHighlights")
+    for ident in ("settings_contact_shadows", "settings_skin_subsurface"):
+        gate(doc, ident, both(LIVE, screen_lighting), opacity=dim(screen_lighting, 0.45))
+    gate(doc, "settings_decal_lit_highlights", LIVE)
     anisotropy = choice(doc, "settings_anisotropy", "#str_232550", x, edit("image_anisotropy"), draft("image_anisotropy"),
                         listed("#str_232551", (1, 2, 4, 8, 16)))
     postaa = choice(doc, "settings_postaa", "#str_41094", x, edit("r_postAA"), draft("r_postAA"), listed("#str_41095", (0, 1, 2, 3, 4)))
@@ -1278,8 +1292,8 @@ def system_document(touch: bool = False) -> dict:
             [heading("#str_41101"), brightness, scale, msaa, msaa_help, msaa_status, postaa, anisotropy],
             [heading("#str_41102"), toggles["settings_specular"], toggles["settings_bump"], toggles["settings_sky"], ambient_on, ambient]]),
         ("effects", "#str_229963", [
-            [heading("#str_232546"), toggles["settings_shadows"], self_shadow, irradiance, preload,
-             preload_help, preload_status],
+            [heading("#str_232546"), toggles["settings_shadows"], self_shadow, contact_shadows, skin_subsurface,
+             decal_lit_highlights, irradiance, preload, preload_help, preload_status],
             [heading("#str_232547"), toggles["settings_bloom"], toggles["settings_ssao"], toggles["settings_tonemap"],
              toggles["settings_motionblur"], toggles["settings_depthoffield"], crt]]),
         ("experimental", "#str_233584", [

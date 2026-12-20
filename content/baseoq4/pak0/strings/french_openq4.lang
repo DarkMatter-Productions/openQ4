@@ -2839,4 +2839,10 @@
 	"#str_234356"	"AMD Anti-Lag pris en charge."
 	"#str_234357"	"Nécessite le moteur de rendu Vulkan."
 	"#str_234358"	"Non pris en charge par cette carte graphique."
+	"#str_234359"	"Ombres de contact"
+	"#str_234360"	"Ancre les petits détails comme les pieds, les objets et les moulures grâce à de courtes ombres en espace écran vers chaque lumière. Ignoré automatiquement lorsque les ombres en ray tracing sont actives. Prend effet immédiatement."
+	"#str_234361"	"Sous-surface de peau"
+	"#str_234362"	"Adoucit et réchauffe la lumière sur la peau des personnages et les chairs organiques avec une diffusion enveloppante et des bords d'ombre teintés. Prend effet immédiatement."
+	"#str_234363"	"Reflets de décals éclairés"
+	"#str_234364"	"Module les reflets vifs des impacts de balles et du verre fissuré selon l'éclairage de la surface afin qu'ils ne brillent plus dans le noir. Prend effet immédiatement."
 }

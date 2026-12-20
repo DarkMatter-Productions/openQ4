@@ -2825,4 +2825,10 @@
 	"#str_234356"	"AMD Anti-Lag supported."
 	"#str_234357"	"Requires the Vulkan rendering backend."
 	"#str_234358"	"Not supported by this graphics device."
+	"#str_234359"	"Contact Shadows"
+	"#str_234360"	"Grounds small details such as feet, pickups and trim with short screen-space shadows toward each light. Skipped automatically when ray-traced shadows are active. Takes effect at once."
+	"#str_234361"	"Skin Subsurface"
+	"#str_234362"	"Softens and warms light across character skin and organic flesh with wrapped diffuse and tinted shadow edges. Takes effect at once."
+	"#str_234363"	"Lit Decal Highlights"
+	"#str_234364"	"Modulates bright bullet-hole and cracked-glass decal highlights by the lit surface underneath so impacts no longer glow in dark rooms. Takes effect at once."
 }

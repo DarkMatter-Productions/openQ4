@@ -330,6 +330,10 @@ typedef struct viewLight_s {
 	// Optional smooth shadow fade-out [0 = full shadow, 1 = faded out] below
 	// the minimum shadowable footprint (r_shadowMapDistanceFade, 0 when off).
 	float					shadowMapFade;
+	// True to omit specular contribution for this view light (REN-25).
+	bool					noSpecular;
+	// True for transient front-end synthesized emissive fill lights (REN-25).
+	bool					isEmissiveFillLight;
 } viewLight_t;
 
 
@@ -544,6 +548,9 @@ typedef struct viewDef_s {
 	// True if any surface added to this view has a subview material, letting
 	// R_GenerateSubViews skip scanning drawSurfs when none exist.
 	bool				hasSubviewSurfaces;
+	// Per-view list of in-world GUI emitters captured during R_RenderGuiSurf
+	// when r_emissiveFillLights is enabled (REN-25).
+	struct emissiveFillGuiRecord_s *emissiveFillGuiRecords;
 } viewDef_t;
 
 
@@ -1743,6 +1750,7 @@ extern idCVar r_ttfFontDebug;			// 1 = dump each TrueType glyph atlas to fs_save
 extern idCVar r_useShadowMap;			// 1 = use a simple shadow-map path for projected and point lights when supported
 extern idCVar r_shadowMapCSM;			// 1 = use projected-light cascaded shadow maps when shadow maps are enabled
 extern idCVar r_shadowMapHashedAlpha;		// 1 = use hashed alpha testing for perforated shadow-map casters when available
+extern idCVar r_shadowMapAlphaDensity;		// perforated shadow-map caster density multiplier (1.0 = full stock coverage; REN-22)
 extern idCVar r_shadowMapCharacterSelfShadow;	// 1 = animated characters ignore their materials' noSelfShadow under shadow-mapped lights
 extern idCVar r_shadowMapTranslucentMoments;	// 1 = accumulate experimental translucent shadow moments for blended casters
 extern idCVar r_shadowMapTranslucentDensity;	// density scale applied when resolving translucent shadow moments
@@ -1872,6 +1880,22 @@ extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialSpecularBoost;	// specular intensity scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialFresnel;	// grazing-angle fresnel contribution when enhanced material shading is enabled
+extern idCVar r_decalLitHighlights;			// scale non-glowing _add decal rim stages by underlying surface light instead of glowing in darkness
+extern idCVar r_contactShadows;				// opt-in per-light screen-space contact shadows in direct interaction passes (REN-19)
+extern idCVar r_contactShadowsLength;		// screen-space contact shadow ray length in world units
+extern idCVar r_contactShadowsThickness;	// screen-space contact shadow surface thickness threshold in world units
+extern idCVar r_contactShadowsSteps;		// screen-space contact shadow depth march steps (4..16)
+extern idCVar r_contactShadowsStrength;		// maximum contact shadow darkening strength (0..1)
+extern idCVar r_contactShadowsSoftness;		// contact shadow edge softness ramp (0..1)
+extern idCVar r_contactShadowsBias;			// self-occlusion depth bias in world units for contact shadows
+extern idCVar r_contactShadowsFadeDist;		// view distance over which contact shadows fade out cleanly
+extern idCVar r_skinSubsurface;				// opt-in analytical skin/flesh subsurface scattering (REN-22)
+extern idCVar r_skinSubsurfaceWrap;			// RGB diffuse wrap width for analytical skin SSS
+extern idCVar r_skinSubsurfaceScatter;		// warm red-shifted terminator scatter strength for analytical skin SSS
+extern idCVar r_skinSubsurfaceShadowTint;	// warm red-shifted shadow penumbra tint for analytical skin SSS
+bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage );
+bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive );
+bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader );
 extern idCVar r_useDeferredTangents;	// 1 = don't always calc tangents after deform
 extern idCVar r_useCachedDynamicModels;	// 1 = cache snapshots of dynamic models
 extern idCVar r_useRepeatedStateReuse;	// 1 = keep model-space dynamic snapshots across transform-only entity updates
@@ -1922,6 +1946,21 @@ extern idCVar r_skipAmbient;			// bypasses all non-interaction drawing
 extern idCVar r_skipNewAmbient;			// bypasses all vertex/fragment program ambients
 extern idCVar r_forceAmbient;			// level of the ambient light added over the whole map
 const idMaterial *R_ForcedAmbientLightMaterial( void );	// that light's generated shader (RenderWorld.cpp)
+// Opt-in auto-synthesized emissive-surface and in-world GUI fill lights (REN-25).
+extern idCVar r_emissiveFillLights;
+extern idCVar r_emissiveFillMaxLights;
+extern idCVar r_emissiveFillRadius;
+extern idCVar r_emissiveFillCone;
+extern idCVar r_emissiveFillFalloff;
+extern idCVar r_emissiveFillIntensity;
+extern idCVar r_emissiveFillSaturation;
+extern idCVar r_emissiveFillSpecular;
+extern idCVar r_emissiveFillGui;
+extern idCVar r_emissiveFillSurfaces;
+extern idCVar r_emissiveFillWeapon;
+extern idCVar r_emissiveFillWeaponRadius;
+extern idCVar r_emissiveFillMaxDist;
+extern idCVar r_showEmissiveFillLights;
 extern idCVar r_useLightGrid;			// enable indirect diffuse from precomputed irradiance volumes
 extern idCVar r_lightGridIntensity;		// scales baked light-grid indirect diffuse contribution
 extern idCVar r_lightGridVisibilityFloor;	// minimum light-grid probe visibility after falloff

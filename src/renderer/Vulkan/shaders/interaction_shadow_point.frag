@@ -140,6 +140,8 @@ vec3 ApplyFlatDiffuseSweep(vec3 diffuse, float localZ) {
     return mix(diffuse, vec3(1.0), inter.flatDiffuseParams.x * band);
 }
 
+#define VK_INTERACTION_EFFECTS 1
+#include "interaction_effects.glsl"
 #include "pbr_direct.glsl"
 
 // Two of the four ring taps of the five-tap kernel; the others mirror them.
@@ -753,6 +755,8 @@ void main() {
     receiverNormal *= inversesqrt(max(dot(receiverNormal, receiverNormal), 1.0e-20));
     gPointReceiverPlane = vec4(receiverNormal, dot(receiverNormal, vPointShadowVector) / max(shadow.lightOriginFar.w, 1.0));
     PBRParallaxBegin(pc.d.x > 0.5);
+    float contactShadow = (ContactShadowsActive() && pc.a.z <= 0.5 && pc.d.x <= 1.5 && !ShadowVisualDebugMode())
+        ? EvaluateContactShadow() : 1.0;
     if (pc.d.x > 2.5) {
         // Emission is drawn once per surface in the ambient walk. An ordered
         // transparent draw still owes the frame its coverage, so it composites
@@ -779,7 +783,7 @@ void main() {
         bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();
         float shadowFactor = 1.0;
         if (lit) {
-            shadowFactor = SampleShadowFactor();
+            shadowFactor = SampleShadowFactor() * contactShadow;
         }
         vec3 packed = EvaluatePBRDirect(localNormal,
             diffuseTexCoord, specularTexCoord, shadowFactor);
@@ -814,26 +818,32 @@ void main() {
         : vec3(bumpSample.a, bumpSample.g, bumpSample.b) * 2.0 - 1.0;
 
     vec3 lightDir = (pc.a.z > 0.5) ? pc.b.xyz : SafeNormalize(vLightVector);
-    float ndotl = max(dot(lightDir, localNormal), 0.0);
+    float rawNdotL = dot(lightDir, localNormal);
+    float ndotl = max(rawNdotL, 0.0);
+    bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
+    vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(rawNdotL) : vec3(ndotl);
 
-    vec3 light = vec3(ndotl)
-        * textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
+    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
         * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+    vec3 light = diffuseNdotL * falloffProj;
     // A light's box reaches well past its falloff, and a bumped surface turns
     // away from it: a fragment the light does not reach has no shadow to
     // resolve, and the filter is most of this shader's cost.
     bool lit = max(light.r, max(light.g, light.b)) > 0.0;
+    float shadowVis = 1.0;
     if (lit || debugView) {
-        light *= SampleShadowFactor();
+        shadowVis = SampleShadowFactor();
     }
     if (debugView) {
         outColor = PointShadowDebugOutput();
         return;
     }
-    lit = max(light.r, max(light.g, light.b)) > 0.0;
+    shadowVis *= contactShadow;
+    lit = lit && shadowVis > 0.0;
+    vec3 translucentVis = vec3(1.0);
     if (lit) {
-        light *= SamplePointTranslucentShadow();
-        lit = max(light.r, max(light.g, light.b)) > 0.0;
+        translucentVis = SamplePointTranslucentShadow();
+        lit = max(translucentVis.r, max(translucentVis.g, translucentVis.b)) > 0.0;
     }
 
     vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;
@@ -860,9 +870,16 @@ void main() {
     }
     vec3 specular = specularSample * inter.specularColor.rgb * specularTerm;
 
-    light *= RetailParallaxShadow();
-    light = CelQuantizeLight(light);
-    outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    float directVis = shadowVis * RetailParallaxShadow();
+    if (sssOn) {
+        vec3 diffuseLight = CelQuantizeLight(diffuseNdotL * falloffProj * EvaluateSkinSubsurfaceShadow(directVis) * translucentVis);
+        vec3 specLight = CelQuantizeLight(vec3(ndotl) * falloffProj * directVis * translucentVis);
+        outColor = vec4((diffuse * diffuseLight + specular * specLight) * vVertexColor, 0.0);
+    } else {
+        light *= directVis * translucentVis;
+        light = CelQuantizeLight(light);
+        outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    }
 }
 
 #ifdef VK_HDR_DOMAIN_MRT

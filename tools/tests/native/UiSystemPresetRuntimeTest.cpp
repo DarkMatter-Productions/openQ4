@@ -26,8 +26,9 @@ struct TestHost final:Host,SettingsHost {
  bool llAvailable=true;std::string llStatus="reflex";
  double hdrOutput=0.,hdrCalibration=0.;
  bool ReadCVar(const std::string& name,size_t type,StateValue& value)override{if(name=="sys_lang"&&type==2){value=language;return true;}
-  // SYSTEM reads its VRR, Low Latency and HDR Output rows from their CVars.
+  // SYSTEM reads its VRR, Low Latency, HDR Output and live lighting-refinement rows from their CVars.
   if(name=="r_vrr"&&type==1){value=false;return true;}
+  if((name=="r_contactShadows"||name=="r_skinSubsurface"||name=="r_decalLitHighlights")&&type==1){value=false;return true;}
   if(name=="r_lowLatency"&&type==0){value=0.;return true;}
   if(name=="r_lowLatencyAvailable"&&type==1){value=llAvailable;return true;}
   if(name=="r_lowLatencyStatus"&&type==2){value=llStatus;return true;}
@@ -114,7 +115,7 @@ static const PageTab PageTabs[]={
   "settings_bump","settings_sky","settings_ambient_enabled","settings_ambient","settings_ambient_number"}},
  // Character Self-Shadows waits for a shadow-map level of Shadows; the host
  // starts on Balanced's stencil shadows (Tabs checks it).
- {"effects",{"settings_shadows","settings_irradiance","settings_lightgrid_preload","settings_bloom","settings_ssao","settings_tonemap","settings_motionblur",
+ {"effects",{"settings_shadows","settings_contact_shadows","settings_skin_subsurface","settings_decal_lit_highlights","settings_irradiance","settings_lightgrid_preload","settings_bloom","settings_ssao","settings_tonemap","settings_motionblur",
   "settings_depthoffield","settings_crt"}},
  // EXPERIMENTAL reads its previews from their CVars, all off: Volumetric
  // Detail waits for Volumetric Lighting and Lowest Resolution for Dynamic Resolution.
@@ -163,6 +164,16 @@ static void Tabs(View& v){
  v.host.llStatus="unsupported";v.Frame();
  Check(!v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234358","low latency disabled with unsupported notice");
  v.host.llAvailable=true;v.host.llStatus="reflex";v.Frame();
+ // Live lighting refinements on EFFECTS: active on desktop backends, while contact shadows and skin SSS wait on GLES.
+ v.Event("tab_effects");v.Settle();
+ Check(v.runtime.CanActivateControl("settings_contact_shadows",v.time),"contact shadows active on desktop");
+ Check(v.runtime.CanActivateControl("settings_skin_subsurface",v.time),"skin subsurface active on desktop");
+ Check(v.runtime.CanActivateControl("settings_decal_lit_highlights",v.time),"lit decal highlights active on desktop");
+ Check(v.runtime.SetState({{"settings.render.backend",std::string("gles")}},v.error,v.time),v.error.c_str());v.Frame();
+ Check(!v.runtime.CanActivateControl("settings_contact_shadows",v.time),"contact shadows waits on GLES");
+ Check(!v.runtime.CanActivateControl("settings_skin_subsurface",v.time),"skin subsurface waits on GLES");
+ Check(v.runtime.CanActivateControl("settings_decal_lit_highlights",v.time),"lit decal highlights stays active on GLES");
+ Check(v.runtime.SetState({{"settings.render.backend",std::string("best")}},v.error,v.time),v.error.c_str());v.Frame();
  // Ray Tracing hides its unavailability note when ready, and disables + explains why when unavailable.
  v.Event("tab_experimental");v.Settle();
  Check(v.runtime.CanActivateControl("settings_ray_tracing",v.time)&&v.runtime.PresentedValue("settings_ray_tracing-status","display")->text=="none","ray tracing active when available");
@@ -183,8 +194,8 @@ static void Tabs(View& v){
  Check(PageDisplay(v,PageTabs[0])=="block"&&PageDisplay(v,PageTabs[2])=="block","both pages show while they cross-fade");
  const auto leaving=v.runtime.PresentedValue("settings-page-graphics","opacity"),arriving=v.runtime.PresentedValue("settings-page-image","opacity");
  Check(leaving&&arriving&&leaving->data[0]<1&&arriving->data[0]<1&&!v.runtime.CanActivateControl("settings_preset",v.time),"mid-fade the leaving page fades out and no longer acts");
- for(int i=0;i<10;++i)v.Frame();
- Check(PageDisplay(v,PageTabs[0])=="none"&&PageDisplay(v,PageTabs[2])=="block"&&v.runtime.PresentedValue("settings-page-image","opacity")->data[0]==1,"after 150 ms only the new page shows");
+ for(int i=0;i<11;++i)v.Frame();
+ Check(PageDisplay(v,PageTabs[0])=="none"&&PageDisplay(v,PageTabs[2])=="block"&&v.runtime.PresentedValue("settings-page-image","opacity")->data[0]==1,"after 220 ms only the new page shows");
  // Shadows is one choice over the presets' shadow ladder. Character
  // Self-Shadows (#238) follows it and acts only at a shadow-map level. The
  // order above walks EFFECTS on Balanced's stencil shadows.
@@ -200,16 +211,16 @@ static void Tabs(View& v){
   Check(shown&&std::get<double>(shown->accepted)==index,"Shadows reads the level the draft holds");
   Check(v.Focus("settings_shadows"),"Shadows focuses");v.Key(MenuInput::Next);v.Frame();};
  const auto mark=[&](const char* id){const auto shown=v.runtime.PresentedValue(id,"display");Check(shown.has_value(),id);return shown->text=="block";};
- level(ShadowQualityOriginal);Check(!mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_irradiance"&&
+ level(ShadowQualityOriginal);Check(!mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_contact_shadows"&&
   !v.runtime.FocusControl("settings_character_self_shadow",v.time)&&!v.runtime.FocusControl("settings_shadows_reset",v.time),
   "on the preset's stencil shadows Next passes the hidden mark and Character Self-Shadows");
  for(const int maps:{ShadowQualityLow,ShadowQualityMedium,ShadowQualityHigh,ShadowQualityUltra}){
   // A level the preset does not name marks the row: its mark follows it.
   level(maps);Check(mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_shadows_reset","a changed Shadows row is followed by its reset mark");
   v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_character_self_shadow","at a shadow-map level Next reaches Character Self-Shadows");
-  v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_irradiance","Character Self-Shadows comes before Irradiance Volumes");}
+  v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_contact_shadows","Character Self-Shadows comes before Contact Shadows");}
  level(ShadowQualityOff);Check(mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_shadows_reset","Off on a preset with shadows is marked too");
- v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_irradiance"&&!v.runtime.FocusControl("settings_character_self_shadow",v.time),
+ v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_contact_shadows"&&!v.runtime.FocusControl("settings_character_self_shadow",v.time),
   "without shadow maps Character Self-Shadows is skipped and takes no focus");
  // A shadow-map mix no level names reads Custom, the entry that cannot be chosen.
  level(ShadowQualityMedium);Check(v.runtime.SetState({{"settings.draft.r_shadowMapSize",1024.0}},v.error,v.time),v.error.c_str());v.Frame();

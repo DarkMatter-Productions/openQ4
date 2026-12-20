@@ -2825,4 +2825,10 @@
 	"#str_234356"	"Compatible con AMD Anti-Lag."
 	"#str_234357"	"Requiere el renderizador Vulkan."
 	"#str_234358"	"No compatible con esta tarjeta gráfica."
+	"#str_234359"	"Sombras de contacto"
+	"#str_234360"	"Asienta pequeños detalles como pies, objetos y molduras con sombras cortas en espacio de pantalla hacia cada luz. Se omite automáticamente cuando hay sombras por trazado de rayos activas. Se aplica al instante."
+	"#str_234361"	"Subsuperficie de piel"
+	"#str_234362"	"Suaviza y da calidez a la luz sobre la piel de los personajes y tejidos orgánicos con difusión envolvente y bordes de sombra cálidos. Se aplica al instante."
+	"#str_234363"	"Brillos de calcomanías iluminados"
+	"#str_234364"	"Modula los brillos claros de impactos de bala y cristal agrietado según la superficie iluminada debajo para que no brillen en salas oscuras. Se aplica al instante."
 }

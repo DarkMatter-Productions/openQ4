@@ -68,6 +68,7 @@
 #include "../ModernSpecularProbeAtlas.h"
 #include "../PBREnvironment.h"
 #include "../PBRNativeContract.h"
+#include "../MaterialLightingHelpers.h"
 
 extern idCVar r_vkShadowFallbackTest;
 extern idCVar r_vkPBRSpecularAA;
@@ -169,6 +170,9 @@ void VK_Exec_InvalidateScissorCache( void );
 void VK_BuildSurfMVP( const viewDef_t *viewDef, const drawSurf_t *drawSurf, float outMvp[ 16 ] );
 VkPipeline VK_Exec_InteractionPipeline( void );
 VkPipelineLayout VK_Exec_InteractionPipelineLayout( void );
+VkPipelineLayout VK_Exec_DirectInteractionPipelineLayout( void );
+VkPipelineLayout VK_Exec_DirectShadowInteractionPipelineLayout( void );
+VkDescriptorSet VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage );
 VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent );
 VkPipelineLayout VK_Exec_ProbeEnvironmentPipelineLayout();
 VkPipeline VK_Exec_ShadowInteractionPipeline( void );
@@ -245,6 +249,19 @@ typedef struct vkInteractionBlock_s {
 	float			flatDiffuseParams[ 4 ];
 	float			celParams[ 4 ];		// RB_SetCelInteractionUniform; zero = no banding
 } vkInteractionBlock_t;
+
+// std140 mirror of set-6 binding-1 InteractionEffectsBlock (8 vec4 = 128 bytes,
+// allocated from the same 256B interaction uniform ring).
+typedef struct vkInteractionEffectsBlock_s {
+	float			csLightView[ 4 ];	// xyz: eye-space light pos (w=1) or dir (w=0)
+	float			csProj[ 4 ];		// P[0], P[5], P[8], P[9]
+	float			csDepth[ 4 ];		// P[10], P[14], weaponDepthScale (1 or 2), fbHeight
+	float			csViewport[ 4 ];	// vpX, vpY (GL bottom-left), 1/vpW, 1/vpH
+	float			csDepthRect[ 4 ];	// vpW/texW, vpH/texH, maxU, maxV
+	float			csParams0[ 4 ];		// strength (0=off), length, thickness, steps
+	float			csParams1[ 4 ];		// softness, bias, invFadeDist, 0
+	float			sssParams[ 4 ];		// strength (0=off), wrap, scatter, shadowTint
+} vkInteractionEffectsBlock_t;
 
 // std140 mirror of the projected set-7 ShadowBlock (32 vec4, filling its
 // 512B ring slice). Every cascade row is localized per receiver space; the
@@ -340,6 +357,16 @@ typedef struct vkInterPass_s {
 	VkViewport			viewport;
 	VkPipelineLayout	layout;
 	VkDescriptorSet		specTableSet;
+	VkDescriptorSet		effectsSet;
+	int					zeroEffectsOffset;
+	bool				contactShadowsViewActive;
+	bool				contactShadowsLightActive;
+	float				contactShadowsLightView[ 4 ];
+	float				contactShadowsProj[ 4 ];
+	float				contactShadowsDepth[ 4 ];
+	float				contactShadowsViewport[ 4 ];
+	float				contactShadowsDepthRect[ 4 ];
+	int					lightEffectsOffsets[ 4 ];	// cached per-light UBO offsets indexed by (weapon<<1)|sss
 	const viewEntity_t *currentSpace;
 	bool				currentSpaceIsWorldArea;
 	bool				weaponDepthRange;
@@ -545,6 +572,7 @@ typedef struct vkClassicInteractionPreparedView_s {
 	int			submittedLogicalVolumeDraws;
 	int			submittedPreloadVolumeDraws;
 	int			uniformCheckpoint;
+	int			zeroEffectsOffset;
 	VkPipeline		boundPipeline;	// last pipeline bound in the owned-view walk; skips redundant same-pipeline binds
 	bool			ready;
 	bool			committed;
@@ -1251,7 +1279,7 @@ bool VK_ClassicInteraction_Preflight( const viewDef_t *viewDef ) {
 	prepared.framebufferWidth = VK_Exec_ActiveFramebufferWidth();
 	prepared.framebufferHeight = VK_Exec_ActiveFramebufferHeight();
 	prepared.pipeline = VK_Exec_InteractionPipeline();
-	prepared.layout = VK_Exec_InteractionPipelineLayout();
+	prepared.layout = VK_Exec_DirectInteractionPipelineLayout();
 	prepared.shadowPipeline = view->logicalVolumeDrawCount > 0
 		? VK_Exec_StencilShadowPipeline() : VK_NULL_HANDLE;
 	prepared.shadowLayout = view->logicalVolumeDrawCount > 0
@@ -1261,7 +1289,7 @@ bool VK_ClassicInteraction_Preflight( const viewDef_t *viewDef ) {
 	prepared.pointInteractionPipeline = view->pointShadowMapPassCount > 0
 		? VK_Exec_PointShadowInteractionPipeline() : VK_NULL_HANDLE;
 	prepared.mappedInteractionLayout = view->shadowMapPassCount > 0
-		? VK_Exec_ShadowInteractionPipelineLayout() : VK_NULL_HANDLE;
+		? VK_Exec_DirectShadowInteractionPipelineLayout() : VK_NULL_HANDLE;
 	prepared.atlasSet = VK_NULL_HANDLE;
 	if ( prepared.cmd == VK_NULL_HANDLE || prepared.frameSlot < 0
 			|| prepared.framebufferWidth <= 0
@@ -1320,8 +1348,12 @@ bool VK_ClassicInteraction_Preflight( const viewDef_t *viewDef ) {
 	}
 	specularTableSet = VK_Exec_ImageDescriptor(
 		globalImages->specularTableImage->GetDeviceHandle(), true );
-	const VkDescriptorSet uniformSet = VK_Exec_InteractionUniformSet();
-	if ( specularTableSet == VK_NULL_HANDLE || uniformSet == VK_NULL_HANDLE ) {
+	const VkDescriptorSet uniformSet = VK_Exec_InteractionEffectsSet( NULL );
+	vkInteractionEffectsBlock_t zeroFx;
+	memset( &zeroFx, 0, sizeof( zeroFx ) );
+	prepared.zeroEffectsOffset = VK_Exec_InteractionUniformAlloc( &zeroFx, sizeof( zeroFx ) );
+	if ( specularTableSet == VK_NULL_HANDLE || uniformSet == VK_NULL_HANDLE
+			|| prepared.zeroEffectsOffset < 0 ) {
 		return VK_ClassicInteraction_Fail( viewDef,
 			CLASSIC_INTERACTION_FAILURE_BACKEND_NOT_READY,
 			VK_CLASSIC_INTERACTION_REJECT_TEXTURE );
@@ -1781,12 +1813,13 @@ static void VK_ClassicInteraction_DrawReceiverRange(
 			VK_Exec_CmdSetDepthBias( prepared.cmd, primitive.polygonOffsetUnits,
 				primitive.polygonOffsetFactor );
 		}
-		uint32_t dynamicOffsets[ 2 ];
+		uint32_t dynamicOffsets[ 3 ];
 		dynamicOffsets[ 0 ] = static_cast<uint32_t>( plan.uniformOffset );
-		dynamicOffsets[ 1 ] = static_cast<uint32_t>(
+		dynamicOffsets[ 1 ] = static_cast<uint32_t>( prepared.zeroEffectsOffset );
+		dynamicOffsets[ 2 ] = static_cast<uint32_t>(
 			Max( 0, plan.shadowUniformOffset ) );
 		const uint32_t dynamicOffsetCount =
-			plan.mappedShadowMode != 0 ? 2u : 1u;
+			plan.mappedShadowMode != 0 ? 3u : 2u;
 		const int totalSets = plan.mappedShadowMode != 0 ? 8 : 7;
 		// prepared.layout and prepared.mappedInteractionLayout share identical
 		// set layouts 0..6 and the same 128B push-constant range.
@@ -2778,7 +2811,7 @@ struct vkPBRPreparedDraw_t {
 	VkPipelineLayout layout;
 	VkDescriptorSet sets[8];
 	int setCount;
-	uint32_t dynamicOffsets[2];
+	uint32_t dynamicOffsets[3];
 	int dynamicCount;
 	int vertexOffset;
 	int indexOffset;
@@ -2854,10 +2887,11 @@ static bool VK_PBR_PrepareEnvironment( VkCommandBuffer cmd, const viewDef_t *vie
 		: blendLayer ? ( authored ? VK_Exec_PBRBlendProbeEnvironmentPipeline() : VK_Exec_PBRBlendInteractionPipeline( 0 ) )
 		: authored ? VK_Exec_ProbeEnvironmentPipeline( transparent )
 		: transparent ? VK_Exec_TransparentInteractionPipeline( 0, composite ) : VK_Exec_InteractionPipeline();
+	const bool usesDirectEffects = ( baked == NULL && !authored );
 	const VkPipelineLayout layout = baked != NULL
 		? ( blendLayer ? VK_Exec_PBRBlendBakedEnvironmentPipelineLayout() : VK_Exec_BakedEnvironmentPipelineLayout() )
 		: authored ? ( blendLayer ? VK_Exec_PBRBlendProbeEnvironmentPipelineLayout() : VK_Exec_ProbeEnvironmentPipelineLayout() )
-		: ( blendLayer ? VK_Exec_PBRBlendInteractionPipelineLayout( false ) : VK_Exec_InteractionPipelineLayout() );
+		: ( blendLayer ? VK_Exec_PBRBlendInteractionPipelineLayout( false ) : VK_Exec_DirectInteractionPipelineLayout() );
 	if ( VK_PBRPrepareFault( composite ? 1 : 9 ) || ( baked == NULL && pipeline == VK_NULL_HANDLE ) || layout == VK_NULL_HANDLE ) {
 		return VK_PBRPrepareFailed( composite ? "coverage-pipeline" : "environment-pipeline" );
 	}
@@ -2899,7 +2933,7 @@ static bool VK_PBR_PrepareEnvironment( VkCommandBuffer cmd, const viewDef_t *vie
 		}
 	}
 	if ( baked != NULL && baked->failure == 2 ) { return VK_PBRPrepareFailed( "baked-descriptor" ); }
-	sets[6] = VK_Exec_InteractionUniformSet();
+	sets[6] = usesDirectEffects ? VK_Exec_InteractionEffectsSet( NULL ) : VK_Exec_InteractionUniformSet();
 	if ( sets[6] == VK_NULL_HANDLE ) {
 		return VK_PBRPrepareFailed( composite ? "coverage-uniform" : "environment-uniform" );
 	}
@@ -2989,6 +3023,16 @@ static bool VK_PBR_PrepareEnvironment( VkCommandBuffer cmd, const viewDef_t *vie
 	prepared.sets[7] = probeSet;
 	prepared.dynamicCount = 1;
 	prepared.dynamicOffsets[0] = uint32_t( offset );
+	if ( usesDirectEffects ) {
+		vkInteractionEffectsBlock_t zeroFx;
+		memset( &zeroFx, 0, sizeof( zeroFx ) );
+		const int fxOffset = VK_Exec_InteractionUniformAlloc( &zeroFx, sizeof( zeroFx ) );
+		if ( fxOffset < 0 ) {
+			return VK_PBRPrepareFailed( composite ? "coverage-uniform" : "environment-uniform" );
+		}
+		prepared.dynamicCount = 2;
+		prepared.dynamicOffsets[1] = uint32_t( fxOffset );
+	}
 	if ( baked != NULL ) {
 		prepared.bakedProbes = authored;
 		prepared.sets[7] = VK_Exec_BakedDescriptor( baked->images, probeSet );
@@ -3471,7 +3515,7 @@ static bool VK_PBRTransparentRecord( const drawSurf_t *surf, const srfTriangles_
 		const vkInteractionPush_t &push ) {
 	const srfTriangles_t *identity = VK_PBRTransparentIdentity( surf );
 	if ( !vkPBRTransparentView.preparing || identity == NULL || setCount != 7
-			|| dynamicCount != 1 || interPass.shadowActive
+			|| dynamicCount != 2 || interPass.shadowActive
 			|| vkPBRTransparentDrawCount >= vkPBRTransparentView.requiredAtLeast
 			|| vkPBRTransparentDrawCount >= VK_PBR_TRANSPARENT_MAX_DRAWS ) {
 		R_RenderThread_Error( "Vulkan PBR transparency record violates its view preflight" );
@@ -3482,7 +3526,7 @@ static bool VK_PBRTransparentRecord( const drawSurf_t *surf, const srfTriangles_
 	memset( &draw, 0, sizeof( draw ) );
 	vkPBRPreparedDraw_t &prepared = draw.prepared;
 	prepared.pipeline = VK_Exec_TransparentInteractionPipeline( 0, false );
-	prepared.layout = VK_Exec_InteractionPipelineLayout();
+	prepared.layout = VK_Exec_DirectInteractionPipelineLayout();
 	if ( VK_PBRPrepareFault( 5 ) || prepared.pipeline == VK_NULL_HANDLE || prepared.layout == VK_NULL_HANDLE ) {
 		return VK_PBRPrepareFailed( "direct-pipeline" );
 	}
@@ -3656,7 +3700,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 	sets[ 3 ] = VK_Exec_ImageDescriptorMemoized( 3, lightHandle, true );
 	sets[ 4 ] = VK_Exec_ImageDescriptorMemoized( 4, ( nativePBR ? pbr.albedoImage : din->diffuseImage )->GetDeviceHandle(), true );
 	sets[ 5 ] = VK_Exec_ImageDescriptorMemoized( 5, ( nativePBR ? pbrDataImage : din->specularImage )->GetDeviceHandle(), true );
-	sets[ 6 ] = VK_Exec_InteractionUniformSet();
+	sets[ 6 ] = interPass.effectsSet;
 	sets[ 7 ] = interPass.shadowSet;
 	for ( int i = 0 ; i < setCount ; i++ ) {
 		if ( VK_PBRPrepareFault( 6 ) || sets[ i ] == VK_NULL_HANDLE ) {
@@ -3763,18 +3807,63 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 	push.d[ 3 ] = nativePBR ? pbr.normalScale
 		: enhanced ? idMath::ClampFloat( 0.5f, 2.0f, r_enhancedMaterialNormalScale.GetFloat() ) : 1.0f;
 
-	// dynamic offsets consume in set order: set 6 interaction slice, then
-	// (shadowed only) set 7 binding 1 shadow slice
-	uint32_t dynamicOffsets[ 2 ];
+	// Resolve per-draw REN-19 contact shadows & REN-22 analytical skin SSS slice.
+	// When neither effect applies to this draw, reuse the shared zeroed slice (0 bytes allocated).
+	int fxOffset = interPass.zeroEffectsOffset;
+	const bool drawContactShadows = interPass.contactShadowsLightActive
+		&& !din->ambientLight && !vkPBRTransparentView.preparing;
+	const bool drawSkinSSS = !din->ambientLight && !vkPBRTransparentView.preparing
+		&& din->surf != NULL && R_SkinSubsurfaceActiveForMaterial( din->surf->material );
+	if ( drawContactShadows || drawSkinSSS ) {
+		const int cacheIdx = ( interPass.weaponDepthRange ? 2 : 0 ) | ( drawSkinSSS ? 1 : 0 );
+		if ( interPass.lightEffectsOffsets[ cacheIdx ] >= 0 ) {
+			fxOffset = interPass.lightEffectsOffsets[ cacheIdx ];
+		} else {
+			vkInteractionEffectsBlock_t fx;
+			memset( &fx, 0, sizeof( fx ) );
+			if ( drawContactShadows ) {
+				memcpy( fx.csLightView, interPass.contactShadowsLightView, sizeof( fx.csLightView ) );
+				memcpy( fx.csProj, interPass.contactShadowsProj, sizeof( fx.csProj ) );
+				memcpy( fx.csDepth, interPass.contactShadowsDepth, sizeof( fx.csDepth ) );
+				fx.csDepth[ 2 ] = interPass.weaponDepthRange ? 2.0f : 1.0f;
+				memcpy( fx.csViewport, interPass.contactShadowsViewport, sizeof( fx.csViewport ) );
+				memcpy( fx.csDepthRect, interPass.contactShadowsDepthRect, sizeof( fx.csDepthRect ) );
+				fx.csParams0[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsStrength.GetFloat() );
+				fx.csParams0[ 1 ] = idMath::ClampFloat( 1.0f, 64.0f, r_contactShadowsLength.GetFloat() );
+				fx.csParams0[ 2 ] = idMath::ClampFloat( 0.5f, 32.0f, r_contactShadowsThickness.GetFloat() );
+				fx.csParams0[ 3 ] = (float)idMath::ClampInt( 4, 16, r_contactShadowsSteps.GetInteger() );
+				fx.csParams1[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsSoftness.GetFloat() );
+				fx.csParams1[ 1 ] = idMath::ClampFloat( 0.0f, 4.0f, r_contactShadowsBias.GetFloat() );
+				fx.csParams1[ 2 ] = 1.0f / Max( 64.0f, r_contactShadowsFadeDist.GetFloat() );
+				fx.csParams1[ 3 ] = 0.0f;
+			}
+			if ( drawSkinSSS ) {
+				fx.sssParams[ 0 ] = 1.0f;
+				fx.sssParams[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceWrap.GetFloat() );
+				fx.sssParams[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceScatter.GetFloat() );
+				fx.sssParams[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceShadowTint.GetFloat() );
+			}
+			const int allocatedFx = VK_Exec_InteractionUniformAlloc( &fx, sizeof( fx ) );
+			if ( allocatedFx >= 0 ) {
+				interPass.lightEffectsOffsets[ cacheIdx ] = allocatedFx;
+				fxOffset = allocatedFx;
+			}
+		}
+	}
+
+	// dynamic offsets consume in set order: set 6 binding 0 interaction slice,
+	// set 6 binding 1 effects slice, then (shadowed only) set 7 binding 1 shadow slice
+	uint32_t dynamicOffsets[ 3 ];
 	dynamicOffsets[ 0 ] = (uint32_t)uboOffset;
-	dynamicOffsets[ 1 ] = (uint32_t)interPass.shadowSliceOffset;
+	dynamicOffsets[ 1 ] = (uint32_t)fxOffset;
+	dynamicOffsets[ 2 ] = (uint32_t)interPass.shadowSliceOffset;
 
 	// Native ordered transparency: record the admitted draw instead of adding
 	// it. The material walk composites the recorded lights through the authored
 	// source alpha, in that stage's own sort position.
 	if ( vkPBRTransparentView.preparing ) {
 		if ( VK_PBRTransparentRecord( din->surf, geo, sets, setCount, dynamicOffsets,
-				shadowDraw ? 2 : 1, push ) ) {
+				shadowDraw ? 3 : 2, push ) ) {
 			interPass.nativePBRDrawCount++;
 		}
 		return;
@@ -3790,7 +3879,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		VK_Exec_CmdBindPipeline( interPass.cmd, blendPipeline );
 		VK_Exec_InvalidateStateCacheDescriptors();
 		vkCmdBindDescriptorSets( interPass.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeLayout,
-				0, (uint32_t)( blendShadow ? 8 : 7 ), sets, blendShadow ? 2 : 1, dynamicOffsets );
+				0, (uint32_t)( blendShadow ? 8 : 7 ), sets, blendShadow ? 3 : 2, dynamicOffsets );
 		vkCmdPushConstants( interPass.cmd, activeLayout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
@@ -3807,7 +3896,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		VK_Exec_CmdBindPipeline( interPass.cmd, interPass.pipelineUnshadowed );
 		VK_Exec_InvalidateStateCacheDescriptors();
 		vkCmdBindDescriptorSets( interPass.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, interPass.layout,
-				0, 7, sets, 1, dynamicOffsets );
+				0, 7, sets, 2, dynamicOffsets );
 		vkCmdPushConstants( interPass.cmd, interPass.layout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
@@ -3816,14 +3905,12 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		VK_Exec_InvalidateStateCacheDescriptors();
 		VK_Exec_CmdBindPipeline( interPass.cmd, interPass.pipelineRTShadowed );
 	} else {
-		// Sets 0-5 are pass/material-constant image sets. The interaction and
-		// shadow-interaction pipeline layouts are built from the same set layouts
-		// for sets 0..6 and the same push range (vk_GuiExecutor.cpp), so they are
-		// compatible for sets 0..5 and a suffix rebind with either layout leaves
-		// the untouched prefix defined. Sets 6..7 carry the per-draw dynamic
-		// offsets and are always rebound.
+		// Sets 0-5 are pass/material-constant image sets. The direct interaction and
+		// direct shadow-interaction pipeline layouts share set layouts 0..6 and the
+		// 128B push range, so suffix rebinds leave sets 0..5 defined. Sets 6..7 carry
+		// the per-draw dynamic offsets and are always rebound.
 		VK_Exec_CmdBindDescriptorSetsStaticPrefix( interPass.cmd, layout, true,
-				sets, 6, setCount, shadowDraw ? 2u : 1u, dynamicOffsets );
+				sets, 6, setCount, shadowDraw ? 3u : 2u, dynamicOffsets );
 		memcpy( interPass.lastImageSets, sets, sizeof( interPass.lastImageSets ) );
 		interPass.imageSetsValid = true;
 		vkCmdPushConstants( interPass.cmd, layout,
@@ -5477,15 +5564,20 @@ static void VK_PBRTransparentPrepareView( const viewDef_t *viewDef ) {
 	interPass.slot = VK_Exec_ActiveFrameSlot();
 	interPass.fbWidth = VK_Exec_ActiveFramebufferWidth();
 	interPass.fbHeight = VK_Exec_ActiveFramebufferHeight();
-	interPass.layout = VK_Exec_InteractionPipelineLayout();
+	interPass.layout = VK_Exec_DirectInteractionPipelineLayout();
+	interPass.effectsSet = VK_Exec_InteractionEffectsSet( NULL );
 	interPass.shadowSliceOffset = -1;
+	vkInteractionEffectsBlock_t zeroFxPrepare;
+	memset( &zeroFxPrepare, 0, sizeof( zeroFxPrepare ) );
+	interPass.zeroEffectsOffset = VK_Exec_InteractionUniformAlloc( &zeroFxPrepare, sizeof( zeroFxPrepare ) );
 	interPass.ambientDir[0] = 1.0f;
 	interPass.ambientDir[1] = ( (float)(byte)( 255 * tr.ambientLightVector[1] ) / 255.0f ) * 2.0f - 1.0f;
 	interPass.ambientDir[2] = ( (float)(byte)( 255 * tr.ambientLightVector[2] ) / 255.0f ) * 2.0f - 1.0f;
 	const int uniformCheckpoint = VK_Exec_InteractionUniformCheckpoint();
 	const bool geometryCheckpoint = VK_Exec_SharedInteractionGeometryCheckpoint();
 	const bool descriptorCheckpoint = geometryCheckpoint && VK_Exec_PBRDescriptorCheckpoint();
-	if ( interPass.cmd == VK_NULL_HANDLE || !descriptorCheckpoint ) {
+	if ( interPass.cmd == VK_NULL_HANDLE || interPass.effectsSet == VK_NULL_HANDLE
+			|| interPass.zeroEffectsOffset < 0 || !descriptorCheckpoint ) {
 		VK_PBRPrepareFailed( "checkpoint" );
 	}
 
@@ -5632,9 +5724,10 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 	interPass.slot = VK_Exec_ActiveFrameSlot();
 	interPass.fbWidth = VK_Exec_ActiveFramebufferWidth();
 	interPass.fbHeight = VK_Exec_ActiveFramebufferHeight();
-	interPass.layout = VK_Exec_InteractionPipelineLayout();
+	interPass.layout = VK_Exec_DirectInteractionPipelineLayout();
 	interPass.pipelineUnshadowed = pipeline;
 	interPass.shadowSliceOffset = -1;
+	interPass.zeroEffectsOffset = -1;
 	interPass.nativePBRDrawCount = vkPBRTransparentDrawCount;
 
 	// Phase G1: the stencil volume pipeline serves every shadow-casting
@@ -5656,6 +5749,37 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 				&& interPass.rtSceneSet != VK_NULL_HANDLE;
 	}
 
+	// REN-19: capture scene depth once before direct interactions when opt-in
+	// contact shadows are active for this view (auto-bypassed when RT shadows run).
+	if ( R_ContactShadowsViewActive( viewDef, interPass.rtShadowsActive )
+			&& globalImages != NULL && globalImages->currentDepthImage != NULL
+			&& VK_Exec_CaptureViewDepth( viewDef ) ) {
+		idImage *depthImg = globalImages->currentDepthImage;
+		const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+		const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+		const int texW = depthImg->GetUploadWidth();
+		const int texH = depthImg->GetUploadHeight();
+		if ( vpW > 0 && vpH > 0 && texW > 0 && texH > 0 ) {
+			interPass.contactShadowsViewActive = true;
+			interPass.contactShadowsProj[ 0 ] = viewDef->projectionMatrix[ 0 ];
+			interPass.contactShadowsProj[ 1 ] = viewDef->projectionMatrix[ 5 ];
+			interPass.contactShadowsProj[ 2 ] = viewDef->projectionMatrix[ 8 ];
+			interPass.contactShadowsProj[ 3 ] = viewDef->projectionMatrix[ 9 ];
+			interPass.contactShadowsDepth[ 0 ] = viewDef->projectionMatrix[ 10 ];
+			interPass.contactShadowsDepth[ 1 ] = viewDef->projectionMatrix[ 14 ];
+			interPass.contactShadowsDepth[ 2 ] = 1.0f;
+			interPass.contactShadowsDepth[ 3 ] = (float)interPass.fbHeight;
+			interPass.contactShadowsViewport[ 0 ] = (float)viewDef->viewport.x1;
+			interPass.contactShadowsViewport[ 1 ] = (float)viewDef->viewport.y1;
+			interPass.contactShadowsViewport[ 2 ] = 1.0f / (float)vpW;
+			interPass.contactShadowsViewport[ 3 ] = 1.0f / (float)vpH;
+			interPass.contactShadowsDepthRect[ 0 ] = (float)vpW / (float)texW;
+			interPass.contactShadowsDepthRect[ 1 ] = (float)vpH / (float)texH;
+			interPass.contactShadowsDepthRect[ 2 ] = Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW );
+			interPass.contactShadowsDepthRect[ 3 ] = Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH );
+		}
+	}
+
 	// Phase F2a/F2b: classify + tile the view's shadow-map lights (CPU),
 	// then render the atlas + point cubes in a frame-scope interruption
 	// BEFORE any batch state is set (the resume path re-establishes the
@@ -5668,7 +5792,7 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 			viewDef, stencilFallbackAvailable ) > 0 ) {
 		interPass.pipelineShadowed = VK_Exec_ShadowInteractionPipeline();
 		interPass.pipelinePointShadowed = VK_Exec_PointShadowInteractionPipeline();
-		interPass.layoutShadowed = VK_Exec_ShadowInteractionPipelineLayout();
+		interPass.layoutShadowed = VK_Exec_DirectShadowInteractionPipelineLayout();
 		if ( interPass.layoutShadowed != VK_NULL_HANDLE
 				&& ( interPass.pipelineShadowed != VK_NULL_HANDLE || interPass.pipelinePointShadowed != VK_NULL_HANDLE ) ) {
 			if ( VK_ShadowMap_RenderAtlas( viewDef ) ) {
@@ -5687,7 +5811,13 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 	// the specular table rides slot 0 for every draw (ARB2 binds it once
 	// on unit 6); without a device-resident table the pass cannot draw
 	interPass.specTableSet = VK_Exec_ImageDescriptor( globalImages->specularTableImage->GetDeviceHandle(), true );
-	if ( interPass.specTableSet == VK_NULL_HANDLE ) {
+	interPass.effectsSet = VK_Exec_InteractionEffectsSet(
+		interPass.contactShadowsViewActive ? globalImages->currentDepthImage : NULL );
+	vkInteractionEffectsBlock_t zeroFxView;
+	memset( &zeroFxView, 0, sizeof( zeroFxView ) );
+	interPass.zeroEffectsOffset = VK_Exec_InteractionUniformAlloc( &zeroFxView, sizeof( zeroFxView ) );
+	if ( interPass.specTableSet == VK_NULL_HANDLE || interPass.effectsSet == VK_NULL_HANDLE
+			|| interPass.zeroEffectsOffset < 0 ) {
 		if ( interPass.shadowPassPrepared ) {
 			VK_ShadowMap_AbandonPreparedLights();
 			interPass.shadowPassPrepared = false;
@@ -5750,6 +5880,27 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 
 		interPass.lightCount++;
 		VK_Exec_StateCacheBeginLight();
+		interPass.lightEffectsOffsets[ 0 ] = -1;
+		interPass.lightEffectsOffsets[ 1 ] = -1;
+		interPass.lightEffectsOffsets[ 2 ] = -1;
+		interPass.lightEffectsOffsets[ 3 ] = -1;
+		interPass.contactShadowsLightActive = interPass.contactShadowsViewActive
+			&& !vLight->lightShader->IsAmbientLight()
+			&& vLight->lightShader->LightCastsShadows()
+			&& ( vLight->lightDef == NULL || !vLight->lightDef->parms.noShadows );
+		if ( interPass.contactShadowsLightActive ) {
+			idVec3 lightPosOrDir = vLight->globalLightOrigin;
+			if ( vLight->parallel ) {
+				const idVec3 refOrigin = vLight->lightDef != NULL
+					? vLight->lightDef->parms.origin : viewDef->renderView.vieworg;
+				lightPosOrDir = vLight->globalLightOrigin - refOrigin;
+			}
+			openq4::material_lighting::ContactShadowsPackViewLight(
+				viewDef->worldSpace.modelViewMatrix,
+				lightPosOrDir.ToFloatPtr(),
+				vLight->parallel,
+				interPass.contactShadowsLightView );
+		}
 
 		// RT-03 Hybrid Ray-Traced Shadows fast path: per-pixel inline ray query
 		// against the view TLAS handles opaque, alpha-tested cutouts, noSelfShadow,

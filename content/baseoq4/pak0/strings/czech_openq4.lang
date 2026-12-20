@@ -2825,4 +2825,10 @@
 	"#str_234356"	"Podporováno: AMD Anti-Lag."
 	"#str_234357"	"Vyžaduje vykreslovací rozhraní Vulkan."
 	"#str_234358"	"Tato grafická karta není podporována."
+	"#str_234359"	"Kontaktní stíny"
+	"#str_234360"	"Ukotvuje drobné detaily, jako jsou nohy, předměty a lišty, krátkými stíny v prostoru obrazovky směrem ke každému světlu. Automaticky přeskočeno při aktivních stínech ray tracingu. Projeví se okamžitě."
+	"#str_234361"	"Podpovrch kůže"
+	"#str_234362"	"Zjemňuje a otepluje světlo na kůži postav a organických tkáních pomocí obalené difuze a tónovaných okrajů stínů. Projeví se okamžitě."
+	"#str_234363"	"Osvětlené odlesky obtisků"
+	"#str_234364"	"Moduluje jasné odlesky děr po kulkách a prasklého skla osvětlením povrchu pod nimi, takže zásahy v tmavých místnostech nesvítí. Projeví se okamžitě."
 }

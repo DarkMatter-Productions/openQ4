@@ -137,8 +137,13 @@ def validate_stage_color_streams() -> None:
     )
     require(
         ambient,
-        "VK_GuiExecutor_GetPipeline( pStage->drawStateBits, bakedDecalStageColor )",
+        "VK_GuiExecutor_GetPipeline( stageDrawStateBits, bakedDecalStageColor )",
         "classic Vulkan decal pipeline selection",
+    )
+    require(
+        ambient,
+        "R_DecalStageUsesLitHighlightBlend( shader, pStage )",
+        "opt-in lit decal highlight blend override",
     )
     if ambient.count("const bool stagePolygonOffset") != 2:
         raise AssertionError(

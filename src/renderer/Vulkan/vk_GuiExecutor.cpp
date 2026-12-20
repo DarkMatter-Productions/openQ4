@@ -663,6 +663,7 @@ typedef struct vkGuiExecutor_s {
 	bool				displayColorMappingWarned;
 	VkDescriptorSetLayout setLayout;
 	VkDescriptorSetLayout uboSetLayout;		// one dynamic uniform buffer (interaction block ring)
+	VkDescriptorSetLayout interactionEffectsSetLayout;	// set 6 for direct-light interactions: b0 InteractionBlock, b1 InteractionEffectsBlock, b2 sceneDepthMap
 	// shadow receiver set: binding 0 = atlas + compare sampler (fragment),
 	// binding 1 = dynamic uniform buffer (per-space shadow block ring slice)
 	VkDescriptorSetLayout shadowSetLayout;
@@ -675,6 +676,8 @@ typedef struct vkGuiExecutor_s {
 	// interactions: 6 single-combined-sampler sets (0=specTable, 1=bump,
 	// 2=falloff, 3=lightProjection, 4=diffuse, 5=specular) + set 6 dynamic UBO
 	VkPipelineLayout	interactionPipelineLayout;
+	VkPipelineLayout	directInteractionPipelineLayout;		// direct interactions using interactionEffectsSetLayout at set 6
+	VkPipelineLayout	directShadowInteractionPipelineLayout;	// direct shadowed interactions using interactionEffectsSetLayout at set 6 + shadowSetLayout at set 7
 	VkPipelineLayout	postCompositePipelineLayout; // sets 0..6 interaction + set 7 postAuxSetLayout
 	VkPipelineLayout	probeEnvironmentPipelineLayout;
 	// shadow-receiving interactions add set 7 (atlas compare sampler + shadow UBO)
@@ -3068,11 +3071,11 @@ VkPipeline VK_Exec_InteractionPipeline( void ) {
 	VK_Exec_InteractionVertexInput( binding, attrs, vertexInput );
 
 	const VkShaderModule fragment = target.hdrAccumulation ? VK_HDRScene_Shader( VK_HDR_INTERACTION ) : vkExec.interactionFragModule;
-	if ( fragment == VK_NULL_HANDLE ) { return VK_NULL_HANDLE; }
+	if ( fragment == VK_NULL_HANDLE || vkExec.directInteractionPipelineLayout == VK_NULL_HANDLE ) { return VK_NULL_HANDLE; }
 	return VK_Exec_StoreSpecialPipeline( VK_SPECIAL_INTERACTION, target,
 			VK_Exec_CreatePipeline( vkExec.interactionVertModule, fragment,
 				&vertexInput, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
-				vkExec.interactionPipelineLayout, false, false, target ) );
+				vkExec.directInteractionPipelineLayout, false, false, target ) );
 }
 
 VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent ) {
@@ -3484,6 +3487,8 @@ static bool VK_Exec_PBRBlendCreateLayout( const VkDescriptorSetLayout baseLayout
 	memcpy( layouts, baseLayouts, sizeof( layouts ) );
 	layouts[0] = vkPBRBlendSetLayout;
 
+	// Direct-light 2-layer PBR blend passes consume interactionEffectsSetLayout at set 6.
+	layouts[6] = vkExec.interactionEffectsSetLayout;
 	info.pSetLayouts = layouts;
 	info.setLayoutCount = 7;
 	if ( vkCreatePipelineLayout( vkCtx.device, &info, NULL, &vkPBRBlendInteractionLayout ) != VK_SUCCESS ) {
@@ -3494,6 +3499,8 @@ static bool VK_Exec_PBRBlendCreateLayout( const VkDescriptorSetLayout baseLayout
 	if ( vkCreatePipelineLayout( vkCtx.device, &info, NULL, &vkPBRBlendShadowInteractionLayout ) != VK_SUCCESS ) {
 		return false;
 	}
+	// Environment & baked PBR blend passes keep the single-UBO set 6 layout.
+	layouts[6] = vkExec.uboSetLayout;
 	layouts[7] = probeLayout;
 	if ( vkCreatePipelineLayout( vkCtx.device, &info, NULL, &vkPBRBlendProbeLayout ) != VK_SUCCESS ) {
 		return false;
@@ -3530,9 +3537,162 @@ static void VK_Exec_PBRBlendShutdown() {
 	vkPBRBlendSetLayout = VK_NULL_HANDLE;
 }
 
+// Per-slot descriptor pool & cache for set 6 direct-light interaction effects
+// (b0 InteractionBlock, b1 InteractionEffectsBlock, b2 sceneDepthMap).
+// Reset per frame slot so multi-view frames never mutate an in-flight set.
+static const int VK_INTERACTION_EFFECTS_MAX_SETS = 16;
+typedef struct vkInteractionEffectsDesc_s {
+	VkBuffer			uniformBuffer;
+	VkImageView			depthView;
+	VkSampler			depthSampler;
+	VkDescriptorSet		set;
+} vkInteractionEffectsDesc_t;
+static VkDescriptorPool vkInteractionEffectsPools[ VK_FRAMES_IN_FLIGHT ];
+static vkInteractionEffectsDesc_t vkInteractionEffectsSets[ VK_FRAMES_IN_FLIGHT ][ VK_INTERACTION_EFFECTS_MAX_SETS ];
+static int vkInteractionEffectsSetCounts[ VK_FRAMES_IN_FLIGHT ];
+static bool vkInteractionEffectsPoolReady[ VK_FRAMES_IN_FLIGHT ];
+
+static void VK_Exec_InteractionEffectsBeginFrame( int slot ) {
+	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return;
+	}
+	vkInteractionEffectsSetCounts[ slot ] = 0;
+	vkInteractionEffectsPoolReady[ slot ] = vkInteractionEffectsPools[ slot ] == VK_NULL_HANDLE
+		|| vkResetDescriptorPool( vkCtx.device, vkInteractionEffectsPools[ slot ], 0 ) == VK_SUCCESS;
+}
+
+static void VK_Exec_InteractionEffectsShutdown( void ) {
+	for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT; ++slot ) {
+		if ( vkInteractionEffectsPools[ slot ] != VK_NULL_HANDLE ) {
+			vkDestroyDescriptorPool( vkCtx.device, vkInteractionEffectsPools[ slot ], NULL );
+		}
+		vkInteractionEffectsPools[ slot ] = VK_NULL_HANDLE;
+		vkInteractionEffectsSetCounts[ slot ] = 0;
+		vkInteractionEffectsPoolReady[ slot ] = false;
+	}
+}
+
+VkDescriptorSet VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage ) {
+	const int slot = vkExec.frameSlot;
+	if ( !vkExec.frameOpen || slot < 0 || slot >= VK_FRAMES_IN_FLIGHT
+			|| !vkInteractionEffectsPoolReady[ slot ]
+			|| vkExec.interactionEffectsSetLayout == VK_NULL_HANDLE
+			|| vkExec.uniformRings[ slot ].buffer == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+
+	idImage *fallback = globalImages != NULL ? globalImages->whiteImage : NULL;
+	const vkImageEntry_t *fallbackEntry = fallback != NULL ? VK_Image_GetEntry( fallback->GetDeviceHandle() ) : NULL;
+	if ( fallbackEntry == NULL || fallbackEntry->view == VK_NULL_HANDLE || fallbackEntry->sampler == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+
+	const vkImageEntry_t *depthEntry = NULL;
+	if ( sceneDepthImage != NULL && sceneDepthImage->IsLoaded() ) {
+		const vkImageEntry_t *candidate = VK_Image_GetEntry( sceneDepthImage->GetDeviceHandle() );
+		if ( candidate != NULL && candidate->view != VK_NULL_HANDLE && candidate->sampler != VK_NULL_HANDLE
+				&& !candidate->isCube && candidate->viewType == VK_IMAGE_VIEW_TYPE_2D
+				&& candidate->samples == VK_SAMPLE_COUNT_1_BIT ) {
+			VK_Exec_TransitionImageForSampling( sceneDepthImage );
+			depthEntry = candidate;
+		}
+	}
+	if ( depthEntry == NULL ) {
+		depthEntry = fallbackEntry;
+	}
+
+	const VkBuffer ringBuffer = vkExec.uniformRings[ slot ].buffer;
+	for ( int i = 0; i < vkInteractionEffectsSetCounts[ slot ]; ++i ) {
+		const vkInteractionEffectsDesc_t &cached = vkInteractionEffectsSets[ slot ][ i ];
+		if ( cached.uniformBuffer == ringBuffer
+				&& cached.depthView == depthEntry->view
+				&& cached.depthSampler == depthEntry->sampler ) {
+			return cached.set;
+		}
+	}
+
+	if ( vkInteractionEffectsSetCounts[ slot ] >= VK_INTERACTION_EFFECTS_MAX_SETS ) {
+		return vkInteractionEffectsSets[ slot ][ 0 ].set;
+	}
+
+	if ( vkInteractionEffectsPools[ slot ] == VK_NULL_HANDLE ) {
+		VkDescriptorPoolSize poolSizes[ 2 ] = {};
+		poolSizes[ 0 ].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+		poolSizes[ 0 ].descriptorCount = VK_INTERACTION_EFFECTS_MAX_SETS * 2;
+		poolSizes[ 1 ].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		poolSizes[ 1 ].descriptorCount = VK_INTERACTION_EFFECTS_MAX_SETS;
+		VkDescriptorPoolCreateInfo poolInfo = {};
+		poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+		poolInfo.maxSets = VK_INTERACTION_EFFECTS_MAX_SETS;
+		poolInfo.poolSizeCount = 2;
+		poolInfo.pPoolSizes = poolSizes;
+		if ( vkCreateDescriptorPool( vkCtx.device, &poolInfo, NULL, &vkInteractionEffectsPools[ slot ] ) != VK_SUCCESS ) {
+			return VK_NULL_HANDLE;
+		}
+	}
+
+	vkInteractionEffectsDesc_t item = {};
+	item.uniformBuffer = ringBuffer;
+	item.depthView = depthEntry->view;
+	item.depthSampler = depthEntry->sampler;
+
+	VkDescriptorSetAllocateInfo dsai = {};
+	dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	dsai.descriptorPool = vkInteractionEffectsPools[ slot ];
+	dsai.descriptorSetCount = 1;
+	dsai.pSetLayouts = &vkExec.interactionEffectsSetLayout;
+	if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, &item.set ) != VK_SUCCESS ) {
+		return VK_NULL_HANDLE;
+	}
+
+	VkDescriptorBufferInfo bufInfo = {};
+	bufInfo.buffer = ringBuffer;
+	bufInfo.offset = 0;
+	bufInfo.range = VK_UNIFORM_SLICE_BYTES;
+
+	VkDescriptorImageInfo imgInfo = {};
+	imgInfo.sampler = depthEntry->sampler;
+	imgInfo.imageView = depthEntry->view;
+	imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	VkWriteDescriptorSet writes[ 3 ] = {};
+	writes[ 0 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[ 0 ].dstSet = item.set;
+	writes[ 0 ].dstBinding = 0;
+	writes[ 0 ].descriptorCount = 1;
+	writes[ 0 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	writes[ 0 ].pBufferInfo = &bufInfo;
+
+	writes[ 1 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[ 1 ].dstSet = item.set;
+	writes[ 1 ].dstBinding = 1;
+	writes[ 1 ].descriptorCount = 1;
+	writes[ 1 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	writes[ 1 ].pBufferInfo = &bufInfo;
+
+	writes[ 2 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[ 2 ].dstSet = item.set;
+	writes[ 2 ].dstBinding = 2;
+	writes[ 2 ].descriptorCount = 1;
+	writes[ 2 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	writes[ 2 ].pImageInfo = &imgInfo;
+
+	vkUpdateDescriptorSets( vkCtx.device, 3, writes, 0, NULL );
+	vkInteractionEffectsSets[ slot ][ vkInteractionEffectsSetCounts[ slot ]++ ] = item;
+	return item.set;
+}
+
 
 VkPipelineLayout VK_Exec_InteractionPipelineLayout( void ) {
 	return vkExec.interactionPipelineLayout;
+}
+
+VkPipelineLayout VK_Exec_DirectInteractionPipelineLayout( void ) {
+	return vkExec.directInteractionPipelineLayout;
+}
+
+VkPipelineLayout VK_Exec_DirectShadowInteractionPipelineLayout( void ) {
+	return vkExec.directShadowInteractionPipelineLayout;
 }
 
 // shadow-receiving interaction variant (Phase F2a): same vertex input and
@@ -3545,7 +3705,7 @@ VkPipeline VK_Exec_ShadowInteractionPipeline( void ) {
 		return cached;
 	}
 	if ( vkExec.interactionShadowVertModule == VK_NULL_HANDLE || vkExec.interactionShadowFragModule == VK_NULL_HANDLE
-			|| vkExec.shadowInteractionPipelineLayout == VK_NULL_HANDLE ) {
+			|| vkExec.directShadowInteractionPipelineLayout == VK_NULL_HANDLE ) {
 		return VK_NULL_HANDLE;
 	}
 
@@ -3559,7 +3719,7 @@ VkPipeline VK_Exec_ShadowInteractionPipeline( void ) {
 	return VK_Exec_StoreSpecialPipeline( VK_SPECIAL_SHADOW_INTERACTION, target,
 			VK_Exec_CreatePipeline( vkExec.interactionShadowVertModule, fragment,
 				&vertexInput, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
-				vkExec.shadowInteractionPipelineLayout, false, false, target ) );
+				vkExec.directShadowInteractionPipelineLayout, false, false, target ) );
 }
 
 VkPipelineLayout VK_Exec_ShadowInteractionPipelineLayout( void ) {
@@ -3576,6 +3736,10 @@ VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void ) {
 
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void ) {
 	return vkExec.uboSetLayout;
+}
+
+VkDescriptorSetLayout VK_Exec_InteractionEffectsSetLayout( void ) {
+	return vkExec.interactionEffectsSetLayout;
 }
 
 VkPipeline VK_Exec_CreateRTShadowInteractionPipeline( VkShaderModule vertModule,
@@ -3855,21 +4019,21 @@ VkPipeline VK_Exec_TransparentInteractionPipeline( int shadowMode, bool composit
 					: VK_SPECIAL_SHADOW_PBR_TRANSPARENT_ADD;
 			vertModule = vkExec.interactionShadowVertModule;
 			fragModule = vkExec.interactionShadowFragModule;
-			layout = vkExec.shadowInteractionPipelineLayout;
+			layout = vkExec.directShadowInteractionPipelineLayout;
 			break;
 		case 2:
 			kind = composite ? VK_SPECIAL_POINT_SHADOW_PBR_TRANSPARENT_COMPOSITE
 					: VK_SPECIAL_POINT_SHADOW_PBR_TRANSPARENT_ADD;
 			vertModule = vkExec.interactionShadowPointVertModule;
 			fragModule = vkExec.interactionShadowPointFragModule;
-			layout = vkExec.shadowInteractionPipelineLayout;
+			layout = vkExec.directShadowInteractionPipelineLayout;
 			break;
 		default:
 			kind = composite ? VK_SPECIAL_PBR_TRANSPARENT_COMPOSITE
 					: VK_SPECIAL_PBR_TRANSPARENT_ADD;
 			vertModule = vkExec.interactionVertModule;
 			fragModule = vkExec.interactionFragModule;
-			layout = vkExec.interactionPipelineLayout;
+			layout = vkExec.directInteractionPipelineLayout;
 			break;
 	}
 
@@ -3907,7 +4071,7 @@ VkPipeline VK_Exec_PointShadowInteractionPipeline( void ) {
 		return cached;
 	}
 	if ( vkExec.interactionShadowPointVertModule == VK_NULL_HANDLE || vkExec.interactionShadowPointFragModule == VK_NULL_HANDLE
-			|| vkExec.shadowInteractionPipelineLayout == VK_NULL_HANDLE ) {
+			|| vkExec.directShadowInteractionPipelineLayout == VK_NULL_HANDLE ) {
 		return VK_NULL_HANDLE;
 	}
 
@@ -3922,7 +4086,7 @@ VkPipeline VK_Exec_PointShadowInteractionPipeline( void ) {
 			VK_Exec_CreatePipeline( vkExec.interactionShadowPointVertModule,
 				fragment,
 				&vertexInput, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
-				vkExec.shadowInteractionPipelineLayout, false, false, target ) );
+				vkExec.directShadowInteractionPipelineLayout, false, false, target ) );
 }
 
 /*
@@ -5680,6 +5844,30 @@ static bool VK_GuiExecutor_Init( void ) {
 		return false;
 	}
 
+	// Direct-light interaction effects set 6: b0 InteractionBlock, b1 InteractionEffectsBlock,
+	// b2 sceneDepthMap (_currentDepth or white fallback). Keeps non-interaction passes on uboSetLayout.
+	VkDescriptorSetLayoutBinding interFxBindings[ 3 ];
+	memset( interFxBindings, 0, sizeof( interFxBindings ) );
+	interFxBindings[ 0 ].binding = 0;
+	interFxBindings[ 0 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	interFxBindings[ 0 ].descriptorCount = 1;
+	interFxBindings[ 0 ].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+	interFxBindings[ 1 ].binding = 1;
+	interFxBindings[ 1 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	interFxBindings[ 1 ].descriptorCount = 1;
+	interFxBindings[ 1 ].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	interFxBindings[ 2 ].binding = 2;
+	interFxBindings[ 2 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	interFxBindings[ 2 ].descriptorCount = 1;
+	interFxBindings[ 2 ].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	dslci.bindingCount = 3;
+	dslci.pBindings = interFxBindings;
+	if ( vkCreateDescriptorSetLayout( vkCtx.device, &dslci, NULL, &vkExec.interactionEffectsSetLayout ) != VK_SUCCESS ) {
+		common->Warning( "Vulkan: interaction effects descriptor set layout creation failed" );
+		return false;
+	}
+	dslci.bindingCount = 1;
+
 	// shadow receiver set: compare sampler, per-space shadow block, and raw
 	// depth sampler. Both sampler families are always valid so a cvar can
 	// choose hardware or manual comparisons without a pipeline variant.
@@ -5824,6 +6012,22 @@ static bool VK_GuiExecutor_Init( void ) {
 		common->Warning( "Vulkan: shadow interaction pipeline layout creation failed" );
 		return false;
 	}
+	// Dedicated direct-light interaction layouts (set 6 = interactionEffectsSetLayout).
+	VkDescriptorSetLayout directSetLayouts[ 8 ];
+	memcpy( directSetLayouts, interactionSetLayouts, sizeof( directSetLayouts ) );
+	directSetLayouts[ 6 ] = vkExec.interactionEffectsSetLayout;
+	plci.pSetLayouts = directSetLayouts;
+	plci.setLayoutCount = 7;
+	if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkExec.directInteractionPipelineLayout ) != VK_SUCCESS ) {
+		common->Warning( "Vulkan: direct interaction pipeline layout creation failed" );
+		return false;
+	}
+	plci.setLayoutCount = 8;
+	if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkExec.directShadowInteractionPipelineLayout ) != VK_SUCCESS ) {
+		common->Warning( "Vulkan: direct shadow interaction pipeline layout creation failed" );
+		return false;
+	}
+	plci.pSetLayouts = interactionSetLayouts;
 	if ( !VK_Exec_PBRBlendCreateLayout( interactionSetLayouts, probeSetLayout, plci ) ) {
 		common->Warning( "Vulkan: PBR blend pipeline layout creation failed" );
 		return false;
@@ -5864,6 +6068,8 @@ static bool VK_GuiExecutor_Init( void ) {
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.pipelineLayout, "vk.guiPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.interactionPipelineLayout, "vk.interactionPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.postCompositePipelineLayout, "vk.postCompositePipelineLayout" );
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.directInteractionPipelineLayout, "vk.directInteractionPipelineLayout" );
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.directShadowInteractionPipelineLayout, "vk.directShadowInteractionPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.probeEnvironmentPipelineLayout, "vk.probeEnvPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.shadowInteractionPipelineLayout, "vk.shadowInteractionPipelineLayout" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_PIPELINE_LAYOUT, (uint64_t)vkExec.shadowOverlayPipelineLayout, "vk.shadowOverlayPipelineLayout" );
@@ -5995,6 +6201,8 @@ struct vkAsyncWarmupSnapshot_t {
 	VkPipelineLayout	pipelineLayout;
 	VkPipelineLayout	interactionPipelineLayout;
 	VkPipelineLayout	shadowInteractionPipelineLayout;
+	VkPipelineLayout	directInteractionPipelineLayout;
+	VkPipelineLayout	directShadowInteractionPipelineLayout;
 	VkPipelineLayout	fogBlendPipelineLayout;
 	std::string			retainedBlurVertSrc;
 	std::string			retainedBlurFragSrc;
@@ -6038,6 +6246,8 @@ static void VK_GuiExecutor_StartAsyncPipelineWarmup( void ) {
 	snap.pipelineLayout = vkExec.pipelineLayout;
 	snap.interactionPipelineLayout = vkExec.interactionPipelineLayout;
 	snap.shadowInteractionPipelineLayout = vkExec.shadowInteractionPipelineLayout;
+	snap.directInteractionPipelineLayout = vkExec.directInteractionPipelineLayout;
+	snap.directShadowInteractionPipelineLayout = vkExec.directShadowInteractionPipelineLayout;
 	snap.fogBlendPipelineLayout = vkExec.fogBlendPipelineLayout;
 	{
 		idStr vpPath, fpPath;
@@ -6091,9 +6301,9 @@ static void VK_GuiExecutor_StartAsyncPipelineWarmup( void ) {
 			VkPipelineVertexInputStateCreateInfo vi;
 			VK_Exec_InteractionVertexInput( binding, attrs, vi );
 			const int addBlend = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE;
-			warmOne( snap.interactionVertModule, snap.interactionFragModule, &vi, addBlend, snap.interactionPipelineLayout, false, false, sceneTarget );
-			warmOne( snap.interactionShadowVertModule, snap.interactionShadowFragModule, &vi, addBlend, snap.shadowInteractionPipelineLayout, false, false, sceneTarget );
-			warmOne( snap.interactionShadowPointVertModule, snap.interactionShadowPointFragModule, &vi, addBlend, snap.shadowInteractionPipelineLayout, false, false, sceneTarget );
+			warmOne( snap.interactionVertModule, snap.interactionFragModule, &vi, addBlend, snap.directInteractionPipelineLayout, false, false, sceneTarget );
+			warmOne( snap.interactionShadowVertModule, snap.interactionShadowFragModule, &vi, addBlend, snap.directShadowInteractionPipelineLayout, false, false, sceneTarget );
+			warmOne( snap.interactionShadowPointVertModule, snap.interactionShadowPointFragModule, &vi, addBlend, snap.directShadowInteractionPipelineLayout, false, false, sceneTarget );
 		}
 
 		// Shadow-map casters (projected, point, layered point)
@@ -6204,9 +6414,9 @@ static void VK_GuiExecutor_StartAsyncPipelineWarmup( void ) {
 				VkPipelineVertexInputStateCreateInfo interVi;
 				VK_Exec_InteractionVertexInput( interBinding, interAttrs, interVi );
 				const int addBlend = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE;
-				warmOne( snap.interactionVertModule, snap.interactionFragModule, &interVi, addBlend, snap.interactionPipelineLayout, false, false, hdrTarget );
-				warmOne( snap.interactionShadowVertModule, snap.interactionShadowFragModule, &interVi, addBlend, snap.shadowInteractionPipelineLayout, false, false, hdrTarget );
-				warmOne( snap.interactionShadowPointVertModule, snap.interactionShadowPointFragModule, &interVi, addBlend, snap.shadowInteractionPipelineLayout, false, false, hdrTarget );
+				warmOne( snap.interactionVertModule, snap.interactionFragModule, &interVi, addBlend, snap.directInteractionPipelineLayout, false, false, hdrTarget );
+				warmOne( snap.interactionShadowVertModule, snap.interactionShadowFragModule, &interVi, addBlend, snap.directShadowInteractionPipelineLayout, false, false, hdrTarget );
+				warmOne( snap.interactionShadowPointVertModule, snap.interactionShadowPointFragModule, &interVi, addBlend, snap.directShadowInteractionPipelineLayout, false, false, hdrTarget );
 			}
 
 			// Warm retained scope blur and masked-resolve authored GLSL pipelines
@@ -6562,6 +6772,12 @@ void VK_GuiExecutor_Shutdown( void ) {
 	if ( vkExec.interactionPipelineLayout != VK_NULL_HANDLE ) {
 		vkDestroyPipelineLayout( vkCtx.device, vkExec.interactionPipelineLayout, NULL );
 	}
+	if ( vkExec.directInteractionPipelineLayout != VK_NULL_HANDLE ) {
+		vkDestroyPipelineLayout( vkCtx.device, vkExec.directInteractionPipelineLayout, NULL );
+	}
+	if ( vkExec.directShadowInteractionPipelineLayout != VK_NULL_HANDLE ) {
+		vkDestroyPipelineLayout( vkCtx.device, vkExec.directShadowInteractionPipelineLayout, NULL );
+	}
 	if ( vkExec.postCompositePipelineLayout != VK_NULL_HANDLE ) {
 		vkDestroyPipelineLayout( vkCtx.device, vkExec.postCompositePipelineLayout, NULL );
 	}
@@ -6578,6 +6794,7 @@ void VK_GuiExecutor_Shutdown( void ) {
 		vkDestroyPipelineLayout( vkCtx.device, vkExec.probeEnvironmentPipelineLayout, NULL );
 	}
 	VK_Exec_PBRBlendShutdown();
+	VK_Exec_InteractionEffectsShutdown();
 	VK_Exec_BakedShutdown();
 	VK_MaterialPrograms_Shutdown();
 	VK_PBRProbes_Shutdown();
@@ -6598,6 +6815,9 @@ void VK_GuiExecutor_Shutdown( void ) {
 	}
 	if ( vkExec.uboSetLayout != VK_NULL_HANDLE ) {
 		vkDestroyDescriptorSetLayout( vkCtx.device, vkExec.uboSetLayout, NULL );
+	}
+	if ( vkExec.interactionEffectsSetLayout != VK_NULL_HANDLE ) {
+		vkDestroyDescriptorSetLayout( vkCtx.device, vkExec.interactionEffectsSetLayout, NULL );
 	}
 	if ( vkExec.shadowSetLayout != VK_NULL_HANDLE ) {
 		vkDestroyDescriptorSetLayout( vkCtx.device, vkExec.shadowSetLayout, NULL );
@@ -7233,6 +7453,7 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 	VK_StaticGeo_BeginFrame( slot );
 	VK_Exec_BakedBeginFrame( slot );
 	VK_Exec_PBRBlendBeginFrame( slot );
+	VK_Exec_InteractionEffectsBeginFrame( slot );
 	VK_MaterialPrograms_BeginFrame( slot );
 	if ( r_vkResourceProfile.GetBool() ) { ++vkResourceProfile.frames; }
 	vkExec.vertexRings[ slot ].overflowWarned = false;
@@ -11265,6 +11486,7 @@ bool VK_GuiExecutor_ReadPixels( int x, int y, int width, int height, void *pixel
 		VK_StaticGeo_BeginFrame( submittedSlot );
 		VK_Exec_BakedBeginFrame( submittedSlot );
 		VK_Exec_PBRBlendBeginFrame( submittedSlot );
+		VK_Exec_InteractionEffectsBeginFrame( submittedSlot );
 		VK_MaterialPrograms_BeginFrame( submittedSlot );
 		vkExec.vertexRings[ submittedSlot ].overflowWarned = false;
 		vkExec.indexRings[ submittedSlot ].overflowWarned = false;
@@ -18254,7 +18476,12 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 						| GLS_DSTBLEND_BITS | GLS_COLORMASK | GLS_ALPHAMASK ),
 					VK_EXTRA_VERTEX_GUI, 0 );
 		} else {
-			pipeline = VK_GuiExecutor_GetPipeline( pStage->drawStateBits, bakedDecalStageColor );
+			int stageDrawStateBits = pStage->drawStateBits;
+			if ( R_DecalStageUsesLitHighlightBlend( shader, pStage ) ) {
+				stageDrawStateBits = ( stageDrawStateBits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
+					| GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE;
+			}
+			pipeline = VK_GuiExecutor_GetPipeline( stageDrawStateBits, bakedDecalStageColor );
 		}
 		if ( pipeline == VK_NULL_HANDLE ) {
 			continue;
@@ -18313,7 +18540,7 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 			}
 		}
 		const VkPipelineLayout stageLayout = rtLitParticle
-				? VK_RayTracing_ShadowInteractionPipelineLayout( false )
+				? VK_RayTracing_AuxPipelineLayout()
 				: ( bumpyReflectStage || glassStage || softParticle
 					? vkExec.interactionPipelineLayout : vkExec.pipelineLayout );
 		const bool stateCacheOn = r_vkStateCache.GetBool();
@@ -20946,6 +21173,8 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 	vkGpuPhaseScope lightTiming( cmd, VK_GPU_PHASE_WORLD_LIGHTS, profileMainView );
 	const bool sharedWorldInteractionOwned =
 		!rtViewReady
+		&& !r_contactShadows.GetBool()
+		&& !r_skinSubsurface.GetBool()
 		&& VK_SharedDomainSceneAllowed( sceneScaleState ) && r_rendererSharedWorldInteraction.GetBool()
 		&& VK_ClassicInteraction_Preflight( viewDef );
 	if ( rtMode == 2 && rtViewReady ) {

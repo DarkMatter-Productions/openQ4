@@ -278,6 +278,7 @@ bool	VK_RayTracing_ViewReady( const struct viewDef_s *viewDef );
 // RT-03 Hybrid Shadows, RT-13 Volumetrics & RT Lit Particles hooks (consumed by vk_Interactions.cpp / vk_PostProcess.cpp / vk_GuiExecutor.cpp)
 bool				VK_RayTracing_HybridShadowsActive( const struct viewDef_s *viewDef );
 VkPipelineLayout	VK_RayTracing_ShadowInteractionPipelineLayout( bool pbrBlend = false );
+VkPipelineLayout	VK_RayTracing_AuxPipelineLayout( void );
 VkPipeline			VK_RayTracing_ShadowInteractionPipeline( bool transparent, bool pbrBlend = false );
 bool				VK_RayTracing_VolumetricReady( void );
 VkPipeline			VK_RayTracing_VolumetricPipeline( VkShaderModule vertModule );

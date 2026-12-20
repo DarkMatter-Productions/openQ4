@@ -4988,7 +4988,7 @@ static bool VK_Post_VolumetricDrawLight( const viewLight_t *vLight, const volume
 	const VkPipelineLayout layout = kind == VOLUMETRIC_SHADOW_NONE
 		? VK_Exec_InteractionPipelineLayout()
 		: ( kind == VOLUMETRIC_SHADOW_RT
-			? VK_RayTracing_ShadowInteractionPipelineLayout( false )
+			? VK_RayTracing_AuxPipelineLayout()
 			: VK_Exec_ShadowInteractionPipelineLayout() );
 
 	float params0[ 4 ], params1[ 4 ], params2[ 4 ];

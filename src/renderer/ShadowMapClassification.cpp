@@ -1153,6 +1153,8 @@ int R_ShadowMapCutoutCoverageSignature( const idMaterial *shader, int hash ) {
 	}
 	h = ( h ^ ( r_shadowMapHashedAlpha.GetBool() ? 1u : 0u ) ) * 16777619u;
 	h = ( h ^ ( r_shadowMapStableAlphaHash.GetBool() ? 1u : 0u ) ) * 16777619u;
+	h = static_cast<unsigned int>( R_ShadowMapHashFloat( static_cast<int>( h ),
+		idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) ) );
 	return static_cast<int>( h );
 }
 

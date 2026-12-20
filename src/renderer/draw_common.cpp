@@ -13538,16 +13538,21 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		// differ by 1 ULP in depth on grazing surfaces. Relax GL_EQUAL to
 		// GL_LEQUAL with a -1 ULP depth bias so overlays/glows/reflections
 		// never suffer invariance dropouts against the modern depth buffer.
-		const bool relaxModernDepthEqual = ( pStage->drawStateBits & GLS_DEPTHFUNC_EQUAL ) != 0
+		int stageStateBits = pStage->drawStateBits;
+		if ( R_DecalStageUsesLitHighlightBlend( shader, pStage ) ) {
+			stageStateBits = ( stageStateBits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
+				| GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE;
+		}
+		const bool relaxModernDepthEqual = ( stageStateBits & GLS_DEPTHFUNC_EQUAL ) != 0
 			&& R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef )
 			&& !shader->TestMaterialFlag( MF_POLYGONOFFSET )
 			&& pStage->privatePolygonOffset == 0.0f;
 		if ( relaxModernDepthEqual ) {
-			GL_State( ( pStage->drawStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
+			GL_State( ( stageStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
 			glEnable( GL_POLYGON_OFFSET_FILL );
 			glPolygonOffset( 0.0f, -1.0f );
 		} else {
-			GL_State( pStage->drawStateBits );
+			GL_State( stageStateBits );
 		}
 		
 		if ( !RB_PrepareStageTexturing( pStage, surf, ac ) ) {
@@ -18763,6 +18768,16 @@ void	RB_STD_DrawView( void ) {
 	}
 	RB_PrepareSSAOIndirectField();
 	RB_PrepareLightGridDepthTexture();
+	// REN-19: capture scene depth once before direct interactions when opt-in
+	// contact shadows are active for this view (reused by SSAO/particles/haze).
+	if ( glConfig.GLSLProgramAvailable
+			&& glConfig.maxTextureImageUnits > 12
+			&& !backEnd.currentDepthCopied
+			&& R_ContactShadowsViewActive( backEnd.viewDef, false ) ) {
+		const int csViewportWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int csViewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+		RB_CaptureCurrentDepthImage( csViewportWidth, csViewportHeight );
+	}
 	RB_DisplaySpecialEffects( backEnd.viewDef->viewEntitys, false );
 
 	// main light renderer
