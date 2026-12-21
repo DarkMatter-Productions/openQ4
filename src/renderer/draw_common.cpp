@@ -15636,14 +15636,14 @@ static bool RB_ClassicFogBlend_GLDrawPreparedView( const viewDef_t *viewDef, boo
 	// fallible caches, resources, state mappings, and exact ranges are sealed.
 	prepared.committed = true;
 	RB_LogComment( "---------- RB_ClassicFogBlend_DrawOwnedView ----------\n" );
-	if ( glConfig.GLSLProgramAvailable ) {
-		glUseProgramObjectARB( vertexProgram );
-	}
 	if ( glConfig.ARBVertexProgramAvailable ) {
 		glDisable( GL_VERTEX_PROGRAM_ARB );
 	}
 	if ( glConfig.ARBFragmentProgramAvailable ) {
 		glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	}
+	if ( glConfig.GLSLProgramAvailable ) {
+		glUseProgramObjectARB( vertexProgram );
 	}
 	glEnable( GL_DEPTH_TEST );
 	glEnable( GL_BLEND );

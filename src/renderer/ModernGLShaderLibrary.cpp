@@ -85,6 +85,13 @@ bool R_GLProgramBinaryCache_IsSupported( void ) {
 	if ( !r_glProgramBinaryCache.GetBool() || !glConfig.isInitialized ) {
 		return false;
 	}
+	// Intel's Windows OpenGL-on-Vulkan driver serializes GLSL source into its
+	// program binary and recompiles/relinks from scratch on glProgramBinary(),
+	// yielding no warm-load win while risking NRE Vulkan stage-state issues on
+	// restored ARB-object programs.
+	if ( ( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PROGRAM_BINARY_CACHE ) != 0 ) {
+		return false;
+	}
 	if ( glProgramBinary == NULL || glGetProgramBinary == NULL || glProgramParameteri == NULL ) {
 		return false;
 	}
