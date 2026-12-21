@@ -94,6 +94,19 @@ struct idEtcEncoder{void CompressImageETC2_RGB8(const byte*s,byte*d,int w,int h)
 MAIN=r'''
 static std::vector<byte> Pixels(int w,int h,int seed=1){std::vector<byte>p(size_t(w)*h*4);for(size_t i=0;i<p.size();++i)p[i]=byte(i*37+seed);return p;}
 static void Filters(){
+ // addBilinear samples at texel centres, clamps the outer taps and saturates
+ // the sum. Check both axes and the one-texel-wide source case.
+ const byte layer[]={0,0,0,255, 80,0,0,255, 0,80,0,255, 80,80,0,255};
+ byte sheet[4*4*4];memset(sheet,10,sizeof(sheet));
+ R_ImageAddBilinear(sheet,4,4,layer,2,2);
+ const int expectedAxis[]={10,30,70,90};
+ for(int y=0;y<4;++y)for(int x=0;x<4;++x){
+  const byte*p=sheet+4*(4*y+x);
+  TEST(p[0]==expectedAxis[x]&&p[1]==expectedAxis[y]&&p[2]==10&&p[3]==255);
+ }
+ byte strip[3*4]{};
+ R_ImageAddBilinear(strip,1,3,layer,1,2);
+ TEST(strip[0]==0&&strip[4]==40&&strip[8]==80);
  for(auto d:std::vector<std::vector<int>>{{3,5,1,2},{16383,3,8191,1},{3,16383,1,8191},{32768,1,32767,1},{1,32768,1,32767},{11,19,7,13},{2,2,5,7}}){
   int iw=d[0],ih=d[1],ow=d[2],oh=d[3];auto src=Pixels(iw,ih);auto saved=src;byte*out=R_ResampleTexture(src.data(),iw,ih,ow,oh);TEST(out&&allocations[out]==size_t(ow)*oh*4);
   const uint64_t step=(uint64_t(iw)<<16)/ow;
@@ -193,10 +206,12 @@ def main():
  names=['src/renderer/RendererConsumedPolicy.h','src/renderer/Image.h','src/renderer/Image_load.cpp','src/imagetools/Image_process.cpp','src/imagetools/Image_files.cpp','src/imagetools/BinaryImage.cpp','src/imagetools/BinaryImage.h','tools/tests/renderer_image_reduction.py','tools/tests/renderer_consumed_policy.py']
  names.append('src/renderer/RenderWorld_lightgrid.cpp')
  names.append('src/imagetools/SRGB.h')
+ names.append('src/imagetools/Image_program.cpp')
  names += ['src/imagetools/ImageContentIdentity.h','src/imagetools/ImageContentIdentity.cpp','src/idlib/CryptoHash.h','src/idlib/CryptoHash.cpp']
  before={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in names}
  process=(ROOT/names[3]).read_text();files=(ROOT/names[4]).read_text();binary=(ROOT/names[5]).read_text();load=(ROOT/names[2]).read_text()
  cpu='\n'.join(method(process,s) for s in ['void R_ApplyImageDownsizePolicy(', 'int R_ImageDownsizePolicyMipSkip(', 'bool R_ResolveImageReduction(', 'bool R_ImageReductionIsExact(', 'byte *R_ResampleTexture('])
+ cpu+='\n'+method((ROOT/'src/imagetools/Image_program.cpp').read_text(),'static void R_ImageAddBilinear(')
  cpu+='\n'+process[process.index('float mip_gammaTable[256]'):process.index('/*',process.index('float mip_gammaTable[256]'))]
  cpu+='\n#include "SRGB.h"\n'+'\n'.join(method(process,s) for s in ['byte *R_MipMapWithSRGB(', 'byte * R_MipMapWithGamma(', 'byte * R_MipMap(', 'void R_ApplyFilterNeutralAlpha('])
  cpu+='\n'+'\n'.join(method(load,s) for s in ['static bool R_ImageUsageUsesGammaMips(', 'static int R_CountExactHalvings(', 'static byte *R_ShrinkLoadedImageData(', 'static void R_DownsizeLoadedImageData(', 'static bool R_DownsizeLoadedCubeImageData('] if s not in ['static void R_DownsizeLoadedImageData(','static bool R_DownsizeLoadedCubeImageData('])

@@ -226,6 +226,21 @@ Completion substeps must keep three forms of evidence distinct:
   refills exclude balance qualification; uninterrupted and other-platform
   campaign playthroughs remain part of this gate.
 
+  **M02 Tank armour (19 December 2026).** The default Awakening campaign
+  Tank now wears olive armour with steel braces, striped launcher trim and
+  a lit breakaway chest window. `tools/assets/awakening_tank.py` generates
+  the 2048² paint layer, 1024² height and specular maps, mask and lights
+  without source artwork. The material keeps the installed face, tissue,
+  hoses and normal detail. The opt-in `addBilinear` image operation filters
+  the smaller layers during composition. Existing `add` behaviour, explicit
+  skins, Horde, save and network formats are unchanged.
+
+  Staged Windows M02 runs covered the scripted entrance, matched close-ups
+  and both armour breaks on OpenGL and Vulkan. Each targeted break left
+  the Tank at 1,700 health. An OpenGL reload of a Vulkan save retained the
+  skin. The gameplay contract checks the skin and packaged image formats,
+  and the image reduction test checks interpolation and saturation.
+
   **M01 interior dramatic-feedback pass (implemented, 4 November).** Revision 3
   preserves Tak's repair face fill, exact dialogue sequence and 132.912-second
   interior timing. Fresh starts add ducked cabin/wind/rattle layers, positional

@@ -1720,6 +1720,7 @@ static bool R_ImageNameIsProgramOperator( const idToken &token ) {
 		!token.Icmp( "addnormals" ) ||
 		!token.Icmp( "smoothnormals" ) ||
 		!token.Icmp( "add" ) ||
+		!token.Icmp( "addBilinear" ) ||
 		!token.Icmp( "scale" ) ||
 		!token.Icmp( "invertAlpha" ) ||
 		!token.Icmp( "invertColor" ) ||

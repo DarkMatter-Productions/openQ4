@@ -1,0 +1,7 @@
+skin skins/openq4/awakening/tank
+{
+	models/monsters/tank/tank				models/openq4/awakening/tank/armour
+	models/monsters/tank/tank_launcherbreak	models/openq4/awakening/tank/armour
+	models/monsters/tank/tank_chestbreak		models/openq4/awakening/tank/armour
+	models/monsters/tank/tank_skull			models/openq4/awakening/tank/window
+}

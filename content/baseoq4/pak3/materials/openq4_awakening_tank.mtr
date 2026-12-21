@@ -1,0 +1,45 @@
+// All three metal surfaces share UVs. The white parts of the mask subtract
+// the old paint, leaving the installed face, cables and organs. Keep the
+// 2048-wide layer first so the engine resamples only the smaller source.
+models/openq4/awakening/tank/armour
+{
+	noselfshadow
+	collision
+	materialImage models/vehicles/strogg_flyer/strogg_flyer_lo_hit.tga
+
+	diffusemap	addBilinear( models/openq4/awakening/tank/armour_d.jpg, invertColor( add( invertColor( models/monsters/tank/tank_d.tga ), models/openq4/awakening/tank/mask.jpg ) ) )
+	bumpmap		addnormals( models/monsters/tank/tank_local.tga, heightmap( models/openq4/awakening/tank/armour_h.jpg, 1.6 ) )
+	specularmap	addBilinear( models/openq4/awakening/tank/armour_s.jpg, scale( models/monsters/tank/tank_s.tga, 0.48, 0.48, 0.48, 0 ) )
+
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/tank/lamps.jpg
+		rgb 0.85 + 0.15 * sintable[ time * 0.8 ]
+	}
+	{
+		if parm7 == 0
+		blend add
+		map models/monsters/tank/tank_glowpass.tga
+		rgb 0.62 + 0.28 * sintable[ time ]
+	}
+	inlineGuide corpseBurnEffect(models/monsters/corpseBurnEffect_sm.tga)
+}
+
+// The chest window comes away with the armour. Keep its light off the
+// underlying tissue so breaking the plate extinguishes the instrument.
+models/openq4/awakening/tank/window
+{
+	translucent
+	materialType glass
+	bumpmap models/monsters/tank/tank_skull_local.tga
+	diffusemap models/monsters/tank/tank_skull_d.tga
+	specularmap scale( models/monsters/tank/tank_skull_s.tga, 0.5, 0.5, 0.5, 1 )
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/tank/window.jpg
+		rgb 0.7 + 0.22 * sintable[ time ]
+	}
+	inlineGuide corpseBurnEffect(models/monsters/corpseBurnEffect_sm.tga)
+}

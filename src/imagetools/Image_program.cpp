@@ -352,13 +352,34 @@ static void R_SmoothNormalMap(byte* data, int width, int height) {
 }
 
 
-/*
-===================
-R_ImageAdd
+// addBilinear: keep the smaller colour layer's filtered appearance when
+// baked into a larger sheet. Sample at texel centres and clamp at the edges.
+// Do this in place so a 2K atlas doesn't need a second 16 MiB buffer.
+static void R_ImageAddBilinear( byte *dst, int width, int height, const byte *src, int srcWidth, int srcHeight ) {
+	const double dx = double( srcWidth ) / width;
+	const double dy = double( srcHeight ) / height;
+	for ( int y = 0; y < height; ++y ) {
+		const double v = Max( 0.0, ( y + 0.5 ) * dy - 0.5 );
+		const int y0 = int( v );
+		const float fy = float( v - y0 );
+		const byte *top = src + size_t( y0 ) * srcWidth * 4;
+		const byte *bottom = src + size_t( Min( y0 + 1, srcHeight - 1 ) ) * srcWidth * 4;
+		for ( int x = 0; x < width; ++x, dst += 4 ) {
+			const double u = Max( 0.0, ( x + 0.5 ) * dx - 0.5 );
+			const int x0 = int( u );
+			const float fx = float( u - x0 );
+			const size_t left = size_t( x0 ) * 4;
+			const size_t right = size_t( Min( x0 + 1, srcWidth - 1 ) ) * 4;
+			for ( int c = 0; c < 4; ++c ) {
+				const float a = top[left+c] + fx * ( top[right+c] - top[left+c] );
+				const float b = bottom[left+c] + fx * ( bottom[right+c] - bottom[left+c] );
+				dst[c] = byte( Min( 255, dst[c] + int( a + fy * ( b - a ) + 0.5f ) ) );
+			}
+		}
+	}
+}
 
-===================
-*/
-static void R_ImageAdd(byte* data1, int width1, int height1, byte* data2, int width2, int height2) {
+static void R_ImageAdd(byte* data1, int width1, int height1, byte* data2, int width2, int height2, bool bilinear) {
 	if (data1 == NULL || data2 == NULL || width1 <= 0 || height1 <= 0 || width2 <= 0 || height2 <= 0 ||
 		(int64)width1 * height1 * 4 > 0x7FFFFFFF) {
 		return;
@@ -369,6 +390,10 @@ static void R_ImageAdd(byte* data1, int width1, int height1, byte* data2, int wi
 
 	// resample pic2 to the same size as pic1
 	if (width2 != width1 || height2 != height1) {
+		if (bilinear) {
+			R_ImageAddBilinear(data1, width1, height1, data2, width2, height2);
+			return;
+		}
 		newMap = R_Dropsample(data2, width2, height2, width1, height1);
 		if (newMap == NULL) {
 			return;
@@ -540,7 +565,8 @@ static bool R_ParseImageProgram_r(idLexer& src, byte** pic, int* width, int* hei
 		return true;
 	}
 
-	if (!token.Icmp("add")) {
+	const bool bilinear = !token.Icmp("addBilinear");
+	if (bilinear || !token.Icmp("add")) {
 		byte* pic2 = NULL;
 		int		width2, height2;
 
@@ -563,7 +589,7 @@ static bool R_ParseImageProgram_r(idLexer& src, byte** pic, int* width, int* hei
 		// process it
 		if (pic) {
 			if (*pic && pic2 && width && height) {
-				R_ImageAdd(*pic, *width, *height, pic2, width2, height2);
+				R_ImageAdd(*pic, *width, *height, pic2, width2, height2, bilinear);
 			}
 			if (pic2) {
 				R_StaticFree(pic2);

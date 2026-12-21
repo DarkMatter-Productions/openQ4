@@ -269,6 +269,41 @@ def check_retch() -> None:
 
 def check_tank() -> None:
     source = read("src/game/awakening/ai/Monster_Tank.cpp")
+    for event in ("Spawn", "Restore"):
+        require(function_body(source, f"void riMonsterTank::{event}(", "Monster_Tank.cpp"),
+                "ApplyArmourSkin();", f"riMonsterTank::{event}")
+    skin = function_body(source, "void riMonsterTank::ApplyArmourSkin(", "Monster_Tank.cpp")
+    for guard in ("gameLocal.isMultiplayer", "!FS_AwakeningActive()", "GetSkin()", 'spawnArgs.GetString( "skin" )',
+                  '"models/monsters/tank/tank.md5mesh"'):
+        require(skin, guard, "Tank skin scope")
+    # HideSurface looks up the original mesh shaders, even after skinning.
+    pack = "content/baseoq4/pak3/"
+    remap = read(pack + "skins/openq4_awakening_tank.skin")
+    material = read(pack + "materials/openq4_awakening_tank.mtr")
+    require(skin, 'FindSkin( "skins/openq4/awakening/tank", false )', "Tank skin")
+    require(remap, "skin skins/openq4/awakening/tank", "Tank skin")
+    # Keep the full-size sheets first. The installed face and chest would
+    # otherwise resolve to the smaller map or show nearest-neighbour blocks.
+    for layer in ("armour_d", "armour_s"):
+        require(material, f"addBilinear( models/openq4/awakening/tank/{layer}.jpg,", "Tank layer filtering")
+    pairs = [line.split() for line in remap.splitlines()]
+    for part in ("tank", "tank_chestbreak", "tank_launcherbreak", "tank_skull"):
+        shader = f"models/monsters/tank/{part}"
+        target = "models/openq4/awakening/tank/" + ("window" if part == "tank_skull" else "armour")
+        if [shader, target] not in pairs:
+            raise AssertionError(f"Tank skin lost {shader}")
+        require(material, target + "\n{", "Tank material")
+        if part != "tank":
+            require(source, f'"{shader}"', "Tank break surface")
+    for name, size in (("armour_d", 2048), ("armour_h", 1024), ("armour_s", 1024),
+                       ("mask", 512), ("lamps", 512), ("window", 128)):
+        image = f"models/openq4/awakening/tank/{name}.jpg"
+        require(material, image, "Tank material")
+        # Baseline JPEG frame, 8-bit, three components. A one-channel JPEG
+        # aborts level loading in the game's jpeg-6 decoder.
+        frame = b"\xff\xc0\x00\x11\x08" + size.to_bytes(2, "big") * 2 + b"\x03"
+        if frame not in (ROOT / pack / image).read_bytes():
+            raise AssertionError(f"{image}: expected a {size}x{size} colour JPEG")
     require(source, "TANK_DAMAGED_ROCKET_ACCURACY = 10.0f;", "Monster_Tank.cpp")
     breaks = function_body(source, "void riMonsterTank::BreakPart(", "Monster_Tank.cpp")
     require_order(breaks, ("HideSurface( surface );", '"fx_railgun_explode"', "actionRocketAttack.fl.disabled = true;"),
