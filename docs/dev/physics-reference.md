@@ -2269,9 +2269,12 @@ open after it:
   Windows) and raised Windows `joint-stretch` from 18 to 36 frames. Both
   guards were unneeded once `SolveBoxedPGS` restored `diagonal > 0.0f`.
 
-Still open under PHYS-06 only: the project owner's in-motion visual review and
-default-promotion decision for `g_enhancedPhysics`, plus macOS, Android and
-ARM64 hardware runs.
+**Decision, 21 December 2026: `g_enhancedPhysics` promoted to default `1`.**
+Following the Round 6 Windows x64 and Linux x64 qualification and visual plate
+review, the project owner promoted `g_enhancedPhysics` to default `1` for fresh
+profiles. Upgraded profiles keep any saved explicit choice, and `0` remains the
+supported unchanged legacy fallback. Still open under PHYS-06: macOS, Android
+and real ARM64 hardware runs.
 
 **Measured and not kept in the third round.** Each of these was built, run
 and reverted; the numbers are why.

@@ -14,9 +14,9 @@ contact persistence, warm starting, island sleeping or continuous collision. The
 enhanced mode replaces that with a more stable and more realistic simulation that
 is also cheaper to run. Every item honors three product rules:
 
-1. **One option.** A single archived CVar, `g_enhancedPhysics` (default `0`
-   until PHYS-06 promotes it), with one localized Settings row, turns the whole
-   enhancement on. There are no separate player-facing sub-options; any tuning
+1. **One option.** A single archived CVar, `g_enhancedPhysics` (promoted to
+   default `1` on 21 December 2026; upgraded profiles keep saved explicit
+   choices), with one localized Settings row, turns the whole enhancement on. There are no separate player-facing sub-options; any tuning
    CVars are cheat-protected developer controls. `0` runs the legacy code path
    unchanged: the same code, results and save bytes as before this work, which
    a deterministic replay against the pre-change binary proves.
@@ -32,10 +32,11 @@ is also cheaper to run. Every item honors three product rules:
 
 ## PHYS completion checkpoints
 
-**Estimate: 96%; 5/6 tasks closed (21 December 2026).** PHYS-01 through PHYS-05
-are closed. The enhanced solver is implemented behind `g_enhancedPhysics`
-(default `0`) with its Settings row, telemetry, workloads and harnesses; legacy
-mode still replays every pre-change workload digest bit-for-bit identically.
+**Estimate: 98%; 5/6 tasks closed (21 December 2026).** PHYS-01 through PHYS-05
+are closed. The enhanced solver is implemented and **promoted to default `1`**
+for fresh profiles behind `g_enhancedPhysics` (upgraded profiles keep their
+saved choice, and `0` remains the supported unchanged legacy fallback, still
+replaying every pre-change workload digest bit-for-bit identically).
 
 **The sixth round (21 December 2026) resolved the remaining solver defects,
 worst-frame CPU overruns and behavior-envelope gaps across Windows x64 and
@@ -65,11 +66,11 @@ nine coverage cases and seven integration checks pass on both platforms, all
 six scripted set pieces and 240 Hz presentation checks pass, and updated
 side-by-side visual stills were reviewed.
 
-**What is open (PHYS-06 only).** The project owner's in-motion visual review
-and promotion decision on flipping `g_enhancedPhysics` default from `0` to `1`,
-plus macOS, Android and ARM64 hardware checks. **The default stays `0` until
-the project owner signs off.** Each note and discarded experiment is recorded
-in the
+**What is open (PHYS-06 only).** The project owner promoted `g_enhancedPhysics`
+to **default `1`** on 21 December 2026 after reviewing the Round 6 Windows x64
+and Linux x64 qualification results and side-by-side visual plates. Only macOS,
+Android and real ARM64 hardware verification remain open under PHYS-06. Each
+note and discarded experiment is recorded in the
 [physics reference](../physics-reference.md#known-defects-and-what-was-tried).
 
 | Task / state | Completed points and evidence | Remaining completion subpoints |
@@ -79,7 +80,7 @@ in the
 | PHYS-03 — Closed (21 December 2026) | Warm-started boxed PGS over auxiliary constraints with exact-LCP fallback, bounded joint correction and position-only tree recovery, exact feature gaps, quiet-pose sleeping, animated velocity inheritance, momentum-preserving energy guard and frictionless no-bounce impacts. Sixth round resolved corpse creep (post-solve free-figure tangential CoM creep resistance along loaded support normals), static corner wedging (exact static `freshStop` retention + `DampZeroFractionStopsEnhanced` closing-velocity and repeated-stop damping) and `SolveBoxedPGS` small-diagonal precision (`diagonal > 0.0f`, returning Putra heavy stretch to 1.325 on both platforms). CPU floors beat legacy on total, P99 and worst frame on both platforms: Windows `sp-ragdolls` 54.71 ms vs 69.62 (-21 %, max 0.546 vs 0.673, 363 vs 362 AF steps), `mp-frags` 947.4 vs 1,115.0 ms (-15 %, max 3.768 vs 4.302); Linux `sp-ragdolls` 72.37 vs 79.35 ms (-9 %, max 0.652 vs 0.711). All AF defect repros pass on Windows and Linux (`sliding-corpses` 0.0 drift, `stuck-limbs` 0 pierced / 0 embedded across 18 corpses vs legacy 1 pierced on Linux, `joint-stretch` 18 frames / 24.36 peak vs 118 / 76.2 on Windows and 10 frames vs 50 on Linux, `placed-ragdolls` 0 pierced / 0 awake). Side-by-side visual plates reviewed. | None (promotion motion review tracked in PHYS-06). |
 | PHYS-04 — Closed (21 December 2026) | Per-frame cumulative impulse guard (`af_enhancedImpulseGuard`) and telemetry. All seven `physics_envelope.py` scenes pass on the sixth round's final solver on Windows x64 (57/57): `ai` common start (11/11; `vehicle-bump` 0 stretched frames, `rocket-splash`/`grenade-splash` 17 stretched frames vs 149, `grenade-splash-falling` 2 vs 44, `dmg-splash` 68 vs 202), `moveables` (9/9), `moveables-flat` (9/9), `crates-flat` (3/3), `barrels-flat` (3/3), `awakening` `q4xbase` (11/11; `grenade-splash` 3 stretched frames vs 71, `dmg-splash` 36 vs 141) and `mp --stagings 6` (11/11; `machinegun-falling` 1 stretched frame vs 91, `grenade-splash-falling` 9 vs 141). Linux x64 `ai` common start passes 11/11 (`dmg-splash` peak stretch 34.0 vs 69.6, 61 frames vs 166). `physics_coverage.py` passes 9/9 on both Windows x64 and Linux x64 (Putra heavy 1.325 on both). `physics_campaign.py` passes all 6/6 scripted set pieces and all 30 runnable maps of the stock chain (`game/waste` `outside_world` 0, down from 139; total `outside_world` 2 matching legacy; `game/mcc_2` hits the unrelated pre-existing OpenGL vertex-cache fatal). | None. |
 | PHYS-05 — Closed (16 November 2026; re-verified 21 December 2026) | `physics_integration.py` passes all seven checks on Windows x64 and Linux x64 on the sixth round's final solver: saves load across modes both ways and in their own mode; clients follow a listen server's mode both ways; an MVD recorded on an enhanced server plays to its end in enhanced mode on a legacy client; a legacy client follows an enhanced dedicated server. `presentation_look_runtime.py` at 240 Hz passes ragdoll, debris and death-camera interpolation in enhanced mode (96.9–99.8 % `afBlends`, `gameplayInDraws: 0`). Dedicated servers run enhanced mode cleanly without renderer dependencies (including Linux x64 and emulated AArch64). | None. A physical 240/360 Hz display remains HF-07/HF-08's gate, not this item's. |
-| PHYS-06 — Partial | Full Windows x64 and Linux x64 Round 6 qualification complete on the exact final code: all SP and MP workloads beat legacy on total CPU (and Windows worst frames meet budget across `sp-ragdolls`, `sp-explosion`, `sp-setpiece`, `sp-stacks` and `mp-frags`, with sub-0.1 ms first-step margins on Windows `sp-flatstacks` and Linux `sp-stacks`/`sp-setpiece`), all 7 envelope scenes, 8/8 defects, 9/9 coverage, 7/7 integration, 6/6 set pieces, 240 Hz presentation and native solver tests pass. Updated Round 6 side-by-side visual plates (`sp-visual`, `sp-visual-rigid`) generated and verified. **Default remains `0`** pending the project owner's visual/in-motion sign-off and promotion decision. | Project owner's visual/in-motion review and decision on flipping `g_enhancedPhysics` default from `0` to `1` (upgraded profiles keep explicit saved choices and `0` stays supported). macOS, Android and real ARM64 hardware verification. |
+| PHYS-06 — Partial | Full Windows x64 and Linux x64 Round 6 qualification complete on the exact final code: all SP and MP workloads beat legacy on total CPU (and Windows worst frames meet budget across `sp-ragdolls`, `sp-explosion`, `sp-setpiece`, `sp-stacks` and `mp-frags`, with sub-0.1 ms first-step margins on Windows `sp-flatstacks` and Linux `sp-stacks`/`sp-setpiece`), all 7 envelope scenes, 8/8 defects, 9/9 coverage, 7/7 integration, 6/6 set pieces, 240 Hz presentation and native solver tests pass. Updated Round 6 side-by-side visual plates (`sp-visual`, `sp-visual-rigid`) reviewed. **Decision, 21 December 2026: `g_enhancedPhysics` promoted to default `1`** for fresh profiles; upgraded profiles keep explicit saved choices and `0` remains the supported unchanged legacy fallback. | macOS, Android and real ARM64 hardware verification. |
 
 ## PHYS task evidence and acceptance
 

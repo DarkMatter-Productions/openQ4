@@ -548,7 +548,7 @@ idCVar af_showInertia(				"af_showInertia",			"0",			CVAR_GAME | CVAR_BOOL, "sho
 idCVar af_showVelocity(				"af_showVelocity",			"0",			CVAR_GAME | CVAR_BOOL, "show the velocity of each body" );
 idCVar af_showActive(				"af_showActive",			"0",			CVAR_GAME | CVAR_BOOL, "show tree-like structures of articulated figures not at rest" );
 idCVar af_testSolid(				"af_testSolid",				"1",			CVAR_GAME | CVAR_BOOL, "test for bodies initially stuck in solid" );
-idCVar g_enhancedPhysics(			"g_enhancedPhysics",		"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "enhanced rigid-body and ragdoll physics (0 = legacy simulation); applies at the next map load" );
+idCVar g_enhancedPhysics(			"g_enhancedPhysics",		"1",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "enhanced rigid-body and ragdoll physics (0 = legacy simulation); applies at the next map load" );
 idCVar rb_enhancedIterations(		"rb_enhancedIterations",	"8",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: contact solver iterations per rigid-body step", 1, 64 );
 idCVar rb_enhancedMargin(			"rb_enhancedMargin",		"1",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: speculative contact distance beyond the step's motion" );
 idCVar rb_enhancedFrictionScale(	"rb_enhancedFrictionScale",	"3",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: Coulomb friction per unit of a body's contact friction (clamped to 0.05..1.2)" );

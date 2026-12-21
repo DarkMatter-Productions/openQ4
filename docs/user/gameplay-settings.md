@@ -318,9 +318,9 @@ seta g_corpseRemoveDelayMP -1
 
 ### Enhanced physics
 
-**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off; thrown crates and barrels tumble instead of sliding upright. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding, and a stack that is bumped there may fall over where the original leaves it standing. On Windows and Linux it costs no more processor time than the original in the measured scenes and about half as much where piles of objects used to keep each other awake. The option is off by default while its last checks are finished and until it has been reviewed in play.
+**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off; thrown crates and barrels tumble instead of sliding upright. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding, and a stack that is bumped there may fall over where the original leaves it standing. On Windows and Linux it uses less processor time than the original across all measured single-player and multiplayer scenes, and about half as much where piles of objects used to keep each other awake.
 
-It is off by default; off runs the original physics exactly. A change takes effect from the next map or loaded save. In multiplayer the server's setting applies to everyone, and a demo plays back with the setting it was recorded with.
+It is **on by default** for fresh profiles (`g_enhancedPhysics 1`). Upgraded profiles keep their saved choice, and setting `g_enhancedPhysics 0` runs the original physics unchanged. A change takes effect from the next map or loaded save. In multiplayer the server's setting applies to everyone, and a demo plays back with the setting it was recorded with.
 
 ### Classic dynamic lights
 
@@ -385,7 +385,7 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `g_corpseRemoveDelaySP` | `0` | Single-player corpse delay in seconds; `0` twice the original timing, `-1` never. |
 | `g_corpseRemoveDelayMP` | `0` | Multiplayer corpse delay in seconds; `0` twice the original timing, `-1` never. |
 | `g_corpseSink` | `0` | `0` dissolve, `1` sink as a ragdoll, `2` sink without ragdoll. |
-| `g_enhancedPhysics` | `0` | `1` uses the enhanced ragdoll and object physics from the next map; multiplayer follows the server. |
+| `g_enhancedPhysics` | `1` | `1` uses the enhanced ragdoll and object physics from the next map (`0` restores legacy simulation); multiplayer follows the server. |
 | `g_classicDynamicLights` | `1` | Dynamic lights on muzzle flashes, bright projectiles and explosions. |
 | `g_classicDynamicLightScale` | `1` | Radius of those lights, `0.25` to `4`. |
 | `g_flashlightBeam` | `1` | Characters' visible flashlight beams: `1` widen to the light's reach and stop at walls, `0` the original thin beam. **New in 0.15.0.** |

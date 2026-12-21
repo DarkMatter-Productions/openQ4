@@ -37,7 +37,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [iOS and visionOS (IOS)](#ios-ipados-and-visionos) | 68% | 0 / 6 | macOS CI Xcode runs, author signoff, real Apple hardware qualification |
 | [User interface (UI)](#new-user-interface) | 31% | 2 / 11 | Toolkit, editor, migration and seven gates |
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
-| [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 96% | 5 / 6 | Owner motion review, default promotion decision, macOS/Android/ARM64 |
+| [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 98% | 5 / 6 | macOS, Android and real ARM64 hardware verification |
 | [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
 | [Audio and voice (AUD)](#audio-and-voice) | 80% | 0 / 7 | Listening, device and subtitle checks |
 | [Controller (PAD)](#controller-experience) | 75% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
@@ -220,7 +220,7 @@ Checkpoints, acceptance and evidence: [roadmap/retail-and-campaigns.md](roadmap/
 
 ## Rigid-body and ragdoll physics
 
-Enhanced physics is implemented opt-in (`g_enhancedPhysics 0` runs the unchanged legacy path with bit-for-bit identical workload digests); PHYS-01 through PHYS-05 are closed across Windows x64 and Linux x64. Open: the project owner's in-motion visual review, the default promotion decision (`0` vs `1`), and macOS/Android/ARM64 verification.
+Enhanced physics is **default-on** (`g_enhancedPhysics 1` for fresh profiles, promoted 21 December 2026; upgraded profiles keep saved choices and `0` runs the unchanged legacy path with bit-for-bit identical workload digests); PHYS-01 through PHYS-05 are closed across Windows x64 and Linux x64. Open: macOS, Android and real ARM64 hardware verification.
 
 - **PHYS-06** Promotion. *P2, partial.*
 
