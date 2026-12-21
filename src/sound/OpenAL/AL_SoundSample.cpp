@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../SoundMemoryClass.h"
 #include "../SoundQueue.h"
 #include "../SoundSampleRepeat.h"
+#include "../SoundRadioFilter.h"
 static_assert( SoundVorbisStream::ChunkFrames == SOUND_QUEUE_DECODE_FRAMES,
 	"voice queues fill a buffer in decoder-sized reads" );
 static_assert( SoundVorbisStream::ChunkFrames * 6 * sizeof( short ) == SOUND_QUEUE_BUFFER_BYTES,
@@ -643,6 +644,7 @@ idSoundSample_OpenAL::idSoundSample_OpenAL()
 {
 	pendingDecode = NULL;
 	deferStreamEnvelope = false;
+	skipOpenALUpload = false;
 	timestamp = FILE_NOT_FOUND_TIMESTAMP;
 	loaded = false;
 	neverPurge = false;
@@ -910,6 +912,21 @@ void idSoundSample_OpenAL::LoadResource()
 		return;
 	}
 
+	if( SoundRadioFilter_IsRadioSampleName( GetName() ) )
+	{
+		if( LoadRadioResource() )
+		{
+			if( !skipOpenALUpload )
+			{
+				CreateOpenALBuffer();
+			}
+			return;
+		}
+		if( soundMemoryRejected != refusedAtStart ) { FreeData(); return; }
+		MakeDefault();
+		return;
+	}
+
 	loaded = false;
 
 	idList< idStr > sampleVariants;
@@ -987,7 +1004,10 @@ void idSoundSample_OpenAL::LoadResource()
 			//}
 
 			// upload PCM data to OpenAL
-			CreateOpenALBuffer();
+			if( !skipOpenALUpload )
+			{
+				CreateOpenALBuffer();
+			}
 
 			return;
 		}
@@ -2432,7 +2452,8 @@ failure, takes the normal synchronous probe.
 void idSoundSample_OpenAL::LoadResourceAsync()
 {
 	FinishDecode();
-	if( !s_asyncSampleDecode.GetBool() || s_noSound.GetBool() || idStr::Icmpn( GetName(), "_default", 8 ) == 0 )
+	if( !s_asyncSampleDecode.GetBool() || s_noSound.GetBool() || idStr::Icmpn( GetName(), "_default", 8 ) == 0 ||
+		SoundRadioFilter_IsRadioSampleName( GetName() ) )
 	{
 		LoadResource();
 		return;
@@ -2609,6 +2630,98 @@ bool idSoundSample_OpenAL::FinishOggLoad( const int channels, const int sampleRa
 	buffers[0].numSamples = playLength;
 	buffers[0].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( buffers[0].buffer );
 
+	return true;
+}
+
+/*
+========================
+idSoundSample_OpenAL::LoadRadioResource
+
+Synthesizes a derived mono 16-bit PCM sample shaped with retail Quake 4's
+helmet/radio voice chain from the base sample named before SOUND_RADIO_SAMPLE_SUFFIX.
+========================
+*/
+bool idSoundSample_OpenAL::LoadRadioResource()
+{
+	const std::string_view baseView = SoundRadioFilter_StripSampleName( GetName() );
+	idStr baseName;
+	baseName.Append( baseView.data(), static_cast<int>( baseView.size() ) );
+	if( baseName.Length() == 0 )
+	{
+		return false;
+	}
+
+	idSoundSample_OpenAL dry;
+	dry.SetName( baseName.c_str() );
+	dry.keepPayload = true;
+	dry.skipOpenALUpload = true;
+	dry.LoadResource();
+	if( !dry.loaded || dry.IsDefault() || dry.IsStreamed() || dry.buffers.Num() != 1 || dry.buffers[0].buffer == NULL )
+	{
+		dry.FreeData();
+		return false;
+	}
+	if( dry.format.basic.formatTag == idWaveFile::FORMAT_ADPCM )
+	{
+		void* decoded = dry.buffers[0].buffer;
+		uint32 decodedLen = dry.buffers[0].bufferSize;
+		if( dry.MS_ADPCM_decode( reinterpret_cast<uint8**>( &decoded ), &decodedLen ) < 0 )
+		{
+			dry.FreeData();
+			return false;
+		}
+		dry.buffers[0].buffer = decoded;
+		dry.buffers[0].bufferSize = static_cast<int>( decodedLen );
+		dry.totalBufferSize = static_cast<int>( decodedLen );
+		dry.format.basic.formatTag = idWaveFile::FORMAT_PCM;
+		dry.format.basic.bitsPerSample = 16;
+		dry.format.basic.blockSize = dry.format.basic.numChannels * 2;
+		dry.format.basic.avgBytesPerSec = dry.format.basic.samplesPerSec * dry.format.basic.blockSize;
+	}
+	if( dry.format.basic.formatTag != idWaveFile::FORMAT_PCM || dry.format.basic.bitsPerSample != 16 )
+	{
+		dry.FreeData();
+		return false;
+	}
+
+	const int srcChannels = dry.NumChannels();
+	const int srcRate = dry.SampleRate();
+	const int frameBytes = Max( 1, srcChannels * static_cast<int>( sizeof( int16 ) ) );
+	const int srcFrames = dry.buffers[0].bufferSize / frameBytes;
+	std::vector<int16_t> filtered;
+	const bool ok = SoundRadioFilter_Process( static_cast<const int16_t*>( dry.buffers[0].buffer ), srcFrames, srcChannels, srcRate, filtered );
+	const ID_TIME_T srcTimestamp = dry.timestamp;
+	dry.FreeData();
+	if( !ok || filtered.empty() || filtered.size() > static_cast<size_t>( idMath::INT_MAX / sizeof( int16_t ) ) )
+	{
+		return false;
+	}
+
+	const int outBytes = static_cast<int>( filtered.size() * sizeof( int16_t ) );
+	void* outBuf = AllocBuffer( outBytes, GetName() );
+	if( outBuf == NULL )
+	{
+		return false;
+	}
+	memcpy( outBuf, filtered.data(), static_cast<size_t>( outBytes ) );
+
+	memset( &format, 0, sizeof( format ) );
+	format.basic.formatTag = idWaveFile::FORMAT_PCM;
+	format.basic.numChannels = 1;
+	format.basic.samplesPerSec = srcRate;
+	format.basic.bitsPerSample = 16;
+	format.basic.blockSize = sizeof( int16_t );
+	format.basic.avgBytesPerSec = format.basic.samplesPerSec * format.basic.blockSize;
+
+	playBegin = 0;
+	playLength = static_cast<int>( filtered.size() );
+	totalBufferSize = outBytes;
+	buffers.SetNum( 1 );
+	buffers[0].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( outBuf );
+	buffers[0].bufferSize = outBytes;
+	buffers[0].numSamples = playLength;
+	timestamp = srcTimestamp;
+	loaded = true;
 	return true;
 }
 

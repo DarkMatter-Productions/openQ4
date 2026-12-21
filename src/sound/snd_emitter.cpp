@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "snd_local.h"
 #include "SoundDialogue.h"
+#include "SoundRadioFilter.h"
 #include "../framework/declLipSync.h"
 
 idCVar s_singleEmitter( "s_singleEmitter", "0", CVAR_INTEGER, "mute all sounds but this emitter" );
@@ -653,7 +654,10 @@ static const rvDeclLipSync* SoundHelmetLipSync( const char* shaderName, const ch
 // status, when asked for, says why there is no text.
 static const char* SoundTranscriptText( const idSoundShader* shader, const idSoundSample* sample, bool leadin, SoundTranscript* status ) {
 	const bool single = shader->GetNumEntries() == 1 && leadin;
-	idStr key = sample->GetName(); key.StripFileExtension();
+	const std::string_view baseSample = SoundRadioFilter_StripSampleName( sample->GetName() );
+	idStr key;
+	key.Append( baseSample.data(), static_cast<int>( baseSample.size() ) );
+	key.StripFileExtension();
 	idStr authoredSample( "subtitle/" ); authoredSample += key;
 	idStr authoredShader( "subtitle/" ); authoredShader += shader->GetName();
 	const char* authoredNames[2] = { authoredSample.c_str(), single ? authoredShader.c_str() : NULL };
@@ -1728,7 +1732,9 @@ static void SoundLogSpeechStart( const idSoundChannel* chan )
 	const bool authored = ( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0;
 	const bool dialogue = SoundIsDialogue( music, authored, sample->GetName() );
 	const bool radio = IsRadioChatterChannel( chan );
-	idStr key = sample->GetName();
+	const std::string_view baseSample = SoundRadioFilter_StripSampleName( sample->GetName() );
+	idStr key;
+	key.Append( baseSample.data(), static_cast<int>( baseSample.size() ) );
 	key.StripFileExtension();
 	const bool declared = SoundDeclaredLipSync( shader->GetName() ) != NULL || SoundDeclaredLipSync( key.c_str() ) != NULL;
 	if( !dialogue && !authored && !radio && !declared && ( flags & SSF_VO ) == 0 )
@@ -1912,6 +1918,14 @@ int idSoundEmitterLocal::StartSound( const idSoundShader* shader, const s_channe
 	// explicit playback request; never substitute a permanently cached beep.
 	if( !leadinSample->IsLoaded() ) leadinSample->LoadResource();
 	if( !leadinSample->IsLoaded() ) return 0;
+	if( ( chanParms.soundShaderFlags & SSF_RADIO_VOICE ) != 0 && !leadinSample->IsDefault() && !leadinSample->IsStreamed() )
+	{
+		idSoundSample* radioSample = soundSystemLocal.LoadRadioSample( leadinSample );
+		if( radioSample != NULL )
+		{
+			leadinSample = radioSample;
+		}
+	}
 	// Wall-clock, like the low-memory trim that reads it: worlds keep their own clocks.
 	const int playedNow = Max( 1, Sys_Milliseconds() );
 	leadinSample->SetLastPlayedTime( playedNow );

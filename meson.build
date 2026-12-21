@@ -1418,6 +1418,14 @@ if get_option('build_native_tests')
   )
   test('openq4-sound-dialogue', openq4_sound_dialogue_test, timeout: 30)
 
+  openq4_sound_radio_filter_test = executable(
+    'openq4-sound-radio-filter-test',
+    files('tools/tests/native/SoundRadioFilterTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-sound-radio-filter', openq4_sound_radio_filter_test, timeout: 30)
+
   openq4_sound_output_recovery_test = executable(
     'openq4-sound-output-recovery-test',
     files('tools/tests/native/SoundOutputRecoveryTest.cpp'),

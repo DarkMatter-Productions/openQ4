@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "SoundRestart.h"
 #include "SoundMemoryTrim.h"
 #include "SoundCapture.h"
+#include "SoundRadioFilter.h"
 #include "VoiceChat.h"
 #include <algorithm>
 
@@ -1477,6 +1478,55 @@ idSoundSample* idSoundSystemLocal::LoadSample( const char* name )
 	}
 
 	return sample;
+}
+
+/*
+========================
+idSoundSystemLocal::LoadRadioSample
+
+Returns a cached derived sample with retail Quake 4's helmet/radio voice chain
+applied to drySample, synthesizing and uploading it on first use.
+========================
+*/
+idSoundSample* idSoundSystemLocal::LoadRadioSample( const idSoundSample* drySample )
+{
+	if( drySample == NULL || drySample->IsDefault() || drySample->IsStreamed() )
+	{
+		return NULL;
+	}
+	if( SoundRadioFilter_IsRadioSampleName( drySample->GetName() ) )
+	{
+		return const_cast<idSoundSample*>( drySample );
+	}
+	const std::string radioName = SoundRadioFilter_MakeSampleName( drySample->GetName() );
+	idStr canonical( radioName.c_str() );
+	const int hashKey = idStr::Hash( canonical );
+	for( int i = sampleHash.First( hashKey ); i != -1; i = sampleHash.Next( i ) )
+	{
+		if( idStr::Cmp( samples[i]->GetName(), canonical ) == 0 )
+		{
+			samples[i]->SetLevelLoadReferenced();
+			if( !insideLevelLoad )
+			{
+				samples[i]->SetNeverPurge();
+			}
+			if( !samples[i]->IsLoaded() && !samples[i]->IsDecoding() )
+			{
+				samples[i]->LoadResource();
+			}
+			return samples[i]->IsLoaded() && !samples[i]->IsDefault() ? samples[i] : NULL;
+		}
+	}
+	idSoundSample* sample = new idSoundSample;
+	sample->SetName( canonical );
+	sample->SetLevelLoadReferenced();
+	sampleHash.Add( hashKey, samples.Append( sample ) );
+	if( !insideLevelLoad )
+	{
+		sample->SetNeverPurge();
+	}
+	sample->LoadResource();
+	return sample->IsLoaded() && !sample->IsDefault() ? sample : NULL;
 }
 
 /*

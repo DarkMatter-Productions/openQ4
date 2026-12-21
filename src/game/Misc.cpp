@@ -4318,7 +4318,7 @@ void idFuncRadioChatter::Event_Activate( idEntity *activator ) {
 			isDirectedAtPlayer = true;
 		}
 		if ( player ) {
-			player->StartSoundShader( shader, SND_CHANNEL_RADIO, SSF_GLOBAL, false, &length );
+			player->StartSoundShader( shader, SND_CHANNEL_RADIO, SSF_GLOBAL | Awakening_RadioFlags( sound ), false, &length );
 			time = MS2SEC( length + 150 );
 		}
 	}

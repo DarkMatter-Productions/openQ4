@@ -5470,8 +5470,11 @@ bool idAI::Speak( const char *lipsync, bool random ){
 	}
 	
 	// openQ4: an enemy's growls and taunts have no transcript; subtitles
-	// leave them out unless the words really are transcribed
-	const int speechFlags = team != AITEAM_MARINE ? SSF_CREATURE_SPEECH : 0;
+	// leave them out unless the words really are transcribed. Helmeted
+	// Awakening marines whose alpha dialogue was recorded dry also get
+	// retail Quake 4's helmet voice filter.
+	const int speechFlags = ( team != AITEAM_MARINE ? SSF_CREATURE_SPEECH : 0 ) |
+		Awakening_SpeechFlags( this, lipsync );
 	if ( head ) {
 		speakTime = head->StartLipSyncing( lipsync, speechFlags );
 	} else {

@@ -698,6 +698,113 @@ bool Awakening_UnwrittenLine( const char *sound ) {
 /*
 ===============================================================================
 
+	Helmeted marine and dry radio voice filtering
+
+	Retail Quake 4 runs helmeted marines' voices and radio chatter through its
+	helmet/radio voice chain (sound/vo/ai/marine_* /helmet/*). In The Awakening:
+	- PVT Toalson (redshirt1, glassMarine in m05_bio; tolson_RS in m04_prison)
+	  wears char_marinehead_helmet_tech and uses persona_marine_5_helmet's
+	  helmeted combat barks, while his 14 alpha vo_fox5_* dialogue takes were
+	  recorded dry.
+	- In m05_bio, Burleson's distress radio call (vo_viper1_johnvip) and
+	  Toalson's radio alert (vo_fox5_incom) were recorded dry with no radio
+	  effect (as were several alpha Mitchell/Tak/Markswell m05 radio takes if
+	  their re-voiced tracks are turned off).
+
+	Because openQ4 never bundles modified copies of alpha recordings, the sound
+	system applies retail Quake 4's measured radio/helmet filter at playback
+	when SSF_RADIO_VOICE is passed (SoundRadioFilter.h).
+
+===============================================================================
+*/
+
+static bool Awakening_SpeakerWearsHelmet( const idEntity *speaker ) {
+	if ( !speaker ) {
+		return false;
+	}
+	const char *headName = speaker->spawnArgs.GetString( "override_head", "" );
+	if ( !headName[ 0 ] ) {
+		headName = speaker->spawnArgs.GetString( "def_head", "" );
+	}
+	if ( headName[ 0 ] && idStr::FindText( headName, "helmet", false ) >= 0 ) {
+		return true;
+	}
+	const char *persona = speaker->spawnArgs.GetString( "def_persona", "" );
+	return persona[ 0 ] && idStr::FindText( persona, "helmet", false ) >= 0;
+}
+
+static bool Awakening_SoundAlreadyHelmetFiltered( const char *sound ) {
+	if ( !sound || !sound[ 0 ] ) {
+		return true;
+	}
+	// Re-voiced openQ4 takes already ship with their intended dry or radio mix.
+	if ( idStr::Icmpn( sound, "oq4_", 4 ) == 0 || Awakening_RevoicedSound( sound ) != sound ) {
+		return true;
+	}
+	// Retail helmeted combat barks end in "_h" and retail MCC1 helmet guard lines are vo_1_1_*.
+	const int len = idStr::Length( sound );
+	if ( ( len >= 2 && idStr::Icmp( sound + len - 2, "_h" ) == 0 ) ||
+		idStr::Icmpn( sound, "vo_1_1_", 7 ) == 0 ) {
+		return true;
+	}
+	const idSoundShader *shader = declManager->FindSound( sound, false );
+	if ( shader != NULL && shader->GetNumSounds() > 0 ) {
+		const char *sample = shader->GetSound( 0 );
+		if ( sample && idStr::FindText( sample, "/helmet/", false ) >= 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int Awakening_SpeechFlags( const idEntity *speaker, const char *speech ) {
+	if ( !Awakening_ContentRepairsActive() || !Awakening_SpeakerWearsHelmet( speaker ) ||
+		Awakening_SoundAlreadyHelmetFiltered( speech ) ) {
+		return 0;
+	}
+	return SSF_RADIO_VOICE;
+}
+
+// Verified dry alpha M05 radio chatter lines (measured against retail's radio
+// band: all carry full low-end below 500 Hz and no radio clicks). Re-voiced
+// oq4_* lines and already-filtered alpha takes (such as vo_vansen_hannfalsq)
+// are excluded so nothing is double-filtered.
+static const char *const awakeningDryRadioLines[] = {
+	"vo_viper1_johnvip",	// Burleson pleading for a medic for Viper squad (m05)
+	"vo_fox5_incom",		// Toalson: "Incoming Strogg!" (m05)
+	// Alpha M05 radio lines that are dry when their re-voice CVars are 0:
+	"vo_mitch_fieldgen",
+	"vo_tak_watchdek",
+	"vo_tak_dekstrss",
+	"vo_tak_moving5",
+	"vo_tak_holdtgt",
+	"vo_tak_wontmuch",
+	"vo_tak_evacdek",
+	"vo_tak_wecntget",
+	"vo_tak_almostshit",
+	"vo_tak_gotalok",
+	"vo_tak_keepmvcls",
+	"vo_tak_closingin",
+	"vo_tak_straussdsnt",
+	"vo_marks_marinesget",
+};
+
+int Awakening_RadioFlags( const char *sound ) {
+	if ( !sound || !sound[ 0 ] || !Awakening_ContentRepairsActive() ||
+		idStr::Icmpn( sound, "oq4_", 4 ) == 0 ) {
+		return 0;
+	}
+	for ( int i = 0; i < (int)( sizeof( awakeningDryRadioLines ) / sizeof( awakeningDryRadioLines[ 0 ] ) ); i++ ) {
+		if ( idStr::Icmp( sound, awakeningDryRadioLines[ i ] ) == 0 ) {
+			return SSF_RADIO_VOICE;
+		}
+	}
+	return 0;
+}
+
+/*
+===============================================================================
+
 	Map entities
 
 	The same slip in a map's own keys: a speaker or a character names a sound

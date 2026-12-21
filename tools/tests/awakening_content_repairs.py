@@ -523,6 +523,13 @@ def check_sources() -> dict[str, list[tuple[str, ...]]]:
     require(m05, "$redshirt2.isSpeaking() || $squadx1.isSpeaking() || $squadx2.isSpeaking()", "radioBattle1 waits")
     require(m05, 'args.Set( "def_persona", "persona_marine_5_helmet" );', "Toalson's persona")
     require(m05, 'args.Set( "override_head", args.GetString( "def_head" ) );', "Toalson keeps his helmet")
+    require(read(ROOT / "src/sound/sound.h"), "SSF_RADIO_VOICE", "runtime radio voice flag")
+    require(read(ROOT / "src/sound/snd_emitter.cpp"), "LoadRadioSample( leadinSample )", "sound radio filter hook")
+    require(read(ROOT / "src/game/ai/AI.cpp"), "Awakening_SpeechFlags( this, lipsync )", "helmeted marine speech flags")
+    require(read(ROOT / "src/game/Misc.cpp"), "Awakening_RadioFlags( sound )", "dry radio chatter flags")
+    repairs = read(ROOT / SOURCE)
+    require(repairs, '"vo_viper1_johnvip"', "M05 Viper squad distress radio line")
+    require(repairs, '"vo_fox5_incom"', "M05 Toalson radio alert")
 
     # The prison's revision 4.
     m04 = read(ROOT / "src/game/awakening/MissionM04.inl")

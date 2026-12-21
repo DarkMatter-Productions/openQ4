@@ -409,6 +409,28 @@ the late-activation guard. `source-integrity.json` also confirms that all nine
 audited installed inputs remain unchanged. The probes use scripted entry
 points and checkpoints; they do not replace a complete player-driven traversal.
 
+### Helmeted voice and M05 radio filtering — 21 December 2026
+
+- **Toalson's helmet voice:** PVT Toalson (`redshirt1`, `glassMarine` in M05;
+  `tolson_RS` in M04) wears `char_marinehead_helmet_tech` and uses retail
+  `persona_marine_5_helmet`'s helmeted combat barks (`sound/vo/ai/marine_5/helmet/*`),
+  while his alpha dialogue recordings (`vo_fox5_*`) were dry. `Awakening_SpeechFlags`
+  now passes `SSF_RADIO_VOICE` on dry lines spoken by helmeted Awakening marines,
+  and the sound system synthesizes a cached derived `|radio` sample using retail
+  Quake 4's measured helmet/radio chain (`SoundRadioFilter.h`) without altering
+  retail helmet copies or re-voiced tracks.
+- **M05 dry radio chatter:** Burleson's distress radio call (`vo_viper1_johnvip`)
+  and Toalson's radio alert (`vo_fox5_incom`), along with dry alpha M05 radio
+  takes when re-voiced CVars are disabled, now receive `SSF_RADIO_VOICE` via
+  `Awakening_RadioFlags` in `idFuncRadioChatter::Event_Activate`. Already-filtered
+  lines (`vo_vansen_hannfalsq`, re-voiced `oq4_*` radio takes) are left untouched.
+- **Verification:** `SoundRadioFilterTest` (39 checks), `SoundDialogueTest`,
+  `awakening_content_repairs.py`, and a live headless `game/m05_bio` probe
+  (`s_logSpeech 1`) confirming `|radio` synthesis on Toalson, `glassMarine`,
+  `vo_viper1_johnvip` and `vo_fox5_incom`, no double-filtering on retail helmet
+  barks or `vo_vansen_hannfalsq`/`oq4_vo_tak_gotalok`, and clean dry fallback
+  under `g_awakeningContentRepairs 0`.
+
 ## Remaining limits
 
 The alpha still contains missing media and abandoned ancillary callbacks.

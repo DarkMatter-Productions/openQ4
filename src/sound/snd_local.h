@@ -739,6 +739,7 @@ public:
 	void					FreeVoice( idSoundVoice* );
 
 	idSoundSample* 			LoadSample( const char* name );
+	idSoundSample* 			LoadRadioSample( const idSoundSample* drySample );
 
 	struct bufferContext_t
 	{

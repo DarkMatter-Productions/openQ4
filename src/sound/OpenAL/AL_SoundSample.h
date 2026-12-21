@@ -328,6 +328,7 @@ protected:
 	void			WriteAllSamples( const idStr& sampleName );
 	bool			LoadGeneratedSample( const idStr& name );
 	void			WriteGeneratedSample( idFile* fileOut );
+	bool			LoadRadioResource();
 
 	struct MS_ADPCM_decodeState_t
 	{
@@ -404,6 +405,8 @@ protected:
 	idStr					pendingDecodeName;
 	// Set only inside LoadResourceDeferringEnvelope.
 	bool					deferStreamEnvelope;
+	// Set on transient dry decoders used to synthesize derived radio-filtered samples.
+	bool					skipOpenALUpload;
 };
 
 /*

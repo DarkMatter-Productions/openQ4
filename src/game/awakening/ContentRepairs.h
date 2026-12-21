@@ -32,6 +32,14 @@ bool Awakening_SpeechNames( const char *speech, const char *&lipSync, const char
 // The recorded line a stale radio sound name refers to, or the name itself.
 const char *Awakening_RecordedLine( const char *sound );
 
+// Extra sound shader flags for Awakening speech (e.g. retail helmet voice
+// filtering on helmeted marines whose alpha lines were recorded dry).
+int Awakening_SpeechFlags( const idEntity *speaker, const char *speech );
+
+// Extra sound shader flags for Awakening radio chatter (retail radio filtering
+// on dry alpha radio lines that were never processed).
+int Awakening_RadioFlags( const char *sound );
+
 // What a dialogue key's value speaks: the line itself, or, when the value names
 // another of the speaker's dialogue keys (m01's talk replies), that key's line.
 const char *Awakening_DialogueValue( const idDict &args, const char *value );
