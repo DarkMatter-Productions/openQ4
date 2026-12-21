@@ -110,6 +110,16 @@ SETTLE_FRAMES = 150
 MODE_WAIT_FRAMES = {0: 30, 1: 60, 2: 90}
 CAPTURE_MODES = (0, 1, 2)
 
+# Keep everything except Hybrid shadows fixed. The second hard capture
+# tests that the fallback did not leave stale shadow state in the next draw.
+SHADOW_CASES = {
+    "hard": ("r_rtShadows 1", "r_rtLightRadius 0"),
+    "soft": ("r_rtShadows 1", "r_rtLightRadius 1"),
+    "raster": ("r_rtShadows 0", "r_rtLightRadius 1"),
+    "hard_again": ("r_rtShadows 1", "r_rtLightRadius 0"),
+}
+PRIMARY_SKY_CASES = ("primary", "primary_reference")
+
 # How closely the reported camera must match a locked view. setviewpos drops a
 # single-player camera onto a floor up to 16 units below the requested origin.
 VIEW_ORIGIN_TOLERANCE = 2.0
@@ -498,7 +508,10 @@ def parse_capture_log(log_text: str) -> dict[str, Any]:
             fields = text.split()
             section = None
             if len(fields) > 1:
-                section = int(fields[1]) if fields[1].isdigit() else fields[1] if fields[1] == "end" else None
+                if fields[1].isdigit():
+                    section = int(fields[1])
+                elif fields[1] == "end" or fields[1] in SHADOW_CASES or fields[1] in PRIMARY_SKY_CASES:
+                    section = fields[1]
             if section is not None:
                 parsed["captures"][section] = {
                     "view": None,
@@ -537,11 +550,13 @@ def parse_capture_log(log_text: str) -> dict[str, Any]:
             continue
         match = RT_SCENE_RE.search(text)
         if match:
+            accum = re.search(r"\baccumFrame=(\d+)", text)
             capture["rtScene"] = {
                 "instances": int(match.group(1)),
                 "materials": int(match.group(2)),
                 "lights": int(match.group(3)),
                 "emissiveTris": int(match.group(4)),
+                "accumFrame": int(accum.group(1)) if accum else None,
             }
             continue
         if text.startswith("Wrote screenshots/"):
@@ -557,6 +572,8 @@ def capture_cfg(
     reference_frames: int = 0,
     mp: bool = False,
     setup: list[str] | None = None,
+    check_shadows: bool = False,
+    check_sky: bool = False,
 ) -> list[str]:
     lines: list[str] = []
     if mp:
@@ -606,6 +623,19 @@ def capture_cfg(
             lines.append("r_rtReferenceAccumulate 0")
         lines += ["r_rayTracing 0", f"wait {MODE_WAIT_FRAMES[0]}"]
         lines += capture("end", closing_capture_name(scene_id))
+    if check_sky:
+        lines += ["r_rayTracing 2", "r_rtPrimaryRays 1"]
+        for case in PRIMARY_SKY_CASES:
+            # Exercise ordinary mode switches without hiding stale history
+            # behind a manual rtResetAccumulation.
+            lines += [f"r_rtReferenceAccumulate {int(case == 'primary_reference')}", "wait 32"]
+            lines += capture(case, f"{scene_id}_{case}.tga")
+        lines += ["r_rtReferenceAccumulate 0", "r_rtPrimaryRays 0"]
+    if check_shadows:
+        lines += ["r_rtAO 0", "r_rtReflections 0", "r_rtGI 0", "r_rtLitParticles 0", "r_rayTracing 1"]
+        for name, commands in SHADOW_CASES.items():
+            lines += [*commands, "wait 30"]
+            lines += capture(name, f"{scene_id}_{name}.tga")
     lines += [f"echo {DONE_MARKER}", "quit"]
     return lines
 
@@ -630,7 +660,14 @@ def capture_scene(
     runtime = Path(args.runtime)
     sid = scene["id"]
     viewpos = scene.get("viewpos")
-    cfg = capture_cfg(sid, viewpos, modes, args.settle_frames, reference_frames, scene["mp"], scene.get("setup"))
+    # Only frozen SP scenes can check that restoring a hard shadow repeats
+    # exactly. MP continues to animate even when the match is paused.
+    check_shadows = getattr(args, "check_shadows", False) and not scene["mp"]
+    check_lighting = getattr(args, "check_path_lighting", False)
+    check_sky = check_lighting and sid == "airdefense1_yard"
+    cfg = capture_cfg(
+        sid, viewpos, modes, args.settle_frames, reference_frames, scene["mp"], scene.get("setup"), check_shadows, check_sky
+    )
     extra = dict(RULE6_PROTOCOL_CVARS)
     extra.update(LOCKED_CAPTURE_CVARS)
     extra.update(MP_LOCK_CVARS if scene["mp"] else SP_FREEZE_CVARS)
@@ -723,6 +760,36 @@ def capture_scene(
             classic_stats = stats
         elif classic_stats is not None:
             mode_entry["comparisonVsClassic"] = compare_luminance(classic_stats, stats)
+            if check_lighting and mode == 2:
+                delta = mode_entry["comparisonVsClassic"]
+                if not delta["frameWithinThirdStop"] or delta["cellsOverOneStop"]:
+                    problems.append(f"Path Traced frame {delta['frameDeltaEV']:+.3f} EV, "
+                                    f"{delta['cellsOverOneStop']} cells outside one stop")
+
+    if check_sky and classic_stats is not None:
+        # The top right of the locked yard view is unobstructed portal sky.
+        # Whole-frame statistics can hide its loss behind bright foreground lights.
+        entry["primarySky"] = {}
+        for case in PRIMARY_SKY_CASES:
+            capture = parsed["captures"].get(case)
+            shot = shots_dir / f"{sid}_{case}.tga"
+            if not capture or not capture["screenshotWritten"] or not shot.is_file():
+                problems.append(f"{case}: no screenshot")
+                continue
+            if not capture["rtStatus"] or capture["rtStatus"]["active"] != 2:
+                problems.append(f"{case}: Path Traced inactive")
+            if not capture["view"] or not settled or view_mismatch(
+                settled, capture["view"], VIEW_HOLD_TOLERANCE, VIEW_HOLD_TOLERANCE, VIEW_HOLD_TOLERANCE
+            ):
+                problems.append(f"{case}: camera lock failed")
+            frames = (capture["rtScene"] or {}).get("accumFrame")
+            if frames is None or (frames < 2 if case == "primary_reference" else frames != 0):
+                problems.append(f"{case}: unexpected reference frame count {frames}")
+            stats = image_luminance_stats(shot)
+            sky_delta = np.array(stats["grid8x8"])[:2, 6:] - np.array(classic_stats["grid8x8"])[:2, 6:]
+            entry["primarySky"][case] = {"deltaEV": sky_delta.tolist(), "stats": stats}
+            if np.max(np.abs(sky_delta)) > FRAME_TOLERANCE_EV:
+                problems.append(f"{case}: portal sky differs from classic by over one third stop")
 
     if 0 in modes and len(modes) > 1:
         closing = parsed["captures"].get("end")
@@ -754,6 +821,31 @@ def capture_scene(
                 if abs(drift) > REPEAT_TOLERANCE_EV:
                     problems.append(f"classic moved {drift:+.3f} EV while the other modes rendered")
             entry["closingClassic"] = closing_entry
+    if check_shadows:
+        shots = {name: shots_dir / f"{sid}_{name}.tga" for name in SHADOW_CASES}
+        for name, shot in shots.items():
+            capture = parsed["captures"].get(name)
+            if not capture or not shot.is_file() or not capture["screenshotWritten"]:
+                problems.append(f"shadow {name}: no screenshot")
+                continue
+            if not capture["rtStatus"] or capture["rtStatus"]["active"] != 1:
+                problems.append(f"shadow {name}: Hybrid inactive")
+            if not capture["view"] or not settled or view_mismatch(
+                settled, capture["view"], VIEW_HOLD_TOLERANCE, VIEW_HOLD_TOLERANCE, VIEW_HOLD_TOLERANCE
+            ):
+                problems.append(f"shadow {name}: camera lock failed")
+        if all(shot.is_file() for shot in shots.values()):
+            changes = {name: changed_pixels(shots["hard"], shot) for name, shot in shots.items() if name != "hard"}
+            entry["shadowChangedPixelsVsHard"] = changes
+            if classic_stats is not None:
+                fallback_diff = changed_pixels(shots_dir / capture_name(sid, 0), shots["raster"])
+                entry["shadowFallbackChangedPixelsVsClassic"] = fallback_diff
+                if fallback_diff != 0:
+                    problems.append(f"raster shadow fallback differs from classic by {fallback_diff} pixels")
+            if changes["hard_again"] != 0:
+                problems.append("hard shadows did not repeat after the raster fallback")
+            if changes["soft"] <= 0 or changes["raster"] <= 0:
+                problems.append("shadow check needs a view with distinct hard, soft and raster shadows")
     prune_run_dir(run_dir)
     return entry
 
@@ -869,11 +961,15 @@ def cmd_qualify(args: argparse.Namespace) -> int:
                 baseline_manifest = None
 
     scenes = selected_scenes(args)
+    if args.check_shadows and all(scene["mp"] for scene in scenes):
+        raise SystemExit("--check-shadows needs a frozen single-player view, e.g. --scenes airdefense1")
     # Mode 0 is always captured first: it is the in-launch Rule 6 reference.
     requested_modes = sorted({int(m) for m in args.modes.split(",")})
     if any(m not in CAPTURE_MODES for m in requested_modes):
         raise SystemExit(f"--modes takes values from {CAPTURE_MODES}")
     modes = sorted(set(requested_modes) | {0})
+    if args.check_path_lighting and 2 not in modes:
+        raise SystemExit("--check-path-lighting requires mode 2")
     report: dict[str, Any] = {
         "schemaVersion": 2,
         "protocol": {
@@ -882,6 +978,8 @@ def cmd_qualify(args: argparse.Namespace) -> int:
             "settleFrames": args.settle_frames,
             "modeWaitFrames": {str(k): v for k, v in MODE_WAIT_FRAMES.items()},
             "referenceFrames": args.reference_frames,
+            "shadowCases": SHADOW_CASES if args.check_shadows else {},
+            "checkPathLighting": args.check_path_lighting,
             "cvars": {**RULE6_PROTOCOL_CVARS, **LOCKED_CAPTURE_CVARS},
             "singlePlayerCvars": SP_FREEZE_CVARS,
             "singlePlayerRunTics": SP_RUN_TICS,
@@ -1118,6 +1216,9 @@ def capture_summary_lines(entry: dict[str, Any]) -> list[str]:
                    f" changedPixels={closing['changedPixels']}")
     if entry["problems"]:
         out.append("problems: " + "; ".join(entry["problems"]))
+    if "shadowChangedPixelsVsHard" in entry:
+        out.append(f"shadow pixels changed from hard: {entry['shadowChangedPixelsVsHard']} "
+                   f"fallback vs classic: {entry.get('shadowFallbackChangedPixelsVsClassic')}")
     return out
 
 
@@ -1179,10 +1280,14 @@ def main() -> int:
     p_qual.add_argument("--baseline-dir", default=str(ROOT / ".tmp" / "rt-baseline"))
     p_qual.add_argument("--output-dir", default=str(ROOT / ".tmp" / "rt-qualify"))
     p_qual.add_argument("--modes", default="0,1,2", help="modes to capture; mode 0 is always captured")
+    p_qual.add_argument("--check-path-lighting", action="store_true",
+                        help="enforce frame and regional Path Traced limits and test both primary sky paths in airdefense1_yard")
     p_qual.add_argument("--repeat", type=int, default=1, help="launches per scene")
     p_qual.add_argument("--repeat-tolerance", type=float, default=REPEAT_TOLERANCE_EV)
     p_qual.add_argument("--strict-rule6", action="store_true", help="fail on frames outside +/-1/3 EV")
     p_qual.add_argument("--check-fallback", action="store_true")
+    p_qual.add_argument("--check-shadows", action="store_true",
+                        help="check hard, soft and raster Hybrid shadows on frozen SP views (try --scenes airdefense1)")
     p_qual.add_argument("--soak", action="store_true")
     p_qual.add_argument("--benchmark", action="store_true")
     p_qual.add_argument("--reference-frames", type=int, default=0)

@@ -238,6 +238,9 @@ struct vkRTState_t {
 	float                      prevProjMatrix[ 2 ][ 16 ];
 	bool                       hasPrevViewProj[ 2 ];
 	uint32_t                   accumFrame[ 2 ];
+	uint32_t                   accumWidth[ 2 ];
+	uint32_t                   accumHeight[ 2 ];
+	bool                       accumPrimaryRays[ 2 ];
 	bool                       lightGridBuiltInPrepare;
 
 	// RT-13 shared per-frame TLAS/scene state reused across stereo/VR eyes
@@ -2770,7 +2773,8 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 		// additive blending ((a + d)^2.2 > a^2.2 + d^2.2); 1.18x sRGB on ambient fill
 		// paired with 0.90x on direct lights (headroom for multi-bounce GI) keeps SP & MP
 		// maps aligned with classic luminance under Rule 6.
-		const float effScale = ambient ? ( lightScale * ambientResponse * 1.18f ) : ( lightScale * 0.90f );
+		const float transportScale = ambient ? 1.18f : 0.90f;
+		const float effScale = ( ambient ? lightScale * ambientResponse : lightScale ) * transportScale;
 		col[ 0 ] = powf( Max( col[ 0 ] * effScale, 0.0f ), 2.2f );
 		col[ 1 ] = powf( Max( col[ 1 ] * effScale, 0.0f ), 2.2f );
 		col[ 2 ] = powf( Max( col[ 2 ] * effScale, 0.0f ), 2.2f );
@@ -2811,7 +2815,7 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 		lr.projTex[ 0 ] = BitsToFloat( projTex );
 		lr.projTex[ 1 ] = Max( maxR, 256.0f );
 		lr.projTex[ 2 ] = 0.2126f * col[ 0 ] + 0.7152f * col[ 1 ] + 0.0722f * col[ 2 ];
-		lr.projTex[ 3 ] = 0.35f;
+		lr.projTex[ 3 ] = 1.0f / transportScale; // Recover the authored intensity for stock first hits.
 
 		// P1-3: Keep raw lightProject[0..3] untouched for [0,1] bounds checks,
 		// 7-plane spatial light-grid culling, and RT_LightVolumeShadowTMax box-clipping.
@@ -3239,7 +3243,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 
 	auto addSurfaceToScene = [&]( const srfTriangles_t *tri, const idMaterial *shader, const float *regs,
 			const float modelMatrix[ 16 ], int entityId, int suppressViewId, int allowViewId, int suppressShadowViewId,
-			bool noShadows, bool noSelfShadow, bool weaponDepthHack, bool isDynamic, bool isSurfaceGui,
+			bool noShadows, bool noSelfShadow, bool excludeOwnCasters, bool weaponDepthHack, bool isDynamic, bool isSurfaceGui,
 			bool isShadowOnly ) {
 		if ( tri == NULL || shader == NULL || tri->numVerts <= 0 || tri->numIndexes < 3 ) {
 			return;
@@ -3323,8 +3327,9 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		uint32_t instFlags = 0u;
 		if ( isDynamic ) instFlags |= RT_INST_DYNAMIC;
 		if ( noSelfShadow ) instFlags |= RT_INST_NO_SELF_SHADOW;
+		if ( excludeOwnCasters && entityId > 0 ) instFlags |= RT_INST_EXCLUDE_OWN;
 		if ( shader->ShouldCreateBackSides() || shader->GetCullType() == CT_TWO_SIDED ) instFlags |= RT_INST_TWO_SIDED;
-		if ( alphaTest ) instFlags |= RT_INST_ALPHA_TEST;
+		if ( alphaTest && !isShadowOnly ) instFlags |= RT_INST_ALPHA_TEST;
 		if ( translucent ) instFlags |= RT_INST_TRANSLUCENT;
 		if ( emissive ) instFlags |= RT_INST_EMISSIVE;
 
@@ -3425,7 +3430,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		desc.geo[ 0 ] = vertOffsetElem;
 		desc.geo[ 1 ] = indexOffsetElem;
 		desc.geo[ 2 ] = matIdx;
-		desc.geo[ 3 ] = ( static_cast<uint32_t>( entityId ) & 0xFFFFu ) | ( ( instFlags & 0xFFu ) << 16u );
+		desc.geo[ 3 ] = ( static_cast<uint32_t>( entityId ) & 0xFFFFu ) | ( instFlags << 16u );
 		// Column-major OpenGL modelMatrix -> row-major 3x4 rows
 		desc.modelRow0[ 0 ] = modelMatrix[ 0 ]; desc.modelRow0[ 1 ] = modelMatrix[ 4 ]; desc.modelRow0[ 2 ] = modelMatrix[ 8 ];  desc.modelRow0[ 3 ] = modelMatrix[ 12 ];
 		desc.modelRow1[ 0 ] = modelMatrix[ 1 ]; desc.modelRow1[ 1 ] = modelMatrix[ 5 ]; desc.modelRow1[ 2 ] = modelMatrix[ 9 ];  desc.modelRow1[ 3 ] = modelMatrix[ 13 ];
@@ -3574,6 +3579,10 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		const int entId = ent != NULL ? ent->index : 0;
 		const bool noShad = ( ent != NULL && ent->parms.noShadow ) || !ds->material->SurfaceCastsShadow();
 		const bool noSelf = ( ent != NULL && ent->parms.noSelfShadow ) || ds->material->TestMaterialFlag( MF_NOSELFSHADOW );
+		// A material-only exception can share a model with ordinary opaque casters.
+		// BLAS storage (static vs dynamic) says nothing about ownership.
+		const bool excludeOwn = noSelf && ent != NULL && !ent->parms.noSelfShadow
+			&& ( ent->parms.hModel == NULL || idStr::Icmpn( ent->parms.hModel->Name(), "_area", 5 ) != 0 );
 		// Every non-DM_STATIC model takes the dynamic pool, as the beyond-view scene
 		// set does: skinned MD5 surfaces route through rt_skin_pack.comp refits, and
 		// an MD3 reallocates its surfaces on every update, so a static BLAS keyed by
@@ -3592,7 +3601,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 			ent != NULL ? ent->parms.suppressSurfaceInViewID : 0,
 			ent != NULL ? ent->parms.allowSurfaceInViewID : 0,
 			ent != NULL ? ent->parms.suppressShadowInViewID : 0,
-			noShad, noSelf, ds->space->weaponDepthHack, isDyn, ds->space->surfaceGuiSpace, false );
+			noShad, noSelf, excludeOwn, ds->space->weaponDepthHack, isDyn, ds->space->surfaceGuiSpace, false );
 	}
 
 	// Off-screen beyond-view surfaces from RT-02 scene set
@@ -3602,7 +3611,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 			addSurfaceToScene(
 				es.tri, es.material, es.shaderRegisters, es.modelMatrix,
 				es.entityIndex, es.suppressSurfaceInViewID, es.allowSurfaceInViewID, es.suppressShadowInViewID,
-				es.noShadows, es.noSelfShadow, es.weaponDepthHack, es.isDynamic, es.isSurfaceGui,
+				es.noShadows, es.noSelfShadow, es.excludeOwnCasters, es.weaponDepthHack, es.isDynamic, es.isSurfaceGui,
 				es.isShadowOnly );
 		}
 	}
@@ -4127,12 +4136,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	} else {
 		memcpy( fp.prevViewProj, fp.viewProj, sizeof( fp.prevViewProj ) );
 	}
-	const bool refAccumRequested = frameSnap.referenceAccumulate && !frameSnap.tiledScreenshot;
-	if ( camMoved || !refAccumRequested ) {
-		vkRT.accumFrame[ eye ] = 1;
-	} else {
-		vkRT.accumFrame[ eye ]++;
-	}
+	const bool refAccumRequested = mode == 2 && frameSnap.referenceAccumulate && !frameSnap.tiledScreenshot;
 	memcpy( vkRT.prevViewProj[ eye ], fp.viewProj, sizeof( vkRT.prevViewProj[ eye ] ) );
 	memcpy( vkRT.prevProjMatrix[ eye ], projCmp, sizeof( vkRT.prevProjMatrix[ eye ] ) );
 	vkRT.prevCamOrigin[ eye ] = camOrg;
@@ -4150,6 +4154,18 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	uint32_t traceH = vpH;
 	float traceScale = 1.0f;
 	VK_RT_GetTraceExtent( viewDef, traceW, traceH, traceScale );
+	// Non-reference frames do not write accumRef. Counting them as frame
+	// one would blend an older view (or a fresh allocation) on re-entry.
+	if ( !refAccumRequested ) {
+		vkRT.accumFrame[ eye ] = 0;
+	} else {
+		const bool restart = camMoved || vkRT.accumPrimaryRays[ eye ] != frameSnap.primaryRays
+			|| vkRT.accumWidth[ eye ] != traceW || vkRT.accumHeight[ eye ] != traceH;
+		vkRT.accumFrame[ eye ] = restart ? 1u : vkRT.accumFrame[ eye ] + 1u;
+		vkRT.accumWidth[ eye ] = traceW;
+		vkRT.accumHeight[ eye ] = traceH;
+		vkRT.accumPrimaryRays[ eye ] = frameSnap.primaryRays;
+	}
 	VK_RT_BeginViewJitter( viewDef, eye );
 	fp.viewportInfo[ 0 ] = traceW;
 	fp.viewportInfo[ 1 ] = traceH;
@@ -4235,7 +4251,9 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	// with no trailing barrier so it overlaps with the graphics G-buffer pass on the GPU.
 	// When r_rtLitParticles is active in shadows-only Mode 1 (needGBuffer == false), emit a barrier
 	// immediately so fragment-stage soft_particle_rt.frag sees the populated light grid cleanly.
-	const bool needGBuffer = ( mode == 2 && !frameSnap.primaryRays )
+	// A portal is an opening into another view, not empty space in the
+	// world TLAS. Keep the coverage mask there even for traced primaries.
+	const bool needGBuffer = ( mode == 2 && ( !frameSnap.primaryRays || VK_RT_ViewHasPortalSky() ) )
 		|| ( mode == 1 && ( frameSnap.ao || frameSnap.reflections || frameSnap.gi || frameSnap.debug >= 2 ) );
 	const bool wantEarlyLightGrid = !reuseSharedScene
 		&& frameSnap.lightGrid && vkCtx.rtSubgroupBallotSupported && VK_RT_LightGridAvailable()
@@ -4384,7 +4402,7 @@ int VK_RayTracing_AllocShadowDrawBlock( const viewDef_t *viewDef, const viewLigh
 	// Every instance of a noSelfShadow entity drawn in this view lies outside
 	// RT_SHADOW_MASK_SKIP_NOSELF, and view-weapon instances carry only
 	// RT_MASK_VIEW_WEAPON, which no shadow ray mask includes, so neither needs
-	// own-entity rejection: an id would only force the slow closest-hit path.
+	// own-entity rejection: an id would force shader filtering of opaque candidates.
 	// View weapons render inside the player's own torso capsule in world space, so
 	// exclude RT_MASK_PLAYER_BODY (and noSelfShadow casters) to match classic self-shadowing.
 	const bool isViewWeapon = surf->space->weaponDepthHack;

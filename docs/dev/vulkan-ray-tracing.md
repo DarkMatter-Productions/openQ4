@@ -223,12 +223,19 @@ For every surface admitted to the RT material table:
      (`normal.x = sample.a * 2 - 1`, `normal.y = sample.g * 2 - 1`,
      `normal.z = sqrt(max(0, 1 - x^2 - y^2))` or `sample.b * 2 - 1`)
    - `specular` = first active `SL_SPECULAR` image × evaluated stage RGBA
+   - At the first opaque hit, stock direct lighting uses the sampled specular
+     strength and the squared half-vector ramp from `R_SpecularTableImage`.
+     Raster hits store the strength in the component that holds material AO
+     on PBR surfaces. Traced hits read it from the bindless specular map.
+     Both paths use derived roughness and metalness for secondary transport.
    - **Derived roughness & metalness (content-free deterministic rule):**
      - `specLum = dot(specColor * avgSpecTex, (0.2126, 0.7152, 0.0722))`
      - Base roughness from specular strength & material surface type:
        - Glass / water / liquid surfaces: `roughness = 0.06`, `IOR = 1.48` (glass) / `1.333` (water)
-       - Metal (`SURFTYPE_METAL` or high chromatic specular): classic (non-PBR) stock metal textures author full diffuse albedo, so derived `metallic` is capped to `[0.12, 0.30]` (`0.24` without a specular stage) so `(1 - metallic)` does not crush classic walls in Mode `2`, with `roughness = clamp(0.65 - specLum * 0.45, 0.14, 0.75)`. Authored PBR materials keep their exact `metallic` unmodified.
-       - Stone / concrete / flesh / matte: `metallic = 0.0`, `roughness = clamp(0.88 - specLum * 0.45, 0.25, 0.92)`
+       - Metal uses `metallic` in `[0.08, 0.16]` with a specular stage and
+         `0.12` without one. Stock diffuse retains its authored strength.
+       - A specular stage reduces roughness by up to `0.25` for unit-strength
+         texels. Authored PBR materials keep their own metallic and roughness maps.
    - **Hybrid reflection eligibility:** A surface receives RTR when
      `(1.0 - roughness) >= 0.25` OR `metallic >= 0.25` OR `isGlassOrWater` OR
      `isMirror`.
@@ -341,25 +348,28 @@ Every active light in the ray-tracing scene set is uploaded to `rtLightRecord_t`
 
 ### 6.3 Shadow Flags & Instance Masks
 
-The 8-bit TLAS `instanceCustomIndex` + `mask` maps id Tech 4's exact visibility
-and shadow rules:
+The TLAS uses an 8-bit instance mask. The separate `instanceCustomIndex`
+selects a geometry record whose `geo.w` stores a 16-bit entity ID and 16 bits
+of flags. Alpha testing is independent of the mask.
 
-| Bit | Constant | Geometry Role | Shadow Rays | AO Rays | Primary / Reflection / GI Rays |
-| ---: | --- | --- | :---: | :---: | :---: |
-| `0x01` | `RT_MASK_WORLD_OPAQUE` | World BSP & static opaque props | Yes | Yes | Yes |
-| `0x02` | `RT_MASK_ALPHA_TEST` | Perforated/grate alpha-tested casters | Yes (any-hit) | Yes (any-hit) | Yes (any-hit) |
-| `0x04` | `RT_MASK_DYNAMIC_ENTITY` | Moving/skinned entities | Yes* | Yes | Yes |
-| `0x08` | `RT_MASK_TRANSLUCENT` | Glass, water, translucent surfaces | No | No | Yes (transmission/reflect) |
-| `0x10` | `RT_MASK_PLAYER_BODY` | `suppressSurfaceInViewID == viewId` | Yes | No | Reflections/GI only |
-| `0x20` | `RT_MASK_VIEW_WEAPON` | `allowSurfaceInViewID == viewId` / `weaponDepthHack` | No | No | Primary only |
-| `0x40` | `RT_MASK_EMISSIVE` | Glow panels, monitors, light fixtures | No (unless solid) | Yes | Yes |
-| `0x80` | `RT_MASK_NO_SHADOW` | `noShadows` materials/entities | No | No | Yes |
+| Bit | Constant | Geometry | Shadow rays | AO rays | Other rays |
+| ---: | --- | --- | :---: | :---: | --- |
+| `0x01` | `RT_MASK_OPAQUE_CASTER` | Ordinary caster | Yes | Yes | All |
+| `0x02` | `RT_MASK_NOSELF_CASTER` | Local caster | Global receivers | Yes | All |
+| `0x04` | `RT_MASK_SHADOW_ONLY` | Invisible shadow proxy | Yes | No | None |
+| `0x08` | `RT_MASK_SHADOW_ONLY_NOSELF` | Local shadow proxy | Global receivers | No | None |
+| `0x10` | `RT_MASK_PLAYER_BODY` | Hidden player body | Except view weapon | No | Reflection and GI |
+| `0x20` | `RT_MASK_VIEW_WEAPON` | View weapon | No | No | Primary |
+| `0x40` | `RT_MASK_EMISSIVE` | Opaque non-caster or additional bit on an opaque emitter | Only via a caster bit | Yes | All |
+| `0x80` | `RT_MASK_NO_SHADOW` | Translucent surface | No | No | All |
 
-*For `localInteractions` and `noSelfShadow` receivers, ray queries reject hits
-tagged `RT_INST_NO_SELF_SHADOW` (via `RT_SHADOW_SKIP_NOSELF_BIT`) plus the
-receiver's own non-world entity ID when applicable; world `_area*` surfaces
-never exclude their entire BSP portal area by entity ID so ordinary world walls
-still shadow `MF_NOSELFSHADOW` world surfaces.*
+Local receivers and view weapons omit both local caster bits. A model with
+`noSelfShadow` on just one material can still have ordinary casters on its other
+surfaces. For that receiver, `RT_INST_EXCLUDE_OWN` enables candidate filtering
+by entity ID on ray hits, matching the G-buffer and Hybrid draws. The query
+reports opaque triangles as candidates only when this filter is needed. It
+can skip the receiver without advancing past a nearby blocker. World
+`_area*` receivers keep ordinary walls in the same portal area eligible.
 
 ### 6.4 Double-Counting Prevention
 
@@ -374,9 +384,10 @@ still shadow `MF_NOSELFSHADOW` world surfaces.*
    interaction in both modes: `pow(color * r_lightScale * 0.780, 2.2)`, where
    `0.780` is the response of the quantized constant ambient vector
    (`tr.ambientLightVector`) on an unbumped surface, with `ambientCarry = 1.0`.
-   Instead, the map's ambient-to-direct energy ratio lowers `indirectGain`
-   (`0.16 - 0.06 * ratio`, clamped `[0.08, 0.20]`), so the traced bounce is
-   what yields to the fill light. Until 5 December 2026 Mode `2` scaled ambient
+   The map's ambient-to-direct energy ratio lowers `indirectGain`
+   (`0.112 - 0.025 * ratio`, clamped `[0.08, 0.13]`). Stock camera hits undo
+   the transport scales on direct and ambient lights before adding them in
+   the original interaction pass's display space. Until 5 December 2026 Mode `2` scaled ambient
    lights to about a ninth of classic (`0.42` before the `2.2` power, then
    `ambientCarry 0.45`), expecting traced bounce light to make up the rest; at
    the calibrated gain it adds a few percent, so every stock multiplayer map,
@@ -424,8 +435,8 @@ At map load (and smoothly updated per scene light set, never from per-map
 tables), the renderer inspects the loaded map's authored light entities:
 - Computes the median direct light intensity, the ratio of ambient light energy
   to direct light energy, and the total emissive surface area.
-- Derives `indirectGain` (`0.16 - 0.06 * ambientRatio`, clamped
-  `[0.08, 0.20]`; `r_rtIndirectScale` multiplies it) with a fixed
+- Derives `indirectGain` (`0.112 - 0.025 * ambientRatio`, clamped
+  `[0.08, 0.13]`, multiplied by `r_rtIndirectScale`) with a fixed
   `emissiveGain` of `0.08`, so sparse dark maps keep their dramatic shadow
   contrast while bright lit bays stay balanced against classic direct
   lighting. These gains are small: tripling `r_rtIndirectScale` moves a stock
@@ -1313,6 +1324,172 @@ Completed a clean-room GPLv3 upgrade adding sub-pixel temporal anti-aliasing ups
 | `2560×1440`* | `r_rtScale 0.67`, `r_rtTAAU 1` (Quality TAAU + RCAS) | **`16.9 ms`** | **`59.1 FPS`** | **`+61%`** | `477.61 MiB` |
 | `2560×1440`* | `r_rtScale 0.50`, `r_rtTAAU 0` (Spatial Lanczos-2) | `13.1 ms` | `76.2 FPS` | `+108%` | `312.57 MiB` |
 | `2560×1440`* | `r_rtScale 0.50`, `r_rtTAAU 1` (Performance TAAU + RCAS) | **`13.3 ms`** | **`75.5 FPS`** | **`+106%`** (`+0.2 ms` vs spatial) | `337.97 MiB` |
+
+---
+
+### 9.9 Lighting and shadow visibility
+
+19 December 2026, RT-07. Hybrid and Path Traced use one traversal per shadow
+sample, including receivers that must exclude their own model (§6.3).
+Visibility-only queries can stop on a solid hit. A Hybrid blocker probe
+continues through unordered candidates to find the closest blocker for PCSS,
+including fully opaque texels on grates. The penumbra taps rotate the initial
+direction by the golden angle without repeating trigonometry for each tap.
+
+Direct lighting, reflections and bounce lighting evaluate the BRDF at the
+surface and trace visibility from the biased origin toward the same sampled
+point. The four-unit minimum distance for emissive falloff no longer shortens
+nearby direction vectors. A clipped shadow segment ending before the start of
+the query is empty. ReSTIR reuses visibility for identical sample positions
+or the same parallel light. The light grid partitions selected slots with a
+bit mask, preserving order without two extra reads of each light's flags.
+
+Windows x64, RTX 4060 Laptop, 1280×720, Vulkan validation enabled. The five
+locked views used the same candidate renderer (`a4e161051b027c09`, SHA-256
+prefix). All 24 RT modules passed the header pin and Vulkan 1.3 SPIR-V
+validation. No Vulkan validation errors occurred during the captures. Each
+single-player view repeated classic with zero changed pixels. Multiplayer
+classic changed 2,000 pixels with less than 0.0001 EV of drift.
+
+| Locked view | Hybrid vs classic (EV) | Path Traced vs classic (EV) | Path Traced cells over 1 EV out of 64 |
+| --- | ---: | ---: | ---: |
+| `airdefense1` | −0.102 | −0.304 | 20 |
+| `airdefense1_yard` | −0.038 | −0.174 | 10 |
+| `mcc_landing` | −0.020 | +0.223 | 5 |
+| `storage2` | −0.160 | −0.045 | 0 |
+| `q4dm1` | −0.024 | −0.347 | 3 |
+
+Hybrid had no cells over one stop. Path Traced remains outside the frame
+tolerance on `q4dm1` (previous shaders −0.3477 EV, current −0.3471 EV).
+On `storage2` the pre-change and current classic captures matched, while the
+Path Traced error went from −0.141 to −0.045 EV and three outlying cells
+to zero. The Air Defense classic frames differed between launches, so the
+table uses each launch's own classic frame.
+
+Run `python tools/tests/renderer_vulkan_ray_tracing.py qualify --scenes airdefense1 --check-shadows`
+to isolate Hybrid shadows at the frozen hall camera. The check disables RT
+AO, reflections, GI and particle lighting after the regular captures. Soft
+and raster shadows changed 23,789 and 81,430 pixels respectively from hard
+shadows. Raster fallback matched classic exactly, and returning to hard
+shadows reproduced the first hard capture exactly.
+
+The hall also ran with the weapon visible, threaded rendering, froxel
+volumetrics and `r_useShadowMap 0`. Hybrid GI, Path Traced without ReSTIR,
+Path Traced without the light grid and `r_rtPrimaryRays 1` all rendered
+without Vulkan validation errors. In a separate early capture, primary rays
+left the sky dark during the Air Defense opening cinematic. The previous
+build stopped at a different cinematic frame. See §9.10 for a locked
+reproduction and the subsequent sky fix.
+The measurements below and the locked views above exclude cinematic frames.
+
+#### GPU timings at the hall camera
+
+The final path tracer tests a spatial winner before material shading, then
+shares the BRDF evaluation between direct lights and emissive triangles.
+Bounce lighting waits for a winner before computing the biased origin and
+sends both kinds of light through a single shadow query site.
+
+The table gives mean GPU milliseconds from two 160-frame windows per mode
+and build (`r_vkGpuPhaseProfile 160`, validation off, `r_vkRenderThread 1`,
+1280×720, 70 warm-up frames after each mode switch). This timing run froze
+`airdefense1` after 360 game tics and used the hall camera above. Both builds
+reported 275 instances, 26 lights and 729 emissive triangles. The renderer
+hashes were `067d758bc7cf1e3e` (previous shaders) and `a4e161051b027c09`
+(revised shaders). The client and game builds also differed. These numbers
+describe this view on one laptop. The phases overlap and should not be added.
+
+| Mode and GPU phase | Previous (ms) | Revised (ms) |
+| --- | ---: | ---: |
+| Hybrid `worldLights` | 4.125 | 4.006 |
+| Hybrid `worldView` | 7.339 | 7.204 |
+| Path Traced `worldLights` | 8.674 | 8.399 |
+| Path Traced `rtReSTIR0` | 1.261 | 1.225 |
+| Path Traced `rtReSTIR1` | 0.664 | 0.651 |
+| Path Traced `rtPathTrace` | 4.637 | 4.444 |
+| Path Traced `worldView` | 9.421 | 9.181 |
+
+### 9.10 Path Traced brightness and portal skies
+
+19 December 2026, RT-07. The measurements in §9.9 predate this follow-up.
+Stock camera hits now sum direct and ambient lights in the interaction
+shader's display space. The ReSTIR candidate, reuse and final shading paths
+use the same specular ramp. They reject lights behind the triangle even
+when a normal map faces the source. The multi-light path uses the same tests.
+The denoiser filters stock direct light separately from linear reflections,
+indirect light and sampled emitters. The composite restores the material
+response and reserves headroom for the scene's bounce gain. A smooth limit
+on added radiance follows the direct luminance, keeping the darkest shadows
+near black. Visible emissive textures, PBR, mirrors and transmission retain
+their own shading. In SDR, a fixed 4×4 ordered dither preserves fractional
+colour in shadows that would otherwise round down to black. It fades out
+above the sRGB toe and leaves linear and HDR targets alone. No map-specific
+lighting coefficients are used.
+
+When a portal view is present, traced primaries use the raster coverage mask
+to avoid hitting geometry beyond the opening. They sample the captured
+backdrop in the appropriate colour space before accumulation, including on
+jittered misses. Secondary rays continue to use the world cubemap. In the
+previous build, reference accumulation used the miss colour before the
+composite could restore the portal view. This darkened the sky in both the
+Air Defense yard and a locked view near the opening camera. Keeping the
+coverage mask costs a G-buffer pass in portal views with primary rays on.
+Indoor views without a portal still skip it.
+
+Reference history now counts only frames that write the accumulation buffer.
+Each eye starts fresh on entry, camera movement, a change of primary
+visibility method or a change of trace dimensions. Previously, ordinary
+frames counted as the first sample and could leave the prior view visible
+through the next one.
+
+Run `python tools/tests/renderer_vulkan_ray_tracing.py qualify --full --modes 2 --check-path-lighting`
+to enforce the frame and 8×8 limits in §7.1. The yard also checks the four
+top-right sky cells against classic with primary rays on, first in normal
+play and then after 32 frames of reference accumulation.
+
+#### Windows x64 checks
+
+RTX 4060 Laptop, 1280×720, renderer `28b18d3a5375678b` (SHA-256 prefix).
+All 24 embedded ray-tracing modules passed the shader header check and
+Vulkan 1.3 SPIR-V validation. Each comparison uses the classic frame from
+the same launch. Across the five views from §9.9, the number of regions
+more than one stop from classic fell from 38 to zero out of 320.
+`storage2` became slightly darker and stayed within both limits.
+
+| Locked view | Frame before (EV) | Frame after (EV) | Worst region before (absolute EV) | Worst region after (absolute EV) |
+| --- | ---: | ---: | ---: | ---: |
+| `airdefense1` | −0.304 | −0.002 | 2.900 | 0.750 |
+| `airdefense1_yard` | −0.174 | −0.064 | 2.490 | 0.463 |
+| `mcc_landing` | +0.223 | +0.086 | 2.538 | 0.900 |
+| `storage2` | −0.045 | −0.101 | 0.916 | 0.778 |
+| `q4dm1` | −0.347 | +0.096 | 1.546 | 0.702 |
+
+The full run passed all ten frame checks (±⅓ EV) and all 640 regional
+checks (±1 EV) with zero Vulkan validation errors. The remaining frame
+differences were +0.155 EV on `q4dm2`, +0.120 on `q4dm4`, +0.070 on
+`airdefense2`, −0.104 on `tram1` and +0.089 on `hub1`. Repeating classic
+after switching modes changed zero pixels in all seven single-player
+views. The three multiplayer views drifted by at most 0.001 EV.
+
+With primary rays enabled, the four sky regions in the yard stayed within
+0.002 EV of classic in normal play. Their mean log luminances matched
+classic to the recorded precision after 32 reference frames.
+
+A separate Air Defense run switched from the yard to a locked opening
+angle (`setviewpos 10268 -6879 -13 -14 -128 37`) and then the hall, with
+threaded rendering and froxel volumetrics. Each camera used raster primary
+visibility, traced primary visibility, then 50 frames of traced primary
+reference accumulation. No manual reset was issued. Compared with raster
+primary visibility, the worst sky difference after accumulation fell from
+8.30 to 0.0013 EV or less in the four yard cells and from 8.99 to 0.001 EV
+or less in the first three cells of the opening view's top row. The hall
+capture showed no residual image of either outdoor view. Vulkan validation
+reported no errors.
+
+Replaying the 360-tic sequence from §9.9 reached the hall on this run.
+Hybrid GI, Path Traced without ReSTIR, Path Traced without the light grid
+and traced primaries all ran there without validation errors. The outdoor
+measurements above use fixed cameras. The exact scripted cinematic frame
+was not repeated.
 
 ---
 

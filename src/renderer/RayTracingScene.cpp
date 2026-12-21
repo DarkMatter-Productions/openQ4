@@ -227,6 +227,7 @@ static void R_RT_AppendEntitySurfaces( const viewDef_t *viewDef, rtSceneSet_t *s
 		rec.suppressShadowInViewID = def->parms.suppressShadowInViewID;
 		rec.noShadows = def->parms.noShadow || !shader->SurfaceCastsShadow();
 		rec.noSelfShadow = def->parms.noSelfShadow || shader->TestMaterialFlag( MF_NOSELFSHADOW );
+		rec.excludeOwnCasters = rec.noSelfShadow && !isWorldStatic && !def->parms.noSelfShadow;
 		rec.weaponDepthHack = def->parms.weaponDepthHackInViewID != 0
 				&& def->parms.weaponDepthHackInViewID == viewDef->renderView.viewID;
 		rec.isDynamic = isDynamic;

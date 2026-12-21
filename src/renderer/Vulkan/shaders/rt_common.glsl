@@ -22,7 +22,7 @@ const uint RT_AO_MASK                 = RT_MASK_OPAQUE_CASTER | RT_MASK_NOSELF_C
 const uint RT_SECONDARY_MASK          = 0xFFu & ~(RT_MASK_VIEW_WEAPON | RT_MASK_SHADOW_ONLY | RT_MASK_SHADOW_ONLY_NOSELF);
 const uint RT_PRIMARY_MASK            = 0xFFu & ~(RT_MASK_PLAYER_BODY | RT_MASK_SHADOW_ONLY | RT_MASK_SHADOW_ONLY_NOSELF);
 
-// Instance flags packed into RTInstanceDesc.geo.w bits 16..23
+// Instance flags packed into RTInstanceDesc.geo.w bits 16..31
 const uint RT_INST_DYNAMIC        = 1u << 0u;
 const uint RT_INST_NO_SELF_SHADOW = 1u << 1u;
 const uint RT_INST_TWO_SIDED      = 1u << 2u;
@@ -31,6 +31,7 @@ const uint RT_INST_EMISSIVE       = 1u << 4u;
 const uint RT_INST_WEAPON         = 1u << 5u;
 const uint RT_INST_PLAYER_BODY    = 1u << 6u;
 const uint RT_INST_ALPHA_TEST     = 1u << 7u;
+const uint RT_INST_EXCLUDE_OWN    = 1u << 8u;
 
 // Material flags packed into uintBitsToFloat(RTMaterial.uvMatrixS.w)
 const uint RT_MAT_PBR             = 1u << 0u;
@@ -91,7 +92,7 @@ struct RTLight {
     vec4 originRadius; // xyz = globalLightOrigin, w = soft-shadow virtual radius
     vec4 colorFlags;   // rgb = evaluated light RGB * lightScale, w = uintBitsToFloat(lightFlags)
     vec4 boxRadius;    // xyz = authored lightRadius, w = uintBitsToFloat(falloffTexIdx)
-    vec4 projTex;      // x = uintBitsToFloat(projTexIdx), y = maxRange, z = powerWeight, w = shadowBias
+    vec4 projTex;      // x = uintBitsToFloat(projTexIdx), y = maxRange, z = powerWeight, w = inverse transport scale
     vec4 lightProj0;   // S plane (raw bounds / grid / box-clip)
     vec4 lightProj1;   // T plane
     vec4 lightProj2;   // Q plane
@@ -486,6 +487,7 @@ struct RTHitInfo {
     float metallic;
     float ior;
     float opacity;
+    float classicSpec;
     uint  matFlags;
     uint  entityId;
     uint  instFlags;
@@ -493,6 +495,15 @@ struct RTHitInfo {
 };
 
 #ifndef RT_NO_BINDLESS
+// Ray hits use the same receiver rules as the raster G-buffer. Only mixed
+// material models need an explicit entity filter in addition to the TLAS mask.
+void RT_HitShadowFilter(RTHitInfo hit, out uint excludeEnt, out uint mask) {
+    bool weapon = (hit.instFlags & RT_INST_WEAPON) != 0u;
+    excludeEnt = !weapon && (hit.instFlags & RT_INST_EXCLUDE_OWN) != 0u ? hit.entityId : 0xFFFFu;
+    mask = weapon ? (RT_SHADOW_MASK_SKIP_NOSELF & ~RT_MASK_PLAYER_BODY)
+        : ((hit.instFlags & RT_INST_NO_SELF_SHADOW) != 0u ? RT_SHADOW_MASK_SKIP_NOSELF : RT_SHADOW_MASK);
+}
+
 bool RT_AlphaTestPasses(uint instIdx, uint primId, vec2 bary) {
     if (instIdx >= RT_NumInstances()) {
         return true;
@@ -574,7 +585,7 @@ void RT_EvaluateHitGeoOnly(uint instIdx, uint primId, vec2 bary, vec3 rayDir,
                            out vec3 outWorldPos, out vec3 outGeoN, out uint outMatFlags) {
     RTInstanceDesc inst = rtInstances.instances[instIdx];
     outMatFlags = floatBitsToUint(rtMaterials.materials[inst.geo.z].uvMatrixS.w);
-    uint instFlags = (inst.geo.w >> 16u) & 0xFFu;
+    uint instFlags = inst.geo.w >> 16u;
     bool isDyn = (instFlags & RT_INST_DYNAMIC) != 0u;
     uint baseI = inst.geo.y + primId * 3u;
     uint i0 = isDyn ? rtDynamicIndices.indices[baseI + 0u] : rtStaticIndices.indices[baseI + 0u];
@@ -603,7 +614,7 @@ RTHitInfo RT_EvaluateHit(uint instIdx, uint primId, vec2 bary, vec3 rayDir, floa
     RTHitInfo hit;
     RTInstanceDesc inst = rtInstances.instances[instIdx];
     RTMaterial mat = rtMaterials.materials[inst.geo.z];
-    uint instFlags = (inst.geo.w >> 16u) & 0xFFu;
+    uint instFlags = inst.geo.w >> 16u;
     bool isDyn = (instFlags & RT_INST_DYNAMIC) != 0u;
 
     uint baseI = inst.geo.y + primId * 3u;
@@ -707,6 +718,7 @@ RTHitInfo RT_EvaluateHit(uint instIdx, uint primId, vec2 bary, vec3 rayDir, floa
 
     float roughness = clamp(mat.specularColor.a, 0.045, 1.0);
     float metallic = clamp(mat.emissiveColor.a, 0.0, 1.0);
+    hit.classicSpec = 0.0;
     if (mat.texIndices.z != RT_TEX_INVALID) {
         vec4 specSample = RT_SampleBindless(mat.texIndices.z, diffUV, mipLod);
         if ((matFlags & RT_MAT_ORM_PACKED) != 0u) {
@@ -714,6 +726,7 @@ RTHitInfo RT_EvaluateHit(uint instIdx, uint primId, vec2 bary, vec3 rayDir, floa
             metallic = clamp(specSample.b * metallic, 0.0, 1.0);
         } else if ((matFlags & (RT_MAT_PBR | RT_MAT_GLASS | RT_MAT_WATER | RT_MAT_MIRROR)) == 0u) {
             float specLum = RT_Luma(specSample.rgb * mat.specularColor.rgb);
+            hit.classicSpec = max(specLum, 0.0);
             roughness = clamp(roughness - specLum * 0.25, 0.12, 0.95);
         }
     }
@@ -1076,7 +1089,7 @@ bool RT_SampleSphericalTriangle(vec3 origin, vec3 v0, vec3 v1, vec3 v2, float tr
     outPoint = v0 * outBary.x + v1 * outBary.y + v2 * outBary.z;
     vec3 toP = outPoint - origin;
     float dist2 = max(dot(toP, toP), 16.0);
-    vec3 Ldir = toP * inversesqrt(dist2);
+    vec3 Ldir = RT_SafeNormalize(toP);
     float cosE = abs(dot(triN, -Ldir));
     outSolidAngle = clamp((triArea * cosE) / dist2, 0.0, 2.0 * RT_PI);
     return false;
@@ -1087,338 +1100,74 @@ bool RT_SampleSphericalTriangle(vec3 origin, vec3 v0, vec3 v1, vec3 v2, float tr
 // ---------------------------------------------------------------------------
 
 #if !defined(RT_NO_RAY_QUERY) && !defined(RT_NO_BINDLESS)
-// Single-rayQueryEXT fast path for callers with excludeEntityId == 0xFFFFu (bounces, reflections, AO, volumetrics)
-float RT_TraceShadowVisibilityFast(vec3 origin, vec3 dir, float tMin, float tMax, uint rayMask) {
+// A filtered receiver must see opaque triangles as candidates too. Advancing
+// tMin past a committed self-hit would lose thin or coplanar blockers. For
+// ordinary receivers opaque hits stay in hardware. The two mode arguments
+// are compile-time constants at each call site.
+float RT_TraceShadowRay(vec3 origin, vec3 dir, float tMin, float tMax,
+                        uint excludeEntityId, uint rayMask, bool filteredAlpha,
+                        bool findBlocker, out float blockerT) {
+    blockerT = tMax;
     if (tMax <= tMin) {
         return 1.0;
     }
-    rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, rtTLAS,
-        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-        rayMask, origin, tMin, dir, tMax);
-    while (rayQueryProceedEXT(rq)) {
-        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-            uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-            vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-            if (RT_AlphaTestPasses(instIdx, primId, bary)) {
-                rayQueryConfirmIntersectionEXT(rq);
-                return 0.0;
-            }
-        }
-    }
-    return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
-}
+    bool filterEntity = excludeEntityId != 0xFFFFu;
+    uint flags = gl_RayFlagsSkipClosestHitShaderEXT;
+    if (filterEntity) flags |= gl_RayFlagsNoOpaqueEXT;
+    if (!findBlocker) flags |= gl_RayFlagsTerminateOnFirstHitEXT;
 
-float RT_TraceShadowVisibility(vec3 origin, vec3 dir, float tMin, float tMax, uint excludeEntityId, uint rayMask) {
-    if (tMax <= tMin) {
-        return 1.0;
-    }
-    rayQueryEXT rq;
-    // Fast path (~98% of shadow rays): terminate on first hit using the single rq object!
-    if (excludeEntityId == 0xFFFFu) {
-        rayQueryInitializeEXT(rq, rtTLAS,
-            gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-            rayMask, origin, tMin, dir, tMax);
-        while (rayQueryProceedEXT(rq)) {
-            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-                uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-                vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-                if (RT_AlphaTestPasses(instIdx, primId, bary)) {
-                    rayQueryConfirmIntersectionEXT(rq);
-                    return 0.0;
-                }
-            }
-        }
-        return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
-    }
-
-    vec3 curOrigin = origin;
-    float curTMin = tMin;
-    float curTMax = tMax;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (curTMax <= curTMin) {
-            return 1.0;
-        }
-        rayQueryInitializeEXT(rq, rtTLAS, gl_RayFlagsNoneEXT, rayMask, curOrigin, curTMin, dir, curTMax);
-        while (rayQueryProceedEXT(rq)) {
-            uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-            if (instIdx < RT_NumInstances()) {
-                uint hitEnt = rtInstances.instances[instIdx].geo.w & 0xFFFFu;
-                if (hitEnt == excludeEntityId) {
-                    continue;
-                }
-            }
-            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-                vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-                if (RT_AlphaTestPasses(instIdx, primId, bary)) {
-                    rayQueryConfirmIntersectionEXT(rq);
-                    rayQueryTerminateEXT(rq);
-                    return 0.0;
-                }
-            }
-        }
-        if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-            return 1.0;
-        }
-        uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-        if (instIdx < RT_NumInstances()) {
-            uint hitEnt = rtInstances.instances[instIdx].geo.w & 0xFFFFu;
-            if (hitEnt == excludeEntityId) {
-                float hitT = rayQueryGetIntersectionTEXT(rq, true);
-                curOrigin = curOrigin + dir * (hitT + 0.25);
-                curTMin = 0.01;
-                curTMax = curTMax - hitT - 0.25;
-                continue;
-            }
-        }
-        return 0.0;
-    }
-    // Out of retries: trace the rest of the ray exactly in one pass. NoOpaque reports every
-    // triangle as a candidate, so the receiver's own geometry is skipped instead of committed.
-    if (curTMax <= curTMin) {
-        return 1.0;
-    }
-    rayQueryInitializeEXT(rq, rtTLAS, gl_RayFlagsNoOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        rayMask, curOrigin, curTMin, dir, curTMax);
-    while (rayQueryProceedEXT(rq)) {
-        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-            if (instIdx < RT_NumInstances() && (rtInstances.instances[instIdx].geo.w & 0xFFFFu) == excludeEntityId) {
-                continue;
-            }
-            uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-            vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-            if (RT_AlphaTestPasses(instIdx, primId, bary)) {
-                rayQueryConfirmIntersectionEXT(rq);
-                rayQueryTerminateEXT(rq);
-                return 0.0;
-            }
-        }
-    }
-    return 1.0;
-}
-
-// Soft shadow visibility with closest-blocker distance (PCSS) and mip-filtered
-// continuous transmittance across perforated alpha-tested grates/fences (RT-11).
-// P3: Reuse a single rayQueryEXT object across the rare self-shadow retry path to eliminate
-// dual-rayQueryEXT stack spill in Mode 1 fragment shading!
-float RT_TraceShadowVisibilitySoft(vec3 origin, vec3 dir, float tMin, float tMax,
-                                   uint excludeEntityId, uint rayMask, out float outBlockerT) {
-    outBlockerT = tMax;
-    if (tMax <= tMin) {
-        return 1.0;
-    }
-    vec3 curOrigin = origin;
-    float curTMin = tMin;
-    float curTMax = tMax;
-    float traveled = 0.0;
     float transmittance = 1.0;
-    int maxSteps = (excludeEntityId == 0xFFFFu) ? 1 : 3;
     rayQueryEXT rq;
-
-    for (int attempt = 0; attempt < maxSteps; ++attempt) {
-        if (curTMax <= curTMin) {
-            return clamp(transmittance, 0.0, 1.0);
-        }
-        float attemptTrans = 1.0;
-        float attemptBlockerT = tMax;
-        rayQueryInitializeEXT(rq, rtTLAS, gl_RayFlagsNoneEXT, rayMask, curOrigin, curTMin, dir, curTMax);
-        while (rayQueryProceedEXT(rq)) {
-            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-                if (excludeEntityId != 0xFFFFu && instIdx < RT_NumInstances()) {
-                    uint hitEnt = rtInstances.instances[instIdx].geo.w & 0xFFFFu;
-                    if (hitEnt == excludeEntityId) {
-                        continue;
-                    }
-                }
-                uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-                vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-                float candT = rayQueryGetIntersectionTEXT(rq, false);
-                float totalT = traveled + candT;
-                float cov = RT_AlphaTestCoverage(instIdx, primId, bary, totalT);
-                if (cov > 0.01) {
-                    attemptTrans *= (1.0 - cov);
-                    if (cov > 0.35 && totalT < attemptBlockerT) {
-                        attemptBlockerT = totalT;
-                    }
-                    if (transmittance * attemptTrans <= 0.02 && excludeEntityId == 0xFFFFu) {
-                        outBlockerT = min(outBlockerT, attemptBlockerT);
-                        rayQueryConfirmIntersectionEXT(rq);
-                        rayQueryTerminateEXT(rq);
-                        return 0.0;
-                    }
-                }
-            }
-        }
-        if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-            outBlockerT = min(outBlockerT, attemptBlockerT);
-            return clamp(transmittance * attemptTrans, 0.0, 1.0);
-        }
-        float hitT = rayQueryGetIntersectionTEXT(rq, true);
-        if (excludeEntityId != 0xFFFFu) {
-            uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-            if (instIdx < RT_NumInstances()) {
-                uint hitEnt = rtInstances.instances[instIdx].geo.w & 0xFFFFu;
-                if (hitEnt == excludeEntityId) {
-                    // Re-initialize the SAME rq object (zero second rayQueryEXT spill!) to accumulate
-                    // grates strictly in front of the skipped self-hit.
-                    if (attemptTrans < 0.99 && hitT > curTMin + 0.05) {
-                        float preTrans = 1.0;
-                        rayQueryInitializeEXT(rq, rtTLAS, gl_RayFlagsNoneEXT, rayMask, curOrigin, curTMin, dir, hitT - 0.05);
-                        while (rayQueryProceedEXT(rq)) {
-                            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                                uint pInst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-                                if (pInst < RT_NumInstances() && (rtInstances.instances[pInst].geo.w & 0xFFFFu) == excludeEntityId) {
-                                    continue;
-                                }
-                                float cT = rayQueryGetIntersectionTEXT(rq, false);
-                                float cov = RT_AlphaTestCoverage(pInst,
-                                    rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
-                                    rayQueryGetIntersectionBarycentricsEXT(rq, false), traveled + cT);
-                                if (cov > 0.01) {
-                                    preTrans *= (1.0 - cov);
-                                    if (cov > 0.35 && traveled + cT < outBlockerT) {
-                                        outBlockerT = traveled + cT;
-                                    }
-                                }
-                            }
-                        }
-                        transmittance *= preTrans;
-                        if (transmittance <= 0.02) {
-                            return 0.0;
-                        }
-                    }
-                    float stepDist = hitT + 0.25;
-                    curOrigin = curOrigin + dir * stepDist;
-                    traveled += stepDist;
-                    curTMin = 0.01;
-                    curTMax = curTMax - stepDist;
-                    continue;
-                }
-            }
-        }
-        outBlockerT = min(outBlockerT, min(attemptBlockerT, traveled + hitT));
-        return 0.0;
-    }
-    // Out of retries: trace the rest of the ray exactly in one pass. NoOpaque reports every
-    // triangle as a candidate, so the receiver's own geometry is skipped instead of committed;
-    // fully covering candidates are confirmed so the closest blocker distance is still found.
-    if (curTMax <= curTMin) {
-        return clamp(transmittance, 0.0, 1.0);
-    }
-    rayQueryInitializeEXT(rq, rtTLAS, gl_RayFlagsNoOpaqueEXT, rayMask, curOrigin, curTMin, dir, curTMax);
+    rayQueryInitializeEXT(rq, rtTLAS, flags, rayMask, origin, tMin, dir, tMax);
     while (rayQueryProceedEXT(rq)) {
-        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-            if (instIdx < RT_NumInstances() && (rtInstances.instances[instIdx].geo.w & 0xFFFFu) == excludeEntityId) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+            continue;
+        }
+        uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+        if (filterEntity && instIdx < RT_NumInstances()) {
+            uint meta = rtInstances.instances[instIdx].geo.w;
+            if ((meta & 0xFFFFu) == excludeEntityId) {
                 continue;
             }
-            float totalT = traveled + rayQueryGetIntersectionTEXT(rq, false);
-            float cov = RT_AlphaTestCoverage(instIdx, rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
-                rayQueryGetIntersectionBarycentricsEXT(rq, false), totalT);
-            if (cov >= 1.0) {
+            if ((meta & (RT_INST_ALPHA_TEST << 16u)) == 0u) {
                 rayQueryConfirmIntersectionEXT(rq);
-            } else if (cov > 0.01) {
-                transmittance *= (1.0 - cov);
-                if (cov > 0.35) {
-                    outBlockerT = min(outBlockerT, totalT);
-                }
-                if (transmittance <= 0.02) {
-                    rayQueryTerminateEXT(rq);
-                    break;
-                }
+                continue;
             }
+        }
+        uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+        vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+        if (!filteredAlpha) {
+            if (RT_AlphaTestPasses(instIdx, primId, bary)) {
+                rayQueryConfirmIntersectionEXT(rq);
+            }
+            continue;
+        }
+        float t = rayQueryGetIntersectionTEXT(rq, false);
+        float coverage = RT_AlphaTestCoverage(instIdx, primId, bary, t);
+        if (coverage >= 1.0) {
+            // A solid texel tightens the search interval. BVH candidates can
+            // arrive in any order, so a distance probe must finish traversal.
+            rayQueryConfirmIntersectionEXT(rq);
+        } else if (coverage > 0.01) {
+            transmittance *= 1.0 - coverage;
+            if (findBlocker && coverage > 0.35) blockerT = min(blockerT, t);
+            if (!findBlocker && transmittance <= 0.02) return 0.0;
         }
     }
     if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-        outBlockerT = min(outBlockerT, traveled + rayQueryGetIntersectionTEXT(rq, true));
+        if (findBlocker) blockerT = min(blockerT, rayQueryGetIntersectionTEXT(rq, true));
         return 0.0;
     }
-    return (transmittance <= 0.02) ? 0.0 : clamp(transmittance, 0.0, 1.0);
+    return transmittance <= 0.02 ? 0.0 : transmittance;
 }
 
-// Closest-hit blocker probe for PCSS penumbra sizing on the 98% excludeEntityId == 0xFFFFu path:
-// omits TerminateOnFirstHitEXT so outBlockerT always reports the true closest occluder distance.
-float RT_TraceShadowBlockerFast(vec3 origin, vec3 dir, float tMin, float tMax,
-                                uint excludeEntityId, uint rayMask, out float outBlockerT) {
-    outBlockerT = tMax;
-    if (tMax <= tMin) {
-        return 1.0;
-    }
-    if (excludeEntityId == 0xFFFFu) {
-        float transmittance = 1.0;
-        rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, rtTLAS,
-            gl_RayFlagsSkipClosestHitShaderEXT,
-            rayMask, origin, tMin, dir, tMax);
-        while (rayQueryProceedEXT(rq)) {
-            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-                uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-                vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-                float candT = rayQueryGetIntersectionTEXT(rq, false);
-                float cov = RT_AlphaTestCoverage(instIdx, primId, bary, candT);
-                if (cov > 0.01) {
-                    transmittance *= (1.0 - cov);
-                    if (cov > 0.35 && candT < outBlockerT) {
-                        outBlockerT = candT;
-                    }
-                    if (transmittance <= 0.02) {
-                        rayQueryConfirmIntersectionEXT(rq);
-                        return 0.0;
-                    }
-                }
-            }
-        }
-        if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-            outBlockerT = min(outBlockerT, rayQueryGetIntersectionTEXT(rq, true));
-            return 0.0;
-        }
-        return clamp(transmittance, 0.0, 1.0);
-    }
-    return RT_TraceShadowVisibilitySoft(origin, dir, tMin, tMax, excludeEntityId, rayMask, outBlockerT);
+float RT_TraceShadowVisibility(vec3 origin, vec3 dir, float tMin, float tMax, uint excludeEntityId, uint rayMask) {
+    float unused;
+    return RT_TraceShadowRay(origin, dir, tMin, tMax, excludeEntityId, rayMask, false, false, unused);
 }
 
-// P3: Hardware TerminateOnFirstHitEXT shadow query preserving mip-filtered grate transmittance.
-// Used for hard shadows and PCSS penumbra taps that do not need closest blocker distance.
-float RT_TraceShadowTransmittanceFast(vec3 origin, vec3 dir, float tMin, float tMax,
-                                      uint excludeEntityId, uint rayMask) {
-    if (tMax <= tMin) {
-        return 1.0;
-    }
-    if (excludeEntityId == 0xFFFFu) {
-        float transmittance = 1.0;
-        rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, rtTLAS,
-            gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-            rayMask, origin, tMin, dir, tMax);
-        while (rayQueryProceedEXT(rq)) {
-            if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint instIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
-                uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-                vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-                float candT = rayQueryGetIntersectionTEXT(rq, false);
-                float cov = RT_AlphaTestCoverage(instIdx, primId, bary, candT);
-                if (cov > 0.01) {
-                    transmittance *= (1.0 - cov);
-                    if (transmittance <= 0.02) {
-                        rayQueryConfirmIntersectionEXT(rq);
-                        return 0.0;
-                    }
-                }
-            }
-        }
-        if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-            return 0.0;
-        }
-        return clamp(transmittance, 0.0, 1.0);
-    }
-    float unusedBlocker;
-    return RT_TraceShadowVisibilitySoft(origin, dir, tMin, tMax, excludeEntityId, rayMask, unusedBlocker);
+float RT_TraceShadowVisibilityFast(vec3 origin, vec3 dir, float tMin, float tMax, uint rayMask) {
+    return RT_TraceShadowVisibility(origin, dir, tMin, tMax, 0xFFFFu, rayMask);
 }
 
 bool RT_TraceClosestHit(vec3 origin, vec3 dir, float tMin, float tMax, uint rayMask,
@@ -1654,9 +1403,9 @@ float RT_LightVolumeShadowTMax(vec4 projS, vec4 projT, vec4 projF, vec3 origin, 
             tExit = min(tExit, (bound - v0[i]) / dv[i]);
         }
     }
-    // A receiver at the very edge of the box keeps a short ray; past its tMin
-    // a trace finds nothing, which is classic's answer there too.
-    return max(tExit, 0.3);
+    // Never extend a clipped segment past the box or the source. The
+    // visibility query treats an exit at or before tMin as an empty ray.
+    return max(tExit, 0.0);
 }
 
 float RT_LightShadowTMax(RTLight L, vec3 origin, vec3 dir, float tMax) {
@@ -1669,6 +1418,33 @@ float RT_LightShadowTMax(RTLight L, vec3 origin, vec3 dir, float tMax) {
 
 // Parallel lights have no source to stop at: the box exit ends the ray.
 const float RT_PARALLEL_SHADOW_TMAX = 65536.0;
+
+#if !defined(RT_NO_RAY_QUERY) && !defined(RT_NO_BINDLESS)
+// The BRDF uses the direction at the surface. Visibility starts at the biased
+// origin and must still end at the sampled point, including for reused samples.
+// A triangle emitter has no light volume and uses RT_TEX_INVALID as its index.
+float RT_TraceLightSample(uint li, uint flags, vec3 samplePos, vec3 origin,
+                          uint excludeEnt, uint mask) {
+    if ((flags & (RT_LIGHT_NO_SHADOWS | RT_LIGHT_AMBIENT)) != 0u) return 1.0;
+    vec3 dir;
+    float tMax;
+    if ((flags & RT_LIGHT_PARALLEL) != 0u) {
+        dir = RT_SafeNormalize(rtLights.lights[li].originRadius.xyz);
+        tMax = RT_PARALLEL_SHADOW_TMAX;
+    } else {
+        vec3 delta = samplePos - origin;
+        float dist = length(delta);
+        tMax = dist - (li == RT_TEX_INVALID ? 0.8 : 0.6);
+        if (tMax <= 0.25) return 1.0;
+        dir = delta / dist;
+    }
+    if ((flags & (RT_LIGHT_POINT | RT_LIGHT_PARALLEL)) != 0u) {
+        tMax = RT_LightVolumeShadowTMax(rtLights.lights[li].lightProj0, rtLights.lights[li].lightProj1,
+            rtLights.lights[li].lightProj3, origin, dir, tMax);
+    }
+    return RT_TraceShadowVisibility(origin, dir, 0.25, tMax, excludeEnt, mask);
+}
+#endif
 
 vec3 RT_SampleSky(vec3 dir) {
     if (rtParams.skyInfo.w > 0.5) {
@@ -1683,6 +1459,36 @@ vec3 RT_SampleSky(vec3 dir) {
 // ---------------------------------------------------------------------------
 // Calibrated PBR / GGX BRDF matching Quake 4 classic brightness
 // ---------------------------------------------------------------------------
+
+bool RT_UsesStockLighting(uint flags) {
+    return (flags & (RT_MAT_PBR | RT_MAT_GLASS | RT_MAT_WATER | RT_MAT_MIRROR)) == 0u;
+}
+
+vec3 RT_StockModulation(vec3 diffuse, float spec) {
+    return max(diffuse + spec, vec3(1.0 / 255.0));
+}
+
+// R_SpecularTableImage and the stock interaction shader use a squared
+// ramp on the half vector. The specular map controls its amplitude.
+vec3 RT_StockInteraction(vec3 N, vec3 V, vec3 L, vec3 diffuse, float spec, vec3 light) {
+    float ramp = clamp(dot(N, RT_SafeNormalize(V + L)) * 4.0 - 3.0, 0.0, 1.0);
+    return (diffuse + 2.0 * spec * ramp * ramp) * max(dot(N, L), 0.0) * light;
+}
+
+// Keep the stock interaction's display-space sum separate from radiometric
+// transport. Bounces and derived emitters can fill a shadow without replacing
+// the contrast of a dark authored surface. The shoulder scales all channels
+// together, leaving small contributions and their hue intact.
+vec3 RT_ResolveStockLighting(vec3 direct, vec3 extra) {
+    // Leave headroom for the scene's nominal bounce gain. Keep deliberate
+    // changes to r_rtIndirectScale independent of the direct term.
+    vec3 linear = RT_SRGBToLinear(direct) / (1.0 + rtParams.calibration.x);
+    // At black, convert the linear toe through the sRGB slope before
+    // expressing it in the renderer's gamma-2.2 working space.
+    const float blackFloor = pow(12.92 * 1e-4, 2.2);
+    float limit = blackFloor + 0.45 * RT_Luma(linear);
+    return linear + extra * (limit / (limit + RT_Luma(extra)));
+}
 
 vec3 RT_FresnelSchlick(float cosTheta, vec3 F0) {
     float f = pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);

@@ -9,7 +9,7 @@
 // openQ4 Vulkan RT Final Composite & Debug View (RT-03 / RT-04 / RT-05).
 // Writes the composited frame into imgOutput0 (rgba16f or swapchain copy):
 //   - Mode 1 (Hybrid): modulates rasterized scene by RTAO and adds denoised RTR
-//   - Mode 2 (Path Traced): remodulates albedo * denoisedDiffuse + denoisedSpecular + emissive
+//   - Mode 2 (Path Traced): restores stock interaction or PBR modulation and adds emission
 //   - Reference mode: displays converged RGBA32F accumulation buffer
 //   - Debug modes 1..10: visualizes intermediate RT signals cleanly
 
@@ -18,8 +18,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 1, binding = 0) uniform sampler2D gAlbedoMetal;
 layout(set = 1, binding = 1) uniform sampler2D gNormalRough;
 layout(set = 1, binding = 2) uniform sampler2D gEmissiveFlags;
-layout(set = 1, binding = 3) uniform sampler2D denoisedDiffuse;  // Mode 1: RTAO, Mode 2: direct+indirect irrad
-layout(set = 1, binding = 4) uniform sampler2D denoisedSpecular; // Mode 1: RTR,  Mode 2: specular radiance
+layout(set = 1, binding = 3) uniform sampler2D denoisedDiffuse;  // RTAO, stock interactions or diffuse irradiance
+layout(set = 1, binding = 4) uniform sampler2D denoisedSpecular; // RTR, stock secondary lighting or specular radiance
 layout(set = 1, binding = 5) uniform sampler2D sceneColorTex;    // Rasterized scene snapshot (Mode 1 or sky fallback)
 layout(set = 1, binding = 6) uniform sampler2D momentsTex;       // Variance / historyLen / depth
 layout(set = 1, binding = 7) uniform sampler2D indirectOnlyTex;  // Indirect GI only (for debug 9)
@@ -209,6 +209,8 @@ void main() {
         } else {
             vec3 diffIrrad = RT_SanitizeColor(denDiff.rgb);
             vec3 specRad = RT_SanitizeColor(denSpec.rgb);
+            vec4 wp = texelFetch(gWorldPosFlags, tracePix, 0);
+            bool stock = (uint(wp.w + 0.5) & 15u) == 0u;
             if ((rtParams.counts.w & RT_FLAG_SH1_DETAIL) != 0u) {
                 vec4 sh1 = denExtra;
                 float L0 = sh1.w;
@@ -216,7 +218,7 @@ void main() {
                     vec3 N = RT_SafeNormalize(normRough.xyz);
                     vec2 octGeo = texelFetch(gMotionGeoN, tracePix, 0).zw;
                     vec3 geoN = RT_DecodeGeoN(octGeo, N);
-                    vec3 worldPos = texelFetch(gWorldPosFlags, tracePix, 0).xyz;
+                    vec3 worldPos = wp.xyz;
                     vec3 toCam = rtParams.cameraOrigin.xyz - worldPos;
                     float camDist = length(toCam);
                     vec3 V = (camDist > 1e-4) ? (toCam / camDist) : vec3(0.0, 0.0, 1.0);
@@ -232,11 +234,11 @@ void main() {
                     float evalN = max(L0 + 0.6667 * dot(L1, N), 0.18 * L0);
                     float evalGeo = max(L0 + 0.6667 * dot(L1, geoN), 0.18 * L0);
                     float bumpRatio = clamp(evalN / evalGeo, 0.68, 1.38);
-                    diffIrrad *= bumpRatio;
+                    diffIrrad *= stock ? sqrt(bumpRatio) : bumpRatio;
 
                     float roughness = clamp(normRough.w, 0.045, 1.0);
                     float dirStrength = clamp(l1Len / L0, 0.0, 1.0);
-                    if (dirStrength > 0.20 && roughness > 0.10 && roughness < 0.78 && dot(specRad, specRad) > 1e-6) {
+                    if (!stock && dirStrength > 0.20 && roughness > 0.10 && roughness < 0.78 && dot(specRad, specRad) > 1e-6) {
                         vec3 domL = L1 / max(l1Len, 1e-5);
                         float ggxN = RT_EvalGGXScalar(N, V, domL, roughness);
                         float ggxG = RT_EvalGGXScalar(geoN, V, domL, roughness);
@@ -246,7 +248,12 @@ void main() {
                     }
                 }
             }
-            finalLinear = albedoMetal.rgb * diffIrrad + specRad + emissiveFlags.rgb;
+            if (stock) {
+                vec3 modulation = RT_StockModulation(RT_LinearToSRGB(albedoMetal.rgb), emissiveFlags.a);
+                finalLinear = RT_ResolveStockLighting(modulation * diffIrrad, specRad) + emissiveFlags.rgb;
+            } else {
+                finalLinear = albedoMetal.rgb * diffIrrad + specRad + emissiveFlags.rgb;
+            }
         }
         finalLinear *= max(passPc.pc1.z, 0.1);
     }
@@ -259,5 +266,14 @@ void main() {
         : (unclampedDisplayHDR
             ? RT_SanitizeColor(RT_LinearToSRGB(finalLinear))
             : clamp(RT_LinearToSRGB(finalLinear), vec3(0.0), vec3(1.0)));
+    // Preserve fractional shadow colour on the way to an 8-bit target.
+    // Use the same ordered threshold for RGB and every frame, fading it
+    // out above the sRGB toe. Exact black still rounds to black.
+    if (passPc.pc0.x == 2u && !linearTarget && !unclampedDisplayHDR) {
+        const int bayer[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+        float dither = (float(bayer[(pix.y & 3u) * 4u + (pix.x & 3u)]) - 7.5) / (16.0 * 255.0);
+        float fade = 1.0 - smoothstep(1.0 / 255.0, 0.04045, max(outRgb.r, max(outRgb.g, outRgb.b)));
+        outRgb = max(outRgb + dither * fade, vec3(0.0));
+    }
     imageStore(outColorImg, ivec2(pix), vec4(outRgb, backdropCaptured ? sceneSrgb.a : 1.0));
 }

@@ -101,7 +101,7 @@ Checkpoints, acceptance and evidence: [roadmap/vulkan.md](roadmap/vulkan.md).
 
 Implemented opt-in as **Experimental** (`r_rayTracing 0` default keeps the unchanged Vulkan path); RT-01 through RT-06 and RT-08 through RT-14 are closed and qualified on Windows x64 (RTX 4060 + Intel Iris Xe fallback, including stock translucent/decal/2-layer blend/live-GUI/mirror parity, RT-coupled volumetrics with `r_useShadowMap 0`, shared-TLAS per-eye Stereo/VR RT, native PBR linear HDR parity, and RT-14 governance). Open: Linux x64, second-vendor RT GPU, Awakening `q4xbase`, and broader stock-map Rule 6 qualification (RT-07).
 
-- **RT-07** Availability. *P2, partial.*
+- **RT-07** Availability and lighting fidelity across maps and hardware. *P2, partial.*
 
 Closed: RT-01, RT-02, RT-03, RT-04, RT-05, RT-06, RT-08, RT-09, RT-10, RT-11, RT-12, RT-13, RT-14.
 

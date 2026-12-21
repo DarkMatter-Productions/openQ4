@@ -63,11 +63,11 @@ vec3 EvaluateHybridBounceRadiance(RTHitInfo hit, vec3 rayDir, uvec2 pix, uint fr
                 if (RT_Luma(lRad) > 1e-4) {
                     float vis = 1.0;
                     if ((lFlags & RT_LIGHT_NO_SHADOWS) == 0u) {
-                        uint sMask = ((hit.instFlags & RT_INST_NO_SELF_SHADOW) != 0u) ? RT_SHADOW_MASK_SKIP_NOSELF : RT_SHADOW_MASK;
+                        uint excludeEnt, sMask;
+                        RT_HitShadowFilter(hit, excludeEnt, sMask);
                         float hcDist = length(hit.worldPos - rtParams.cameraOrigin.xyz);
                         vec3 sOrg = RT_OffsetRayOrigin(hit.worldPos, hit.geoNormal, V, hcDist, 0.25);
-                        float tMax = ((lFlags & RT_LIGHT_PARALLEL) != 0u) ? RT_PARALLEL_SHADOW_TMAX : max(0.3, lDist - 0.6);
-                        vis = RT_TraceShadowVisibilityFast(sOrg, lDir, 0.25, RT_LightShadowTMax(rtLights.lights[li], sOrg, lDir, tMax), sMask);
+                        vis = RT_TraceLightSample(li, lFlags, rtLights.lights[li].originRadius.xyz, sOrg, excludeEnt, sMask);
                     }
                     if (vis > 0.0) {
                         float ndl = max(dot(hit.shadingNormal, lDir), 0.0);

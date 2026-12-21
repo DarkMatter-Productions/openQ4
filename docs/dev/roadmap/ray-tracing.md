@@ -130,6 +130,13 @@ retail maps, and a full every-stock-map Rule 6 sweep); both modes ship opt-in as
 
 ## RT task evidence and acceptance
 
+**RT-07 update, 19 December 2026.** The Windows x64 [lighting and shadow
+checks](../vulkan-ray-tracing.md#99-lighting-and-shadow-visibility) cover single-pass
+receiver exclusion, grate blocker distance, sampled light visibility and
+switching Hybrid shadows back to raster. The [Path Traced checks](../vulkan-ray-tracing.md#910-path-traced-brightness-and-portal-skies)
+measure frame and regional brightness and test the portal sky with primary
+rays and reference accumulation. Broader qualification remains open.
+
 - [x] **RT-01 — P2, decision: scope, budgets and translation contract.** Closed 3 December 2026: recorded in [vulkan-ray-tracing.md](../vulkan-ray-tracing.md) with reference hardware, 720p/1080p frame-time and 256 MiB memory budgets, `VK_KHR_ray_query` ray interface, clean-room GPLv3 licence review, stock/PBR material and light translation rules, 8-bit instance-mask mapping, double-counting guards, Rule 6 mean log2 luminance contract (`±1/3 EV` frame, `±1 EV` 8×8 cells), and pre-RT classic baseline captures via `tools/tests/renderer_vulkan_ray_tracing.py`.
 - [x] **RT-02 — P2, implementation: device admission, ray-tracing scene and
   acceleration structures.** Closed 3 December 2026: optional Vulkan 1.2 + RT extension admission in `VulkanDeviceSelection.cpp` / `VulkanDevice.cpp` (`openq4-vulkan-device-selection` unit test passes), front-end portal BFS scene set (`RayTracingScene.cpp`, `0.01–0.06 ms`), persistent 30 MiB static geometry pools, dynamic per-frame BLAS refit/rebuild, async static BLAS compaction (~59–62% savings), bindless texture array, per-frame material/light/emissive tables, committed SPIR-V header (`rt_shaders_spv.h`, `vk_shader_header_pin: ok`), 5-cycle validation-clean soaks (`vkErr=0`), Intel Iris Xe / `r_rtForceFallback 1` / OpenGL fallbacks verified, and byte-identical Mode `0` verified on static scenes (`airdefense2`, `q4dm2`, `tram1`).

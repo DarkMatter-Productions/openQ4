@@ -155,6 +155,9 @@ void main() {
     uint topLights[RT_LIGHT_GRID_MAX_LIGHTS];
     float topLightScores[RT_LIGHT_GRID_MAX_LIGHTS];
     uint nLights = 0u;
+    // Track the visible partition as slots are inserted or replaced so
+    // the output pass never has to fetch light records a second time.
+    uint visibleSlots = 0u;
     uint totalOverlapping = 0u;
 
     for (uint i = 0u; i < brickLightsClamped; ++i) {
@@ -179,24 +182,24 @@ void main() {
             score *= 0.25;
         }
 
+        uint slot;
         if (nLights < RT_LIGHT_GRID_MAX_LIGHTS) {
-            topLights[nLights] = li;
-            topLightScores[nLights] = score;
-            nLights++;
+            slot = nLights++;
         } else {
-            uint minSlot = 0u;
+            slot = 0u;
             float minScore = topLightScores[0];
             for (uint k = 1u; k < RT_LIGHT_GRID_MAX_LIGHTS; ++k) {
                 if (topLightScores[k] < minScore) {
                     minScore = topLightScores[k];
-                    minSlot = k;
+                    slot = k;
                 }
             }
-            if (score > minScore) {
-                topLights[minSlot] = li;
-                topLightScores[minSlot] = score;
-            }
+            if (score <= minScore) continue;
         }
+        topLights[slot] = li;
+        topLightScores[slot] = score;
+        uint bit = 1u << slot;
+        visibleSlots = ((lFlags & RT_LIGHT_OFFSCREEN) == 0u) ? (visibleSlots | bit) : (visibleSlots & ~bit);
     }
     // If the brick itself overflowed MAX_BRICK_LIGHTS, mark cell as overflowed so
     // consumers stay 100% unbiased by blending with global light sampling.
@@ -238,28 +241,15 @@ void main() {
         }
     }
 
-    // P3-GPU-5: Partition visible lights first [0..nVisLights-1] and offscreen bounce lights
-    // [nVisLights..nLights-1], packing nVisLights into header.x >> 16 so primary ReSTIR-DI
-    // never wastes RIS candidates on off-screen bounce-only lights.
-    uint sortedLights[RT_LIGHT_GRID_MAX_LIGHTS];
-    uint nVisLights = 0u;
-    for (uint k = 0u; k < nLights; ++k) {
-        uint li = topLights[k];
-        if ((floatBitsToUint(rtLights.lights[li].colorFlags.w) & RT_LIGHT_OFFSCREEN) == 0u) {
-            sortedLights[nVisLights++] = li;
-        }
-    }
-    uint outPos = nVisLights;
-    for (uint k = 0u; k < nLights; ++k) {
-        uint li = topLights[k];
-        if ((floatBitsToUint(rtLights.lights[li].colorFlags.w) & RT_LIGHT_OFFSCREEN) != 0u) {
-            sortedLights[outPos++] = li;
-        }
-    }
-
+    // Stable partition. Primary ReSTIR reads the visible prefix, while
+    // secondary rays also see the off-screen suffix.
+    uint nVisLights = uint(bitCount(visibleSlots));
+    uint nextVisible = 0u;
+    uint nextOffscreen = nVisLights;
     rtLightGrid.cells[cellIdx].header = uvec4(nLights | (nVisLights << 16u), nEmis, totalOverlapping, brickEmisTotal);
     for (uint k = 0u; k < nLights; ++k) {
-        rtLightGrid.cells[cellIdx].lightIdx[k] = sortedLights[k];
+        uint dst = ((visibleSlots & (1u << k)) != 0u) ? nextVisible++ : nextOffscreen++;
+        rtLightGrid.cells[cellIdx].lightIdx[dst] = topLights[k];
     }
     for (uint k = 0u; k < nEmis; ++k) {
         rtLightGrid.cells[cellIdx].emissiveIdx[k] = topEmis[k];

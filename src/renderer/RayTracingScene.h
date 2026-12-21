@@ -37,6 +37,7 @@ struct rtSceneSurf_t {
 	int							suppressShadowInViewID;
 	bool						noShadows;
 	bool						noSelfShadow;
+	bool						excludeOwnCasters;
 	bool						weaponDepthHack;
 	bool						isDynamic;
 	bool						isWorldStatic;

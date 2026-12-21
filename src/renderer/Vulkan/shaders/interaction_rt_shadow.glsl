@@ -125,10 +125,10 @@ float CelSpecularTerm(float term) {
     return CelLadder(clamp(term, 0.0, 1.0));
 }
 
-float TraceFastBlockerTap(vec3 origin, vec3 baseToLight, float baseDist,
+float TraceRTShadowTap(vec3 origin, vec3 baseToLight, float baseDist,
                           vec3 lightT, vec3 lightB, vec2 diskOffset,
                           bool parallel, bool boxClip, uint excludeEnt, uint rayMask,
-                          out float outBlockerT) {
+                          bool findBlocker, out float outBlockerT) {
     vec3 dir = baseToLight;
     float tMax = parallel ? baseDist : max(rtDraw.shadowBias.y, baseDist - 0.5);
     if (dot(diskOffset, diskOffset) > 1e-6) {
@@ -137,7 +137,7 @@ float TraceFastBlockerTap(vec3 origin, vec3 baseToLight, float baseDist,
             dir = SafeNormalize(baseToLight + offset * 0.002);
             tMax = baseDist;
         } else {
-            vec3 sampleDelta = (rtDraw.lightOriginRadius.xyz + offset) - origin;
+            vec3 sampleDelta = (rtDraw.lightOriginRadius.xyz - origin) + offset;
             float d = length(sampleDelta);
             dir = sampleDelta / max(d, 1e-4);
             tMax = max(rtDraw.shadowBias.y, d - 0.5);
@@ -146,31 +146,16 @@ float TraceFastBlockerTap(vec3 origin, vec3 baseToLight, float baseDist,
     if (boxClip) {
         tMax = RT_LightVolumeShadowTMax(rtDraw.lightProjS, rtDraw.lightProjT, rtDraw.lightProjF, origin, dir, tMax);
     }
-    return RT_TraceShadowBlockerFast(origin, dir, rtDraw.shadowBias.y, tMax, excludeEnt, rayMask, outBlockerT);
+    return RT_TraceShadowRay(origin, dir, rtDraw.shadowBias.y, tMax, excludeEnt, rayMask,
+        true, findBlocker, outBlockerT);
 }
 
-// P3: Hardware TerminateOnFirstHitEXT shadow query for hard shadows & penumbra taps
 float TraceFastShadowTap(vec3 origin, vec3 baseToLight, float baseDist,
                          vec3 lightT, vec3 lightB, vec2 diskOffset,
                          bool parallel, bool boxClip, uint excludeEnt, uint rayMask) {
-    vec3 dir = baseToLight;
-    float tMax = parallel ? baseDist : max(rtDraw.shadowBias.y, baseDist - 0.5);
-    if (dot(diskOffset, diskOffset) > 1e-6) {
-        vec3 offset = lightT * diskOffset.x + lightB * diskOffset.y;
-        if (parallel) {
-            dir = SafeNormalize(baseToLight + offset * 0.002);
-            tMax = baseDist;
-        } else {
-            vec3 sampleDelta = (rtDraw.lightOriginRadius.xyz + offset) - origin;
-            float d = length(sampleDelta);
-            dir = sampleDelta / max(d, 1e-4);
-            tMax = max(rtDraw.shadowBias.y, d - 0.5);
-        }
-    }
-    if (boxClip) {
-        tMax = RT_LightVolumeShadowTMax(rtDraw.lightProjS, rtDraw.lightProjT, rtDraw.lightProjF, origin, dir, tMax);
-    }
-    return RT_TraceShadowTransmittanceFast(origin, dir, rtDraw.shadowBias.y, tMax, excludeEnt, rayMask);
+    float unused;
+    return TraceRTShadowTap(origin, baseToLight, baseDist, lightT, lightB, diskOffset,
+        parallel, boxClip, excludeEnt, rayMask, false, unused);
 }
 
 float EvaluateRTShadow(vec3 faceCross) {
@@ -233,16 +218,17 @@ float EvaluateRTShadow(vec3 faceCross) {
     // Closest-hit blocker probe on center + rim0; short-circuit rim1 whenever center and
     // rim0 already disagree (guaranteed penumbra -> saves 1 full ray on 50% of penumbra pixels).
     float bCenter = baseDist, bRim0 = baseDist, bRim1 = baseDist;
-    float vCenter = TraceFastBlockerTap(origin, baseToLight, baseDist, lightT, lightB, vec2(0.0),
-        parallel, boxClip, excludeEnt, rayMask, bCenter);
-    vec2 rimDir = vec2(cos(baseAngle), sin(baseAngle)) * (softRadius * 0.72);
+    float vCenter = TraceRTShadowTap(origin, baseToLight, baseDist, lightT, lightB, vec2(0.0),
+        parallel, boxClip, excludeEnt, rayMask, true, bCenter);
+    vec2 axis = vec2(cos(baseAngle), sin(baseAngle));
+    vec2 rimDir = axis * (softRadius * 0.72);
     float vRim0;
     if (vCenter <= 0.01) {
         vRim0 = TraceFastShadowTap(origin, baseToLight, baseDist, lightT, lightB, rimDir,
             parallel, boxClip, excludeEnt, rayMask);
     } else {
-        vRim0 = TraceFastBlockerTap(origin, baseToLight, baseDist, lightT, lightB, rimDir,
-            parallel, boxClip, excludeEnt, rayMask, bRim0);
+        vRim0 = TraceRTShadowTap(origin, baseToLight, baseDist, lightT, lightB, rimDir,
+            parallel, boxClip, excludeEnt, rayMask, true, bRim0);
     }
     bool needRim1 = ((vCenter >= 0.99) == (vRim0 >= 0.99));
     float vRim1 = 0.0;
@@ -251,8 +237,8 @@ float EvaluateRTShadow(vec3 faceCross) {
             vRim1 = TraceFastShadowTap(origin, baseToLight, baseDist, lightT, lightB, -rimDir,
                 parallel, boxClip, excludeEnt, rayMask);
         } else {
-            vRim1 = TraceFastBlockerTap(origin, baseToLight, baseDist, lightT, lightB, -rimDir,
-                parallel, boxClip, excludeEnt, rayMask, bRim1);
+            vRim1 = TraceRTShadowTap(origin, baseToLight, baseDist, lightT, lightB, -rimDir,
+                parallel, boxClip, excludeEnt, rayMask, true, bRim1);
         }
         if (vCenter >= 0.99 && vRim0 >= 0.99 && vRim1 >= 0.99) {
             return 1.0;
@@ -277,10 +263,13 @@ float EvaluateRTShadow(vec3 faceCross) {
 
     const uint PENUMBRA_TAPS = 4u;
     float radJit = bn.y * 0.45;
+    // Start half a golden angle from the rim and rotate the unit vector
+    // each tap. This preserves the disk pattern with one sin/cos pair.
+    vec2 spiral = 0.36237489 * axis + 0.93203242 * vec2(-axis.y, axis.x);
     for (uint i = 0u; i < PENUMBRA_TAPS; ++i) {
         float r = sqrt((float(i) + 0.35 + radJit) / float(PENUMBRA_TAPS)) * penumbraR;
-        float theta = baseAngle + (float(i) + 0.5) * 2.39996323;
-        vec2 off = vec2(cos(theta), sin(theta)) * r;
+        vec2 off = spiral * r;
+        spiral = -0.73736888 * spiral + 0.67549029 * vec2(-spiral.y, spiral.x);
         sumVis += TraceFastShadowTap(origin, baseToLight, baseDist, lightT, lightB, off,
             parallel, boxClip, excludeEnt, rayMask);
         sumW += 1.0;

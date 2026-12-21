@@ -3647,7 +3647,7 @@ bool VK_RayTracing_RunPathTracedView( const viewDef_t *viewDef ) {
 
 	// Ensure dummy, previous-frame, and primary-rays-skipped G-buffer images have defined contents & layouts
 	VK_RT_InitDummyImages( cmd );
-	if ( primaryRays ) {
+	if ( primaryRays && !capturePortalSky ) {
 		const bool needClearGBuf = !vkRTPass.gbufClearedForPrimaryRays
 			|| vkRTPass.gAlbedoMetal.layout == VK_IMAGE_LAYOUT_UNDEFINED
 			|| eye.gNormalRough[ curH ].layout == VK_IMAGE_LAYOUT_UNDEFINED
@@ -3691,7 +3691,7 @@ bool VK_RayTracing_RunPathTracedView( const viewDef_t *viewDef ) {
 	}
 	{
 		vkRTBarrierBatch_t batch;
-		if ( primaryRays ) {
+		if ( primaryRays && !capturePortalSky ) {
 			batch.Add( vkRTPass.gAlbedoMetal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 			batch.Add( eye.gNormalRough[ curH ], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 			batch.Add( vkRTPass.gEmissiveFlags, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
@@ -3805,11 +3805,12 @@ bool VK_RayTracing_RunPathTracedView( const viewDef_t *viewDef ) {
 	}
 	{
 		vkGpuPhaseScope ptPhase( cmd, VK_GPU_PHASE_RT_PATHTRACE );
+		const bool tracePortalSky = primaryRays && capturePortalSky;
 		const vkRTBindView_t samp[ 12 ] = {
 			vkRTPass.gAlbedoMetal, eye.gNormalRough[ curH ],
 			vkRTPass.gEmissiveFlags, vkRTPass.gWorldPosFlags,
 			vkRTPass.gDepth, vkRTPass.gMotionGeoN,
-			{}, {}, {}, {}, {}, {}
+			tracePortalSky ? sceneColorBind : vkRTBindView_t(), {}, {}, {}, {}, {}
 		};
 		const vkRTBindView_t stor[ 5 ] = {
 			vkRTPass.rawDiff, vkRTPass.rawSpec,
@@ -3817,14 +3818,16 @@ bool VK_RayTracing_RunPathTracedView( const viewDef_t *viewDef ) {
 			useSH1 ? vkRTBindView_t( vkRTPass.rawSH1 ) : vkRTBindView_t(),
 			refAccum ? vkRTBindView_t( eye.accumRef ) : vkRTBindView_t()
 		};
-		VkDescriptorSet ps = VK_RT_BindPassSet( slot, samp, stor, finalReservoirBind, noBuf );
+		VkDescriptorSet ps = VK_RT_BindPassSet( slot, samp, stor, finalReservoirBind, noBuf, tracePortalSky ? ( 1u << 6u ) : 0u );
 		const uint32_t spp = static_cast<uint32_t>( idMath::ClampInt( 1, 16, snap.samplesPerPixel ) );
 		const uint32_t bounces = static_cast<uint32_t>( idMath::ClampInt( 1, 6, snap.bounces ) );
 		// P0-SPEC-2: pass actual runtime useReSTIR (bit 16) and refAccum (bit 17) so shader
 		// never reads past dummyReservoirBuf if reservoir or accumRef allocation failed/declined.
 		const uint32_t ptBouncesAndFlags = bounces
 			| ( useReSTIR ? 0x10000u : 0u )
-			| ( refAccum ? 0x20000u : 0u );
+			| ( refAccum ? 0x20000u : 0u )
+			| ( tracePortalSky ? 0x40000u : 0u )
+			| ( tracePortalSky && VK_HDRScene_LinearActive() ? 0x80000u : 0u );
 		vkRTPassPush_t push = {
 			{ spp, w, h, ptBouncesAndFlags },
 			{ idMath::ClampFloat( 0.0f, 3.0f, snap.indirectScale ),

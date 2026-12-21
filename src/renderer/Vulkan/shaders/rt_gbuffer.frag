@@ -5,7 +5,7 @@
 // Writes 5 attachments:
 //   0: gAlbedoMetal   (RGBA16F) = (linearAlbedo.rgb, metallic)
 //   1: gNormalRough   (RGBA16F) = (worldShadingNormal.xyz, roughness)
-//   2: gEmissiveFlags (RGBA16F) = (linearEmissive.rgb, entityId)
+//   2: gEmissiveFlags (RGBA16F) = (linearEmissive.rgb, AO or stock specular strength)
 //   3: gWorldPosFlags (RGBA32F) = (worldPos.xyz, matFlags)
 //   4: gMotionGeoN    (RGBA16F) = (motionUV.xy, octEncode(trueGeoNormal).xy)
 
@@ -185,14 +185,15 @@ void main() {
 
     float roughness = clamp(pc.a.w, 0.045, 1.0);
     float metallic = clamp(pc.b.x, 0.0, 1.0);
-    float pbrAO = 1.0;
+    float materialResponse = 1.0;
     vec4 specSample = texture(specularMap, vDiffuseUV, mipBias);
     if (pc.d.w > 0.5) {
-        pbrAO = clamp(specSample.r, 0.0, 1.0);
+        materialResponse = clamp(specSample.r, 0.0, 1.0);
         roughness = clamp(specSample.g * roughness, 0.045, 1.0);
         metallic = clamp(specSample.b * metallic, 0.0, 1.0);
     } else if ((matFlags & (RT_GBUF_MAT_PBR | RT_GBUF_MAT_GLASS | RT_GBUF_MAT_WATER | RT_GBUF_MAT_MIRROR)) == 0u) {
         float specLum = dot(specSample.rgb * gb.specularColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        materialResponse = max(specLum, 0.0);
         roughness = clamp(roughness - specLum * 0.25, 0.12, 0.95);
     }
 
@@ -228,7 +229,7 @@ void main() {
                   | (((matFlags & RT_GBUF_MAT_WATER)  != 0u) ? 4u : 0u)
                   | (((matFlags & RT_GBUF_MAT_MIRROR) != 0u) ? 8u : 0u);
     uint packedMeta = matBits4 | (entId16 << 4u) | (entMode << 20u);
-    outEmissiveFlags = vec4(emissive, pbrAO);
+    outEmissiveFlags = vec4(emissive, materialResponse);
     // Exact floating-point world position (preserves view-weapon world coordinates cleanly!) + packedMeta
     outGeoNormalPos = vec4(vWorldPos, float(packedMeta));
     outMotionGeoN = vec4(motionUV, OctEncode(trueGeoN));

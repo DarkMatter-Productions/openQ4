@@ -47,7 +47,7 @@ static const uint32_t RT_SHADOW_MASK             = RT_MASK_OPAQUE_CASTER | RT_MA
 static const uint32_t RT_SHADOW_MASK_SKIP_NOSELF = RT_MASK_OPAQUE_CASTER
 	| RT_MASK_SHADOW_ONLY | RT_MASK_PLAYER_BODY;
 
-// Instance flags (RTInstanceDesc.geo.w bits 16..23)
+// Instance flags (RTInstanceDesc.geo.w bits 16..31)
 static const uint32_t RT_INST_DYNAMIC        = 1u << 0u;
 static const uint32_t RT_INST_NO_SELF_SHADOW = 1u << 1u;
 static const uint32_t RT_INST_TWO_SIDED      = 1u << 2u;
@@ -56,6 +56,7 @@ static const uint32_t RT_INST_EMISSIVE       = 1u << 4u;
 static const uint32_t RT_INST_WEAPON         = 1u << 5u;
 static const uint32_t RT_INST_PLAYER_BODY    = 1u << 6u;
 static const uint32_t RT_INST_ALPHA_TEST     = 1u << 7u;
+static const uint32_t RT_INST_EXCLUDE_OWN    = 1u << 8u;
 
 // Material flags (RTMaterial.uvMatrixS.w)
 static const uint32_t RT_MAT_PBR             = 1u << 0u;

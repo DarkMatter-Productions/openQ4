@@ -197,7 +197,7 @@ float ShadowVisibility(vec3 p, float viewDepth) {
                 vec3 tExitV = max(tb0, tb1);
                 tClip = min(tClip, min(tExitV.x, min(tExitV.y, tExitV.z)));
             }
-            tMax = max(tClip, 0.3);
+            tMax = max(tClip, 0.0);
         }
     }
     return RT_TraceShadowVisibilityFast(p, shadowDir, 0.25, tMax, RT_SHADOW_MASK);

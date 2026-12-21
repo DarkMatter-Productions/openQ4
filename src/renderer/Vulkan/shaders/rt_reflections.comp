@@ -70,7 +70,6 @@ vec3 ShadeReflectionHit(RTHitInfo hit, vec3 rayDir, inout uint rng) {
     uint  winLi = RT_TEX_INVALID;
     uint  winFlags = 0u;
     vec3  winDir = vec3(0.0, 0.0, 1.0);
-    float winDist = 0.0;
     vec3  winRad = vec3(0.0);
     float winPHat = 0.0;
     float wSum = 0.0;
@@ -105,18 +104,17 @@ vec3 ShadeReflectionHit(RTHitInfo hit, vec3 rayDir, inout uint rng) {
             winLi = li;
             winFlags = lFlags;
             winDir = lightDir;
-            winDist = lightDist;
             winRad = radiance;
             winPHat = pHat;
         }
     }
     if (winLi != RT_TEX_INVALID && winPHat > 1e-6) {
-        uint sMask = ((hit.instFlags & RT_INST_NO_SELF_SHADOW) != 0u) ? RT_SHADOW_MASK_SKIP_NOSELF : RT_SHADOW_MASK;
+        uint excludeEnt, sMask;
+        RT_HitShadowFilter(hit, excludeEnt, sMask);
         float hitDistToCam = length(hit.worldPos - rtParams.cameraOrigin.xyz);
         vec3 shadowOrigin = RT_OffsetRayOrigin(hit.worldPos, hit.geoNormal, V, hitDistToCam, 0.25);
-        float tMax = ((winFlags & RT_LIGHT_PARALLEL) != 0u) ? RT_PARALLEL_SHADOW_TMAX : max(0.3, winDist - 0.5);
-        float vis = RT_TraceShadowVisibilityFast(shadowOrigin, winDir, 0.2,
-            RT_LightShadowTMax(rtLights.lights[winLi], shadowOrigin, winDir, tMax), sMask);
+        float vis = RT_TraceLightSample(winLi, winFlags, rtLights.lights[winLi].originRadius.xyz,
+            shadowOrigin, excludeEnt, sMask);
         if (vis > 0.0) {
             vec3 diffF, specF;
             RT_EvalBRDFSplitEx(hit.shadingNormal, V, winDir, hit.albedo, hit.roughness, hit.metallic, hitIsPBR, diffF, specF);
