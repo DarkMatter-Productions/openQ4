@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "awakening/PrisonShutters.h"
 #include "ai/AI_Manager.h"
 #include "mp/match/MatchDeadline.h"
 
@@ -382,6 +383,10 @@ void idMover::Restore( idRestoreGame *savefile ) {
 	// precache decls
 	declManager->FindType( DECL_ENTITYDEF, "damage_moverCrush", false, false );
 // RAVEN END
+
+	if ( Awakening_RepairPrisonShutter( spawnArgs ) ) {
+		refSound.diversity = spawnArgs.GetFloat( "s_diversity", "-1" );
+	}
 }
 
 /*
@@ -515,6 +520,10 @@ void idMover::Spawn( void ) {
 	// precache decls
 	declManager->FindType( DECL_ENTITYDEF, "damage_moverCrush", false, false );
 // RAVEN END
+
+	if ( Awakening_RepairPrisonShutter( spawnArgs ) ) {
+		refSound.diversity = spawnArgs.GetFloat( "s_diversity", "-1" );
+	}
 }
 
 // RAVEN BEGIN
@@ -872,6 +881,51 @@ idMover::UpdateMoveSound
 ================
 */
 void idMover::UpdateMoveSound( moveStage_t stage ) {
+	if ( spawnArgs.GetBool( "oq4_prisonShutter" ) ) {
+		// M04 security shutters: distinct closing (DOWN) vs opening (UP) arcs.
+		// Keep the travel loop continuous across accel->linear, fade smoothly
+		// into decel, and play the final impact/latch on BODY3 so it never clips
+		// the deceleration tail on BODY2.
+		const bool closing = ( move.dir.z < 0.0f );
+		const char *accelKey = closing ? "snd_close_accel" : "snd_open_accel";
+		const char *moveKey = closing ? "snd_close_move" : "snd_open_move";
+		const char *decelKey = closing ? "snd_close_decel" : "snd_open_decel";
+		const char *stoppedKey = closing ? "snd_close_stopped" : "snd_open_stopped";
+		switch( stage ) {
+			case ACCELERATION_STAGE: {
+				StartSound( accelKey, SND_CHANNEL_BODY2, 0, false, NULL );
+				if ( !useIdleSound ) {
+					StartSound( moveKey, SND_CHANNEL_BODY, 0, false, NULL );
+				}
+				break;
+			}
+			case LINEAR_STAGE: {
+				if ( !useIdleSound && move.acceleration <= 0 ) {
+					StartSound( moveKey, SND_CHANNEL_BODY, 0, false, NULL );
+				}
+				break;
+			}
+			case DECELERATION_STAGE: {
+				if ( !useIdleSound ) {
+					if ( move.deceleration > 0 ) {
+						Event_FadeSound( SND_CHANNEL_BODY, -60.0f, 0.22f );
+					} else {
+						StopSound( SND_CHANNEL_BODY, false );
+					}
+				}
+				StartSound( decelKey, SND_CHANNEL_BODY2, 0, false, NULL );
+				break;
+			}
+			case FINISHED_STAGE: {
+				if ( !useIdleSound ) {
+					StopSound( SND_CHANNEL_BODY, false );
+				}
+				StartSound( stoppedKey, SND_CHANNEL_BODY3, 0, false, NULL );
+				break;
+			}
+		}
+		return;
+	}
 // RAVEN BEGIN
 // mekberg: Idle sound plays instead of snd_move. Don't stop idle sounds.
 	switch( stage ) {

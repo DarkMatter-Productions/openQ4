@@ -6,9 +6,12 @@
 #define __AWAKENING_PRISON_ALARMS_H__
 
 // Revision 1 (4 November 2026) made the alarms sparse and quiet; revision 2
-// restores a steady siren rhythm. The revision lives in the speaker's spawn
-// args, so saves made under an older revision are re-paced on load.
-static const int AWAKENING_PRISON_ALARM_REVISION = 2;
+// restored a 5-6 s rhythm at -6 dB but remained occluded inside the sealed
+// security booth and faint across the corridor and lower bypass tunnel.
+// Revision 3 gives the wing klaxon unoccluded coverage across the full security
+// encounter and a prominent, steady lockdown cadence. The revision lives in the
+// speaker's spawn args, so saves made under an older revision are re-paced on load.
+static const int AWAKENING_PRISON_ALARM_REVISION = 3;
 
 static bool Awakening_RepairPrisonAlarm( idDict &args ) {
 	if ( gameLocal.isMultiplayer || !FS_AwakeningActive() ||
@@ -51,15 +54,19 @@ static bool Awakening_RepairPrisonAlarm( idDict &args ) {
 	args.SetInt( "oq4_prisonAlarm", AWAKENING_PRISON_ALARM_REVISION );
 	args.SetBool( "s_looping", false );
 	args.SetBool( "s_global", false );
-	// The 1.5-second siren repeats every 5-6 seconds: a clear alarm rhythm with
-	// room between pulses for dialogue. Its wide inner radius keeps it present
-	// across the security wing; the original was global, looping and at 0 dB.
-	// The four-second computer alarms stay below it as local machinery.
-	args.SetFloat( "s_volume", security ? -6.0f : -12.0f );
-	args.SetFloat( "s_mindistance", security ? 320.0f : 96.0f );
-	args.SetFloat( "s_maxdistance", security ? 2000.0f : 560.0f );
-	args.SetFloat( "wait", security ? 5.5f : 12.0f );
-	args.SetFloat( "random", security ? 0.5f : 3.0f );
+	// s_occlusion 1 sets SSF_NO_OCCLUSION: the security klaxon carries cleanly
+	// out of the sealed booth into the lobby, hall, and lower fire tunnel without
+	// portal-detour dropoff or EAX -15 dB door muffling, while staying silent
+	// beyond the security wing (maxDistance 2800). +2 dB offsets s_speakerFraction
+	// (0.65) to an effective -1.7 dB mixer gain, and a steady 3.2 s cadence gives
+	// an urgent 1.5 s horn pulse with 1.7 s between pulses for dialogue.
+	// The four-second computer alarms stay occluded and quiet as local machinery.
+	args.SetBool( "s_occlusion", security );
+	args.SetFloat( "s_volume", security ? 2.0f : -12.0f );
+	args.SetFloat( "s_mindistance", security ? 900.0f : 96.0f );
+	args.SetFloat( "s_maxdistance", security ? 2800.0f : 560.0f );
+	args.SetFloat( "wait", security ? 3.2f : 12.0f );
+	args.SetFloat( "random", security ? 0.0f : 3.0f );
 	// idSound's timer owns the on/off state even during a quiet interval.
 	// Preserve waitfortrigger so the authored security callbacks still toggle it.
 	return true;

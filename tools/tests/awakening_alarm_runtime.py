@@ -64,29 +64,32 @@ def main():
             lines += sample('RESTORED_OFF')
             lines += ['waitMsec 7000', *sample('STILL_OFF'),
                       'trigger security_alarm_1', 'waitMsec 350']
-        # A 1.5-second pulse begins every 5-6 seconds.
+        # A 1.5-second pulse begins every 3.2 seconds (steady lockdown rhythm).
         if args.mode == 'gap':
             # The gap save was written 2.55 s into a cycle.
-            lines += [*sample('RESTORED_GAP'), 'waitMsec 1500']
+            lines += [*sample('RESTORED_GAP'), 'waitMsec 200']
         else:
             lines += [*sample('ON'), 'waitMsec 2200', *sample('GAP'), 'saveGame alarm_gap',
-                      'waitMsec 2000']
-        for i in range(24):
+                      'waitMsec 200']
+        for i in range(20):
             lines += ['waitMsec 250', *sample(f'REPEAT_{i}')]
         # Off at an arbitrary point: a pulse in progress finishes within 1.5 s.
         lines += ['trigger security_alarm_1', 'waitMsec 2000', *sample('OFF_ANYWHERE')]
         # Restart, then switch off inside the guaranteed gap after its pulse.
         lines += ['trigger security_alarm_1', 'waitMsec 350', *sample('RESTART'),
                   'waitMsec 1850', 'trigger security_alarm_1', 'waitMsec 350', *sample('STOP'),
-                  'saveGame alarm_off', 'waitMsec 7000', *sample('STOP_PERSISTS')]
+                  'saveGame alarm_off', 'waitMsec 4500', *sample('STOP_PERSISTS')]
         # The authored terminal must still own shutoff and objective completion.
         lines += ['trigger security_alarm_1', 'waitMsec 350', *sample('CONSOLE_PULSE'),
                   'testMission call unlockSecRoomDoors', 'waitMsec 2200',
-                  *sample('CONSOLE_OFF'), 'waitMsec 7000', *sample('CONSOLE_STAYS_OFF')]
-        # Positional falloff: still clearly present ~620 units out in the
-        # approach corridor, silent at the distant bridge.
+                  *sample('CONSOLE_OFF'), 'waitMsec 4500', *sample('CONSOLE_STAYS_OFF')]
+        # Positional coverage: unoccluded full wing presence across the approach
+        # corridor and lower fire tunnel, still silent at the distant bridge.
         lines += ['setviewpos 1724 -2568 496 0 0 0', 'waitMsec 100',
                   'trigger security_alarm_1', 'waitMsec 350', *sample('NEARBY'),
+                  'trigger security_alarm_1', 'waitMsec 2000']
+        lines += ['setviewpos 688 -3354 340 0 0 0', 'waitMsec 100',
+                  'trigger security_alarm_1', 'waitMsec 350', *sample('TUNNEL'),
                   'trigger security_alarm_1', 'waitMsec 2000']
         lines += ['setviewpos 978 660 320 0 0 0', 'waitMsec 100',
                   'trigger security_alarm_1', 'waitMsec 350', *sample('DISTANT')]
@@ -153,8 +156,8 @@ def main():
         if not audible('BASELINE'):
             failures.append('baseline alarm is not actually playing')
     else:
-        for label in (('RESTART', 'CONSOLE_PULSE', 'NEARBY') if args.mode == 'gap' else
-                      ('ON', 'RESTART', 'CONSOLE_PULSE', 'NEARBY')):
+        for label in (('RESTART', 'CONSOLE_PULSE', 'NEARBY', 'TUNNEL') if args.mode == 'gap' else
+                      ('ON', 'RESTART', 'CONSOLE_PULSE', 'NEARBY', 'TUNNEL')):
             if not audible(label):
                 failures.append(label+' is not actually playing')
         for label in ('INITIAL_OFF', 'RESTORED_OFF', 'STILL_OFF', 'RESTORED_GAP', 'GAP', 'OFF_ANYWHERE',
@@ -164,23 +167,33 @@ def main():
         if not any(audible(label) for label in samples if label.startswith('REPEAT_')):
             failures.append('no reminder pulse')
         computer_labels = ['COMPUTER_'+name for name, _, _ in COMPUTERS] if args.mode == 'fresh' else []
-        for label in ('ON', 'RESTART', 'NEARBY', 'DISTANT', *computer_labels):
+        for label in ('ON', 'RESTART', 'NEARBY', 'TUNNEL', 'DISTANT', *computer_labels):
             for row in samples.get(label, {}).get('channels', []):
-                # LOOPING=32 and GLOBAL=8 in the engine's sound.h.
-                if int(row['flags']) & (8 | 32):
+                # NO_OCCLUSION=4, GLOBAL=8, LOOPING=32 in src/sound/sound.h.
+                flags = int(row['flags'])
+                if flags & (8 | 32):
                     failures.append(label+' is global or looping')
-                # Gain is 2^(dB/6): -6 dB siren, -12 dB computers.
-                expected_gain = .25 if label.startswith('COMPUTER') else .5
-                if abs(float(row['authoredGain']) - expected_gain) > .0001:
+                is_computer = label.startswith('COMPUTER')
+                if not is_computer and not (flags & 4):
+                    failures.append(label+' missing SSF_NO_OCCLUSION')
+                if is_computer and (flags & 4):
+                    failures.append(label+' should keep occlusion')
+                # Gain is 2^(dB/6): +2 dB siren (1.2599), -12 dB computers (0.25).
+                expected_gain = .25 if is_computer else 2.0 ** (2.0 / 6.0)
+                if abs(float(row['authoredGain']) - expected_gain) > .0002:
                     failures.append(label+' has the wrong authored gain')
+        for label in ('NEARBY', 'TUNNEL'):
+            if not any(float(row.get('gain', '0')) >= 0.80
+                       for row in samples.get(label, {}).get('backend', [])):
+                failures.append(label+' gain too weak for prominent wing coverage')
         if args.mode == 'fresh':
             for name, _, _ in COMPUTERS:
                 if not audible('COMPUTER_'+name):
                     failures.append(name+' does not play nearby')
                 if audible('COMPUTER_GAP_'+name):
                     failures.append(name+' should have finished its one-shot')
-        if not re.search(r'"oq4_prisonAlarm"\s+(?:\^\d)?"2"', log):
-            failures.append('speaker args not at pacing revision 2')
+        if not re.search(r'"oq4_prisonAlarm"\s+(?:\^\d)?"3"', log):
+            failures.append('speaker args not at pacing revision 3')
     if any(sha256(runtime/name) != value for name, value in identity.items()):
         failures.append('runtime replaced during probe')
     result = dict(passed=not failures, failures=failures, mode=args.mode,

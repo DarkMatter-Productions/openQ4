@@ -6,6 +6,7 @@
  */
 
 #include "ContentRepairs.h"
+#include "PrisonShutters.h"
 
 static idCVar g_awakeningContentRepairs( "g_awakeningContentRepairs", "1", CVAR_GAME | CVAR_BOOL,
 	"Resolve the dialogue, sound and joint names the Awakening's content mistypes. 0 leaves them as the alpha has them: silent lines, missing effects and eyes at the feet" );
@@ -1057,6 +1058,7 @@ void Awakening_CorrectEntitySounds( idDict &args ) {
 	Awakening_PrecachePersonaBarks( args );
 	Awakening_SwapValkaryneSounds( args );
 	Awakening_SwapRevoicedSounds( args );
+	Awakening_RepairPrisonShutter( args );
 	if ( !Awakening_ContentRepairsActive() ) {
 		return;
 	}

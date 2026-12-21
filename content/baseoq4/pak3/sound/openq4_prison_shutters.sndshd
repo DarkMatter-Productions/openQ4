@@ -1,0 +1,84 @@
+// Original ElevenLabs mechanical effects, mastered by
+// tools/assets/awakening_prison_shutters.py for M04 security shutters.
+
+sound oq4_prison_shutter_close_start {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_close_start_1.ogg
+    sound/openq4/awakening/prison/shutter_close_start_2.ogg
+}
+
+sound oq4_prison_shutter_close_move {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1.5
+    no_occlusion
+    looping
+    sound/openq4/awakening/prison/shutter_close_move_1.ogg
+    sound/openq4/awakening/prison/shutter_close_move_2.ogg
+}
+
+sound oq4_prison_shutter_close_decel {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1.5
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_close_decel_1.ogg
+    sound/openq4/awakening/prison/shutter_close_decel_2.ogg
+}
+
+sound oq4_prison_shutter_close_stop {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb 0.5
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_close_stop_1.ogg
+    sound/openq4/awakening/prison/shutter_close_stop_2.ogg
+}
+
+sound oq4_prison_shutter_open_start {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_open_start_1.ogg
+    sound/openq4/awakening/prison/shutter_open_start_2.ogg
+}
+
+sound oq4_prison_shutter_open_move {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1.5
+    no_occlusion
+    looping
+    sound/openq4/awakening/prison/shutter_open_move_1.ogg
+    sound/openq4/awakening/prison/shutter_open_move_2.ogg
+}
+
+sound oq4_prison_shutter_open_decel {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -1.5
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_open_decel_1.ogg
+    sound/openq4/awakening/prison/shutter_open_decel_2.ogg
+}
+
+sound oq4_prison_shutter_open_stop {
+    minSamples 2
+    minDistance 120
+    maxDistance 1200
+    volumeDb -0.5
+    no_occlusion
+    sound/openq4/awakening/prison/shutter_open_stop_1.ogg
+    sound/openq4/awakening/prison/shutter_open_stop_2.ogg
+}
