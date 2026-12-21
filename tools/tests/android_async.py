@@ -18,9 +18,11 @@ SUPPORT = r'''
 #define TEST_ANDROID 1
 #endif
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 #if defined(TEST_ANDROID)
@@ -115,7 +117,39 @@ int main(){try {
     require(com_ticNumber>beforeWrap && perCall<=10,"tics stopped when the millisecond clock wrapped");
     const int afterWrap=com_ticNumber;now+=1000;common->Async();
     require(com_ticNumber>afterWrap,"tics did not resume their cadence after the wrap");
-    std::puts("Async lifecycle: foreground cadence, background intervals, frozen/accelerated catch-up, wake counts and bounded shutdown passed");return 0;
+    // Sleep-interval calculation for POSIX async threads: normal 60 Hz pacing,
+    // imprecise poll mode, timescale cap, and wrap/overflow boundaries without
+    // float-cast-overflow under UBSan.
+    reset();now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==15,"60 Hz sleep interval did not target the next tic");
+    now=1015;
+    require(openQ4_GetAsyncThreadSleepMsec()==1,"final two milliseconds did not stay a 1 ms poll");
+    reset();com_preciseTic.value=0;now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==1,"com_preciseTic 0 did not keep the 1 ms poll");
+    reset();lastTicMsecValid=false;now=1000;
+    require(openQ4_GetAsyncThreadSleepMsec()==1,"uninitialized lastTicMsec did not keep the 1 ms poll");
+    reset(.25f,true);now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==15,"smooth slow time did not keep 60 Hz sleep pacing");
+    reset(.1f,false);now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==50,"slow timescale did not cap sleep at 50 ms");
+    reset(10.0f,false);now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==1,"fast timescale did not keep the 1 ms poll");
+    // Wrap boundary: Sys_Milliseconds() wrapped to INT_MIN between Async() and
+    // the sleep calculation; must not overflow int conversion or stall the thread.
+    reset();lastTicMsec=static_cast<double>(INT_MAX-5);now=INT_MIN;
+    require(openQ4_GetAsyncThreadSleepMsec()==1,"wrapped clock did not wake in 1 ms");
+    common->Async();
+    require(com_ticNumber>=1,"Async() did not advance after wrapped sleep check");
+    require(openQ4_GetAsyncThreadSleepMsec()==15,"sleep interval did not resume 60 Hz pacing after wrap");
+    // Extreme slow timescale pushes remaining past INT_MAX; cap in floating point first.
+    reset(1e-30f,false);now=1000;lastTicMsec=1000.0;
+    require(openQ4_GetAsyncThreadSleepMsec()==50,"extreme slow timescale did not cap before int conversion");
+    for(float badScale:{0.0f,-1.0f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()}){
+        reset(badScale,false);now=1000;lastTicMsec=1000.0;
+        const int badSleep=openQ4_GetAsyncThreadSleepMsec();
+        require(badSleep>=1 && badSleep<=50,"degenerate timescale produced out-of-range sleep");
+    }
+    std::puts("Async lifecycle: foreground cadence, background intervals, frozen/accelerated catch-up, wake counts, sleep bounds and bounded shutdown passed");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}
 '''
 
@@ -128,6 +162,7 @@ def source():
     return (SUPPORT.replace('/* @USERCMD_INTERVAL@ */', interval)
             + function_body(backend, 'bool Sys_SDL_IsAppBackgrounded(')
             + function_body(common, 'void idCommonLocal::Async(')
+            + function_body(common, 'int openQ4_GetAsyncThreadSleepMsec(')
             + function_body(thread, 'void Sys_AsyncThread(') + MAIN)
 
 
