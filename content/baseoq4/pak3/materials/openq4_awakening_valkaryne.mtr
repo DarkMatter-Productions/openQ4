@@ -1,0 +1,161 @@
+// The player's installation supplies the relief, reflections, lights and
+// original paint, including the face. The new alloy layers fill the black
+// panels. Keep their own light low in the unlit parts of the arena.
+// parm9 follows the windup. parm10 adds the blast wave's electrical
+// colour to the light channels during the last part of that charge.
+
+models/openq4/awakening/valkaryne/body
+{
+	noselfshadow
+	collision
+	diffusemap	add( models/monsters/valkaryne/valkaryne_body_d.tga, add( models/openq4/awakening/valkaryne/body_alloy.jpg, scale( models/monsters/valkaryne/valkaryne_body_s.tga, 0.32, 0.34, 0.36, 0 ) ) )
+	bumpmap		addnormals( models/monsters/valkaryne/valkaryne_body_local.tga, heightmap( models/openq4/awakening/valkaryne/body_alloy.jpg, 0.7 ) )
+	specularmap	models/monsters/valkaryne/valkaryne_body_s.tga
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/valkaryne/body_alloy.jpg
+		rgb 0.18
+	}
+	{
+		if parm7 == 0
+		blend add
+		map models/monsters/valkaryne/valkaryne_body_glowpass.tga
+		rgb 0.72 + 0.09 * sintable[ time * 0.55 ] + 1.65 * ( parm9 - parm10 ) - 0.54 * parm10
+	}
+	{
+		if parm10 > 0
+		blend add
+		map makeIntensity( models/monsters/valkaryne/valkaryne_body_glowpass.tga )
+		red 0.16 * parm10 * parm10
+		green 1.4 * parm10 * parm10
+		blue 2.4 * parm10 * parm10
+	}
+	inlineGuide corpseBurnEffect(models/monsters/retch/retch_body_tport.tga)
+}
+
+models/openq4/awakening/valkaryne/leg
+{
+	noselfshadow
+	collision
+	diffusemap	add( models/monsters/valkaryne/valkaryne_leg_d.tga, add( models/openq4/awakening/valkaryne/leg_alloy.jpg, scale( models/monsters/valkaryne/valkaryne_leg_s.tga, 0.32, 0.34, 0.36, 0 ) ) )
+	bumpmap		addnormals( models/monsters/valkaryne/valkaryne_leg_local.tga, heightmap( models/openq4/awakening/valkaryne/leg_alloy.jpg, 0.7 ) )
+	specularmap	models/monsters/valkaryne/valkaryne_leg_s.tga
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/valkaryne/leg_alloy.jpg
+		rgb 0.18
+	}
+	{
+		if parm7 == 0
+		blend add
+		map models/monsters/valkaryne/valkaryne_leg_glowpass.tga
+		rgb 0.54 + 0.09 * sintable[ time * 0.55 ] + 0.80 * parm9
+	}
+	inlineGuide corpseBurnEffect(models/monsters/retch/retch_leg_tport.tga)
+}
+
+models/openq4/awakening/valkaryne/lowerarm
+{
+	noselfshadow
+	collision
+	diffusemap	add( models/monsters/valkaryne/valkaryne_lowerarm_d.tga, add( models/openq4/awakening/valkaryne/lowerarm_alloy.jpg, scale( models/monsters/valkaryne/valkaryne_lowerarm_s.tga, 0.32, 0.34, 0.36, 0 ) ) )
+	bumpmap		addnormals( models/monsters/valkaryne/valkaryne_lowerarm_local.tga, heightmap( models/openq4/awakening/valkaryne/lowerarm_alloy.jpg, 0.7 ) )
+	specularmap	models/monsters/valkaryne/valkaryne_lowerarm_s.tga
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/valkaryne/lowerarm_alloy.jpg
+		rgb 0.18
+	}
+	{
+		if parm7 == 0
+		blend add
+		map models/monsters/valkaryne/valkaryne_lowerarm_glowpass.tga
+		rgb 0.66 + 0.09 * sintable[ time * 0.55 ] + 2.20 * ( parm9 - parm10 ) - 0.50 * parm10
+	}
+	{
+		if parm10 > 0
+		blend add
+		map makeIntensity( models/monsters/valkaryne/valkaryne_lowerarm_glowpass.tga )
+		red 0.16 * parm10 * parm10
+		green 1.4 * parm10 * parm10
+		blue 2.4 * parm10 * parm10
+	}
+	inlineGuide corpseBurnEffect(models/monsters/retch/retch_body_tport.tga)
+}
+
+models/openq4/awakening/valkaryne/upperarm
+{
+	noselfshadow
+	collision
+	diffusemap	add( models/monsters/valkaryne/valkaryne_upperarm_d.tga, add( models/openq4/awakening/valkaryne/upperarm_alloy.jpg, scale( models/monsters/valkaryne/valkaryne_upperarm_s.tga, 0.32, 0.34, 0.36, 0 ) ) )
+	bumpmap		addnormals( models/monsters/valkaryne/valkaryne_upperarm_local.tga, heightmap( models/openq4/awakening/valkaryne/upperarm_alloy.jpg, 0.7 ) )
+	specularmap	models/monsters/valkaryne/valkaryne_upperarm_s.tga
+	{
+		if parm7 == 0
+		blend add
+		map models/openq4/awakening/valkaryne/upperarm_alloy.jpg
+		rgb 0.18
+	}
+	{
+		if parm7 == 0
+		blend add
+		map models/monsters/valkaryne/valkaryne_upperarm_glowpass.tga
+		rgb 0.72 + 0.09 * sintable[ time * 0.55 ] + 1.50 * parm9
+	}
+	inlineGuide corpseBurnEffect(models/monsters/retch/retch_body_tport.tga)
+}
+
+// A single layer of smoked glass. The alpha's black plate and flat
+// distortion normal obscure the face painted directly behind it.
+models/openq4/awakening/valkaryne/plate
+{
+	materialType glass
+	noshadows
+	collision
+	translucent
+	{
+		if parm7 == 0
+		blend add
+		cubeMap gfx/env/valk
+		texgen reflect
+		red 0.08
+		green 0.15
+		blue 0.19
+	}
+}
+
+// Depth-tested sockets travel with the armour. Hot cells strobe faster.
+models/openq4/awakening/valkaryne/node
+{
+	translucent
+	noshadows
+	{
+		blend blend
+		map models/openq4/awakening/valkaryne/node.tga
+		rgb 0.93 + 0.07 * sintable[ time * 0.9 ]
+	}
+}
+
+models/openq4/awakening/valkaryne/node_hot
+{
+	translucent
+	noshadows
+	{
+		blend blend
+		map models/openq4/awakening/valkaryne/node_hot.tga
+		rgb 0.77 + 0.23 * sintable[ time * 3 ]
+	}
+}
+
+models/openq4/awakening/valkaryne/node_burnt
+{
+	translucent
+	noshadows
+	{
+		blend blend
+		map models/openq4/awakening/valkaryne/node_burnt.tga
+	}
+}

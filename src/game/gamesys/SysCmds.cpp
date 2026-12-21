@@ -2507,6 +2507,34 @@ static void Cmd_TestMission_f( const idCmdArgs &args ) {
 	if ( gameLocal.IsMultiplayer() || player == NULL || !gameLocal.CheatsOk( false ) ) {
 		return;
 	}
+	if ( args.Argc() == 9 && !idStr::Icmp( args.Argv( 1 ), "shot" ) ) {
+		// Aim at a moving bone from the player's eye. The normal trace decides
+		// which surface (or obstruction) actually takes the hit.
+		idEntity *target = gameLocal.FindEntity( args.Argv( 2 ) );
+		if ( !target || !target->IsType( idAnimatedEntity::GetClassType() ) ||
+			 !gameLocal.FindEntityDefDict( args.Argv( 7 ), false ) ) {
+			gameLocal.Printf( "testMissionShot: missing target or damage definition\n" );
+			return;
+		}
+		idAnimatedEntity *actor = static_cast<idAnimatedEntity *>( target );
+		const jointHandle_t joint = actor->GetAnimator()->GetJointHandle( args.Argv( 3 ) );
+		idVec3 point;
+		idMat3 axis;
+		if ( joint == INVALID_JOINT || !actor->GetJointWorldTransform( joint, gameLocal.time, point, axis ) ) {
+			gameLocal.Printf( "testMissionShot: missing joint\n" );
+			return;
+		}
+		point += idVec3( atof( args.Argv( 4 ) ), atof( args.Argv( 5 ) ), atof( args.Argv( 6 ) ) ) * axis;
+		const idVec3 eye = player->GetEyePosition();
+		idVec3 direction = point - eye;
+		if ( direction.Normalize() > 0.0f ) {
+			idDict shot;
+			shot.Set( "def_damage", args.Argv( 7 ) );
+			idEntity *hit = gameLocal.HitScan( shot, eye, direction, eye, player, false, atof( args.Argv( 8 ) ) );
+			gameLocal.Printf( "testMissionShot: point=(%s) hit=%s\n", point.ToString( 1 ), hit ? hit->GetName() : "-" );
+		}
+		return;
+	}
 	if ( args.Argc() == 3 && !idStr::Icmp( args.Argv( 1 ), "stopThread" ) ) {
 		// Isolated scene setup, without appending console bytecode to saves.
 		idThread::KillThread( args.Argv( 2 ) );
@@ -2629,7 +2657,7 @@ static void Cmd_TestMission_f( const idCmdArgs &args ) {
 		return;
 	}
 	if ( args.Argc() != 2 ) {
-		gameLocal.Printf( "usage: testMission <entity> | call <function> | path [actor] <entity> | trace <entity> | enemies | dispatch <sequence> <cfg>\n" );
+		gameLocal.Printf( "usage: testMission <entity> | call <function> | path [actor] <entity> | trace <entity> | shot <entity> <joint> <x> <y> <z> <damageDef> <scale> | enemies | dispatch <sequence> <cfg>\n" );
 		return;
 	}
 	idEntity *ent = gameLocal.FindEntity( args.Argv( 1 ) );

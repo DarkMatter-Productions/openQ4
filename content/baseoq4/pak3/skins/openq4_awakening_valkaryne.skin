@@ -1,0 +1,9 @@
+// The Makron Guardian. Selected only on her campaign model.
+skin skins/openq4/awakening/valkaryne
+{
+	models/monsters/valkaryne/valkaryne_body	models/openq4/awakening/valkaryne/body
+	models/monsters/valkaryne/valkaryne_leg	models/openq4/awakening/valkaryne/leg
+	models/monsters/valkaryne/valkaryne_lowerarm	models/openq4/awakening/valkaryne/lowerarm
+	models/monsters/valkaryne/valkaryne_upperarm	models/openq4/awakening/valkaryne/upperarm
+	models/monsters/valkaryne/valkaryne_plate	models/openq4/awakening/valkaryne/plate
+}

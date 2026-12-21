@@ -30,7 +30,53 @@ def commands(case, restoring, revision='v2', breath=(), callbacks=()):
              'set ai_debugActions valk', 'set g_debugDamage 1']
     if not restoring:
         lines += ['god']
-    if case == 'boss':
+    if case in ('nodes', 'recoil'):
+        # Resume the boss probe's released.save. Shoot real rays from the
+        # player's eye, including a repeat into each already spent socket.
+        targets = ('spine 48.7 18 -25.8', 'spine 49.2 21 24', 'spine 34.5 31 -1.5',
+                   'spine 3.8 22 -18', 'spine 4.1 24 16.6', 'head_plate 0 -3.5 3')
+        lines += ['set g_showHud 0', 'set ui_showGun 0', 'noclip', 'set g_fov 68',
+                  'set ai_disableAttacks 1', 'setviewpos -3472 570 -4590 0 262 0',
+                  'wait 54']
+    if case == 'recoil':
+        lines += ['testMission valk']
+        for i, target in enumerate(targets, 1):
+            lines += [f'echo RECOIL_{i}', f'testMission shot valk {target} damage_railgun 1',
+                      'wait 10', 'testMission valk', f'screenshot "screenshots/pain{i}.tga"']
+            if i == 6:
+                lines += ['saveGame head_recoil']
+            lines += ['wait 82', 'testMission valk']
+        lines += ['listSpawnArgs valk', 'echo RECOIL_RESUME', 'set ai_disableAttacks 0', 'wait 390', 'testMission valk']
+    elif case == 'recoil-restore':
+        # Restore during the head snap, let her attack, then check that
+        # the same take can still play to completion as a real death.
+        lines += ['wait 3', 'testMission valk', 'listSpawnArgs valk', 'wait 90', 'testMission valk',
+                  'echo RECOIL_RESUME', 'set ai_disableAttacks 0', 'wait 440', 'testMission valk',
+                  'damage valk 100000', 'wait 18', 'testMission valk', 'wait 900', 'testMission player1']
+    elif case == 'nodes':
+        lines += ['set ai_freeze 1', 'wait 4', 'testMission valk', 'screenshot "screenshots/ready.tga"']
+        for stage, scale in (('hit', .2), ('critical', .2), ('spent', 1), ('repeat', 1)):
+            lines += ['echo NODES_' + stage.upper()]
+            lines += [f'testMission shot valk {target} damage_railgun {scale}' for target in targets]
+            lines += ['wait 6', 'testMission valk', f'screenshot "screenshots/{stage}.tga"', 'wait 50']
+            if stage == 'critical':
+                lines += ['saveGame nodes', 'wait 5']
+    elif case == 'guardian':
+        # Enter the same encounter as --case boss, or resume its docked
+        # checkpoint. Measure the actual shader inputs on the live actor.
+        if not restoring:
+            lines += ['wait 120', 'trigger trigger_once_63', 'wait 2',
+                      'trigger trigger_once_62', 'wait 1200',
+                      'setviewpos -3500 300 -4690 270', 'wait 120']
+        lines += ['set g_showHud 0', 'set ui_showGun 0', 'noclip', 'set g_fov 80',
+                  'setviewpos -3520 -19 -4615 2 270 0']
+        for wait, sample in ((8, 'start'), (142, 'charged'), (132, 'recovered')):
+            lines += [f'wait {wait}', 'testMission valk',
+                      'echo FINALE_VALK_CHARGE', 'script "sys.println($valk.getShaderParm(10) * 100)"',
+                      f'screenshot "screenshots/{sample}.tga"']
+        lines += ['setviewpos -3480 -214 -4680 -12 256 0', 'wait 180',
+                  'testMission valk', 'screenshot "screenshots/brace.tga"']
+    elif case == 'boss':
         if not restoring:
             lines += ['wait 120', 'trigger trigger_once_63', 'wait 2',
                       'echo FINALE_EARLY', 'testMission valk',
@@ -236,7 +282,7 @@ def commands(case, restoring, revision='v2', breath=(), callbacks=()):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--case', choices=('freezer-sequence', 'cryo-media', 'freezer-navigation', 'navigation', 'blast-doors', 'boss', 'docked-perches', 'escort-objective', 'maiden-trigger', 'stairs-clearance', 'cooling', 'cooling-early', 'thaw-door', 'tak', 'lights', 'navajas', 'intro', 'missed-extraction', 'cold-breath', 'entrance-clearance', 'core-monitor', 'callbacks', 'successful-extraction'), required=True)
+    p.add_argument('--case', choices=('freezer-sequence', 'cryo-media', 'freezer-navigation', 'navigation', 'blast-doors', 'boss', 'guardian', 'nodes', 'recoil', 'recoil-restore', 'docked-perches', 'escort-objective', 'maiden-trigger', 'stairs-clearance', 'cooling', 'cooling-early', 'thaw-door', 'tak', 'lights', 'navajas', 'intro', 'missed-extraction', 'cold-breath', 'entrance-clearance', 'core-monitor', 'callbacks', 'successful-extraction'), required=True)
     p.add_argument('--map', choices=('m08_cryofac', 'm09_valkaryne'))
     p.add_argument('--retail', type=Path, required=True)
     p.add_argument('--awakening', type=Path, required=True)
@@ -253,6 +299,10 @@ def main():
         p.error('--legacy is supported by intro and callback probes')
     if args.input and args.case in ('navajas', 'thaw-door', 'core-monitor', 'entrance-clearance', 'callbacks', 'freezer-sequence'):
         p.error('--input is not supported by this fresh sequence probe')
+    if args.case in ('nodes', 'recoil') and not args.input:
+        p.error(f'--case {args.case} needs released.save from the boss probe as --input')
+    if args.case == 'recoil-restore' and not args.input:
+        p.error('--case recoil-restore needs head_recoil.save from the recoil probe as --input')
     exe = client_path(ROOT/'.install')
     verify_runtime_is_current(ROOT/'.install', exe.name)
     output, cache = task_path(args.output), task_path(args.cache)
@@ -264,10 +314,10 @@ def main():
     cfg = game/CFG_REL
     cfg.parent.mkdir(parents=True, exist_ok=True)
     map_name = 'game/'+(args.map or ('m08_cryofac' if args.case in ('cooling', 'cooling-early', 'thaw-door', 'tak', 'core-monitor', 'entrance-clearance', 'cryo-media', 'freezer-sequence', 'navigation', 'freezer-navigation') else 'm09_valkaryne'))
-    revision = 'v3' if map_name.endswith('m08_cryofac') else 'v4'
+    revision = 'v6'
     if args.input:
         payload = args.input.read_bytes()
-        revision = next((v for v in ('v4', 'v3', 'v2') if (map_name.split('/')[-1]+f'.openq4-{v}.script').encode('ascii') in payload), 'v1')
+        revision = next((v for v in ('v6', 'v5', 'v4', 'v3', 'v2') if (map_name.split('/')[-1]+f'.openq4-{v}.script').encode('ascii') in payload), 'v1')
     callbacks = []
     if args.case == 'callbacks':
         callbacks = [('trigger_once_46', 'call', 'ValkaryneEscape'),
@@ -355,6 +405,72 @@ def main():
                      and not ((revision == 'v1' or args.legacy) and "::coldInHere'" in line)]
     if script_errors:
         failures.append('script thread failed: ' + '\n'.join(script_errors))
+    if args.case == 'nodes':
+        events = re.findall(r'Valkaryne hit_(\d): health (\d+) -> (\d+), bonus (\d+)', log)
+        report['node_hits'] = events
+        for i in range(1, 7):
+            hits = [(int(old), int(new), int(extra)) for slot, old, new, extra in events if int(slot) == i]
+            if hits != [(100, 75, 0), (75, 50, 0), (50, 0, 100)]:
+                failures.append(f'node {i} damage stages or one-time bonus incorrect: {hits}')
+            stages = re.findall(rf'Valkaryne socket {i}: stage ([12]) at ', log)
+            if stages != ['1', '2']:
+                failures.append(f'node {i} did not display its hot and burnt stages in order')
+        rows = states(log, 'valk')
+        health = [row['health'] for row in rows]
+        report['boss_health'] = health
+        if [a-b for a, b in zip(health, health[1:])] != [150, 150, 1350, 750]:
+            failures.append('ordinary hits or node ruptures did not apply expected damage')
+    if args.case == 'recoil':
+        hits = re.findall(r'Valkaryne hit_(\d): health 100 -> 0, bonus 100', log)
+        if hits != list('123456'):
+            failures.append(f'expected six distinct ruptures, got {hits}')
+        # testMission reports the "pain" alias. The AI trace records the
+        # exact variant in the playing torso channel on each transition.
+        clips = re.findall(r'valk: move .*? torso (pain\d+)\b', log)
+        report['recoil_clips'] = clips
+        samples = re.findall(r'testMissionAnim: name=valk .*?torso=(\S+)', log)
+        report['torso_samples'] = samples
+        if clips != [f'pain{i}' for i in range(1, 7)] or len(samples) != 14 or samples[1:13:2] != ['pain'] * 6:
+            failures.append('missing or misdirected stagger')
+        if any(c.startswith(('pain', 'death')) for c in samples[2::2]):
+            failures.append('stagger failed to recover before next shot')
+        health = [row['health'] for row in states(log, 'valk')]
+        report['boss_health'] = health
+        if len(health) != 14 or health[-1] <= 0 or health[0] - health[-1] != 1350:
+            failures.append('unexpected damage or death during recoil probe')
+    if args.case == 'recoil-restore':
+        rows = states(log, 'valk')
+        clips = re.findall(r'testMissionAnim: name=valk .*?torso=(\S+)', log)
+        report['torso_samples'] = clips
+        if (len(clips) != 4 or clips[0] != 'pain' or clips[1] in ('pain', 'death') or clips[-1] != 'death'
+                or len(rows) != 4 or rows[2]['health'] <= 0 or rows[-1]['health'] > 0 or 'Escape' not in log):
+            failures.append('expected mid-stagger restore, recovery, full death and escape objective')
+    if args.case in ('recoil', 'recoil-restore'):
+        settings = dict(re.findall(r'"attack_railgun_(accuracy|predict)"\s+(?:\^\d)?"([0-9.]+)"', log))
+        report['rail_settings'] = settings
+        if float(settings.get('accuracy', -1)) != 5 or float(settings.get('predict', -1)) != 0:
+            failures.append('damaged sight did not lose precision and prediction')
+        resumed = log.partition('RECOIL_RESUME')[2]
+        if ('valk: attack railgun from ' not in resumed or
+                re.search(r'valk: (?:attack (?:rocket|grenade|melee)|blast wave,| +anim (?:range_attack[234]|rocket_salvo|leap_attack|melee_attack))', resumed)):
+            failures.append('expected only rail attacks after all six cells broke')
+    if args.case == 'guardian':
+        if 'Valkaryne socket ' in log or 'Valkaryne hit_' in log:
+            failures.append('weak points exposed during docked combat')
+        charge = [float(x) for x in re.findall(r'(?m)^FINALE_VALK_CHARGE\s+(\d+(?:\.\d+)?)\s*$', log)]
+        report['wave_charge_percent'] = charge
+        if len(charge) != 3 or not (0 < charge[0] < 20 and 70 < charge[1] <= 100 and charge[2] == 0):
+            failures.append('blast-wave light did not charge and extinguish on recoil')
+        if log.count('valk: blast wave, 60 bolts') != 1 or 'torso=plugin_wave_attack' not in log:
+            failures.append('docked wave did not fire once')
+        brace = re.search(r'testMissionAnim: name=valk .*torso=plugin_shockwave_attack .*start=(\d+)', log)
+        ring = re.search(r'(?m)^(\d+) valk: shockwave\b', log)
+        if brace and ring:
+            report['brace_ms'] = int(ring[1]) - int(brace[1])
+            if not 500 <= report['brace_ms'] <= 516:
+                failures.append('ground ring missed the half-second brace by more than one tick')
+        else:
+            failures.append('no close-range brace and ring')
     if args.case == 'boss':
         rows = states(log, 'valk')
         report['boss_states'] = rows

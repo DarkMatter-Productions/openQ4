@@ -1029,6 +1029,9 @@ void idAnim::CallFrameCommands( idEntity *ent, int from, int to ) const {
 					if ( command.string ) {
 						if ( command.joint ) {
 							const idDecl *intendedEffect = Awakening_IntendedEffect( ent, command.string->c_str() );
+							if ( !intendedEffect ) {
+								intendedEffect = Awakening_MisfireEffect( ent, command.string->c_str(), effectJoint );
+							}
 							if ( intendedEffect ) {
 								cent = ent->PlayEffect( intendedEffect, effectJoint, effectJointOffset, mat3_identity );
 							} else {

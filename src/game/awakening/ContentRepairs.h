@@ -68,6 +68,9 @@ jointHandle_t Awakening_IntendedJoint( const idAnimator *animator, const char *n
 // using that model supplies the key; otherwise NULL.
 const idDecl *Awakening_IntendedEffect( idEntity *ent, const char *key );
 
+// A broken Valkaryne launcher sparks on its muzzle-flash frame.
+const idDecl *Awakening_MisfireEffect( idEntity *ent, const char *key, jointHandle_t joint );
+
 // Loads those effects with the map; call while the map's media is precached.
 void Awakening_PrecacheContentRepairs( void );
 

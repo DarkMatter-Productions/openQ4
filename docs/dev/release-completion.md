@@ -82,6 +82,22 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   The new finish applies to existing campaign saves and leaves custom skins
   and Horde alone. See [Q4-04](roadmap/retail-and-campaigns.md) for checks.
 
+## The Valkaryne signals her attacks, 19 December 2026
+
+- In The Awakening, the guardian's armour opens as she charges, her lights
+  turn blue-white before a blast wave, and she braces before the ground
+  ring. On foot she varies her volleys and uses a distinct rocket animation.
+  The new metal finish keeps the alpha's panel detail and glass visor.
+  Existing saves pick up the changes. See
+  [the encounter and save checks](awakening-missions.md#the-valkarynes-armour-and-attacks).
+- Once the Valkaryne is on foot, six glowing power cells reward precise
+  shots. Each one turns red at half health and burns out for 100 extra
+  damage. She recoils from the hit. Destroy the upper pair to disable
+  her claws, the lower pair to stop grenades and rockets, the centre to
+  stop the wave or the forehead to spoil her railgun aim. Saves keep
+  the damage and its effects on her attacks. See
+  [the six power nodes](awakening-missions.md#the-valkarynes-six-power-nodes).
+
 ## The Awakening’s Strogg chaingun turret, 19 December 2026
 
 - The turret in Stranarus Trench and the prison now shows its armour plates

@@ -2223,6 +2223,161 @@ built from the shared working tree, which at the time also held another
 session's AI cover-move changes, since committed. Hard and Nightmare,
 Vulkan, Linux and macOS were not run.
 
+## The Valkaryne's armour and attacks
+
+The [recovered alpha](https://github.com/jmarshall23/Quake_4_Alpha) supplies
+the model, maps and motion. The [cut bestiary](https://www.moddb.com/features/cut-from-the-awakening-part-2-a-burrowing-harvester-a-thrown-sawblade-and-the-lost-bestiary)
+also points out the missing third standing attack. The choices below are
+openQ4's interpretation of those files. No design notes establish the
+finished colours or the exact assignment of the unused takes.
+
+- The 59-joint mesh has paired wings and four hinged outer plates. Her
+  docked idle has two identical frames. While she guards the sphere the
+  plates now move gently at rest and spread as she charges. The joint
+  offsets follow the torso clip and leave the weapon and root tracks alone.
+  On foot, with no target, she can use the 130-frame ambient scan.
+- The third standing attack fires rockets but points at the same take as
+  grenades. In the unused `ranged03` the guns recoil near frames 23–24 and
+  sweep inward. Those frames now fire the left and right middle barrels.
+  The forward pitch of `plugin_pain02` at frame 13 also fits the half-second
+  windup of her ground ring. She uses that motion without a pain sound.
+- A generic AI action caches the clip it resolves for each name. Giving it
+  just the group name could lock her into the first random choice. The
+  guardian now chooses between the numbered takes for each action. Appending
+  the new clips preserves the old indices. Older saves rebuild missing muzzle
+  offsets on load. Damage, sphere protection and the save layout are unchanged.
+- The near-black diffuse maps hide much of the panel work visible in the
+  specular maps. The skin layers worn metal, red fins and warm trim over
+  the installed art, keeping the original glass, relief and lit details.
+  The wave turns the lights blue-white to match the electrical bolts.
+  `python tools/assets/awakening_valkaryne.py` rebuilds the four original
+  overlays without reading any game assets. The skin and motion apply to
+  the campaign guardian in active `q4xbase` and respect an explicit skin.
+- The mesh's five surfaces omit the separate hitspot material. The
+  [six power nodes](#the-valkarynes-six-power-nodes) use the surviving
+  joints and precisely placed impact points.
+
+Windows M09 checks, 19 December 2026. The `boss` case of
+`tools/tests/awakening_finale_runtime.py` runs the encounter through escape.
+The `guardian` case runs from a fresh start or accepts the boss case's
+`docked.save` via `--input`. A fresh start on OpenGL and a pre-change
+checkpoint on both OpenGL and Vulkan showed the wave light rise from 8%
+to 84% and clear after the 60 bolts fired. The ground ring followed the
+brace by 512 ms. In a longer fight on foot the two rockets left 464 and
+480 ms into the salvo.
+
+## The Valkaryne's six power nodes
+
+The alpha's `def/ai/monster_q4x_valkaryne.def` retains six commented
+`damage_zone` groups and `nodeHealth 100`. Its Maya export command keeps
+the weapon tips but omits all six hit joints. The joint lists locate five
+of them. The sixth placement and the damage reward are openQ4's
+interpretation. The sides in this table are the guardian's own.
+
+| Zone | Surviving evidence | Attachment | Reaction and gameplay consequence |
+| --- | --- | --- | --- |
+| `hit_1` | Right upper overplate and underplate | Upper right chest light | `pain1`, right claw misses |
+| `hit_2` | Left upper overplate and underplate | Upper left chest light | `pain2`, left claw misses |
+| `hit_3` | No other joint listed | Centre of the chest, carried by the spine | `pain3`, blast wave disabled |
+| `hit_4` | Right lower overplate and underplate | Lower right chest light | `pain4`, right launcher disabled |
+| `hit_5` | Left lower overplate and underplate | Lower left chest light | `pain5`, left launcher disabled |
+| `hit_6` | Head plate | Forehead glass | Opening of `pain6`, railgun loses prediction and precision |
+
+Projecting the body's glow map back onto the triangles gives a central
+light about 22 units across at approximately (34, 27, -1) in spine space.
+It sits between the upper and lower pairs and has no plate of its own.
+All five chest lights are weighted to the spine. A shot into either named
+plate also counts for its cell. The sockets follow the light surfaces
+even when the shutters spread. This preserves
+the skeleton shared by the mesh, cinematics and combat animations.
+
+The sockets become vulnerable once the sphere is down and she has
+finished undocking. A direct player hit deals regular damage and drains
+one node. Each rupture also takes one node's capacity off her health, for
+up to 600 extra damage against the alpha's 4,000. Body shots remain
+effective throughout the mobile phase. A spent socket cannot pay out
+again. Splash damage does not drain nodes.
+
+Each of the six has `normal`, `damage1` and `damage2` effects under
+`effects/monsters/valkaryne`. The recovered emitters are identical
+short smoke and spark bursts. They play on first damage, crossing half
+health and rupture, once per transition. Gold cells turn red at half
+health and leave a burnt socket when broken. The actor's saved spawn
+arguments record the pools that took damage and any pending reaction.
+Saves from before the node system start with all six intact.
+
+**How the reactions were inferred.** The alpha has no surviving table
+linking the zones to animations or weapons. To compare the takes, sample
+the socket positions in model space, subtract the root translation and
+measure motion from frame 1. This removes the 173-unit step shared by
+the first five takes. Over the first eight frames, the upper right and
+left lights move back by up to 68 and 37 units in `pain01.md5anim`.
+In `pain02` the bias reverses to 55 and 73. In `pain03` the centre drops
+33 units by frame 4 and the lower pair draw back evenly. The lower right
+and left lights retreat by 11 and 0 units in `pain04`, then 1 and 15 in
+`pain05`. Those pairs and the forward fold support matching the numbers.
+
+Each of the first five takes returns to idle after 31 frames at 24 fps.
+The sixth is less certain. The forehead snaps back 109 units by frame 4,
+but the definition also uses this 101-frame take for `death`. A living
+guardian blends to idle at frame 21 before the sideways fall. Ordinary
+pain can select only the five recovering takes. Lethal damage still
+gets the complete death sequence. A leap finishes before the stagger.
+Several ruptures before the next reaction disable every affected system
+and play one stagger for the last break.
+
+**Combat interpretation.** Each upper plate controls the claw on that
+side. The melee commands have no side argument, so use the claw-tip
+contacts in the takes. The first swipe lands right then left at frames
+23 and 26, the double strike lands twice at 24 and the leap lands left
+then right at 21 and 43. Losing both claws retires melee and the leap
+and lets her shoot at close range. Each lower plate feeds its middle
+barrel for grenades and rockets. Losing both leaves the outer rail
+barrels. The centre feeds the blast wave, including a wave still charging.
+Breaking the sight stops leading the player and widens the railgun's
+aim error from 1 to 5 degrees. A failed claw contact sparks at its tip.
+The disabled launcher uses its damage burst in place of the normal
+muzzle flash, which the animation issues separately from the shot.
+These consequences let players choose which threat to remove while
+keeping a fully damaged guardian dangerous.
+
+Windows M09 checks, 19 December 2026. Run
+`tools/tests/awakening_finale_runtime.py --case nodes` with
+`--input` pointing to the boss probe's `released.save`. The probe holds
+her in place for repeatable shots. It aims from the player's eye through
+the normal hitscan path, so a blocked target or misplaced cell fails the
+check. OpenGL and Vulkan gave the same results from a pre-node save.
+
+| Six shots per pass | Boss health | Cell condition |
+| --- | ---: | --- |
+| Before firing | 3,900 | All six intact |
+| 25 damage each | 3,750 | 75 each |
+| 25 damage each | 3,600 | 50 each, pulsing red |
+| 125 damage each | 2,250 | Six ruptures, 600 bonus damage |
+| 125 damage each again | 1,500 | All six spent, no bonus |
+
+A second checkpoint held cells 1, 4 and 6 burnt and the others at half
+health. On restore, a 25-point waist hit left the six pools alone. Only
+2, 3 and 5 broke in the next volley. Health went from 2,925 to 2,900 to
+1,850. The effects disappeared on death.
+
+The same M09 probe accepts `--case recoil` with `released.save`. It
+leaves movement enabled, breaks the cells one at a time and records
+the playing torso clips. The AI trace showed `pain1` through `pain6`
+in order. She left the last take after 848 ms, still had 2,550 health
+and fired only rails. Run `--case recoil-restore` with the resulting
+`head_recoil.save` to resume mid-stagger. A fresh process restored the
+damaged sight, finished the stagger, fired rails and played the full
+4,167 ms death take on a lethal hit. The escape objective followed.
+
+In separate runs we broke 1, 4 and 3 together, then repeated with 2, 5
+and 3 from the same save. Each volley produced one centre stagger. The
+swipe, double strike and leap all retained only the working claw's
+contact. The rocket salvo fired only from the working middle barrel.
+On a fresh run the release save caught her charging the mobile wave.
+Breaking the centre at 24.7% charge started `pain3` on the next tick.
+The charge fell to zero and no bolts fired.
+
 ## The Valkaryne's blast wave — 28 November 2026
 
 The user asked for her two authored wave animations to be implemented.

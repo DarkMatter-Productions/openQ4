@@ -503,6 +503,15 @@ Completion substeps must keep three forms of evidence distinct:
   Each bolt does 35 (her shockwave's figure, at the user's choice, as a
   scale on the stock bolt); seen only in captures. See
   [The Valkaryne's blast wave](../awakening-missions.md#the-valkarynes-blast-wave--28-november-2026).
+  On 19 December the guardian gained moving armour, distinct charge
+  colours and her third standing attack. A pre-change M09 checkpoint
+  exercised the charge and close-range brace. See
+  [The Valkaryne's armour and attacks](../awakening-missions.md#the-valkarynes-armour-and-attacks).
+  The [six power nodes](../awakening-missions.md#the-valkarynes-six-power-nodes)
+  give the mobile phase destructible weak points on the chest and forehead.
+  Their numbered reactions follow the recovered motion. Each rupture
+  costs a claw, a launcher, the blast wave or accurate rail tracking.
+  M09 checks cover all six staggers and a mid-recoil restore through victory.
   M08 revision 5, 28 November: the same cross-check of Cryofac found two
   gaps; fresh starts now complete "Cryogenic Security Station and Deep
   Freeze Laboratory" at the cooling shutdown and arm the level's exit marker

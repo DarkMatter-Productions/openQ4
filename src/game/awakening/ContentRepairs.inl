@@ -1358,6 +1358,13 @@ jointHandle_t Awakening_IntendedEffectJoint( idEntity *ent, const char *name, id
 	"projectile spread" recording is 5.3 seconds, the plugged-in clip 5.5.
 	See riMonsterValkaryne for the attack they belong to.
 
+	The rest are campaign-only. The long idle scans both sides and returns
+	to its start. ranged03 draws the guns in across the chest after the
+	first left/right kick at frames 23/24. Give that pair the rockets from
+	range_attack3, which otherwise borrows the grenade lob. The second docked
+	flinch rocks back and pitches forward at frame 13, half a second in.
+	It can brace for the ground wave without playing a pain sound.
+
 	idDeclModelDef::Parse adds a listed clip after the definition's own, only
 	when the definition has no anim of that name and the file is there with
 	the mesh's joint count. Added last, they leave the anim numbers that saved
@@ -1373,10 +1380,21 @@ const awakeningAuthoredAnim_t *Awakening_AuthoredAnims( const char *modelDef, in
 		{ "ranged_wave_attack", "models/monsters/valkaryne/ranged_wave_attack.md5anim",
 		  "frame 1 sound_weapon snd_projectilespread\n"
 		  "frame 97 object_call Frame_BlastWave\n" },
+		{ "idle_ambient", "models/monsters/valkaryne/idle_ambient.md5anim",
+		  "frame 1 sound_body snd_idle\n" },
+		{ "rocket_salvo", "models/monsters/valkaryne/ranged03.md5anim",
+		  "rate 2.0\n"
+		  "frame 1 sound_body snd_range_two\n"
+		  "frame 23, 24 sound_weapon snd_range_fire_two\n"
+		  "frame 23 ai_attack rocket l_ranged_barrell_middle\n"
+		  "frame 23 fx fx_grenade_flash l_ranged_barrell_middle\n"
+		  "frame 24 ai_attack rocket r_ranged_barrell_middle\n"
+		  "frame 24 fx fx_grenade_flash r_ranged_barrell_middle\n" },
+		{ "plugin_shockwave_attack", "models/monsters/valkaryne/plugin_pain02.md5anim", "" },
 	};
 	count = 0;
 	if ( !idStr::Icmp( modelDef, "model_monster_q4x_valkaryne" ) ) {
-		count = sizeof( valkaryne ) / sizeof( valkaryne[0] );
+		count = FS_AwakeningActive() && !gameLocal.IsMultiplayerMode() ? sizeof( valkaryne ) / sizeof( valkaryne[0] ) : 2;
 		return valkaryne;
 	}
 	return NULL;

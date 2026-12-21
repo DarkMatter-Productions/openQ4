@@ -1,5 +1,7 @@
 #include "../../Game_local.h"
 #include "../../Projectile.h"
+#include "../../Icon.h"
+#include "../ContentRepairs.h"
 #include "../ScriptEvents.h"
 
 /*
@@ -105,12 +107,22 @@ public:
 	void					Restore( idRestoreGame *savefile );
 
 	virtual void			AdjustHealthByDamage( int damage );
+	using idAI::ApplyImpulse;
+	virtual void			ApplyImpulse( idEntity *source, int id, const idVec3 &point, const idVec3 &dir, const idDict *damageDef );
+	virtual void			Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &dir, const char *damageDefName, float damageScale, int location );
+	virtual int				GetDamageForLocation( int damage, int location );
+	virtual void			Present( void );
+	int						BrokenLauncher( jointHandle_t joint ) const;
 	virtual bool			Pain( idEntity *inflictor, idEntity *attacker, int damage, const idVec3 &dir, int location );
 
 protected:
 	virtual bool			CanMove( void ) const;
 	virtual const char *	GetIdleAnimName( void );
+	virtual bool			UpdateAnimationControllers( void );
 	virtual bool			CheckActions( void );
+	virtual bool			CheckPainActions( void );
+	virtual bool			Attack( const char *attackName, jointHandle_t joint, idEntity *target, const idVec3 &pushVelocity );
+	virtual bool			AttackMelee( const char *attackName, const idDict *meleeDict );
 	virtual void			OnStopAction( void );
 	virtual bool			HordeHasRangedAttack( void ) const { return true; }
 
@@ -132,6 +144,38 @@ private:
 	float					cachedAuthoredReach;// not saved
 	int						cachedBlastWaveContent; // -1 uncached, 0 no, 1 yes; not saved
 	bool					cachedHasRequestDocking; // not saved
+	bool					guardianModel;		// derived from the installed model on spawn and restore
+	bool					armourMoving;
+	jointHandle_t			wing[2];
+	jointHandle_t			upperPlate[2];
+	jointHandle_t			lowerPlate[2];
+
+	// The alpha omitted hit_1..6 from the mesh. Keep their transforms relative
+	// to the surviving rig. Saves keep the pools and pending reaction in spawnArgs.
+	// The order is the alpha's hit_1..6 and pain1..6 order.
+	enum { RIGHT_CLAW, LEFT_CLAW, CORE, RIGHT_LAUNCHER, LEFT_LAUNCHER, SIGHT, NUM_NODES };
+	struct node_t {
+		jointHandle_t		joint;
+		jointHandle_t		cover;
+		jointHandle_t		lining;
+		int					remaining;
+		int					display;
+		rvIcon				socket;
+	};
+	node_t					nodes[NUM_NODES];
+	int						nodeHealth;
+	int						impactTime;
+	int						impactSource;
+	int						impactJoint;
+	idVec3					impactPoint;
+	int						directNode;
+	int						doubleStrikeTime;	// the two frame-24 melee commands run in the same tick
+	void					InitNodes( void );
+	bool					NodeBroken( int index ) const;
+	void					ApplyNodeLosses( void );
+	bool					NodesExposed( void ) const;
+	bool					NodePosition( int index, idVec3 &position, idMat3 &axis );
+	int						FindNode( const idVec3 &point, int location );
 
 	bool					BlastWaveContent( void ) const;
 	bool					BlastWaveReady( void );
@@ -152,6 +196,7 @@ private:
 	stateResult_t			State_Torso_PluginAttackBig( const stateParms_t &parms );
 	stateResult_t			State_Torso_PluginShockwave( const stateParms_t &parms );
 	stateResult_t			State_Torso_BlastWave( const stateParms_t &parms );
+	stateResult_t			State_Torso_NodePain( const stateParms_t &parms );
 	stateResult_t			Frame_BlastWave( const stateParms_t &parms );
 	stateResult_t			State_Torso_TurnRight90( const stateParms_t &parms );
 	stateResult_t			State_Torso_TurnLeft90( const stateParms_t &parms );
@@ -175,6 +220,7 @@ CLASS_STATES_DECLARATION( riMonsterValkaryne )
 	STATE( "Torso_PluginAttackBig",	riMonsterValkaryne::State_Torso_PluginAttackBig )
 	STATE( "Torso_PluginShockwave",	riMonsterValkaryne::State_Torso_PluginShockwave )
 	STATE( "Torso_BlastWave",		riMonsterValkaryne::State_Torso_BlastWave )
+	STATE( "Torso_NodePain",		riMonsterValkaryne::State_Torso_NodePain )
 	STATE( "Frame_BlastWave",		riMonsterValkaryne::Frame_BlastWave )
 	STATE( "Torso_TurnRight90",		riMonsterValkaryne::State_Torso_TurnRight90 )
 	STATE( "Torso_TurnLeft90",		riMonsterValkaryne::State_Torso_TurnLeft90 )
@@ -202,6 +248,10 @@ static const float	VALKARYNE_SHOCKWAVE_ABOVE	= 16.0f;
 static const float	VALKARYNE_SHOCKWAVE_EYE		= 48.0f;
 static const int	VALKARYNE_SHOCKWAVE_WINDUP	= 500;
 static const int	VALKARYNE_SHOCKWAVE_RECOVER	= 900;
+
+static const char * const VALKARYNE_SKIN = "skins/openq4/awakening/valkaryne";
+static const int VALKARYNE_CHARGE_PARM = 9;	// warm vents on the guardian skin
+static const int VALKARYNE_WAVE_PARM = 10;	// blue-white electricity before the fan
 
 // The blast wave. The cvar is the expansion's, which registered it and never
 // read it; the ceiling is openQ4's (each bolt is an entity).
@@ -233,6 +283,32 @@ riMonsterValkaryne::riMonsterValkaryne( void ) {
 	cachedAuthoredReach = 1000.0f;
 	cachedBlastWaveContent = -1;
 	cachedHasRequestDocking = false;
+	guardianModel = false;
+	armourMoving = false;
+	nodeHealth = 0;
+	impactTime = directNode = -1;
+}
+
+// PerformAction caches the number for each entry, so a single alias like
+// "range_attack" rolls just once for the whole fight. Give it the individual
+// clips to draw from. Leave custom lists and incomplete models alone.
+static void ValkaryneExpandAction( rvAIAction &action, const idDeclModelDef &model, const char *alias, int count ) {
+	if ( action.anims.Num() != 1 || action.anims[0].Icmp( alias ) ) {
+		return;
+	}
+	idStrList variants;
+	for ( int i = 1; i <= count; ++i ) {
+		const idStr clip = va( "%s%d", alias, i );
+		if ( !model.GetSpecificAnim( clip ) ) {
+			return;
+		}
+		variants.Append( clip );
+	}
+	if ( model.GetSpecificAnim( va( "%s%d", alias, count + 1 ) ) ) {
+		return;
+	}
+	action.anims = variants;
+	action.cachedAnimNums.Clear();
 }
 
 /*
@@ -245,6 +321,42 @@ void riMonsterValkaryne::InitTransientCaches( void ) {
 	cachedHasRequestDocking = ( spawnArgs.GetString( "requestDocking" )[0] != '\0' );
 	cachedBlastWaveContent = -1;
 	cachedBlastWaveContent = BlastWaveContent() ? 1 : 0;
+
+	const idDeclModelDef *model = animator.ModelDef();
+	guardianModel = !gameLocal.isMultiplayer && FS_AwakeningActive() && model &&
+		!idStr::Icmp( model->GetName(), "model_monster_q4x_valkaryne" ) &&
+		!idStr::Icmp( model->GetModelName(), "models/monsters/valkaryne/valkaryne.md5mesh" );
+	InitNodes();
+	if ( !guardianModel ) {
+		return;
+	}
+	ValkaryneExpandAction( actionPluginAttackBig, *model, "plugin_range_attack", 2 );
+	ValkaryneExpandAction( actionMeleeAttack, *model, "melee_attack", 2 );
+	ValkaryneExpandAction( actionRangedAttack, *model, "range_attack", 4 );
+	ApplyNodeLosses();
+	const int rockets = model->GetSpecificAnim( "range_attack3" );
+	if ( rockets && model->GetSpecificAnim( "rocket_salvo" ) &&
+		 !idStr::Icmp( animator.AnimMD5Name( rockets, 0 ), "models/monsters/valkaryne/ranged02.md5anim" ) &&
+		 !spawnArgs.FindKey( "anim range_attack3" ) ) {
+		spawnArgs.Set( "anim range_attack3", "rocket_salvo" );
+	}
+	// An older save has no muzzle offsets for the newly appended salvo.
+	if ( attackAnimInfo.Num() < model->NumAnims() ) {
+		CalculateAttackOffsets();
+	}
+
+	for ( int i = 0; i < 2; ++i ) {
+		const char *side = i ? "r" : "l";
+		wing[i] = animator.GetJointHandle( va( "%s_wing", side ) );
+		upperPlate[i] = animator.GetJointHandle( va( "%s_top_overplate", side ) );
+		lowerPlate[i] = animator.GetJointHandle( va( "%s_bottom_overplate", side ) );
+	}
+	if ( !GetSkin() && !spawnArgs.GetString( "skin" )[0] ) {
+		const idDeclSkin *skin = declManager->FindSkin( VALKARYNE_SKIN, false );
+		if ( skin ) {
+			SetSkin( skin );
+		}
+	}
 }
 
 /*
@@ -312,6 +424,16 @@ void riMonsterValkaryne::Restore( idRestoreGame *savefile ) {
 	nextWaveTime = -1;
 	NoticeShotsAtBody();
 	InitTransientCaches();
+	// Joint modifiers are saved with the animator. Re-evaluate any that
+	// were in use at the checkpoint, even if a script now owns the pose.
+	armourMoving = guardianModel && wing[0] != INVALID_JOINT && animator.FindExistingJointMod( wing[0], NULL );
+	const idAnimBlend *torso = animator.CurrentAnim( ANIMCHANNEL_TORSO );
+	if ( guardianModel && !idStr::Icmp( torso->AnimFullName(), "plugin_shockwave_attack" ) ) {
+		shockwaveTime = torso->GetStartTime() + VALKARYNE_SHOCKWAVE_WINDUP;
+		if ( gameLocal.time >= shockwaveTime ) {
+			shockwaveTime += VALKARYNE_SHOCKWAVE_RECOVER;
+		}
+	}
 	if ( docked || spawnArgs.GetBool( "openq4_dockingComplete" ) ) {
 		fl.neverDormant = true;
 	}
@@ -376,6 +498,7 @@ void riMonsterValkaryne::SetDocked( bool dock ) {
 		quietActionTime = -1;
 		// not the moment she steps off her platform
 		nextWaveTime = gameLocal.time + VALKARYNE_BLASTWAVE_FIRST;
+		ApplyNodeLosses();
 	}
 }
 
@@ -460,6 +583,283 @@ bool riMonsterValkaryne::DamageProtected( void ) const {
 	return docked || undockRequested || awaitingSphere || GetBindMaster() != NULL;
 }
 
+// In damage_zone order. Projecting the glow map onto the bind pose puts
+// all five chest lights on "spine". The def also counts the moving plate
+// in front of each one. Keep the light on the cell as the shutter opens.
+static const struct {
+	const char *joint;
+	const char *cover;
+	const char *lining;
+	idVec3 offset;
+} valkaryneNodes[] = {
+	{ "spine", "r_top_overplate",    "r_top_underplate",    idVec3( 48.7f, 18, -25.8f ) },
+	{ "spine", "l_top_overplate",    "l_top_underplate",    idVec3( 49.2f, 21,  24 ) },
+	{ "spine", NULL,                 NULL,                  idVec3( 34.5f, 31,  -1.5f ) },
+	{ "spine", "r_bottom_overplate", "r_bottom_underplate", idVec3(  3.8f, 22, -18 ) },
+	{ "spine", "l_bottom_overplate", "l_bottom_underplate", idVec3(  4.1f, 24,  16.6f ) },
+	{ "head_plate", "head_plate", NULL,                     idVec3(  0, -3.5f, 3 ) }
+};
+
+static const char * const valkaryneSocketMaterials[] = {
+	"models/openq4/awakening/valkaryne/node",
+	"models/openq4/awakening/valkaryne/node_hot",
+	"models/openq4/awakening/valkaryne/node_burnt"
+};
+
+static const char *ValkaryneNodeEffect( int index, int stage ) {
+	static const char * const suffix[] = { "normal", "damage1", "damage2" };
+	return va( "effects/monsters/valkaryne/hit%d_%s.fx", index + 1, suffix[stage] );
+}
+
+void riMonsterValkaryne::InitNodes( void ) {
+	static_assert( NUM_NODES == sizeof( valkaryneNodes ) / sizeof( valkaryneNodes[0] ) );
+	impactTime = directNode = -1;
+	doubleStrikeTime = -1;
+	nodeHealth = guardianModel ? spawnArgs.GetInt( "nodeHealth" ) : 0;
+	if ( nodeHealth <= 0 ) {
+		return;
+	}
+	for ( int i = 0; i < NUM_NODES; i++ ) {
+		node_t &node = nodes[i];
+		node.joint = animator.GetJointHandle( valkaryneNodes[i].joint );
+		node.cover = valkaryneNodes[i].cover ? animator.GetJointHandle( valkaryneNodes[i].cover ) : INVALID_JOINT;
+		node.lining = valkaryneNodes[i].lining ? animator.GetJointHandle( valkaryneNodes[i].lining ) : INVALID_JOINT;
+		const idKeyValue *saved = spawnArgs.FindKey( va( "openq4_valkNode%d", i + 1 ) );
+		node.remaining = saved ? idMath::ClampInt( 0, nodeHealth, atoi( saved->GetValue() ) ) : nodeHealth;
+		node.display = -1;
+		for ( int stage = 0; stage < 3; stage++ ) {
+			declManager->FindEffect( ValkaryneNodeEffect( i, stage ), false );
+		}
+	}
+	for ( const char *material : valkaryneSocketMaterials ) {
+		declManager->FindMaterial( material );
+	}
+}
+
+bool riMonsterValkaryne::NodesExposed( void ) const {
+	return nodeHealth > 0 && health > 0 && !aifl.dead && !IsHidden() && !DamageProtected() &&
+		spawnArgs.GetBool( "openq4_dockingComplete" );
+}
+
+bool riMonsterValkaryne::NodePosition( int index, idVec3 &position, idMat3 &axis ) {
+	const jointHandle_t joint = nodes[index].joint;
+	if ( joint == INVALID_JOINT || !GetJointWorldTransform( joint, gameLocal.time, position, axis ) ) {
+		return false;
+	}
+	position += valkaryneNodes[index].offset * axis;
+	return true;
+}
+
+void riMonsterValkaryne::Present( void ) {
+	idAI::Present();
+	if ( nodeHealth <= 0 || !gameLocal.isNewFrame ) {
+		return;
+	}
+	const bool exposed = NodesExposed();
+	for ( int i = 0; i < NUM_NODES; i++ ) {
+		node_t &node = nodes[i];
+		idVec3 position;
+		idMat3 axis;
+		if ( !exposed || !NodePosition( i, position, axis ) ) {
+			node.socket.FreeIcon();
+			node.display = -1;
+			continue;
+		}
+		const int stage = !node.remaining ? 2 : node.remaining <= nodeHealth / 2 ? 1 : 0;
+		if ( node.display != stage ) {
+			node.socket.CreateIcon( valkaryneSocketMaterials[stage] );
+			node.display = stage;
+			if ( g_debugDamage.GetBool() ) {
+				gameLocal.Printf( "Valkaryne socket %d: stage %d at %s\n", i + 1, stage, position.ToString( 1 ) );
+			}
+		}
+		// As in rvIconManager, _sprite faces back down its local X axis.
+		// Point X into the armour so the visible face points outwards.
+		node.socket.UpdateIcon( position, ( -axis[i == SIGHT ? 2 : 1] ).ToMat3() );
+	}
+}
+
+int riMonsterValkaryne::FindNode( const idVec3 &point, int location ) {
+	// Count the nearest socket, including spent ones. A shot into a burnt
+	// socket must not jump to a live neighbour. The small depth allowance
+	// covers the glass and the plate immediately behind each socket.
+	float closest = 10.0f * 10.0f;
+	int best = -1;
+	for ( int i = 0; i < NUM_NODES; i++ ) {
+		idVec3 position;
+		idMat3 axis;
+		if ( NodePosition( i, position, axis ) ) {
+			const float distance = ( point - position ).LengthSqr();
+			if ( distance < closest ) {
+				best = i;
+				closest = distance;
+			}
+		}
+	}
+	if ( best < 0 && location != INVALID_JOINT ) {
+		for ( int i = 0; i < NUM_NODES; i++ ) {
+			if ( location == nodes[i].cover || location == nodes[i].lining ) {
+				return i;
+			}
+		}
+	}
+	return best;
+}
+
+// Both HitScan and idProjectile::Collide pass the contact point through
+// this overload before Damage reduces it to a joint number. Match the same
+// source, tick and joint exactly once. Splash and scripted damage have no
+// such contact. The centre socket occupies only a small part of "spine".
+void riMonsterValkaryne::ApplyImpulse( idEntity *source, int id, const idVec3 &point, const idVec3 &dir, const idDict *damageDef ) {
+	idEntity::ApplyImpulse( source, id, point, dir, damageDef );
+	if ( source && NodesExposed() ) {
+		impactTime = gameLocal.time;
+		impactSource = source->entityNumber;
+		impactJoint = CLIPMODEL_ID_TO_JOINT_HANDLE( id );
+		impactPoint = point;
+	}
+}
+
+void riMonsterValkaryne::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &dir, const char *damageDefName, float damageScale, int location ) {
+	const bool contact = impactTime == gameLocal.time && inflictor && inflictor->entityNumber == impactSource &&
+		location == impactJoint && attacker && attacker->IsType( idPlayer::GetClassType() ) && NodesExposed();
+	impactTime = -1;
+	directNode = contact ? FindNode( impactPoint, location ) : -1;
+	idAI::Damage( inflictor, attacker, dir, damageDefName, damageScale, location );
+	directNode = -1;
+}
+
+int riMonsterValkaryne::GetDamageForLocation( int damage, int location ) {
+	const int base = idAI::GetDamageForLocation( damage, location );
+	const int index = directNode;
+	directNode = -1;
+	if ( index < 0 || base <= 0 || !nodes[index].remaining ) {
+		return base;
+	}
+	node_t &node = nodes[index];
+	const int old = node.remaining;
+	node.remaining = Max( 0, old - base );
+	spawnArgs.SetInt( va( "openq4_valkNode%d", index + 1 ), node.remaining );
+	const int half = nodeHealth / 2;
+	const int stage = !node.remaining ? 2 : node.remaining <= half ? 1 : 0;
+	// The alpha's eighteen effects are brief spark/smoke bursts. Fire once
+	// per transition, not every pellet or every frame.
+	if ( old == nodeHealth || ( old > half && node.remaining <= half ) || !node.remaining ) {
+		const idDecl *effect = declManager->FindType( DECL_EFFECT, ValkaryneNodeEffect( index, stage ), false );
+		if ( effect ) {
+			gameLocal.PlayEffect( effect, impactPoint, renderEntity.axis, false );
+		}
+	}
+	const int bonus = node.remaining ? 0 : nodeHealth;
+	if ( bonus ) {
+		ApplyNodeLosses();
+		// Let the action thread interrupt at a safe boundary. A volley that
+		// breaks several cells costs all their abilities but only one stagger.
+		spawnArgs.SetInt( "openq4_valkRecoil", index + 1 );
+	}
+	if ( g_debugDamage.GetBool() ) {
+		gameLocal.Printf( "Valkaryne hit_%d: health %d -> %d, bonus %d\n", index + 1, old, node.remaining, bonus );
+	}
+	return base + bonus;
+}
+
+bool riMonsterValkaryne::NodeBroken( int index ) const {
+	return nodeHealth > 0 && nodes[index].remaining == 0 && spawnArgs.GetBool( "openq4_dockingComplete" );
+}
+
+// Re-evaluate from the cell pools on restore, including checkpoints from
+// before cells affected combat. Never stack a modifier on each reload.
+void riMonsterValkaryne::ApplyNodeLosses( void ) {
+	if ( NodeBroken( RIGHT_CLAW ) && NodeBroken( LEFT_CLAW ) ) {
+		actionMeleeAttack.fl.disabled = true;
+		actionLeapAttack.fl.disabled = true;
+		// No dead zone at the player's feet when she can no longer slash.
+		actionRangedAttack.minRange = 0.0f;
+	}
+	if ( NodeBroken( RIGHT_LAUNCHER ) && NodeBroken( LEFT_LAUNCHER ) &&
+		 actionRangedAttack.anims.FindIndex( "range_attack1" ) >= 0 ) {
+		// The outer rail barrels have their own feed. Drop grenade, rocket
+		// and mixed salvos once neither middle barrel can fire.
+		actionRangedAttack.anims.Remove( "range_attack2" );
+		actionRangedAttack.anims.Remove( "range_attack3" );
+		actionRangedAttack.anims.Remove( "range_attack4" );
+		actionRangedAttack.cachedAnimNums.Clear();
+	}
+	if ( NodeBroken( SIGHT ) ) {
+		spawnArgs.SetFloat( "attack_railgun_predict", 0.0f );
+		spawnArgs.SetFloat( "attack_railgun_accuracy", Max( 5.0f, spawnArgs.GetFloat( "attack_railgun_accuracy" ) ) );
+	}
+}
+
+int riMonsterValkaryne::BrokenLauncher( jointHandle_t joint ) const {
+	if ( nodeHealth <= 0 || joint == INVALID_JOINT ) {
+		return -1;
+	}
+	const char *barrel = animator.GetJointName( joint );
+	if ( NodeBroken( RIGHT_LAUNCHER ) && !idStr::Icmp( barrel, "r_ranged_barrell_middle" ) ) {
+		return RIGHT_LAUNCHER;
+	}
+	if ( NodeBroken( LEFT_LAUNCHER ) && !idStr::Icmp( barrel, "l_ranged_barrell_middle" ) ) {
+		return LEFT_LAUNCHER;
+	}
+	return -1;
+}
+
+// The alpha issues the projectile and flash as separate commands, even
+// for the two halves of a single salvo. Test the same mount for both.
+const idDecl *Awakening_MisfireEffect( idEntity *ent, const char *key, jointHandle_t joint ) {
+	if ( idStr::Icmp( key, "fx_grenade_flash" ) || !ent->IsType( riMonsterValkaryne::GetClassType() ) ) {
+		return NULL;
+	}
+	const int node = static_cast<riMonsterValkaryne *>( ent )->BrokenLauncher( joint );
+	return node < 0 ? NULL : declManager->FindType( DECL_EFFECT, ValkaryneNodeEffect( node, 2 ), false );
+}
+
+bool riMonsterValkaryne::Attack( const char *attackName, jointHandle_t joint, idEntity *target, const idVec3 &pushVelocity ) {
+	if ( ( !idStr::Icmp( attackName, "rocket" ) || !idStr::Icmp( attackName, "grenade" ) ) && BrokenLauncher( joint ) >= 0 ) {
+		if ( DebugActions() ) {
+			gameLocal.Printf( "%d %s: disabled %s from %s\n", gameLocal.time, name.c_str(), attackName, animator.GetJointName( joint ) );
+		}
+		return false;
+	}
+	return idAI::Attack( attackName, joint, target, pushVelocity );
+}
+
+bool riMonsterValkaryne::AttackMelee( const char *attackName, const idDict *meleeDict ) {
+	if ( ( NodeBroken( RIGHT_CLAW ) || NodeBroken( LEFT_CLAW ) ) && !idStr::Icmp( attackName, "melee" ) ) {
+		// These frame commands carry no joint. The tips cross the player
+		// right then left at 23/26, together at 24, and left then right at
+		// 21/43 in the leap. Use the gap between contacts to tolerate skips.
+		const idAnimBlend *torso = animator.CurrentAnim( ANIMCHANNEL_TORSO );
+		const char *clip = torso->AnimFullName();
+		const int frame = torso->GetFrameNumber( gameLocal.time );
+		int claw;
+		if ( !idStr::Icmp( clip, "melee_attack1" ) ) {
+			claw = frame < 25 ? RIGHT_CLAW : LEFT_CLAW;
+		} else if ( !idStr::Icmp( clip, "melee_attack2" ) ) {
+			claw = doubleStrikeTime == gameLocal.time ? LEFT_CLAW : RIGHT_CLAW;
+			doubleStrikeTime = gameLocal.time;
+		} else if ( !idStr::Icmp( clip, "leap_attack" ) ) {
+			claw = frame < 32 ? LEFT_CLAW : RIGHT_CLAW;
+		} else {
+			return idAI::AttackMelee( attackName, meleeDict );
+		}
+		if ( DebugActions() ) {
+			gameLocal.Printf( "%d %s: %s frame %d %s claw %s\n", gameLocal.time, name.c_str(), clip, frame,
+				claw == LEFT_CLAW ? "left" : "right", NodeBroken( claw ) ? "disabled" : "strike" );
+		}
+		if ( NodeBroken( claw ) ) {
+			const jointHandle_t tip = animator.GetJointHandle( claw == RIGHT_CLAW ? "r_melee_tip" : "l_melee_tip" );
+			const idDecl *spark = declManager->FindType( DECL_EFFECT, ValkaryneNodeEffect( claw, 2 ), false );
+			if ( tip != INVALID_JOINT && spark ) {
+				PlayEffect( spark, tip, vec3_zero, mat3_identity );
+			}
+			return false;
+		}
+	}
+	return idAI::AttackMelee( attackName, meleeDict );
+}
+
 void riMonsterValkaryne::AdjustHealthByDamage( int damage ) {
 	if ( !DamageProtected() ) {
 		health -= damage;
@@ -470,6 +870,54 @@ bool riMonsterValkaryne::Pain( idEntity *inflictor, idEntity *attacker, int dama
 	// Health-only immunity still let shots interrupt every docked volley.
 	// The sphere's scripted pain animation remains under the map's control.
 	return !DamageProtected() && idAI::Pain( inflictor, attacker, damage, dir, location );
+}
+
+// Wait_Action calls this as well as CheckActions. A cell can interrupt a
+// volley, but a leap flagged noPain lands before her feet take the recoil.
+bool riMonsterValkaryne::CheckPainActions( void ) {
+	if ( !NodesExposed() || aifl.scripted ) {
+		return idAI::CheckPainActions();
+	}
+	const int slot = spawnArgs.GetInt( "openq4_valkRecoil" );
+	if ( slot > 0 && slot <= NUM_NODES && NodeBroken( slot - 1 ) ) {
+		PerformAction( "Torso_NodePain", 2, true );
+		actionTimerPain.Reset( actionTime );
+		return true;
+	}
+	if ( !idAI::CheckPainActions() ) {
+		return false;
+	}
+	// The generic "pain" alias also rolls pain6, which ends in death.
+	if ( !painAnim.Length() || !painAnim.Icmp( "pain" ) ) {
+		painAnim = va( "pain%d", 1 + gameLocal.random.RandomInt( 5 ) );
+	}
+	return true;
+}
+
+stateResult_t riMonsterValkaryne::State_Torso_NodePain( const stateParms_t &parms ) {
+	if ( !parms.stage ) {
+		const int slot = spawnArgs.GetInt( "openq4_valkRecoil" );
+		spawnArgs.Delete( "openq4_valkRecoil" );
+		if ( !NodesExposed() || slot < 1 || slot > NUM_NODES ) {
+			return SRESULT_DONE;
+		}
+		const idStr clip = va( "pain%d", slot );
+		if ( !animator.GetAnim( clip ) ) {	// HasAnim only indexes the shared "pain" alias.
+			return SRESULT_DONE;
+		}
+		OverrideAnim( ANIMCHANNEL_LEGS );
+		PlayAnim( ANIMCHANNEL_TORSO, clip, parms.blendFrames );
+		return SRESULT_STAGE( 1 );
+	}
+	const idAnimBlend *torso = animator.CurrentAnim( ANIMCHANNEL_TORSO );
+	// The first five recover at frame 31. The sixth is also the 101-frame
+	// death take. Keep the head snap, then blend out before the sideways
+	// stumble. The death state still owns the entire take on a lethal hit.
+	if ( !idStr::Icmp( torso->AnimFullName(), "pain6" ) && torso->GetFrameNumber( gameLocal.time ) >= 21 ) {
+		PlayCycle( ANIMCHANNEL_TORSO, "idle", 5 );
+		return SRESULT_DONE;
+	}
+	return AnimDone( ANIMCHANNEL_TORSO, parms.blendFrames ) ? SRESULT_DONE : SRESULT_WAIT;
 }
 
 /*
@@ -487,7 +935,81 @@ riMonsterValkaryne::GetIdleAnimName
 ================
 */
 const char *riMonsterValkaryne::GetIdleAnimName( void ) {
+	if ( guardianModel && !docked && !actionRangedAttack.fl.disabled && !enemy.ent &&
+		 !aifl.scripted && !GetBindMaster() && animator.HasAnim( "idle_ambient" ) ) {
+		return "idle_ambient";
+	}
 	return docked ? "plugin" : idAI::GetIdleAnimName();
+}
+
+// The plugged-in idle has two identical frames. Breathe through the paired
+// dorsal vanes and hinge the four outer shutters away from their underplates
+// as the core charges. Never steer a muzzle, claw, foot or cinematic root.
+bool riMonsterValkaryne::UpdateAnimationControllers( void ) {
+	const bool updated = idAI::UpdateAnimationControllers();
+	if ( !guardianModel ) {
+		return updated;
+	}
+	const idAnimBlend *torso = animator.CurrentAnim( ANIMCHANNEL_TORSO );
+	const char *clip = torso->AnimFullName();
+	float charge = 0.0f;
+	float wave = 0.0f;
+	float breath = 0.0f;
+	if ( !aifl.dead && !aifl.scripted && !GetBindMaster() ) {
+		if ( docked && !idStr::Icmp( clip, "plugin" ) ) {
+			breath = ( 0.5f - 0.5f * idMath::Cos( gameLocal.time * 0.0017f ) ) * torso->GetWeight( gameLocal.time );
+		}
+		int release = 0;
+		const bool dockedWave = !idStr::Icmp( clip, "plugin_wave_attack" );
+		const bool mobileWave = !idStr::Icmp( clip, "ranged_wave_attack" );
+		if ( dockedWave || !idStr::Icmp( clip, "plugin_range_attack_big" ) ) {
+			release = 96;
+		} else if ( mobileWave ) {
+			release = 97;
+		} else if ( !idStr::Icmp( clip, "plugin_shockwave_attack" ) ) {
+			release = 13;
+		}
+		if ( release && torso->Length() > 0 ) {
+			// AnimTime includes the death ray's double playback rate.
+			const float frame = 1.0f + torso->AnimTime( gameLocal.time ) * (float)( torso->NumFrames() - 1 ) / torso->Length();
+			charge = idMath::ClampFloat( 0.0f, 1.0f, frame < release ?
+				( frame - 1 ) / ( release - 1 ) : 1.0f - ( frame - release ) / 10.0f );
+			charge *= charge * ( 3.0f - 2.0f * charge );
+			wave = dockedWave || mobileWave ? charge : 0.0f;
+		}
+	}
+	if ( GetSkin() && !idStr::Icmp( GetSkin()->GetName(), VALKARYNE_SKIN ) &&
+		 ( renderEntity.shaderParms[VALKARYNE_CHARGE_PARM] != charge || renderEntity.shaderParms[VALKARYNE_WAVE_PARM] != wave ) ) {
+		renderEntity.shaderParms[VALKARYNE_CHARGE_PARM] = charge;
+		renderEntity.shaderParms[VALKARYNE_WAVE_PARM] = wave;
+		UpdateVisuals();
+	}
+	if ( !charge && !breath ) {
+		if ( armourMoving ) {
+			for ( int i = 0; i < 2; ++i ) {
+				animator.ClearJoint( wing[i] );
+				animator.ClearJoint( upperPlate[i] );
+				animator.ClearJoint( lowerPlate[i] );
+			}
+			armourMoving = false;
+		}
+		return updated;
+	}
+	armourMoving = true;
+	for ( int i = 0; i < 2; ++i ) {
+		const float side = i ? -1.0f : 1.0f;
+		const float open = side * ( 1.5f * breath + 8.0f * charge );
+		if ( wing[i] != INVALID_JOINT ) {
+			animator.SetJointAxis( wing[i], JOINTMOD_WORLD, idAngles( 0, -2.0f * open, open ).ToMat3() );
+		}
+		if ( upperPlate[i] != INVALID_JOINT ) {
+			animator.SetJointAxis( upperPlate[i], JOINTMOD_WORLD, idAngles( 0, open, -open ).ToMat3() );
+		}
+		if ( lowerPlate[i] != INVALID_JOINT ) {
+			animator.SetJointAxis( lowerPlate[i], JOINTMOD_WORLD, idAngles( 0, open, open ).ToMat3() );
+		}
+	}
+	return updated;
 }
 
 /*
@@ -529,6 +1051,9 @@ bool riMonsterValkaryne::CheckActions( void ) {
 		return idAI::CheckActions();
 	}
 
+	if ( NodesExposed() && spawnArgs.FindKey( "openq4_valkRecoil" ) && CheckPainActions() ) {
+		return true;
+	}
 	return CheckMobileActions();
 }
 
@@ -815,8 +1340,7 @@ stateResult_t riMonsterValkaryne::State_Torso_PluginAttackBig( const stateParms_
 ================
 riMonsterValkaryne::State_Torso_PluginShockwave
 
-She keeps her plugged-in pose, as the definition's commented-out
-"plugin_shockwave_attack" did (idle_plugin with the effect and the stomp).
+Brace against the dock and rock forward as the ground ring starts.
 ================
 */
 stateResult_t riMonsterValkaryne::State_Torso_PluginShockwave( const stateParms_t &parms ) {
@@ -827,6 +1351,10 @@ stateResult_t riMonsterValkaryne::State_Torso_PluginShockwave( const stateParms_
 	};
 	switch ( parms.stage ) {
 		case STAGE_INIT:
+			if ( guardianModel && animator.HasAnim( "plugin_shockwave_attack" ) ) {
+				OverrideAnim( ANIMCHANNEL_LEGS );
+				PlayAnim( ANIMCHANNEL_TORSO, "plugin_shockwave_attack", parms.blendFrames );
+			}
 			StartSound( "snd_shockwave", SND_CHANNEL_WEAPON, 0, false, NULL );
 			shockwaveTime = gameLocal.time + VALKARYNE_SHOCKWAVE_WINDUP;
 			return SRESULT_STAGE( STAGE_WINDUP );
@@ -878,6 +1406,9 @@ Due, and an enemy she can see is ahead of her inside the wave's range.
 ================
 */
 bool riMonsterValkaryne::BlastWaveReady( void ) {
+	if ( NodeBroken( CORE ) ) {
+		return false;
+	}
 	if ( nextWaveTime < 0 ) {
 		nextWaveTime = gameLocal.time + VALKARYNE_BLASTWAVE_FIRST;
 	}
@@ -900,7 +1431,7 @@ riMonsterValkaryne::StartBlastWave
 */
 void riMonsterValkaryne::StartBlastWave( void ) {
 	nextWaveTime = gameLocal.time + VALKARYNE_BLASTWAVE_INTERVAL;
-	PerformAction( "Torso_BlastWave", 4, true );
+	PerformAction( "Torso_BlastWave", 4, !NodesExposed() );
 }
 
 /*
@@ -949,6 +1480,10 @@ ends stay level.
 ================
 */
 void riMonsterValkaryne::FireBlastWave( void ) {
+	// A core hit on the release tick can precede the animation callback.
+	if ( NodeBroken( CORE ) ) {
+		return;
+	}
 	const bool mpMode = gameLocal.isMultiplayer;
 	const char *boltDefName = mpMode ? "projectile_blaster" : VALKARYNE_BLASTWAVE_BOLT;
 	const idDict *base = gameLocal.FindEntityDefDict( boltDefName, false );
