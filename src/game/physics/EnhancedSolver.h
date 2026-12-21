@@ -148,27 +148,11 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 	if ( n <= 0 ) {
 		return 0;
 	}
-	// project the warm start onto the bounds first and precompute 1/diag
-	float invDiagStack[256];
-	float *invDiag = invDiagStack;
-	if ( n > 256 ) {
-		invDiag = new float[n];
-	}
+	// project the warm start onto the bounds first
 	for ( int i = 0; i < n; i++ ) {
+		const bool fixedZero = ( !boxIndex || boxIndex[i] < 0 || boxIndex[i] >= n ) && lo[i] == 0.0f && hi[i] == 0.0f;
 		const float diagonal = A[i * stride + i];
-		if ( IsFinite( diagonal ) && diagonal > 1e-12f ) {
-			const float inv = 1.0f / diagonal;
-			if ( IsFinite( inv ) ) {
-				invDiag[i] = inv;
-				if ( !IsFinite( x[i] ) ) {
-					x[i] = 0.0f;
-				}
-			} else {
-				invDiag[i] = 0.0f;
-				x[i] = 0.0f;
-			}
-		} else {
-			invDiag[i] = 0.0f;
+		if ( fixedZero || !IsFinite( diagonal ) || !( diagonal > 0.0f ) || !IsFinite( x[i] ) ) {
 			x[i] = 0.0f;
 		}
 	}
@@ -177,17 +161,20 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 		float change = 0.0f;
 		float scale = 0.0f;
 		for ( int i = 0; i < n; i++ ) {
-			const float invDiagonal = invDiag[i];
-			if ( invDiagonal == 0.0f ) {
+			if ( ( !boxIndex || boxIndex[i] < 0 || boxIndex[i] >= n ) && lo[i] == 0.0f && hi[i] == 0.0f ) {
 				continue;
 			}
 			const float *row = A + i * stride;
+			const float diagonal = row[i];
+			if ( !IsFinite( diagonal ) || !( diagonal > 0.0f ) ) {
+				continue;
+			}
 			float sum = 0.0f;
 			for ( int j = 0; j < n; j++ ) {
 				sum += row[j] * x[j];
 			}
 			const float residual = b[i] - sum;		// want A x = b inside the bounds
-			float value = x[i] + residual * invDiagonal;
+			float value = x[i] + residual / diagonal;
 			if ( !IsFinite( value ) ) {
 				value = 0.0f;
 			}
@@ -211,9 +198,6 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 			iteration++;
 			break;
 		}
-	}
-	if ( invDiag != invDiagStack ) {
-		delete[] invDiag;
 	}
 	return iteration;
 }
@@ -454,7 +438,8 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 		// what it would stop is not an impact. Until 29 November 2026 the whole
 		// approach counted, so the bottom body of any stack of three took its own
 		// support for an impact on every step and lost its friction there.
-		const float supportSpeed = MaxF( c.impulse[0], 0.0f ) * InverseEffectiveMass( body, c, c.normal, false );
+		const float selfNormalK = InverseEffectiveMass( body, c, c.normal, false );
+		const float supportSpeed = MaxF( c.impulse[0], 0.0f ) * selfNormalK;
 		c.impactSpeed = MinF( c.approachSpeed + supportSpeed, 0.0f );
 		const bool impact = c.impactSpeed < -s.bounceThreshold && c.separation + c.approachSpeed * dt <= s.slop;
 
@@ -466,9 +451,20 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 		// Bodies that start deeply inside one another (spawned overlapping) have no
 		// meaningful contact normal: push them apart by position only.
 		c.velocityRows = c.separation >= -s.deepPenetration;
-		c.normalMass = c.velocityRows ? EffectiveMass( body, c, c.normal, c.sharesMass ) : 0.0f;
-		c.tangentMass[0] = c.velocityRows ? EffectiveMass( body, c, c.tangent[0], c.sharesMass ) : 0.0f;
-		c.tangentMass[1] = c.velocityRows ? EffectiveMass( body, c, c.tangent[1], c.sharesMass ) : 0.0f;
+		if ( c.velocityRows ) {
+			float normalK = selfNormalK;
+			if ( c.sharesMass && c.otherInvMass > 0.0f ) {
+				const Vec3 on = c.otherR.Cross( c.normal );
+				normalK += c.otherInvMass + c.normal.Dot( c.otherInvInertia.Apply( on ).Cross( c.otherR ) );
+			}
+			c.normalMass = normalK > 1e-12f ? 1.0f / normalK : 0.0f;
+			c.tangentMass[0] = EffectiveMass( body, c, c.tangent[0], c.sharesMass );
+			c.tangentMass[1] = EffectiveMass( body, c, c.tangent[1], c.sharesMass );
+		} else {
+			c.normalMass = 0.0f;
+			c.tangentMass[0] = 0.0f;
+			c.tangentMass[1] = 0.0f;
+		}
 		c.angularMass[0] = AngularMass( body, c.tangent[0] );
 		c.angularMass[1] = AngularMass( body, c.tangent[1] );
 		c.angularMass[2] = AngularMass( body, c.normal );
@@ -535,31 +531,52 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 			{
 				const float rollLimit = rollLimitScale[i] * c.impulse[0];
 				const float spinLimit = spinLimitScale[i] * c.impulse[0];
-				const Vec3 axes[3] = { c.tangent[0], c.tangent[1], c.normal };
-				for ( int k = 0; k < 3; k++ ) {
-					if ( c.angularMass[k] <= 0.0f ) {
-						continue;
+				if ( rollLimit > 0.0f || c.impulse[3] != 0.0f || c.impulse[4] != 0.0f ) {
+					for ( int k = 0; k < 2; k++ ) {
+						if ( c.angularMass[k] <= 0.0f ) {
+							continue;
+						}
+						const float previous = c.impulse[3 + k];
+						const float value = rollLimit > 0.0f
+							? Clamp( previous - body.angularVelocity.Dot( c.tangent[k] ) * c.angularMass[k], -rollLimit, rollLimit )
+							: 0.0f;
+						const float delta = value - previous;
+						if ( delta != 0.0f ) {
+							c.impulse[3 + k] = value;
+							ApplyBodyAngularImpulse( body, c.tangent[k] * delta );
+						}
 					}
-					const float limit = k < 2 ? rollLimit : spinLimit;
-					const float speed = body.angularVelocity.Dot( axes[k] );
-					const float previous = c.impulse[3 + k];
-					const float value = Clamp( previous - speed * c.angularMass[k], -limit, limit );
-					c.impulse[3 + k] = value;
-					ApplyBodyAngularImpulse( body, axes[k] * ( value - previous ) );
+				}
+				if ( ( spinLimit > 0.0f || c.impulse[5] != 0.0f ) && c.angularMass[2] > 0.0f ) {
+					const float previous = c.impulse[5];
+					const float value = spinLimit > 0.0f
+						? Clamp( previous - body.angularVelocity.Dot( c.normal ) * c.angularMass[2], -spinLimit, spinLimit )
+						: 0.0f;
+					const float delta = value - previous;
+					if ( delta != 0.0f ) {
+						c.impulse[5] = value;
+						ApplyBodyAngularImpulse( body, c.normal * delta );
+					}
 				}
 			}
 
 			// friction, bounded by the normal impulse
 			const float frictionLimit = frictionLimitScale[i] * c.impulse[0];
-			for ( int k = 0; k < 2; k++ ) {
-				if ( c.tangentMass[k] <= 0.0f ) {
-					continue;
+			if ( frictionLimit > 0.0f || c.impulse[1] != 0.0f || c.impulse[2] != 0.0f ) {
+				for ( int k = 0; k < 2; k++ ) {
+					if ( c.tangentMass[k] <= 0.0f ) {
+						continue;
+					}
+					const float previous = c.impulse[1 + k];
+					const float value = frictionLimit > 0.0f
+						? Clamp( previous - contactVelocity( c ).Dot( c.tangent[k] ) * c.tangentMass[k], -frictionLimit, frictionLimit )
+						: 0.0f;
+					const float delta = value - previous;
+					if ( delta != 0.0f ) {
+						c.impulse[1 + k] = value;
+						applyImpulse( c, c.tangent[k] * delta );
+					}
 				}
-				const float speed = contactVelocity( c ).Dot( c.tangent[k] );
-				const float previous = c.impulse[1 + k];
-				const float value = Clamp( previous - speed * c.tangentMass[k], -frictionLimit, frictionLimit );
-				c.impulse[1 + k] = value;
-				applyImpulse( c, c.tangent[k] * ( value - previous ) );
 			}
 
 			// non-penetration
@@ -567,8 +584,11 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 				const float speed = contactVelocity( c ).Dot( c.normal );
 				const float previous = c.impulse[0];
 				const float value = MaxF( previous + ( c.velocityBias - speed ) * c.normalMass, 0.0f );
-				c.impulse[0] = value;
-				applyImpulse( c, c.normal * ( value - previous ) );
+				const float delta = value - previous;
+				if ( delta != 0.0f ) {
+					c.impulse[0] = value;
+					applyImpulse( c, c.normal * delta );
+				}
 			}
 		}
 	}
@@ -615,10 +635,13 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 				const float speed = ( body.pseudoLinear + body.pseudoAngular.Cross( c.r ) ).Dot( c.normal );
 				const float previous = c.pseudoImpulse;
 				const float value = MaxF( previous + ( target - speed ) * pseudoMass, 0.0f );
-				c.pseudoImpulse = value;
-				const Vec3 impulse = c.normal * ( value - previous );
-				body.pseudoLinear += impulse * body.invMass;
-				body.pseudoAngular += body.invInertia.Apply( c.r.Cross( impulse ) );
+				const float delta = value - previous;
+				if ( delta != 0.0f ) {
+					c.pseudoImpulse = value;
+					const Vec3 impulse = c.normal * delta;
+					body.pseudoLinear += impulse * body.invMass;
+					body.pseudoAngular += body.invInertia.Apply( c.r.Cross( impulse ) );
+				}
 			}
 		}
 	}

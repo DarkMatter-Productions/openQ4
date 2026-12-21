@@ -1391,10 +1391,9 @@ idPhysics::SetOrigin
 ================
 */
 void idPhysics_RigidBody::SetOrigin( const idVec3 &newOrigin, int id ) {
-	// openQ4: the enhanced manifold and quiet count belong to the state this replaces
-	ResetEnhancedState();
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
+	const idVec3 oldPosition = current.i.position;
 
 	current.localOrigin = newOrigin;
 	if ( hasMaster ) {
@@ -1403,6 +1402,12 @@ void idPhysics_RigidBody::SetOrigin( const idVec3 &newOrigin, int id ) {
 	}
 	else {
 		current.i.position = newOrigin;
+	}
+	// openQ4: only drop the enhanced manifold and quiet count when the body
+	// actually moved (rvClientEntity::RunPhysics pushes the current pose every
+	// frame, so an unconditional reset wiped client-debris contacts every step)
+	if ( current.i.position != oldPosition ) {
+		ResetEnhancedState();
 	}
 // RAVEN BEGIN
 // ddynerman: multiple clip worlds
@@ -1418,10 +1423,9 @@ idPhysics::SetAxis
 ================
 */
 void idPhysics_RigidBody::SetAxis( const idMat3 &newAxis, int id ) {
-	// openQ4: the enhanced manifold and quiet count belong to the state this replaces
-	ResetEnhancedState();
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
+	const idMat3 oldOrientation = current.i.orientation;
 
 	current.localAxis = newAxis;
 	if ( hasMaster && isOrientated ) {
@@ -1430,6 +1434,10 @@ void idPhysics_RigidBody::SetAxis( const idMat3 &newAxis, int id ) {
 	}
 	else {
 		current.i.orientation = newAxis;
+	}
+	// openQ4: see SetOrigin
+	if ( current.i.orientation != oldOrientation ) {
+		ResetEnhancedState();
 	}
 // RAVEN BEGIN
 // ddynerman: multiple clip worlds
@@ -1739,13 +1747,13 @@ idPhysics_RigidBody::SetMaster
 ================
 */
 void idPhysics_RigidBody::SetMaster( idEntity *master, const bool orientated ) {
-	// openQ4: the enhanced manifold and quiet count belong to the state this replaces
-	ResetEnhancedState();
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
 
 	if ( master ) {
 		if ( !hasMaster ) {
+			// openQ4: the enhanced manifold and quiet count belong to the state this replaces
+			ResetEnhancedState();
 			// transform from world space to master space
 			self->GetMasterPosition( masterOrigin, masterAxis );
 			current.localOrigin = ( current.i.position - masterOrigin ) * masterAxis.Transpose();
@@ -1762,6 +1770,7 @@ void idPhysics_RigidBody::SetMaster( idEntity *master, const bool orientated ) {
 	}
 	else {
 		if ( hasMaster ) {
+			ResetEnhancedState();
 			hasMaster = false;
 			Activate();
 		}

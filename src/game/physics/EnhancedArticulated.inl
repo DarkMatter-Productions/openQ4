@@ -226,7 +226,9 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 		body->InverseWorldSpatialInertiaMultiply( dir, body->current->externalForce.ToFloatPtr() );
 		dir.SubVec6( 0 ) = body->current->spatialVelocity + current.lastTimeStep * dir.SubVec6( 0 );
 		const float speed = dir.SubVec3( 0 ).Normalize();
-		dir.SubVec3( 1 ).Normalize();
+		// idCollisionModelManagerLocal::Contacts only uses the translational direction;
+		// leaving the angular half non-zero widens idClip::Contacts's entity bounds in every axis.
+		dir.SubVec3( 1 ).Zero();
 		if ( speed < 1e-3f ) {
 			dir.SubVec3( 0 ) = gravityNormal;
 		}
@@ -307,6 +309,7 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 			idVec3 cachedPoint( cached.point.x, cached.point.y, cached.point.z );
 			idVec3 cachedNormal( cached.normal.x, cached.normal.y, cached.normal.z );
 			idVec3 anchor( cached.anchor.x, cached.anchor.y, cached.anchor.z );
+			bool follows = false;
 			if ( other != gameLocal.world ) {
 				const idPhysics *otherPhysics = other->GetPhysics();
 				// id 0 is always allowed, as in EnhancedContactFrame: a spline mover reports no clip models
@@ -327,6 +330,7 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 				idVec3 frameOrigin;
 				idMat3 frameAxis;
 				if ( EnhancedContactFrame( cached.entityNum, cached.id, frameOrigin, frameAxis ) ) {
+					follows = true;
 					cachedPoint = frameOrigin + idVec3( cached.localPoint.x, cached.localPoint.y, cached.localPoint.z ) * frameAxis;
 					cachedNormal = idVec3( cached.localNormal.x, cached.localNormal.y, cached.localNormal.z ) * frameAxis;
 					anchor = frameOrigin + anchor * frameAxis;
@@ -342,18 +346,30 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 			if ( reported || contacts.Num() - firstForBody >= 10 ) {
 				continue;
 			}
+			const bool freshStop = cached.age < 0;
 			idVec3 point;
 			float separation;
-			if ( !EnhancedRenewContact( shape, cached.type, cached.feature, cachedPoint, cachedNormal, margin, 8.0f, point, separation ) ) {
+			bool renewed = EnhancedRenewContact( shape, cached.type, cached.feature, cachedPoint, cachedNormal, margin, 8.0f, point, separation );
+			if ( renewed && ( point - anchor ).LengthSqr() > Square( AF_ENHANCED_KEPT_CONTACT_REACH ) ) {
+				renewed = false;
+			}
+			if ( !renewed && freshStop && !follows &&
+				 ( body->current->worldOrigin - cachedPoint ).LengthSqr() <= Square( shape.radius + 4.0f ) ) {
+				// The previous step's sweep stopped this body against a static surface
+				// right at cachedPoint and the body has not moved since. Keep that
+				// exact contact for this step even when a mid-limb edge/face hit has no
+				// body vertex within AF_ENHANCED_KEPT_CONTACT_REACH of cachedPoint.
+				point = cachedPoint;
+				separation = 0.0f;
+				renewed = true;
+			}
+			if ( !renewed ) {
 				if ( af_enhancedDebug.GetInteger() & 128 ) {
 					float height = 0.0f;
 					OpenQ4Physics::LowestVertex( shape.vertices, shape.numVertices, OpenQ4Physics::Vec3( cachedNormal.ToFloatPtr() ), OpenQ4Physics::Vec3( cachedPoint.ToFloatPtr() ), height );
 					gameLocal.Printf( "AF_KEPT_LOST %s f=%d body=%s age=%d loaded=%d feature=%d lowest=%.2f n=(%.2f %.2f %.2f)\n", self ? self->name.c_str() : "?", gameLocal.framenum,
 						body->GetName().c_str(), cached.age, loaded ? 1 : 0, cached.feature, height, cachedNormal.x, cachedNormal.y, cachedNormal.z );
 				}
-				continue;
-			}
-			if ( ( point - anchor ).LengthSqr() > Square( AF_ENHANCED_KEPT_CONTACT_REACH ) ) {
 				continue;
 			}
 			contactInfo_t info;
@@ -367,8 +383,8 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 			contacts.Append( info );
 			contactBodies.Append( i );
 			enhancedSeparation.Append( separation );
-			enhancedContactAge.Append( loaded ? 1 : cached.age + 1 );
-			enhancedContactAnchor.Append( idVec3( cached.anchor.x, cached.anchor.y, cached.anchor.z ) );		// as cached: in the frame it is kept in
+			enhancedContactAge.Append( freshStop ? 0 : ( loaded ? 1 : cached.age + 1 ) );
+			enhancedContactAnchor.Append( ( freshStop && !follows ) ? point : idVec3( cached.anchor.x, cached.anchor.y, cached.anchor.z ) );		// as cached: in the frame it is kept in
 			enhancedContactType.Append( cached.type );
 			enhancedContactFeature.Append( cached.feature );
 		}
@@ -613,6 +629,7 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 	float *pseudoTarget = (float *) _alloca16( numAuxConstraints * sizeof( float ) );
 	bool *pseudoGuard = (bool *) _alloca16( numAuxConstraints * sizeof( bool ) );
 	bool anyPseudo = false;
+	bool anyLimitPseudo = false;
 	bool anyGuard = false;
 
 	for ( k = 0, i = 0; i < auxiliaryConstraints.Num(); i++ ) {
@@ -655,6 +672,7 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 			pseudoGuard[k] = false;
 			if ( isLimit ) {
 				pseudoTarget[k] = Min( Max( 0.0f, -c1 ), maxRecovery );
+				anyLimitPseudo |= pseudoTarget[k] > 0.0f;
 				c1 = Max( c1, 0.0f );
 			} else if ( contactIndex >= 0 && contactIndex < enhancedSeparation.Num() ) {
 				// a body that was inside geometry when the figure woke is not pushed
@@ -786,6 +804,7 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 		pseudoLo.SetData( numAuxConstraints, VECX_ALLOCA( numAuxConstraints ) );
 		pseudoHi.SetData( numAuxConstraints, VECX_ALLOCA( numAuxConstraints ) );
 		pseudoLm.SetData( numAuxConstraints, VECX_ALLOCA( numAuxConstraints ) );
+
 		for ( k = 0, i = 0; i < auxiliaryConstraints.Num(); i++ ) {
 			constraint = auxiliaryConstraints[i];
 			for ( j = 0; j < constraint->J1.GetNumRows(); j++, k++ ) {
@@ -836,6 +855,90 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 				}
 				body->InverseWorldSpatialInertiaMultiply( velocity, force.ToFloatPtr() );
 				body->enhancedPseudoVelocity += timeStep * velocity.SubVec6( 0 );
+			}
+			// Position-only limit recovery has no friction rows in the auxiliary
+			// solve (adding friction rows to the cold-start PGS starves contact
+			// guards and oscillates on resting limbs). Remove the figure's rigid
+			// tangential centre-of-mass creep along its loaded support instead:
+			// a uniform translation preserves every body-to-body joint and limit
+			// exactly (skipped when anchored to the world), and projecting away
+			// any component into a touching contact normal keeps bodies out of
+			// geometry while cancelling the 3-5 units/s slope creep.
+			bool hasWorldAnchor = false;
+			for ( i = 0; i < constraints.Num() && !hasWorldAnchor; i++ ) {
+				const constraintType_t ct = constraints[i]->GetType();
+				if ( !constraints[i]->body2 && ct != CONSTRAINT_INVALID && ct != CONSTRAINT_CONTACT &&
+					 ct != CONSTRAINT_FRICTION && ct != CONSTRAINT_CONELIMIT && ct != CONSTRAINT_PYRAMIDLIMIT ) {
+					hasWorldAnchor = true;
+				}
+			}
+			if ( anyLimitPseudo && !jointPseudo && !hasWorldAnchor && contactConstraints.Num() > 0 ) {
+				float totalMass = 0.0f;
+				idVec3 comPseudo( vec3_origin );
+				idVec3 comVel( vec3_origin );
+				for ( i = 0; i < bodies.Num(); i++ ) {
+					const float m = bodies[i]->mass;
+					totalMass += m;
+					comPseudo += m * bodies[i]->enhancedPseudoVelocity.SubVec3( 0 );
+					comVel += m * bodies[i]->current->spatialVelocity.SubVec3( 0 );
+				}
+				if ( totalMass > 0.0f ) {
+					comPseudo /= totalMass;
+					comVel /= totalMass;
+				}
+				if ( totalMass > 0.0f && comVel.LengthSqr() <= Square( 20.0f ) ) {
+					const float gravityMag = gravityVector.Length();
+					idVec3 supportNormal( vec3_origin );
+					float frictionCap = 0.0f;
+					for ( int c = 0; c < contactConstraints.Num(); c++ ) {
+						idAFConstraint_Contact *cc = contactConstraints[c];
+						const int row = cc->firstIndex;
+						if ( row < 0 || row >= numAuxConstraints ) {
+							continue;
+						}
+						const float load = Min( Max( 0.0f, lm[row] ), cc->body1->mass * gravityMag );
+						if ( load > 0.0f ) {
+							supportNormal += load * cc->GetContact().normal;
+							frictionCap += load * cc->body1->GetContactFriction();
+						}
+					}
+					if ( supportNormal.LengthSqr() > 1e-6f && frictionCap > 0.0f ) {
+						supportNormal.Normalize();
+						idVec3 resist = comPseudo - ( comPseudo * supportNormal ) * supportNormal;
+						// Never let -resist move any body into a touching contact.
+						for ( int pass = 0; pass < 2; pass++ ) {
+							for ( int c = 0; c < contactConstraints.Num(); c++ ) {
+								if ( c < enhancedSeparation.Num() && enhancedSeparation[c] > slop ) {
+									continue;
+								}
+								const idVec3 &cn = contactConstraints[c]->GetContact().normal;
+								const float into = resist * cn;
+								if ( into > 0.0f ) {
+									resist -= into * cn;
+								}
+							}
+						}
+						for ( int c = 0; c < contactConstraints.Num(); c++ ) {
+							if ( c < enhancedSeparation.Num() && enhancedSeparation[c] > slop ) {
+								continue;
+							}
+							if ( resist * contactConstraints[c]->GetContact().normal > 1e-4f ) {
+								resist.Zero();
+								break;
+							}
+						}
+						const float resistLen = resist.Length();
+						const float maxResist = frictionCap * timeStep / totalMass;
+						if ( resistLen > maxResist && resistLen > 0.0f ) {
+							resist *= maxResist / resistLen;
+						}
+						if ( resist.LengthSqr() > 0.0f ) {
+							for ( i = 0; i < bodies.Num(); i++ ) {
+								bodies[i]->enhancedPseudoVelocity.SubVec3( 0 ) -= resist;
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1220,39 +1323,36 @@ void idPhysics_AF::CheckForCollisionsEnhanced( float timeStep ) {
 						cached.serial = ( cached.entityNum >= 0 && cached.entityNum < MAX_GENTITIES ) ? gameLocal.spawnIds[cached.entityNum] : 0;
 						cached.id = collision.c.id;
 						cached.body = i;
+						cached.age = audit ? 0 : -1;		// -1: exact stop pose from this step
 						cached.feature = -1;
 						idVec3 frameOrigin;
 						idMat3 frameAxis;
 						if ( EnhancedContactFrame( cached.entityNum, cached.id, frameOrigin, frameAxis ) ) {
-							// Against another entity that can move, the contact is kept in
-							// that body's frame and on the features the sweep says met, so
-							// that it is measured again on the edge that caught: the vertex
-							// of the limb nearest the other body's surface is often nowhere
-							// near that edge, and the knee of the bumped corpse stayed 9
-							// units apart for 8 frames without it. A row on an edge holds
-							// one point of it, though, and a limb can turn about that point
-							// into the surface that stopped it (measured on the map's own
-							// geometry, where the sweep's features are therefore not kept:
-							// 200 units/s and stopped on 354 steps running). So a body that
-							// is stopped again on the step after a stop has its contacts
-							// with that clip model put back on the nearest vertex.
+							// Against another entity that can move, keep the contact in that
+							// body's frame and on the sweep's feature on a first stop (falling
+							// back to nearest vertex on repeated stops). Static stops keep
+							// feature = -1 so an edge row cannot pivot into static geometry;
+							// cached.age = -1 still preserves the exact stop point for the next
+							// step without being dropped by the kept-contact reach check.
 							EnhancedStoreContactFrame( cached, frameOrigin, frameAxis );
 							cached.anchor = cached.localPoint;
-							if ( enhancedStopFrame.Num() != bodies.Num() ) {
-								enhancedStopFrame.SetNum( bodies.Num(), false );
-								for ( int b = 0; b < enhancedStopFrame.Num(); b++ ) {
-									enhancedStopFrame[b] = -1000000;
+							if ( !audit ) {
+								if ( enhancedStopFrame.Num() != bodies.Num() ) {
+									enhancedStopFrame.SetNum( bodies.Num(), false );
+									for ( int b = 0; b < enhancedStopFrame.Num(); b++ ) {
+										enhancedStopFrame[b] = -1000000;
+									}
 								}
-							}
-							const bool repeated = gameLocal.framenum - enhancedStopFrame[i] <= 1;
-							enhancedStopFrame[i] = gameLocal.framenum;
-							if ( !repeated ) {
-								cached.type = collision.c.type;
-								cached.feature = EnhancedTraceFeature( collision.c );
-							} else {
-								for ( int kept = 0; kept < enhancedCache.Num(); kept++ ) {
-									if ( enhancedCache[kept].body == i && enhancedCache[kept].entityNum == cached.entityNum && enhancedCache[kept].id == cached.id ) {
-										enhancedCache[kept].feature = -1;
+								const bool repeated = gameLocal.framenum - enhancedStopFrame[i] <= 1;
+								enhancedStopFrame[i] = gameLocal.framenum;
+								if ( !repeated ) {
+									cached.type = collision.c.type;
+									cached.feature = EnhancedTraceFeature( collision.c );
+								} else {
+									for ( int kept = 0; kept < enhancedCache.Num(); kept++ ) {
+										if ( enhancedCache[kept].body == i && enhancedCache[kept].entityNum == cached.entityNum && enhancedCache[kept].id == cached.id ) {
+											enhancedCache[kept].feature = -1;
+										}
 									}
 								}
 							}
@@ -1282,6 +1382,77 @@ void idPhysics_AF::CheckForCollisionsEnhanced( float timeStep ) {
 		}
 
 		body->clipModel->Link( self, body->clipModel->GetId(), body->next->worldOrigin, body->next->worldAxis );
+	}
+}
+
+/*
+================
+idPhysics_AF::DampZeroFractionStopsEnhanced
+
+  Runs after SwapStates and ApplyCollisions (so impact callbacks and impulses to
+  other entities saw the pre-impact velocity). When a body's sweep was blocked
+  immediately at fraction 0, remove any remaining closing point velocity into
+  the blocking plane, and if the same body is blocked at fraction 0 on
+  consecutive steps (wedged in a static corner), bleed its linear and angular
+  velocity so it cannot keep driving into the corner at 150-250 units/s while
+  the rest of the figure pulls its joint apart.
+================
+*/
+void idPhysics_AF::DampZeroFractionStopsEnhanced( void ) {
+	if ( collisions.Num() == 0 ) {
+		return;
+	}
+	if ( enhancedZeroStopFrame.Num() != bodies.Num() ) {
+		enhancedZeroStopFrame.SetNum( bodies.Num(), false );
+		for ( int b = 0; b < enhancedZeroStopFrame.Num(); b++ ) {
+			enhancedZeroStopFrame[b] = -1000000;
+		}
+	}
+	for ( int c = 0; c < collisions.Num(); c++ ) {
+		const trace_t &collision = collisions[c].trace;
+		idAFBody *body = collisions[c].body;
+		if ( !body || collision.fraction > 1e-4f ) {
+			continue;
+		}
+		if ( collision.c.entityNum < 0 || collision.c.entityNum >= MAX_GENTITIES || ( self && collision.c.entityNum == self->entityNumber ) ) {
+			continue;
+		}
+		const int bodyIndex = bodies.FindIndex( body );
+		if ( bodyIndex < 0 ) {
+			continue;
+		}
+		if ( bodyIndex < enhancedEmbedded.Num() && enhancedEmbedded[bodyIndex] ) {
+			continue;
+		}
+		const bool repeated = gameLocal.framenum - enhancedZeroStopFrame[bodyIndex] <= 1;
+		enhancedZeroStopFrame[bodyIndex] = gameLocal.framenum;
+		idVec3 otherVelocity = vec3_origin;
+		idEntity *other = gameLocal.entities[collision.c.entityNum];
+		if ( other && other != gameLocal.world ) {
+			impactInfo_t info;
+			memset( &info, 0, sizeof( info ) );
+			other->GetImpactInfo( self, collision.c.id, collision.c.point, &info );
+			otherVelocity = info.velocity;
+		}
+		const idVec3 &n = collision.c.normal;
+		const idVec3 com = body->current->worldOrigin + body->centerOfMass * body->current->worldAxis;
+		const idVec3 r = collision.c.point - com;
+		const idVec3 v = body->current->spatialVelocity.SubVec3( 0 );
+		const idVec3 w = body->current->spatialVelocity.SubVec3( 1 );
+		const float vn = n * ( v + w.Cross( r ) - otherVelocity );
+		if ( vn < 0.0f ) {
+			const idMat3 invInertia = body->current->worldAxis.Transpose() * body->inverseInertiaTensor * body->current->worldAxis;
+			const float denom = body->invMass + ( ( invInertia * r.Cross( n ) ).Cross( r ) * n );
+			if ( denom > 1e-6f ) {
+				const idVec3 impulse = ( -vn / denom ) * n;
+				body->current->spatialVelocity.SubVec3( 0 ) += body->invMass * impulse;
+				body->current->spatialVelocity.SubVec3( 1 ) += invInertia * r.Cross( impulse );
+			}
+		}
+		if ( repeated ) {
+			body->current->spatialVelocity.SubVec3( 0 ) *= 0.5f;
+			body->current->spatialVelocity.SubVec3( 1 ) *= 0.5f;
+		}
 	}
 }
 
@@ -1382,6 +1553,8 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 		enhancedVerifiedOrigin.SetNum( 0, false );
 		enhancedVerifiedAxis.SetNum( 0, false );
 		enhancedQuietOrigin.SetNum( 0, false );
+		enhancedStopFrame.SetNum( 0, false );
+		enhancedZeroStopFrame.SetNum( 0, false );
 		DebugDraw();
 		return false;
 	}
@@ -1552,6 +1725,8 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 	if ( ApplyCollisions( timeStep ) ) {
 		current.atRest = gameLocal.time;
 		comeToRest = true;
+	} else {
+		DampZeroFractionStopsEnhanced();
 	}
 
 	// Quiet figures sleep (legacy's test also still applies).

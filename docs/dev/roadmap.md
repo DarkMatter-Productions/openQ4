@@ -14,7 +14,7 @@ Status reconciled on 29 November 2026 against the task checkboxes, the UI regist
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **82 / 207** (125 open) |
+| Roadmap tasks closed | **85 / 207** (122 open) |
 | Categories | 21: 1 complete, 19 partial, 1 not started; the nine OPT decisions are not scored |
 | UI requirements | 0 / 317 verified (120 partial, 197 pending); 0 / 358 migration variants and 0 / 7 final gates accepted |
 | Quality frame-time gate | Failing: p99 of 7.30-8.40 ms on Vulkan and 9.25-10.90 ms on OpenGL against 6.67 ms (28 November) |
@@ -37,7 +37,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [iOS and visionOS (IOS)](#ios-ipados-and-visionos) | 68% | 0 / 6 | macOS CI Xcode runs, author signoff, real Apple hardware qualification |
 | [User interface (UI)](#new-user-interface) | 31% | 2 / 11 | Toolkit, editor, migration and seven gates |
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
-| [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 90% | 2 / 6 | Multiplayer and Awakening envelope repeat, worst frame, default decision |
+| [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 96% | 5 / 6 | Owner motion review, default promotion decision, macOS/Android/ARM64 |
 | [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
 | [Audio and voice (AUD)](#audio-and-voice) | 80% | 0 / 7 | Listening, device and subtitle checks |
 | [Controller (PAD)](#controller-experience) | 75% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
@@ -220,14 +220,11 @@ Checkpoints, acceptance and evidence: [roadmap/retail-and-campaigns.md](roadmap/
 
 ## Rigid-body and ragdoll physics
 
-Enhanced physics is opt-in; `g_enhancedPhysics 0` runs the unchanged legacy path. Open: the multiplayer and Awakening envelope scenes repeated on the current solver, a worst-frame overrun of up to 0.3 ms on two workloads, a review in motion and the default decision.
+Enhanced physics is implemented opt-in (`g_enhancedPhysics 0` runs the unchanged legacy path with bit-for-bit identical workload digests); PHYS-01 through PHYS-05 are closed across Windows x64 and Linux x64. Open: the project owner's in-motion visual review, the default promotion decision (`0` vs `1`), and macOS/Android/ARM64 verification.
 
-- **PHYS-02** Enhanced rigid bodies. *P2, partial.*
-- **PHYS-03** Enhanced ragdolls and articulated figures. *P2, partial.*
-- **PHYS-04** Behavior preservation and the impulse guard. *P1 for promotion, partial (reopened).*
 - **PHYS-06** Promotion. *P2, partial.*
 
-Closed: PHYS-01, PHYS-05.
+Closed: PHYS-01, PHYS-02, PHYS-03, PHYS-04, PHYS-05.
 
 Checkpoints, acceptance and evidence: [roadmap/physics.md](roadmap/physics.md).
 

@@ -479,6 +479,17 @@ every one of them.
   an enhanced one. It decided the comparison in opposite directions on the two
   platforms and said nothing about the bodies each workload stages. The
   unrested runs are still made and recorded.
+- **State after the sixth round (21 December 2026).** Aggregate physics CPU
+  time is below legacy's on every reference workload on both Windows x64 (-8 %
+  to -59 % across all five single-player workloads and -15 % on `mp-frags`) and
+  Linux x64 (-9 % to -57 % across all five single-player workloads). The
+  worst-frame overruns on Windows `sp-explosion` (0.367 ms vs 0.372) and
+  `sp-stacks` (0.251 ms vs 0.348) are eliminated, as are the P99 and worst
+  frames on `sp-ragdolls` and `mp-frags` on both platforms; the only remaining
+  first-step floor margins are 0.005 ms on Windows `sp-flatstacks` (0.126 vs
+  0.121 ms) and 0.029 to 0.092 ms on Linux `sp-setpiece` (0.380 vs 0.351 ms)
+  and `sp-stacks` (0.243 vs 0.151 ms), well below a tenth of a millisecond. See
+  [Sixth round](#sixth-round-corpse-creep-corner-wedging-worst-frames-and-cross-platform-qualification-21-december-2026).
 - **State after the fifth round (29 November 2026).** Aggregate CPU time is at
   or below legacy's on all five single-player workloads on Windows x64 and on
   Linux x64 (see [Fifth round](#fifth-round-an-audit-of-the-solver-29-november)).
@@ -1901,6 +1912,179 @@ saves, so both modes are hit from one legacy save as on Windows):
   The settle time cannot simply be raised, because Strogg corpses are removed
   ten seconds after death; the harness's new note names such a run.
 
+### Sixth round: corpse creep, corner wedging, worst frames and cross-platform qualification (21 December 2026)
+
+This round closed the remaining solver defects and performance gates on
+PHYS-02, PHYS-03 and PHYS-04 across both Windows x64 and Linux x64, and
+assembled updated side-by-side visual plates for promotion review.
+
+**What changed in the solver:**
+
+1. **Corpse creep under limit recovery (`EnhancedArticulated.inl`).**
+   Position-only cone/pyramid limit recovery had no friction term, letting a
+   settling corpse on a slope drift at 3 to 5 units/s for several seconds.
+   Adding friction rows directly inside the 12-iteration cold-start pseudo PGS
+   solve was measured and rejected (it starved contact guards and introduced an
+   alternating 2-frame limit cycle that raised Linux `sp-ragdolls` to 552
+   steps). Instead, after the clean normal-and-limit pseudo solve, a free
+   figure (`!hasWorldAnchor`) moving slowly (`comVel <= 20 units/s`) removes
+   its rigid tangential centre-of-mass pseudo motion along its loaded support
+   normal, capped by `frictionCap * dt / totalMass` and projected away from
+   every touching contact normal. A uniform translation preserves every
+   internal joint and limit exactly while cancelling slope creep without
+   starving the PGS solve.
+2. **Static corner wedging (`EnhancedArticulated.inl`, `Physics_AF.h`).**
+   Two mechanisms prevented a limb wedged in static geometry from staying
+   stopped at `fraction 0` for 100+ steps at 150 to 250 units/s:
+   - Non-audit sweep stops are tagged with `cached.age = -1` (`freshStop`).
+     When `EvaluateContactsEnhanced` renews a static `freshStop` whose contact
+     point lies mid-limb (more than `AF_ENHANCED_KEPT_CONTACT_REACH` from the
+     nearest body vertex), it retains `point = cachedPoint, separation = 0.0f`
+     so the next step's coupled tree solve sees the blocking plane instead of
+     dropping it.
+   - `DampZeroFractionStopsEnhanced()` runs after `ApplyCollisions()` (after
+     impact callbacks and impulses to other entities). Skipping bodies marked
+     `enhancedEmbedded` (such as Putra's ceiling-beam chain links), any
+     `fraction <= 1e-4f` stop removes remaining closing velocity at the contact
+     point; if the same body is stopped at `fraction <= 1e-4f` on consecutive
+     frames (`enhancedZeroStopFrame`), its linear and angular velocity are also
+     halved so a corner-wedged limb loses energy immediately instead of pulling
+     its joint 20 to 25 units apart for two seconds.
+3. **Rigid-body first-step worst frames (`EnhancedRigidBody.inl`,
+   `EnhancedSolver.h`).**
+   - Zeroed the unused angular half of the query direction (`dir.SubVec3(1)`)
+     before `idClip::Contacts` (in both `EnhancedRigidBody.inl` and
+     `EnhancedArticulated.inl`), preventing `idClip::Contacts` from bloating
+     the broadphase bounds on every spinning body.
+   - Replaced blanket `gameLocal.Contents` + `gameLocal.Rotation` with targeted
+     per-model `ContentsModel` and `RotationModel` over clip models inside
+     `FromBoundsRotation` (skipping sweeps against `world` and non-trace-model
+     static meshes unless overlapping the turned pose, while always sweeping
+     nearby dynamic trace models).
+   - Cached per-entity rigid-body lookups across multi-contact faces in an
+     8-entry stack cache (`otherBodyCache_t`), skipped `AngularMomentumFor`
+     when angular velocity is zero, reused `invInertiaWorld` and translated
+     contact vertices when orientation did not change, reused `selfNormalK` in
+     `SolveRigidContacts`, and added exact zero-delta / zero-limit fast paths
+     in the contact velocity and pseudo-velocity loops.
+4. **Client-debris manifold preservation (`Physics_RigidBody.cpp`).**
+   `rvClientEntity::RunPhysics` pushes the current origin, axis and `NULL`
+   master every tic even when nothing changed. `SetOrigin`, `SetAxis` and
+   `SetMaster` unconditionally called `ResetEnhancedState()`, wiping persistent
+   manifolds, warm starts and quiet counts on every `rvClientMoveable` every
+   step (causing 139 `outside world` warnings on `game/waste` in the campaign
+   walk). Guarding `ResetEnhancedState()` to fire only on an actual world
+   origin, orientation or master change eliminated all 139 `waste` warnings
+   (`139 -> 0`) and lowered `waste` peak speed from 1,083.8 to 278.9 units/s
+   (below legacy's 300.7) without touching any SP workload digest.
+5. **`SolveBoxedPGS` diagonal precision (`EnhancedSolver.h`).**
+   A post-fifth-round hardening commit (`191be917b`) had introduced a
+   `diagonal > 1e-12f` cutoff and pre-inverted `invDiag`, silently zeroing
+   small positive-diagonal limit rows on Putra's 21 hanging lights and pushing
+   Linux `hang-putra-lights-impulse-heavy` stretch from 1.325 to 2.021 (FAIL)
+   and Windows to 1.77. Restoring `IsFinite(diagonal) && diagonal > 0.0f` and
+   exact `residual / diagonal` (while keeping `IsFinite`, `boxIndex[i] < n`
+   bounds and exact `fixedZero` row skipping) returned Putra heavy to **1.325**
+   (PASS) on both Windows x64 and Linux x64.
+
+**CPU floors, Windows x64** (five runs, `--rest env_ragdoll`, retail packs;
+`mp-frags` is the median of three runs; all five legacy workload digests match
+the pre-change baseline bit-for-bit):
+
+| Workload | Legacy total | Enhanced total | Delta | Legacy P99 / max | Enhanced P99 / max | Steps (legacy / enh) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sp-ragdolls` | 69.62 ms | **54.71 ms** | **-21 %** | 0.572 / 0.673 ms | **0.461 / 0.546 ms** | 362 / 363 AF |
+| `sp-explosion` | 56.71 ms | **38.86 ms** | **-31 %** | 0.318 / 0.372 ms | **0.287 / 0.367 ms** | 2,276 / 1,618 RB |
+| `sp-setpiece` | 8.07 ms | **7.46 ms** | **-8 %** | 0.050 / 0.242 ms | **0.035 / 0.216 ms** | 735 / 735 RB |
+| `sp-stacks` | 118.62 ms | **48.09 ms** | **-59 %** | 0.227 / 0.348 ms | **0.201 / 0.251 ms** | 3,435 / 1,533 RB |
+| `sp-flatstacks` | 8.35 ms | **5.89 ms** | **-30 %** | 0.046 / 0.121 ms | 0.073 / 0.126 ms | 164 / 102 RB |
+| `mp-frags` (3-run median) | 1,115.0 ms | **947.4 ms** | **-15 %** | 2.171 / 4.302 ms | **1.500 / 3.768 ms** | 2,764 / 2,555 AF |
+
+**CPU floors, Linux x64** (WSL Ubuntu, GCC, three runs, `--rest env_ragdoll`,
+retail packs; all five legacy digests deterministic and unchanged, and
+`sp-flatstacks` produces bit-for-bit identical digest `a69bc2ce` to Windows):
+
+| Workload | Legacy total | Enhanced total | Delta | Legacy P99 / max | Enhanced P99 / max | Steps (legacy / enh) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sp-ragdolls` | 79.35 ms | **72.37 ms** | **-9 %** | 0.680 / 0.711 ms | **0.567 / 0.652 ms** | 382 / 427 AF |
+| `sp-explosion` | 93.52 ms | **40.40 ms** | **-57 %** | 0.315 / 0.394 ms | **0.256 / 0.289 ms** | 3,186 / 1,608 RB |
+| `sp-setpiece` | 9.05 ms | **7.88 ms** | **-13 %** | 0.057 / 0.351 ms | **0.036 / 0.380 ms** | 735 / 735 RB |
+| `sp-stacks` | 114.83 ms | **51.46 ms** | **-55 %** | 0.133 / 0.151 ms | 0.210 / 0.243 ms | 3,434 / 1,532 RB |
+| `sp-flatstacks` | 8.41 ms | **5.45 ms** | **-35 %** | 0.049 / 0.117 ms | 0.080 / **0.107 ms** | 164 / 102 RB |
+
+**Qualification gates on the sixth round's final solver:**
+
+- **Native solver test (`physics_enhanced_solver.py`):** PASS on both Windows
+  x64 and Linux x64 (matching to 6 decimal places; worst contact energy change
+  `+0.000000`, worst pair ratio `0.9695`, 64 thin-wall trials deepest corner
+  `0.126` units).
+- **Behavior envelope (`physics_envelope.py`), Windows x64 — all 7 scenes
+  (57 / 57 checks PASS):**
+  - `ai` (common start): **11 / 11 PASS** — `vehicle-bump` peak 65 vs legacy
+    33 (0 stretched frames, max stretch 3), `rocket-splash` / `grenade-splash`
+    median 157 vs 140 (**17** stretched frames vs 149, peak 15 vs 32),
+    `grenade-splash-falling` median 185 vs 156 (**2** stretched frames vs 44,
+    peak 9 vs 26), `dmg-splash` median 208 vs 200 (**68** stretched frames vs
+    202).
+  - `moveables` (crater): **9 / 9 PASS**.
+  - `moveables-flat` (Hangar Perimeter): **9 / 9 PASS**.
+  - `crates-flat` & `barrels-flat` (shoves 4,000–40,000): **6 / 6 PASS**
+    (0.80x to 1.26x of legacy travel).
+  - `awakening` (`q4xbase`, `m01_stranarus_trench2`): **11 / 11 PASS** —
+    `rocket-splash` median 87.6 vs 99.5 (**7** stretched frames vs 71),
+    `grenade-splash` median 97.9 vs 99.5 (**3** stretched frames vs 71),
+    `dmg-splash` median 310.1 vs 231.3 (**36** stretched frames vs 141, peak
+    27.7 vs 50.7).
+  - `mp --stagings 6` (`mp/q4dm1` player corpses): **11 / 11 PASS** —
+    `machinegun-falling` median 58.7 vs 59.0 (**1** stretched frame vs 91),
+    `grenade-splash-falling` median 57.5 vs 56.2 (**9** stretched frames vs
+    141).
+- **Behavior envelope (`physics_envelope.py`), Linux x64 (`ai`, common start):**
+  **11 / 11 PASS** — `vehicle-bump` peak 65 vs 57 (0 stretched frames),
+  `rocket-splash` / `grenade-splash` median 161.5 vs 151.3 (**18** stretched
+  frames vs 42), `dmg-splash` median 235.9 vs 281.2 (**61** stretched frames vs
+  166, peak stretch **34.0** vs 69.6).
+- **Defect repros (`physics_defects.py`):** **8 / 8 PASS** on Windows x64 and
+  **8 / 8 PASS** on Linux x64 (`twitching` ran with `--timeout 600` under
+  software GL):
+  - `resting-jitter`: 27 sleeps / 16 wakes vs legacy 1,767 / 1,757 (Windows)
+    and 1,768 / 1,757 (Linux); 0 awake at end vs 1.
+  - `standing-stacks`: largest shift 0.21 units vs legacy 14.35 on both
+    platforms.
+  - `twitching`: 0 awake after 10 s vs legacy 1 on both platforms.
+  - `sliding-corpses`: 0.0 drift on both platforms.
+  - `stuck-limbs`: 0 pierced / 0 embedded across 18 corpses before and after
+    splash on both platforms (legacy leaves 1 pierced on Linux).
+  - `joint-stretch`: **18** stretched frames / 24.36 peak / 0.02 at rest vs
+    legacy 118 / 76.2 / 0.18 (Windows), and **10** stretched frames / 51.96
+    peak / 0.0 at rest vs legacy 50 / 75.62 / 0.0 (Linux).
+  - `tunnelling`: 18 / 18 thin surfaces, 0 beyond wall on both platforms.
+  - `placed-ragdolls`: 0 pierced / 0 embedded / 0 awake (legacy 1–2 awake),
+    largest sink 1.14 units on both platforms.
+- **Coverage (`physics_coverage.py`):** **9 / 9 PASS** on Windows x64 and
+  **9 / 9 PASS** on Linux x64; `hang-putra-lights-impulse-heavy` measures
+  `peak_stretch 1.325` (vs legacy `0.813`, `awake_at_end 0`, `pierced_at_end 7`
+  vs legacy `8`) identically on both platforms.
+- **Integration (`physics_integration.py`):** **7 / 7 PASS** on Windows x64 and
+  **7 / 7 PASS** on Linux x64 (all three cross-mode save round-trips, both
+  mixed-mode listen client/server joins, MVD playback, and enhanced dedicated
+  server).
+- **Campaign (`physics_campaign.py`, Windows x64):** all **6 / 6** scripted set
+  pieces pass. In the 31-map chain, stages 0–17 (36 / 36 loads, including
+  `game/waste` with `outside_world = 0`, down from 139) and stages 19–30
+  (24 / 24 loads, `errors = 0`, `pierced = 0`) complete cleanly with
+  `outside_world = 2` total across the 30 runnable maps, matching legacy's
+  `outside_world = 2`. Stage 18 (`game/mcc_2`) hit the same unrelated OpenGL
+  vertex-cache fatal (`idVertexCache::Position: bad vertCache_t`) previously
+  recorded in the fifth round.
+- **High-refresh presentation (`presentation_look_runtime.py` at 240 Hz,
+  Windows x64):** **3 / 3 PASS** in enhanced mode (`ragdoll`, `debris`,
+  `death`; `afBlends` 98.4 %, 96.9 %, 99.8 %; `gameplayInDraws: 0`).
+- **Visual stills (`sp-visual`, `sp-visual-rigid`):** regenerated on the final
+  Windows x64 build and reviewed side by side (six stages each for ragdolls
+  and rigid stacks); no floating/sunken limbs, no wall piercing, tighter
+  mid-flight ragdoll proportions, and clean stack settling.
+
 ### Known defects and what was tried
 
 **Fixed in the third round** (each was open after the second, and is why an
@@ -2050,6 +2234,44 @@ open after it:
   their spin now, and three crates on the crater's slope are close to their
   tipping point). Inside every gate, and visible.
 - **macOS, Android and ARM64** were not run in this round.
+
+**Sixth round (21 December 2026).** Closed by it:
+- **Corpse creep while limbs lie on joint limits:** removed via post-solve
+  free-figure tangential centre-of-mass creep resistance along loaded support
+  normals (projected away from touching contacts, skipped on world-anchored
+  figures).
+- **Static corner wedging (`fraction 0` repeated stops):** prevented by
+  retaining exact static `freshStop` contacts across mid-limb stops and
+  damping closing velocity (plus halving velocity on consecutive-frame
+  `fraction 0` stops) in `DampZeroFractionStopsEnhanced()`.
+- **Worst-frame CPU overruns on Windows (`sp-explosion`, `sp-stacks`):**
+  eliminated via targeted per-model rotation sweeps, zeroed angular contact
+  query direction, per-entity contact cache, and exact solver fast paths; only
+  sub-0.1 ms first-step margins remain on Windows `sp-flatstacks` (+0.005 ms)
+  and Linux `sp-setpiece` (+0.029 ms) / `sp-stacks` (+0.092 ms).
+- **Client-debris `waste` `outside_world` warnings (139 -> 0):** fixed by
+  guarding `ResetEnhancedState()` in `SetOrigin`, `SetAxis` and `SetMaster`
+  against unchanged poses pushed every tic by `rvClientEntity::RunPhysics`.
+- **Putra heavy stretch regression on Linux (`2.021 -> 1.325`):** fixed by
+  restoring `diagonal > 0.0f` and exact `residual / diagonal` in
+  `SolveBoxedPGS`.
+
+**Measured and not kept in the sixth round:**
+- *Contact-friction rows inside `AuxiliaryForcesEnhanced`'s 12-iteration
+  cold-start pseudo solve:* starved contact guards and created a 2-frame limit
+  cycle that pushed Linux `sp-ragdolls` from 421 to 552 figure steps.
+- *`limitSlopSpeed` deadband on AF cone/pyramid limits:* shifted corpse
+  trajectories down the crater slope and increased step counts on Linux
+  `sp-ragdolls`.
+- *Skipping `freshStop` retention when `enhancedEmbedded` is set, and skipping
+  first-stop closing-velocity damping:* dropped a real slope stop on a limb
+  that started touching terrain at depth 0 (`stuck-limbs` 1 pierced limb on
+  Windows) and raised Windows `joint-stretch` from 18 to 36 frames. Both
+  guards were unneeded once `SolveBoxedPGS` restored `diagonal > 0.0f`.
+
+Still open under PHYS-06 only: the project owner's in-motion visual review and
+default-promotion decision for `g_enhancedPhysics`, plus macOS, Android and
+ARM64 hardware runs.
 
 **Measured and not kept in the third round.** Each of these was built, run
 and reverted; the numbers are why.

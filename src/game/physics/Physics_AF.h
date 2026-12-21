@@ -1007,6 +1007,7 @@ private:
 	void					EnhancedJointRecovery( float timeStep, const float *jointExcess );
 	void					EvolveEnhanced( float timeStep, float energyBefore );
 	void					CheckForCollisionsEnhanced( float timeStep );
+	void					DampZeroFractionStopsEnhanced( void );
 	void					CacheEnhancedContacts( void );
 	void					ApplyImpulseEnhanced( const int id, const idVec3 &point, const idVec3 &impulse );
 	float					EnhancedKineticEnergy( const bool next ) const;
@@ -1035,6 +1036,7 @@ private:
 	int						enhancedGuardFrame;			// game frame the impulse guard's per-body sums belong to
 	int						enhancedStruckFrame;		// game frame of the last impulse on the figure
 	idList<int>				enhancedStopFrame;			// per body: game frame in which a sweep last stopped it
+	idList<int>				enhancedZeroStopFrame;		// per body: game frame in which a sweep last stopped it at fraction 0
 	idList<float>			enhancedGuardDeltaV;		// velocity each body has gained from impulses this frame
 // openQ4 END
 };
