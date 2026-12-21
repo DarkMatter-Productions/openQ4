@@ -21,7 +21,7 @@ from savegame_cross_load import CFG_REL, LOG_NAME, client_path, launch_command, 
 
 MAPS = {'boss':'m05_bio', 'arrival':'m06_mcc', 'defense':'m06_mcc_invasion',
         'failure':'m06_mcc_invasion', 'speeder':'m06_mcc_invasion', 'checkpoint':'m05_bio',
-        'processing':'m05_bio', 'teleporters':'m06_mcc_invasion',
+        'processing':'m05_bio', 'bio-scenes':'m05_bio', 'teleporters':'m06_mcc_invasion',
         'combat-save':'m06_mcc_invasion', 'teleporter-state':'m06_mcc_invasion',
         'medic':'m05_bio', 'freight':'m05_bio', 'freight-board':'m05_bio', 'freight-ride':'m05_bio'}
 ERROR = re.compile(r'(?mi)^(?:\^\d)?(?:ERROR:|FATAL ERROR:)|could not restore saved state|'
@@ -31,6 +31,21 @@ def commands(case, restore):
     lines = ['set g_autoExecAfterMapLoad ""', 'set g_stopTime 0']
     if not restore:
         lines += ['god']
+    if case == 'bio-scenes':
+        if not restore:
+            lines += ['notarget', 'noclip', 'setviewpos -850 3102 751 7 185 0',
+                      'testMission monster_strogg_marine_15', 'trigger trigger_once_120', 'wait 105',
+                      'testMission monster_strogg_marine_15', 'setviewpos 2634 -2322 -187 4 60 0',
+                      'testMission call oq4_m05::straussOnTubes', 'wait 540', 'testMission introtubemarine_1',
+                      'setviewpos 2185 -632 -344 13 -27 0', 'trigger trigger_once_70', 'wait 300',
+                      'testMission catscan_tactical_1', 'testMission catscan_tactical_2',
+                      'trigger trigger_once_134', 'wait 35', 'testMission catscan_tactical_1',
+                      'testMission catscan_tactical_2', 'wait 125', 'testMission catscan_tactical_2',
+                      'setviewpos 3008 -728 -311 5 0 0', 'testMission call oq4_m05::mitchCallout1',
+                      'wait 65', 'saveGame phase', 'wait 5']
+        return lines + ['testMission introtubemarine_1', 'wait 120', 'setviewpos 2800 210 -170 8 0 0',
+                        'testMission call oq4_m05::mitchCallout2', 'wait 60', 'testMission introtubemarine_1',
+                        'wait 660', 'testMission introtubemarine_1', 'saveGame mission', 'wait 5']
     if case == 'medic':
         return lines + ['testMission player1', 'wait 60', 'saveGame phase', 'wait 5',
                         'wait 1200', 'echo M56_MEDIC_COMPLETE', 'testMission player1',
@@ -52,6 +67,10 @@ def commands(case, restore):
     if case == 'checkpoint':
         return lines + ['wait 2400', 'testMission player1', 'saveGame mission', 'wait 5']
     if case == 'arrival':
+        if not restore:
+            lines += ['wait 600', 'testMission strauss_intro', 'testMission mitchell_intro',
+                      'wait 350', 'testMission strauss_intro', 'testMission cin_mcc2_strauss',
+                      'set g_autoSkipCinematics 1']
         return lines + ['wait 2400', 'testMission mitchell_intro', 'testMission player1',
                         'screenshot "screenshots/arrival.tga"', 'saveGame mission', 'wait 5']
     if case == 'combat-save':
@@ -127,7 +146,12 @@ def commands(case, restore):
                       'screenshot "screenshots/escape.tga"', 'saveGame mission', 'wait 5']
     elif case == 'speeder':
         if not restore:
-            lines += ['wait 120', 'testMission call oq4_m06b::enterSpeederHangar', 'wait 1800',
+            # Skip the approach explosion to exercise the hangar's own staging.
+            lines += ['wait 120', 'testMission func_static_54958', 'testMission decomp_chair_45',
+                      'testMission light_8475', 'testMission hangar_floor_light_1',
+                      'testMission call oq4_m06b::enterSpeederHangar', 'wait 45',
+                      'testMission markswell', 'testMission tak_outro', 'testMission morgan',
+                      'testMission naymushin', 'wait 1755',
                       'trigger vehicle_speederbike_1', 'wait 120', 'testVehicle vehicle_speederbike_1',
                       'saveGame phase']
         lines += ['wait 1800', 'testMission player1',
@@ -165,7 +189,8 @@ def main():
     settings=[('fs_awakeningpath',str(args.awakening.resolve(strict=True))),('fs_devpath',str(output)),
               ('fs_cachepath',str(cache)),('ui_retained','1'),('ui_autoJoin','0'),('com_gameMode','SP'),
               ('r_renderApi',args.renderer),('sys_consoleWindow','0'),('r_fullscreenDesktop','0'),('sys_lang','english'),
-              ('r_windowWidth','960'),('r_windowHeight','540'),('g_autoSkipCinematics','1')]
+              ('r_windowWidth','960'),('r_windowHeight','540'),
+              ('g_autoSkipCinematics','0' if args.case == 'arrival' and not args.input else '1')]
     if args.baseline:settings += [('g_awakeningM05M06','0')]
     options=argparse.Namespace(mode='load' if args.input else 'write',basepath=args.retail.resolve(strict=True),
         game='q4xbase',tag='mission',map='game/'+MAPS[args.case],xvfb=False,set=settings)
@@ -193,7 +218,7 @@ def main():
     log=path.read_text(errors='replace') if path.exists() else ''
     if process.returncode!=0 or ERROR.search(log) or log.count('M56_DONE')!=1:
         failures.append('runtime error, exit status or missing completion marker')
-    version = 3 if MAPS[args.case] in ('m06_mcc_invasion', 'm05_bio') else 2
+    version = {'m05_bio': 5, 'm06_mcc_invasion': 4, 'm06_mcc': 3}[MAPS[args.case]]
     if not args.input and not args.baseline and f'Awakening mission corrections v{version}:' not in log:failures.append('corrections not enabled')
     if args.input and 'Game Map Init SaveGame' not in log:failures.append('input not restored')
     if args.case in ('failure', 'processing'):
@@ -218,6 +243,21 @@ def main():
                 failures.append('MCC monitor did not load its ambient display: '+monitor)
         if "Couldn't load gui: 'guis/monitors/marine/mcc1.gui'" in log:
             failures.append('missing MCC monitor GUI is still precached')
+    if args.case == 'bio-scenes':
+        if not args.input:
+            if re.findall(r'testMission: name=monster_strogg_marine_15 .*hidden=(\d)', log) != ['1', '0']:
+                failures.append('opening reinforcement did not wake on its relay')
+            for i in (1, 2):
+                anims = re.findall(rf'testMissionAnim: name=catscan_tactical_{i} .*torso=(\w+)', log)
+                if anims != ['bio_catscan_loop'] * i + ['bio_catscan_getup']:
+                    failures.append(f'scanner {i} lost its pose or staggered wake-up: {anims}')
+        rides = re.findall(r'testMission: name=introtubemarine_1 .*hidden=(\d).*bind=(\w+)', log)
+        expected = ([] if args.input else [('0', 'env_medlabs_registration_2')])
+        if rides[:len(expected)] != expected or len(rides) != len(expected)+3 or \
+                not re.fullmatch('transport_pod_[456]', rides[-3][1]) or \
+                not re.fullmatch('transport_pod_[123]', rides[-2][1]) or \
+                [r[0] for r in rides[-3:]] != ['0', '0', '1'] or rides[-1][1] != 'none':
+            failures.append(f'Strauss transport sequence changed: {rides}')
     if args.case == 'medic':
         after = log.split('M56_MEDIC_COMPLETE')[-1]
         if not re.search(r'testMissionPlayer: name=player1 armor=100\b', after):
@@ -235,11 +275,25 @@ def main():
                 failures.append('freight passenger/platform did not reach upper floor: '+entity)
     if args.case=='arrival' and 'testMission: missing=mitchell_intro' not in log:
         failures.append('Mitchell still appears after his death')
+    if args.case == 'arrival' and not args.input:
+        if not re.search(r'testMissionAI: name=strauss_intro .*goal=introwalk_1\b', log):
+            failures.append('Strauss did not join the landing walk')
+        if 'testMission: missing=strauss_intro' not in log or not re.search(
+                r'testMission: name=cin_mcc2_strauss .*hidden=0', log):
+            failures.append('Strauss did not transfer from the landing to the briefing')
+    if args.case == 'speeder' and not args.input:
+        for name, parent in [('func_static_54958', 'poisson'), ('decomp_chair_45', 'dakin'),
+                             ('light_8475', 'horz_mon_2'), ('hangar_floor_light_1', 'speeder_hangar_floor')]:
+            if not re.search(r'testMission: name='+name+r' .*bind='+parent+r'\b', log):
+                failures.append('missing MCC binding for '+name)
+        for name in ('markswell', 'tak_outro', 'morgan', 'naymushin'):
+            if not re.search(r'testMission: name='+name+r' .*hidden=0', log):
+                failures.append('absent speeder briefing actor '+name)
     if args.case == 'processing':
         if log.count('PROCESSING HAS BEEN FINISHED') != 3 or 'STRAUSS DIES' not in log:
             failures.append('uninterrupted processing did not finish all three cycles')
     if args.case=='boss':
-        corrected_boss = not args.input or re.search(r'm05_bio\.openq4-v[23]\.script', log) is not None
+        corrected_boss = not args.input or re.search(r'm05_bio\.openq4-v[2-5]\.script', log) is not None
         if corrected_boss and "telefragged 'dekard_boss_cinematic'" in log:
             failures.append('rescue teleport hit the cinematic stand-in')
         if not args.input:

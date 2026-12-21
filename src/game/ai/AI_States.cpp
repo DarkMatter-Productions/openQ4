@@ -206,6 +206,11 @@ stateResult_t idAI::State_WakeUp ( const stateParms_t& parms ) {
 	// actor on (Awakening_RepairPrisonerPose, Awakening_RestoreActivationPose).
 	} else if ( !gameLocal.isMultiplayer && spawnArgs.GetString ( "oq4_activatePose", "", &triggerAnim ) && *triggerAnim && HasAnim ( ANIMCHANNEL_TORSO, triggerAnim ) ) {
 		ScriptedAnim ( triggerAnim, 4, true, false );
+		// The whole cellblock wakes in one tic. Stagger the first calls.
+		const int delay = spawnArgs.GetInt( "oq4_prisonerCallDelay" );
+		if ( delay > 0 ) {
+			chatterTime = gameLocal.time + delay;
+		}
 		return SRESULT_DONE;
 	} else {	
 		// Either wait to be triggered or wait until they have an enemy

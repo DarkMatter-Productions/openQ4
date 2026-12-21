@@ -121,6 +121,118 @@ def encounter_commands(args):
     return lines + ['saveGame encounter_finished', 'wait 3']
 
 
+def scene_commands(map_name):
+    """Fire the original volumes so a broken call2, relay or mover is observable."""
+    lines = ['set com_fixedTic 5']
+
+    def observe(label, names):
+        lines.append('echo M07_SCENE_'+label)
+        lines.extend('testMission '+name for name in names.split())
+
+    if map_name == 'm07_race':
+        lines += ['trigger trigger_once_189', 'wait 28', 'trigger trigger_once_190',
+                  'trigger trigger_once_35', 'wait 12', 'damage canyon_fighter_4 1 damage_telefrag',
+                  'trigger trigger_once_191', 'wait 48']
+        observe('PASS', 'RS_speeder_5 RS_rider_5 bridge_column_breakable01')
+        lines += ['vstr m07_afterCheckpoint', 'wait 100', 'listThreads']
+        observe('END', 'RS_speeder_5 RS_rider_5 flyer_mover_04 canyon_fighter_4_exp monster_q4x_harvester_combat_1')
+    elif map_name == 'm07_race1':
+        enemies = ('monster_big_hh_tank_1 monster_gunner_2 monster_strogg_marine_mgun_10 monster_strogg_marine_mgun_11 '
+                   'monster_convoy_ground_1 monster_convoy_ground_2 monster_strogg_marine_9 '
+                   'monster_turret_flying_c_17 monster_turret_flying_c_19')
+        observe('WAIT', enemies)
+        # A closed roller absorbs ordinary damage. A vehicle impact breaks
+        # its shield and exercises the real death callback for roller two.
+        lines += ['trigger trigger_once_112', 'wait 20', 'damage race1_rollerBall_1 1 damage_gev_crash',
+                  'wait 15', 'trigger trigger_once_122', 'wait 55', 'trigger speederInPipeTrig', 'wait 83',
+                  'testMission call speederStopInPipe', 'testMission call beginLowerRollerWave',
+                  'trigger trigger_once_114', 'wait 48', 'vstr m07_afterCheckpoint']
+        observe('PIPE', 'race1_rollerBall_2 race1_rollerBall_3 bridge_tank_1')
+        lines += ['trigger trigger_once_111', 'wait 160',
+                  'trigger trigger_once_36', 'wait 12',
+                  'trigger trigger_once_37', 'wait 15', 'trigger trigger_once_67', 'wait 15',
+                  'trigger trigger_once_57', 'wait 15', 'trigger trigger_once_51', 'wait 85']
+        observe('BAY', enemies+' bridge_tank_1 roller_ball_spawner_2')
+        observe('ROOF', 'func_static_c_11 func_static_c_12 func_static_c_13 func_static_c_14')
+        lines += ['trigger trigger_once_113', 'wait 20', 'trigger trigger_once_126', 'wait 20',
+                  'trigger trigger_once_118', 'wait 20']
+        observe('EXIT', 'monster_convoy_ground_3 monster_big_hh_tank_2')
+    else:
+        lines += ['trigger trigger_once_90', 'wait 120', 'vstr m07_afterCheckpoint',
+                  'trigger trigger_once_159', 'wait 125']
+        observe('FIRST', 'tak_speeder trenchFlyer_07 trenchFlyer_08')
+        lines += ['trigger trigger_once_161', 'wait 5', 'trigger trigger_once_160', 'wait 55',
+                  'trigger trigger_once_93', 'wait 15']
+        observe('MIDDLE', 'tak_speeder trenchFlyer_08')
+        lines += ['trigger trigger_once_164', 'wait 10', 'trigger trigger_once_165', 'wait 110']
+        observe('LAST', 'tak_speeder darnell_speeder trenchFlyer_08')
+        lines += ['trigger trigger_once_162', 'wait 5', 'trigger trigger_once_103', 'wait 115']
+        observe('ARRIVAL', 'tak_cine darnell_cine dekard_cine')
+        return lines + ['wait 100', 'openq4_assertMapState game/m08_cryofac']
+    return lines + ['set com_fixedTic 1', 'saveGame scenes', 'wait 4']
+
+
+def check_scenes(map_name, log, game):
+    def actor(label, name, hidden=0):
+        section = log.split('M07_SCENE_'+label, 1)[-1].split('M07_SCENE_', 1)[0]
+        assert 'M07_SCENE_'+label in log, f'missing scene {label}'
+        if hidden is None:
+            assert f'testMission: missing={name}\n' in section, f'{label}: leftover {name}'
+            return
+        m = re.search(rf'testMission: name={name} health=\S+ hidden={hidden} contents=\d+ origin=\(([^)]+)\)', section)
+        assert m, f'{label}: missing {name} with hidden={hidden}'
+        return tuple(map(float, m[1].split()))
+
+    assert 'null entity' not in log.lower(), 'script accessed a removed actor'
+    assert any((game/'savegames').glob('Checkpoint*.save')), 'missing checkpoint'
+    if map_name == 'm07_race':
+        for name in ('RS_speeder_5', 'RS_rider_5', 'bridge_column_breakable01'):
+            actor('PASS', name)
+        for name in ('RS_speeder_5', 'RS_rider_5', 'flyer_mover_04', 'canyon_fighter_4_exp'):
+            actor('END', name, None)
+        actor('END', 'monster_q4x_harvester_combat_1')
+        assert not re.search(r': (?:flyThrough04|oq4_canyonPass)\s+.*state=waiting', log), 'orphan canyon flight'
+    elif map_name == 'm07_race1':
+        for name in ('race1_rollerBall_2', 'race1_rollerBall_3', 'bridge_tank_1'):
+            actor('PIPE', name)
+        # These parts of the floor have no walk areas, even with open doors.
+        # Check the actors' actual arrival at their original radius tethers.
+        posts = {
+            'monster_big_hh_tank_1': ((7800, -160, 392), 384),
+            'monster_gunner_2': ((10472, -64, 384), 128),
+            'monster_strogg_marine_mgun_10': ((10240, 16, 576), 256),
+            'monster_strogg_marine_mgun_11': ((10240, 16, 576), 256),
+            'monster_convoy_ground_1': ((11408, -1792, 384), 256),
+            'monster_convoy_ground_2': ((10992, -2000, 384), 256),
+        }
+        for name, (goal, radius) in posts.items():
+            assert math.dist(actor('WAIT', name, 1), goal) > radius, f'{name} already at post'
+            assert math.dist(actor('BAY', name), goal) < radius, f'{name} missed bay post'
+        for name in ('monster_strogg_marine_9', 'monster_turret_flying_c_17', 'monster_turret_flying_c_19'):
+            actor('WAIT', name, 1)
+            pos = actor('BAY', name)
+            if 'turret' in name:
+                assert abs(pos[2]-384) < 4, f'{name} never landed'
+        actor('BAY', 'bridge_tank_1')
+        actor('BAY', 'roller_ball_spawner_2', None)
+        for i in range(11, 15):
+            actor('ROOF', f'func_static_c_{i}', 1)
+        actor('EXIT', 'monster_convoy_ground_3')
+        actor('EXIT', 'monster_big_hh_tank_2')
+    else:
+        actor('FIRST', 'trenchFlyer_07', None)
+        actor('FIRST', 'trenchFlyer_08', 1)
+        actor('MIDDLE', 'trenchFlyer_08')
+        actor('LAST', 'trenchFlyer_08', None)
+        assert actor('FIRST', 'tak_speeder') == (3256, 8560, -120), 'wrong second launch point'
+        assert 3300 < actor('MIDDLE', 'tak_speeder')[0] < 10600, 'skipped middle pass'
+        assert actor('LAST', 'tak_speeder')[0] > 11000, 'missed last pass'
+        actor('LAST', 'darnell_speeder')
+        for name in ('tak_cine', 'darnell_cine', 'dekard_cine'):
+            actor('ARRIVAL', name)
+        assert 'expectedMap=game/m08_cryofac' in log, 'missing Cryofac handoff'
+
+
 def commands(args):
     lines = ['set g_autoExecAfterMapLoad ""', 'openq4_assertMapState game/'+args.map]
     if args.input:
@@ -140,6 +252,8 @@ def commands(args):
             lines += ['testMission call speederFlight02', 'set com_fixedTic 10',
                       'wait 180', 'set com_fixedTic 1', 'wait 2']
         lines += report_state('START')
+        if args.case == 'scenes':
+            return lines + scene_commands(args.map)
         if args.case == 'encounters':
             return lines + encounter_commands(args)
         if args.case == 'failed':
@@ -195,7 +309,7 @@ def commands(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--map', choices=MAPS, required=True)
-    parser.add_argument('--case', choices=('flow', 'timeout1', 'timeout2', 'outro', 'boundaries', 'failed', 'failed2', 'machinery', 'encounters'), default='flow')
+    parser.add_argument('--case', choices=('flow', 'timeout1', 'timeout2', 'outro', 'boundaries', 'failed', 'failed2', 'machinery', 'encounters', 'scenes'), default='flow')
     parser.add_argument('--attack-phase', choices=('before', 'volley', 'retreat'), default='volley')
     parser.add_argument('--bomber', type=int, choices=(2, 4), default=2)
     parser.add_argument('--input', type=Path)
@@ -212,7 +326,7 @@ def main():
         parser.error('finished restore requires --input and --case boundaries')
     if args.case == 'outro' and args.map != 'm07_race2':
         parser.error('outro belongs to m07_race2')
-    if args.input and args.case in ('timeout1', 'timeout2', 'failed', 'failed2', 'machinery'):
+    if args.input and args.case in ('timeout1', 'timeout2', 'failed', 'failed2', 'machinery', 'scenes'):
         parser.error('this check requires a fresh map start')
     if args.case == 'machinery' and args.map != 'm07_race1':
         parser.error('machinery belongs to m07_race1')
@@ -229,7 +343,14 @@ def main():
     input_hash = sha(args.input) if args.input else None
     cfg = game/CFG_REL
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text('\n'.join(commands(args)+['echo M07_PROBE_DONE', 'quit'])+'\n', encoding='ascii')
+    lines = commands(args)+['echo M07_PROBE_DONE', 'quit']
+    if 'vstr m07_afterCheckpoint' in lines:
+        # rvFuncSaveGame appends its save to the console queue. Append our
+        # continuation behind it so a transition or quit cannot overtake it.
+        split = lines.index('vstr m07_afterCheckpoint')
+        (game/'m07_resume.cfg').write_text('\n'.join(lines[split+1:])+'\n', encoding='ascii')
+        lines = lines[:split]+['set m07_afterCheckpoint ";exec m07_resume.cfg"', lines[split]]
+    cfg.write_text('\n'.join(lines)+'\n', encoding='ascii')
     exe = client_path(ROOT/'.install')
     options = argparse.Namespace(mode='load' if args.input else 'write', basepath=args.retail.resolve(),
         game='q4xbase', tag='race', map='game/'+args.map, xvfb=False,
@@ -281,11 +402,13 @@ def main():
             assert sha(args.input) == input_hash == sha(game/'savegames/race_in.save'), 'input save changed'
             assert 'Game Map Init SaveGame' in log, 'save was not restored'
         if not args.input:
-            assert 'Awakening M07:' in log and 'mission corrections v3 enabled' in log, 'corrections not selected'
+            assert 'Awakening M07:' in log and 'mission corrections v4 enabled' in log, 'corrections not selected'
         if args.case in ('flow', 'outro', 'boundaries'):
             next_map = ('m07_race1', 'm07_race2', 'm08_cryofac')[MAPS.index(args.map)]
             assert 'expectedMap=game/'+next_map in log and 'Game Map Shutdown' in log, 'missing transition assertion'
-        if args.case == 'encounters':
+        if args.case == 'scenes':
+            check_scenes(args.map, log, game)
+        elif args.case == 'encounters':
             before_log = (args.input.resolve().parents[2]/'q4xbase/logs'/LOG_NAME).read_text(errors='replace') if args.input else log
             before = before_log.split('M07_ENCOUNTER_BEFORE', 1)[1].split('M07_ENCOUNTER_STRIKE', 1)[0]
             final = log.split('M07_ENCOUNTER_FINAL', 1)[1]

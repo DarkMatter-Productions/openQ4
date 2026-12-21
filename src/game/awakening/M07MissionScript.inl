@@ -15,6 +15,9 @@ static const char * const awakeningM07Versions2[] = {
 static const char * const awakeningM07Versions3[] = {
 	"maps/game/m07_race.openq4-v3.script", "maps/game/m07_race1.openq4-v3.script", "maps/game/m07_race2.openq4-v3.script"
 };
+static const char * const awakeningM07Versions4[] = {
+	"maps/game/m07_race.openq4-v4.script", "maps/game/m07_race1.openq4-v4.script", "maps/game/m07_race2.openq4-v4.script"
+};
 
 static bool Awakening_M07ReplaceOnce( idStr &source, const char *before, const char *after ) {
 	const int first = source.Find( before );
@@ -259,6 +262,112 @@ static bool Awakening_CorrectM07ScriptV3( idStr &source, int race ) {
 	return true;
 }
 
+// A fighter can die before its spline finishes. The mover still owns the
+// flight, but there need no longer be a passenger to remove at the end.
+static bool Awakening_M07GuardRemoval( idStr &source, const char *name ) {
+	idStr before = va( "$%s.remove();", name );
+	idStr after = va( "if ( isValidEntity( $%s ) ) { $%s.remove(); }", name, name );
+	return Awakening_M07ReplaceOnce( source, before, after );
+}
+
+static bool Awakening_CorrectM07ScriptV4( idStr &source, int race ) {
+	if ( race == 0 ) {
+		for ( int i = 1; i <= 8; ++i ) {
+			idStr fighter = va( "canyon_fighter_%d", i );
+			if ( !Awakening_M07GuardRemoval( source, fighter ) ) { return false; }
+		}
+		// Sequence the calls on the same radio without holding up the
+		// launch or the timed MCC destruction. The fourth fighter's death
+		// script already kills flyThrough04, but trigger threads are unnamed.
+		return Awakening_M07ReplaceOnce( source, "\n\t\tradioChatterPlay($func_radiochatter_1, \"vo_marine1_crit\");", "" ) &&
+			Awakening_M07ReplaceOnce( source, "\n\t\tradioChatterPlay($func_radiochatter_1, \"vo_darn_reactcrit\");", "" ) &&
+			Awakening_M07ReplaceOnce( source, "radioChatterPlay($func_radiochatter_1, \"vo_tak_srggetmv\");",
+				"thread oq4_departureRadio();" ) &&
+			Awakening_M07ReplaceOnce( source, "void start_your_engines()",
+				"void oq4_departureRadio() {\n"
+				"\t\tradioChatterPlayWait( $func_radiochatter_1, \"vo_tak_srggetmv\" );\n"
+				"\t\tradioChatterPlayWait( $func_radiochatter_1, \"vo_darn_reactcrit\" );\n"
+				"\t\tradioChatterPlay( $func_radiochatter_1, \"vo_marine1_crit\" );\n"
+				"\t}\n\tvoid start_your_engines()" ) &&
+			Awakening_M07ReplaceOnce( source, "$flyer_mover_04.time( 6.8 );",
+				"sys.threadname( \"flyThrough04\" );\n\t\t$flyer_mover_04.time( 6.8 );" ) &&
+			// The canyon has a single orphan checkpoint. Use the one-shot
+			// half-way gate and keep the original three-second clearance.
+			Awakening_M07ReplaceOnce( source, "void area1Cleared()", "void checkpoint1Hit();\n\tvoid area1Cleared()" ) &&
+			Awakening_M07ReplaceOnce( source, "thread startTimerArea2();",
+				"thread startTimerArea2();\n\t\tthread checkpoint1Hit();" ) &&
+			Awakening_M07ReplaceOnce( source, "sys.trigger( $func_savegame_1 );",
+				"if ( !oq4_raceFailed && !oq4_raceComplete ) { sys.trigger( $func_savegame_1 ); }" ) &&
+			// A new spline replaces the mover's one waiting thread. Retire
+			// the old pass explicitly, including a late start after chatter.
+			Awakening_M07ReplaceOnce( source, "void speeder5Flight03()\n\t{",
+				"boolean oq4_finalPass;\n\tvoid speeder5Flight03()\n\t{\n"
+				"\t\tif ( oq4_finalPass ) { return; }\n\t\tsys.threadname( \"oq4_canyonPass\" );" ) &&
+			Awakening_M07ReplaceOnce( source, "void speeder5Flight04()\n\t{",
+				"void speeder5Flight04()\n\t{\n\t\toq4_finalPass = true;\n"
+				"\t\tsys.killthread( \"oq4_canyonPass\" );" );
+	}
+	if ( race == 1 ) {
+		for ( int i = 1; i <= 4; ++i ) {
+			idStr roller = va( "rollerballer%d", i );
+			if ( !Awakening_M07GuardRemoval( source, roller ) ) { return false; }
+		}
+		// Let the original once triggers own the two late drops (including
+		// their roof and floor effects) and the ambush at the first bay.
+		return Awakening_M07ReplaceOnce( source, "void main()\n\t{",
+			"void oq4_linkBayEncounters() {\n"
+			"\t\t$trigger_once_37.appendTarget( $trigger_relay_11 );\n"
+			"\t\t$trigger_once_67.appendTarget( $monster_strogg_marine_9 );\n"
+			"\t\t$trigger_once_57.appendTarget( $monster_turret_flying_c_17 );\n"
+			"\t\t$trigger_once_51.appendTarget( $monster_turret_flying_c_19 );\n"
+			"\t}\n\tvoid main()\n\t{\n\t\toq4_linkBayEncounters();" ) &&
+			// The pipe volume rearms after forty seconds. Its bridge encounter
+			// must survive backtracking without launching a second tank.
+			Awakening_M07ReplaceOnce( source, "void speederStopInPipe()\n\t{",
+				"boolean oq4_pipeCleared;\n\tvoid speederStopInPipe()\n\t{\n"
+				"\t\tif ( oq4_pipeCleared ) { return; }\n\t\toq4_pipeCleared = true;" ) &&
+			Awakening_M07GuardRemoval( source, "roller_ball_spawner_2" ) &&
+			Awakening_M07ReplaceOnce( source, "sys.trigger( $roller_ball_spawner_2 );",
+				"if ( !oq4_pipeCleared ) { sys.trigger( $roller_ball_spawner_2 ); }" );
+	}
+
+	// Flight seven was removing the next fighter, still parked for flight eight.
+	if ( !Awakening_M07ReplaceOnce( source, "$trenchFlyerMover_07.remove();\n\t\t$trenchFlyer_08.remove();",
+		"$trenchFlyerMover_07.remove();\n\t\t$trenchFlyer_07.remove();" ) ) { return false; }
+	for ( int i = 4; i <= 9; ++i ) {
+		idStr fighter = va( "trenchFlyer_%02d", i );
+		if ( !Awakening_M07GuardRemoval( source, fighter ) ) { return false; }
+	}
+	// The third bomber trigger is on the bend before spline two. Keep the
+	// authored three-second lead-in. If the player catches up, cancel the
+	// previous waiter before replacing its spline, including on arrival.
+	// Checkpoints two and three remain at the central descent and late
+	// rendezvous. The first boost warning is the earlier one-shot crossing.
+	return Awakening_M07ReplaceOnce( source, "$trenchFlyerMover_07.time( 8 );",
+			"if ( !oq4_raceFailed && !oq4_raceComplete ) { checkpoint1Hit(); }\n\t\t$trenchFlyerMover_07.time( 8 );" ) &&
+		Awakening_M07ReplaceOnce( source, "void takMovesAhead_1()\n\t{",
+			"float oq4_takStage;\n\tvoid takMovesAhead_1()\n\t{\n"
+			"\t\tif ( oq4_takStage >= 1 ) { return; }\n\t\toq4_takStage = 1;\n"
+			"\t\tsys.threadname( \"oq4_takFirst\" );" ) &&
+		Awakening_M07ReplaceOnce( source, "$tak_speeder.setOrigin( '10688 12768 -1120' );",
+			"$tak_speeder.setOrigin( $tak_spline2.getWorldOrigin() );" ) &&
+		Awakening_M07ReplaceOnce( source, "void beginBomberRun_3()\n\t{",
+			"void takMovesAhead_2();\n\tvoid beginBomberRun_3()\n\t{\n\t\tthread takMovesAhead_2();" ) &&
+		Awakening_M07ReplaceOnce( source, "void takMovesAhead_2()\n\t{\n\t\tsys.wait( 3 );",
+			"void takMovesAhead_2()\n\t{\n"
+			"\t\tif ( oq4_takStage >= 2 ) { return; }\n\t\toq4_takStage = 2;\n"
+			"\t\tsys.threadname( \"oq4_takSecond\" );\n\t\tsys.wait( 3 );\n\t\tsys.killthread( \"oq4_takFirst\" );" ) &&
+		Awakening_M07ReplaceOnce( source, "void takMovesAhead_3()\n\t{",
+			"void takMovesAhead_3()\n\t{\n"
+			"\t\tif ( oq4_takStage >= 3 ) { return; }\n\t\toq4_takStage = 3;\n"
+			"\t\tsys.killthread( \"oq4_tak\" );\n\t\tsys.threadname( \"oq4_takThird\" );" ) &&
+		Awakening_M07ReplaceOnce( source, "void raceExitCinematic()\n\t{\n\t\tif ( oq4_raceFailed ) { return; }",
+			"void raceExitCinematic()\n\t{\n\t\tif ( oq4_raceFailed || oq4_takStage >= 4 ) { return; }\n"
+			"\t\toq4_takStage = 4;\n\t\tsys.killthread( \"oq4_tak\" );" ) &&
+		Awakening_M07ReplaceOnce( source, "sys.wait( 3.5 );\n\t\tsys.fadeOut",
+			"sys.waitFor( $dekard_speeder_cine );\n\t\tsys.fadeOut" );
+}
+
 static bool Awakening_LoadM07MissionScript( const char *filename, idStr &source ) {
 	idStr normalized = filename;
 	normalized.BackSlashesToSlashes();
@@ -266,7 +375,8 @@ static bool Awakening_LoadM07MissionScript( const char *filename, idStr &source 
 		return false;
 	}
 	for ( int race = 0; race < 3; ++race ) {
-		const bool version3 = normalized.Icmp( awakeningM07Versions3[race] ) == 0;
+		const bool version4 = normalized.Icmp( awakeningM07Versions4[race] ) == 0;
+		const bool version3 = version4 || normalized.Icmp( awakeningM07Versions3[race] ) == 0;
 		const bool version2 = normalized.Icmp( awakeningM07Versions2[race] ) == 0;
 		if ( !version3 && !version2 && normalized.Icmp( awakeningM07Versions[race] ) != 0 ) { continue; }
 		char *installed = NULL;
@@ -275,7 +385,8 @@ static bool Awakening_LoadM07MissionScript( const char *filename, idStr &source 
 		if ( installed != NULL ) { fileSystem->FreeFile( installed ); }
 		if ( length <= 0 || !Awakening_CorrectM07Script( source, race ) ||
 			( ( version3 || version2 ) && !Awakening_CorrectM07ScriptV2( source, race ) ) ||
-			( version3 && !Awakening_CorrectM07ScriptV3( source, race ) ) ) {
+			( version3 && !Awakening_CorrectM07ScriptV3( source, race ) ) ||
+			( version4 && !Awakening_CorrectM07ScriptV4( source, race ) ) ) {
 			source.Clear();
 			return false;
 		}
@@ -291,6 +402,10 @@ static const char *Awakening_M07MissionScriptName( const char *filename ) {
 		for ( int race = 0; race < 3; ++race ) {
 			if ( normalized.Icmp( awakeningM07Sources[race] ) != 0 ) { continue; }
 			idStr source;
+			if ( Awakening_LoadM07MissionScript( awakeningM07Versions4[race], source ) ) {
+				gameLocal.Printf( "Awakening M07: %s mission corrections v4 enabled\n", filename );
+				return awakeningM07Versions4[race];
+			}
 			if ( Awakening_LoadM07MissionScript( awakeningM07Versions3[race], source ) ) {
 				gameLocal.Printf( "Awakening M07: %s mission corrections v3 enabled\n", filename );
 				return awakeningM07Versions3[race];

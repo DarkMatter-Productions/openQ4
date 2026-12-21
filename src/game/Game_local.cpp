@@ -8490,6 +8490,7 @@ void idGameLocal::SpawnMapEntities( int instance, unsigned short* entityNumIn, u
 	}
 
 	Awakening_StartCampaignRepairs( awakeningChapter );
+	Awakening_StartBioProcessing();
 	Awakening_StartLateMissionDetails();
 	Printf( "...%i entities spawned, %i inhibited\n\n", num, inhibit );
 	if ( profileMapSpawn ) {

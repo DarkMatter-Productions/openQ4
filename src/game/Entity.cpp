@@ -2779,6 +2779,10 @@ bool idEntity::StartSoundShader( const idSoundShader *shader, const s_channelTyp
 	// set a random value for diversity unless one was parsed from the entity
 	if ( refSound.diversity < 0.0f ) {
 		diversity = gameLocal.random.RandomFloat();
+		// Both the initial auto-start and the speaker timer come through here.
+		if ( shader == refSound.shader && !gameLocal.isMultiplayer && spawnArgs.GetBool( "oq4_prisonAmbience" ) && FS_AwakeningActive() ) {
+			diversity = Awakening_PrisonCryDiversity( spawnArgs, shader->GetNumEntries(), diversity );
+		}
 	} else {
 		diversity = refSound.diversity;
 	}

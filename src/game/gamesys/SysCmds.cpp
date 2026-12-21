@@ -2545,7 +2545,10 @@ static void Cmd_TestMission_f( const idCmdArgs &args ) {
 		if ( panel && panel->GetRenderEntity()->gui[0] && panel->GetRenderEntity()->gui[0]->IsInteractive() ) {
 			// Exercise the same command emitted by a world GUI. No player or
 			// host mouse/keyboard input is synthesized by this diagnostic.
-			panel->HandleGuiCommands( panel, "activate" );
+			// The onboard lift panel emits two commands at the top floor.
+			// Exercise both so a premature descent cannot pass the scene test.
+			const bool lift = !idStr::Icmp( panel->GetRenderEntity()->gui[0]->Name(), "guis/movers/strogg/activate_lift.gui" );
+			panel->HandleGuiCommands( panel, lift ? "changefloor down ; activate" : "activate" );
 			gameLocal.Printf( "testMissionGuiActivated: %s\n", panel->name.c_str() );
 		}
 		return;

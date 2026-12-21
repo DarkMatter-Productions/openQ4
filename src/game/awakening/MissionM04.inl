@@ -8,11 +8,13 @@
  */
 static const char * const awakeningM04Source = "maps/game/m04_prison.script";
 static const char * const awakeningM04Version4 = "maps/game/m04_prison.openq4-v4.script";
+static const char * const awakeningM04Version5 = "maps/game/m04_prison.openq4-v5.script";
 
 static bool Awakening_LoadM04MissionScript( const char *filename, idStr &source ) {
 	idStr normalized = filename;
 	normalized.BackSlashesToSlashes();
-	if ( normalized.Icmp( awakeningM04Version4 ) != 0 || gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
+	const bool version5 = normalized.Icmp( awakeningM04Version5 ) == 0;
+	if ( ( !version5 && normalized.Icmp( awakeningM04Version4 ) != 0 ) || gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
 		return false;
 	}
 	char *installed = NULL;
@@ -100,6 +102,52 @@ static bool Awakening_LoadM04MissionScript( const char *filename, idStr &source 
 		}
 		source.Replace( corrections[i].before, corrections[i].after );
 	}
+	if ( version5 ) {
+		static const correction_t scenes[] = {
+			// Start the two actors together at frame one of the paired take.
+			// ScriptedBegin wakes them. Earlier triggers show two standing
+			// actors in the same spot until the animation starts.
+			{ "\t\tsys.trigger( $grunt_dragger_1 );\n\t\tsys.trigger( $grunt_dragee );\n", "" },
+			// The flying actor can take longer than the 4.9-second drag.
+			// Clean up the pair at the end of their own take, before either
+			// one can stand up at the shared origin.
+			{ "\t\taiScriptedWait( $monster_scientist_8 );\n\t\t$monster_scientist_8.remove();\n", "" },
+			{ "\t\t$grunt_dragee.remove();",
+			  "\t\t$grunt_dragee.remove();\n\t\taiScriptedWait( $monster_scientist_8 );\n\t\t$monster_scientist_8.remove();" },
+			// The writers place Strauss's muffled reply between Dekard's
+			// question about the tube and Tak identifying its destination.
+			{ "aiSpeakComlinkWait( $cinematic_strauss_dekard, \"lipsync_dek_taktube\" );",
+			  "aiSpeakComlinkWait( $cinematic_strauss_dekard, \"lipsync_dek_taktube\" );\n"
+			  "\t\taiSpeakWait( $strauss, \"lipsync_strauss_muff\" );" },
+			// A fast kill can precede the bridge opening. Let both marines
+			// path to the lift only after its two AAS obstacles are released.
+			{ "\tvoid extendLiftBridge()", "\tfloat openq4LiftBridge;\n\tvoid extendLiftBridge()" },
+			{ "thread extendLiftBridge();", "openq4LiftBridge = thread extendLiftBridge();" },
+			{ "sys.trigger( $liftBridgeBlock_2 );", "sys.trigger( $liftBridgeBlock_2 );\n\t\topenq4LiftBridge = 0;" },
+			{ "aiScriptedMove( $mitchell_RS, $mitchell_exitPos_3, 8, 0 );",
+			  "if ( openq4LiftBridge ) { sys.waitForThread( openq4LiftBridge ); }\n"
+			  "\t\taiScriptedMove( $mitchell_RS, $mitchell_exitPos_3, 8, 0 );" }
+		};
+		for ( int i = 0; i < (int)( sizeof( scenes ) / sizeof( scenes[0] ) ); i++ ) {
+			const int first = source.Find( scenes[i].before );
+			if ( first < 0 || source.Find( scenes[i].before, true, first + 1 ) >= 0 ) {
+				source.Clear();
+				return false;
+			}
+			source.Replace( scenes[i].before, scenes[i].after );
+		}
+		if ( source.Find( "void cinematicEndLevel()" ) < 0 ) {
+			source.Clear();
+			return false;
+		}
+		// Keep the installed lift choreography. If its cast couldn't be
+		// assembled, the one-shot panel must still take the player to Bio.
+		source += "\nvoid openq4PrisonExit() {\n"
+			"\tif ( $exit_lift.getKey( \"oq4_scriptedDescent\" ) == \"1\" ) {\n"
+			"\t\t$exit_lift.setGuiParm( \"noninteractive\", \"1\" );\n"
+			"\t\tcinematicEndLevel();\n"
+			"\t} else {\n\t\tsys.trigger( $target_endlevel_1 );\n\t}\n}\n";
+	}
 	return true;
 }
 
@@ -110,6 +158,10 @@ static const char *Awakening_M04MissionScriptName( const char *filename ) {
 		return filename;
 	}
 	idStr source;
+	if ( Awakening_LoadM04MissionScript( awakeningM04Version5, source ) ) {
+		gameLocal.Printf( "Awakening M04: mission corrections v5 enabled\n" );
+		return awakeningM04Version5;
+	}
 	if ( Awakening_LoadM04MissionScript( awakeningM04Version4, source ) ) {
 		gameLocal.Printf( "Awakening M04: mission corrections v4 enabled\n" );
 		return awakeningM04Version4;

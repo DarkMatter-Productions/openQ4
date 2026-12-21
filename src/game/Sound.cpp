@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "awakening/ContentRepairs.h"
 #include "awakening/PrisonAlarms.h"
 
 /*
@@ -72,10 +73,16 @@ void idSound::Restore( idRestoreGame *savefile ) {
 	savefile->ReadAngles( shakeRotate );
 	savefile->ReadInt( playingUntilTime );
 
-	// Old prison saves carry the global looping emitter. Migrate its args and
-	// emitter together, preserving whether the security console already silenced
-	// it. Revised saves retain their serialized timer (including quiet gaps).
-	if ( Awakening_RepairPrisonAlarm( spawnArgs ) ) {
+	// Change the scientist's one-shot for future activations only. A save
+	// in the middle of the scene must neither stop nor retrigger the cry.
+	const bool ambience = Awakening_RepairPrisonAmbience( spawnArgs );
+	if ( ambience && refSound.waitfortrigger ) {
+		refSound.shader = declManager->FindSound( spawnArgs.GetString( "s_shader" ) );
+		return;
+	}
+	// Migrate old looping emitters and their args together. Preserve the
+	// console's alarm state. Revised saves already have their own timers.
+	if ( ambience || Awakening_RepairPrisonAlarm( spawnArgs ) ) {
 		idSoundEmitter *emitter = soundSystem->EmitterForIndex( SOUNDWORLD_GAME, refSound.referenceSoundHandle );
 		const bool wasOn = timerOn || ( emitter && emitter->CurrentlyPlaying() );
 		CancelEvents( &EV_Speaker_Timer );
@@ -86,7 +93,11 @@ void idSound::Restore( idRestoreGame *savefile ) {
 		spawnArgs.GetFloat( "random", "0", random );
 		timerOn = false;
 		playingUntilTime = 0;
-		if ( wasOn ) {
+		if ( ambience ) {
+			// Stagger the seven always-on rooms after loading an old save.
+			timerOn = true;
+			PostEventSec( &EV_Speaker_Timer, wait + gameLocal.random.CRandomFloat() * random );
+		} else if ( wasOn ) {
 			PostEventMS( &EV_Speaker_On, 0 );
 		}
 	}
@@ -170,6 +181,16 @@ idSound::Event_Timer
 ================
 */
 void idSound::Event_Timer( void ) {
+	if ( !gameLocal.isMultiplayer && spawnArgs.GetBool( "oq4_prisonAmbience" ) && FS_AwakeningActive() ) {
+		if ( Awakening_PrisonEvacuated( spawnArgs ) ) {
+			Event_Off();
+			return;
+		}
+		if ( Awakening_DelayPrisonAmbience() ) {
+			PostEventSec( &EV_Speaker_Timer, 2.0f + gameLocal.random.RandomFloat() );
+			return;
+		}
+	}
 	DoSound( true );
 	PostEventSec( &EV_Speaker_Timer, wait + gameLocal.random.CRandomFloat() * random );
 }

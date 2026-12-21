@@ -12,7 +12,67 @@ optional per-line fields (`caption`, `preset`, `hive`, `reference_seconds`,
 `original`, `target`, and `kind`/`duration_seconds`/`loop` for sound
 effects).
 
-## Summary
+## Prison cellblocks
+
+The second M04 cast replaces all 45 earlier performances and adds 25.
+Each prisoner has four idle calls, two gunfire reactions, three replies,
+two pain efforts, a death and two escape lines. The three barefoot steps
+are unchanged. The 70 selected scripts used 3,316 characters including
+directions, excluding auditions and rejected takes.
+
+| Prisoner | ElevenLabs source | Direction | Playback rate at edit |
+| --- | --- | --- | --- |
+| 1 | Awakening Darnell RE | Fights the cage, shouts for help, demands a weapon | 103% |
+| 2 | Awakening Markswell | Tries to keep a wounded man awake, loses his composure in pain | 94% |
+| 3 | Harry | Pleads through sobs, startled by gunfire | 100% |
+| 4 | Awakening Meakim | Counts the survivors, swings between laughter and fear | 107% |
+| 5 | George | Speaks in short, failing whispers, listens for the saw | 99% |
+
+The three Awakening entries are existing project Voice Designs. Harry
+and George are stock voices. The cast table in the JSON specifies the
+exact library names and categories. The game plays the packaged takes
+offline. The original M04 dialogue with Tak and the distressed marine
+still uses the surviving mission recording.
+
+All eleven Quake II `sound/insane` files were auditioned locally. The
+shouted demand to get out, repeated pleas for the pain to stop, laughter,
+resignation and whispered horror informed new readings. No reference
+recording was uploaded, sampled or cloned.
+
+For new takes use `tools/assets/elevenlabs_voice.py` with
+`--voice prisoners` on each command. Use a clean take directory or
+archive prior takes before `speak --takes 1` (costs credits). Add
+`--sfx` only to regenerate the steps. The per-line seeds are starting
+points. Audition each take, isolate individual pain efforts and fade
+cut breaths before `align --local`. Check laughter, breaths and cries in
+the alignment by ear before `process` and `install`. Those edits and the
+mouth timings are take-specific. The packaged files are the masters.
+Sound shaders place calls and whispers at different levels. English
+voices and captions ship in the language pack, steps and declarations in pak3.
+
+## Prison ambience
+
+The [eight M04 placements](awakening-missions.md#prisoner-cries-in-m04)
+use 48 original wordless clips in pak3. The `prison_ambience` profile
+records 43 ElevenLabs Sound Effects v2 takes and 18 Eleven v3 performances
+across nine voices. Each mix has its own lead. Thirteen also feature a
+quieter answer, a second prisoner or impacts against a cell door. Only
+text directions went to ElevenLabs. The original loops and retail
+one-shots served as listening references.
+
+To remix the selected dry takes offline, run
+`python tools/assets/elevenlabs_voice.py install --voice prison_ambience`.
+The mixer reads `.tmp/voice/prison_ambience/dry/<id>.take0.wav` and
+writes 44.1 kHz mono Vorbis files and the sound declarations. The
+packaged clips are the masters. To audition replacements, archive any
+existing takes first. Running
+`python tools/assets/elevenlabs_voice.py speak --voice prison_ambience --sfx --takes 1`
+uses credits and produces new interpretations. Recheck the cuts, rates,
+levels and secondary voices in `tools/assets/awakening_prison_ambience.py`
+by ear before installing them. Listen for spoken ad-libs, clipped breaths
+and tails that run into the next cry.
+
+## Summary of the original voice audit
 
 | Group | Clips | Characters | Tier | Voice |
 | --- | --- | --- | --- | --- |

@@ -2685,6 +2685,12 @@ bool idElevator::HandleSingleGuiCommand( idEntity *entityGui, idLexer *src ) {
 			if (!token.Cmp("up")) {
 				newFloor = currentFloor + 1;
 			} else if (!token.Cmp("down")) {
+				// Prison's lift panel also sends "activate". Its one-shot relay
+				// stages the squad and lowers the lift after the bridge folds.
+				if ( entityGui == this && spawnArgs.GetBool( "oq4_scriptedDescent" ) &&
+					!gameLocal.isMultiplayer && FS_AwakeningActive() ) {
+					return true;
+				}
 				newFloor = currentFloor - 1;
 			} else {
 				newFloor = atoi( token );

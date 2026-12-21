@@ -505,10 +505,20 @@ def check_sources() -> dict[str, list[tuple[str, ...]]]:
     # The bio-processing facility's revision 3.
     m05 = read(ROOT / "src/game/awakening/MissionM05M06.inl")
     require(m05, "if ( bioVersion3 && !Awakening_CorrectSource( level, awakeningBioV3,", "revision 3 builds on 1 and 2")
-    require(m05, 'map.Icmp( "maps/game/m05_bio" ) == 0 ? 4 : map.Icmp( "maps/game/m06_mcc_invasion" ) == 0 ? 3 : 2;',
-            "fresh M05 starts compile revision 4, MCC invasion revision 3")
-    # Revision 4 builds on 3, and v3 saves still recompile v3.
-    require(m05, 'const bool bioVersion4 = file.Icmp( "maps/game/m05_bio.openq4-v4.script" ) == 0;', "MissionM05M06.inl")
+    require(m05, 'map.Icmp( "maps/game/m05_bio" ) == 0 ? 5 : map.Icmp( "maps/game/m06_mcc_invasion" ) == 0 ? 4 : 3;',
+            "fresh M05, MCC invasion and arrival script versions")
+    require(m05, 'if ( mccVersion3 ) {', "MCC landing revision 3")
+    require(m05, 'if ( invasionVersion4 && !Awakening_CorrectSource( source, awakeningInvasionV4,',
+            "MCC invasion revision 4")
+    require(read(ROOT / "src/game/awakening/CampaignRepairs.inl"),
+            'args.Set( "classname", "char_q4x_mcc_marine_tech_unarmed" );', "Strauss's landing class")
+    require(m05, 'const bool bioVersion5 = file.Icmp( "maps/game/m05_bio.openq4-v5.script" ) == 0;', "M05 revision 5")
+    require(m05, 'const bool bioVersion4 = bioVersion5 || file.Icmp( "maps/game/m05_bio.openq4-v4.script" ) == 0;',
+            "revision 5 includes revision 4")
+    require(m05, 'if ( bioVersion5 && ( !Awakening_CorrectSource( boss, awakeningPainLordV5,', "M05 version guard")
+    require(m05, 'args.Set( "oq4_activatePose", "bio_catscan_loop" );', "M05 scanners")
+    require(m05, 'args.Set( "enemy", "monster_q4x_tactical_3" );', "M05 Viper encounter")
+    require(read(ROOT / "src/game/Game_local.cpp"), 'Awakening_StartBioProcessing();', "M05 opening ambush")
     require(m05, 'const bool bioVersion3 = bioVersion4 || file.Icmp( "maps/game/m05_bio.openq4-v3.script" ) == 0;',
             "revision 4 includes revision 3")
     require(m05, "if ( bioVersion4 && !Awakening_CorrectSource( level, awakeningBioV4,", "revision 4 builds on 3")
@@ -538,6 +548,9 @@ def check_sources() -> dict[str, list[tuple[str, ...]]]:
     require(missions, "if ( Awakening_LoadM04MissionScript( filename, source ) ) {", "saves recompile revision 4")
     require(missions, "filename = Awakening_M04MissionScriptName( filename );", "fresh M04 starts compile revision 4")
     require(m04, '"maps/game/m04_prison.openq4-v4.script"', "MissionM04.inl")
+    require(m04, '"maps/game/m04_prison.openq4-v5.script"', "MissionM04.inl")
+    require(m04, "openq4PrisonExit", "M04 lift callback")
+    require(m04, "lipsync_strauss_muff", "M04 transfer-room reply")
     for anchor in M04_V4_ANCHORS:
         escaped = anchor.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t").replace("\n", "\\n")
         require(m04, '{ "' + escaped + '"', "revision 4 anchors")
@@ -555,6 +568,9 @@ def check_sources() -> dict[str, list[tuple[str, ...]]]:
     require(campaign, 'const char *modelName = tube ? "model_char_marine_naked" : "model_char_q4x_marine";', "poses")
     require(campaign, 'args.Set( "classname", "char_marine_naked" );', "the tube marines")
     require(campaign, 'args.Set( "oq4_activatePose", pose );', "poses")
+    check_prisoner_cast(campaign)
+    check_prison_ambience()
+    require(campaign, "Awakening_RestoreCellblockScientist();", "bind the missing procedure actor after map spawn")
     repairs = read(ROOT / "src/game/awakening/ContentRepairs.inl")
     require(repairs, 'if ( idStr::Icmp( pose, "speeder_idle" ) != 0 || !args.GetString( "bind" )[ 0 ] ) {',
             "only bound riders take the seated pose")
@@ -763,6 +779,353 @@ def model_anims(content: "Content", model: str) -> set[str]:
     return names
 
 
+def check_m05_scenes(content: Content) -> None:
+    """Audit both M05 namespaces, including the Pain Lord's native AI callbacks."""
+    source = read(ROOT / "src/game/awakening/MissionM05M06.inl")
+    map_path = content.awakening / f"{M05_MAP}.map"
+    entities = {k.lower(): v for k, v in map_entities(map_path).items()}
+    callbacks = set()
+    for namespace, table, path in (("map_m05", "awakeningBioV5", M05_SCRIPT),
+                                   ("painlord", "awakeningPainLordV5", "scripts/maps/m05_painlord.script")):
+        script = read(content.awakening / path)
+        rules = source.split(f"{table}[] = {{", 1)[1].split("\n};", 1)[0]
+        for literal in re.findall(r'^\s*\{ ("(?:[^"\\]|\\.)*"),', rules, re.M):
+            anchor = json.loads(literal)
+            if script.count(anchor) != 1:
+                raise AssertionError(f"{path}: revision 5 needs one occurrence of {anchor!r}")
+        live = strip_comments(script)
+        missing = set(re.findall(r"\$(\w+)", live.lower())) - entities.keys() - {"player1", "null_entity"}
+        if missing:
+            raise AssertionError(f"{path}: missing actors or scene objects {sorted(missing)}")
+        callbacks.update(f"{namespace}::{f}" for f in re.findall(r"\bvoid\s+(\w+)\s*\([^)]*\)\s*\{", live))
+        for name, anim in re.findall(r'\baiScriptedAnim(?:Wait|Loop)?\(\s*\$(\w+),\s*"([^"]+)"', live):
+            model = content.keys(entities[name.lower()]["classname"])["model"]
+            if anim.lower() not in model_anims(content, model):
+                raise AssertionError(f"{path}: {name} lacks {anim}")
+        for name, line in re.findall(r'\baiSpeak(?:Wait|ComlinkWait)?\(\s*\$(\w+),\s*"([^"]+)"', live):
+            actor = entities[name.lower()]
+            if line not in actor and line not in content.keys(actor["classname"]):
+                raise AssertionError(f"{path}: {name} lacks {line}")
+    world = read(map_path).split("\n{", 2)[1]
+    if '"call" "map_m05::main"' not in world or "map_m05::main" not in callbacks:
+        raise AssertionError("M05: recovered world entry changed")
+    dangling = set()
+    for name, args in entities.items():
+        if args["classname"].startswith(("monster_", "char_", "waste_char_")):
+            keys = content.keys(args["classname"])
+            if not keys or (args.get("trigger_anim") and
+                            args["trigger_anim"].lower() not in model_anims(content, keys.get("model", ""))):
+                raise AssertionError(f"M05: missing actor class or trigger animation for {name}")
+        for key, value in args.items():
+            if re.fullmatch(r"call\d*|script_\w+|\w+Func", key, re.I) and value not in callbacks:
+                raise AssertionError(f"M05: {name}.{key} calls missing function {value}")
+            if re.fullmatch(r"target\d*|triggerClosed|triggerOnOpen|bind|entityname|enemy|buddy\d*", key, re.I):
+                if value.lower() not in entities:
+                    dangling.add((name, key, value))
+    expected = {
+        ("trigger_once_120", "target", "monster_strogg_marine_15"),
+        ("squadx1", "enemy", "monster_q4x_strogg_marine_1"),
+        ("light_8861", "bind", "func_elevator_31"),
+        ("elevacall_2", "target", "func_elevator_1"),
+        ("light_8436", "target", "light_8414"),
+        ("light_9082", "target", "func_static_54028"),
+        ("clampdoortop_3", "triggerOnOpen", "discToggleTrigger_3"),
+        ("clampdoortop_3", "triggerClosed", "discToggleTrigger_3"),
+    }
+    if dangling != expected:
+        raise AssertionError(f"M05: review changed map links {sorted(dangling ^ expected)}")
+    for i in (1, 2):
+        actor = entities[f"catscan_tactical_{i}"]
+        if actor["trigger_anim"] != "bio_catscan_loop" or actor["passive"] != "1":
+            raise AssertionError("M05: scanner activation changed")
+    for i in range(1, 7):
+        if entities[f"tubemarine{i}"]["bind"] != f"transport_pod_{i}":
+            raise AssertionError("M05: conveyor passenger binding changed")
+    campaign = read(ROOT / "src/game/awakening/CampaignRepairs.inl")
+    cast = re.findall(r'\{ "((?:pl_)?tubemarine_?\d+)", "(\w+)", ([1-5]) \}', campaign)
+    captives = {n for n, v in entities.items() if v["classname"] == "char_marine_bioproc_unarmed"}
+    if len(cast) != 10 or {n for n, _, _ in cast} != captives or {v for _, _, v in cast} != set("12345"):
+        raise AssertionError("M05: check the unnamed pod cast and keep Strauss separate")
+    for name, pod, _ in cast:
+        if entities[name]["bind"] != pod or entities[name]["anim"] != "floating_tube":
+            raise AssertionError(f"M05: {name} lost its pod or pose")
+    repairs = read(ROOT / SOURCE)
+    speakers = re.findall(r'\{ "(\w+)", "(prison_painloop_\d+)", "(oq4_prison_\w+)"', repairs)
+    loops = {n: v["s_shader"] for n, v in entities.items() if v.get("s_shader", "").startswith("prison_painloop_")}
+    if {n: old for n, old, _ in speakers} != loops or len({new for _, _, new in speakers}) != 5:
+        raise AssertionError("M05: expected a different bank for each background loop")
+    screams = re.findall(r'"vo_marine[123]_agony1",[^\n]+/procedure_(\d+)\.ogg"', repairs)
+    if len(set(screams)) != 3:
+        raise AssertionError("M05: the three processing cries must be distinct")
+    for actor, line in (("pl_tubemarine_4", "strauss_muffled"), ("darnell", "darn_evlift")):
+        if content.keys(entities[actor]["classname"]).get(f"lipsync_{line}") != f"vo_{line}" or \
+                not content.has_sample(f"vo_{line}"):
+            raise AssertionError(f"M05: missing {actor}'s recorded line {line}")
+
+
+def check_m06_scenes(content: Content) -> None:
+    """Check the recovered missions, including callbacks into both retail MCC maps."""
+    source = read(ROOT / "src/game/awakening/MissionM05M06.inl")
+    retail = content.roots[1] / "scripts/maps"
+    retail_scripts = [(f"map_mcc_{i}", strip_comments(read(retail / f"mcc_{i}.script"))) for i in (1, 2)]
+    for stem, namespace, table in (("m06_mcc", "m06", "awakeningMccV3"),
+                                   ("m06_mcc_invasion", "m06b", "awakeningInvasionV4")):
+        path = content.awakening / f"maps/game/{stem}.map"
+        entities = {k.lower(): v for k, v in map_entities(path).items()}
+        script = read(content.awakening / f"scripts/maps/{stem}.script")
+        rules = source.split(f"{table}[] = {{", 1)[1].split("\n};", 1)[0]
+        for literal in re.findall(r'^\s*\{ ("(?:[^"\\]|\\.)*"),', rules, re.M):
+            anchor = json.loads(literal)
+            if script.count(anchor) != 1:
+                raise AssertionError(f"{stem}: expected one occurrence of {anchor!r}")
+        live = strip_comments(script)
+        if namespace == "m06":
+            # This orphan has neither an actor nor a destination. Fail if a
+            # revised script or a map callback actually starts it.
+            if len(re.findall(r"\bpostBriefingTarrant\b", live)) != 1:
+                raise AssertionError("MCC: review changed Tarrant scene")
+            live = re.sub(r"\bvoid\s+postBriefingTarrant\(\)\s*\{[^}]*\}", "", live)
+            if entities["mitchell_intro"]["def_persona"] != "persona_q4x_mitchell_pvt" or \
+                    content.keys("char_marine_npc_strauss_bioproc")["def_persona"] != "persona_q4x_strauss_pvt":
+                raise AssertionError("MCC: review the rescue and landing cast")
+            if "unarmed_walk" not in model_anims(content, content.keys("char_q4x_mcc_marine_tech_unarmed")["model"]):
+                raise AssertionError("MCC: missing technician walk")
+            for take in ("1", "2"):
+                if "mcc2_cin_strauss_talks"+take not in model_anims(content, "model_q4x_mcc_marine_fatigues") or \
+                        "mcc2_strauss_talks"+take not in model_anims(content, "model_mcc_chair"):
+                    raise AssertionError(f"MCC: missing paired briefing take {take}")
+        else:
+            bindings = source.split("bindings[] = {", 1)[1].split("};", 1)[0]
+            for name, old, parent in re.findall(r'\{ "(\w+)", "(\w+)", "(\w+)" \}', bindings):
+                if entities[name]["bind"] != old or parent not in entities:
+                    raise AssertionError(f"MCC invasion: review {name} binding to {parent}")
+            # These references are assembled at runtime rather than written
+            # as $entity tokens. Check every fighter and its driver as a pair.
+            lanes = re.findall(r'\bmanageFighter\(\s*"(\d+)"', live)
+            prefixes = re.findall(r'sys\.getEntity\(\s*"(\w+)"\s*\+\s*spline', live)
+            if set(lanes) != set("23456") or len(prefixes) != 7:
+                raise AssertionError("MCC invasion: review fighter routes")
+            for lane in lanes:
+                for prefix in prefixes:
+                    if prefix + lane not in entities:
+                        raise AssertionError(f"{stem}: missing {prefix}{lane}")
+        missing = set(re.findall(r"\$(\w+)", live.lower())) - entities.keys() - {"player1", "null_entity"}
+        if missing:
+            raise AssertionError(f"{stem}: missing actors or scene objects {sorted(missing)}")
+        callbacks = set()
+        for ns, text in [(namespace, live), *retail_scripts]:
+            callbacks.update(f"{ns}::{f}" for f in re.findall(r"\bvoid\s+(\w+)\s*\([^)]*\)\s*\{", text))
+        if f'"call" "{namespace}::main"' not in read(path).split("\n{", 2)[1] or f"{namespace}::main" not in callbacks:
+            raise AssertionError(f"{stem}: world callback changed")
+        # The source maps still target retired retail actors, abandoned intro
+        # relays and obsolete lights. Detect changes without reviving that cast.
+        unresolved = set()
+        for name, args in entities.items():
+            for key, value in args.items():
+                if "::" in value and value not in callbacks:
+                    raise AssertionError(f"{stem}: unresolved {name}.{key} callback {value}")
+                if re.fullmatch(r"target\d*|triggerClosed|triggerOnOpen|bind|entityname|enemy|buddy\d*", key, re.I):
+                    if value.lower() not in entities:
+                        unresolved.add((name, key, value))
+            if args["classname"].startswith(("monster_", "char_", "mcc1_char_", "mcc2_char_", "mcc_char_")):
+                keys = content.keys(args["classname"])
+                if not keys or (args.get("trigger_anim") and
+                                args["trigger_anim"].lower() not in model_anims(content, keys.get("model", ""))):
+                    raise AssertionError(f"{stem}: missing actor class or trigger animation for {name}")
+        if len(unresolved) != (32 if namespace == "m06" else 128):
+            raise AssertionError(f"{stem}: review {len(unresolved)} unresolved links in the recovered map")
+        for name, anim in re.findall(r'\baiScriptedAnim(?:Wait|Loop)?\(\s*\$(\w+),\s*"([^"]+)"', live):
+            model = content.keys(entities[name.lower()]["classname"])["model"]
+            if anim.lower() not in model_anims(content, model):
+                raise AssertionError(f"{stem}: {name} lacks {anim}")
+        for name, line in re.findall(r'\baiSpeak(?:Wait|ComlinkWait)?\(\s*\$(\w+),\s*"([^"]+)"', live):
+            actor = entities[name.lower()]
+            shader = actor.get(line) or content.keys(actor["classname"]).get(line)
+            if not shader or not content.has_sample(shader):
+                raise AssertionError(f"{stem}: missing {name}'s {line} or its sample")
+
+
+def check_prisoner_cast(campaign: str) -> dict[str, int]:
+    """Keep the rescue cast, the inert props and the two sides of every skin together."""
+    pak = ROOT / "content/baseoq4/pak3"
+    defs = read(pak / "def/openq4_prisoners.def")
+    skins = read(pak / "skins/openq4_prisoners.skin")
+    materials = read(pak / "materials/openq4_prisoners.mtr")
+    cast = {name: int(i) for name, i in re.findall(
+        r'\{ "((?:cellblock\d_prisoner|env_ragdoll_corpse_standard)_\d+)", (\d+) \}', campaign)}
+    actors = {
+        name: dict(re.findall(r'"([^"]+)"\s+"([^"]*)"', body))
+        for name, body in re.findall(r'entityDef\s+(\w+)\s*\{([^}]*)\}', defs)
+    }
+    for kind, parent in (("char", "char_marine_unarmed"), ("env", "env_ragdoll_marine_fullgear")):
+        base = actors[f"{kind}_oq4_prisoner_base"]
+        if base.get("inherit") != parent or base.get("model") != "model_oq4_prisoner":
+            raise AssertionError(f"{kind}: expected the prisoner rig on {parent}")
+        if kind == "env" and any(key.startswith(("lipsync_", "snd_")) for key in base):
+            raise AssertionError("corpse base must be silent")
+    masks = set()
+    for kind, state, count in (("char", "live", 25), ("env", "dead", 13)):
+        placed = [v for name, v in cast.items() if name.startswith("env_") == (kind == "env")]
+        if len(placed) != count or set(placed) != set(range(1, 6)):
+            raise AssertionError(f"{state} prisoner cast: expected {count} placements of all five variants")
+        heads = set()
+        for i in range(1, 6):
+            name = f"{kind}_oq4_prisoner_{i}"
+            body = actors[name]
+            if body.get("inherit") != f"{kind}_oq4_prisoner_base":
+                raise AssertionError(f"{name}: wrong prisoner base")
+            heads.add(body["def_head"])
+            if kind == "env" and any(key.startswith(("lipsync_", "snd_")) for key in body):
+                raise AssertionError(f"{name}: corpse must be silent")
+            skin = f"skins/openq4/prisoner/{state}{i}"
+            if body.get("skin") != skin:
+                raise AssertionError(f"{name}: expected skin {skin}")
+            remaps = skins.split(f"skin {skin} {{", 1)[1].split("}", 1)[0]
+            for side in ("left", "right"):
+                shader = f"models/openq4/prisoner/{state}{i}_{side}"
+                require(remaps, f"models/openq4/prisoner/{side} {shader}", skin)
+                require(materials, f"{shader}.tga", shader)
+                masks.add((pak / f"{shader}.tga").read_bytes())
+        if len(heads) != 5:
+            raise AssertionError(f"{state}: expected five distinct marine heads")
+    if len(masks) != 20:
+        raise AssertionError("expected unique asymmetric injury masks")
+    return cast
+
+
+def check_cellblock_scientist(content: "Content", entities: dict, live: str) -> None:
+    """The original cell procedure, camera reference and patient still match."""
+    if "monster_scientist_7" in entities:
+        raise AssertionError("M04 now supplies the Cellblock 2 scientist")
+    trigger = entities["turretWaveOverTrig"]
+    if trigger.get("call2") != "cellblock2_prisoners" or trigger.get("triggerFirst") != "1":
+        raise AssertionError("M04: the post-turret handoff changed")
+    work = "work_on_human3_loop"
+    camera = entities["monster_scientist_5"]
+    if camera.get("classname") != "monster_scientist" or camera.get("anim") != work:
+        raise AssertionError("M04: camera reference actor changed")
+    for function, number in (("candidCamScientist1", 5), ("cellblock2_prisoners", 7)):
+        body = re.sub(r"\s+", "", function_with_args(live, function))
+        actor = f"$monster_scientist_{number}"
+        procedure = (f'sys.trigger({actor});{actor}.becomeNonSolid();sys.wait(0.1);'
+                     f'aiScriptedAnimLoop({actor},"{work}",0);')
+        require(body, procedure, f"M04: {function} procedure")
+    if work not in model_anims(content, content.keys("monster_scientist")["model"]):
+        raise AssertionError(f"M04: missing scientist animation {work}")
+    patient = entities["func_static_54173"]
+    if patient.get("model") != "models/characters/bodies_parts/autopsy.lwo" or patient.get("origin") != "-624 -1872 494":
+        raise AssertionError("M04: check the procedure against the moved patient")
+    for name, model in (("func_static_1305", "gurney.lwo"), ("func_static_1306", "medium_01.lwo")):
+        if not entities[name].get("model", "").endswith("/" + model):
+            raise AssertionError(f"M04: changed equipment at {name}")
+
+
+def check_prison_ambience(entities: dict | None = None) -> None:
+    """Match all eight original placements and keep the procedure off the timers."""
+    source = read(ROOT / SOURCE)
+    rows = re.findall(r'\{ "(\w+)", "(prison_screamloop[12]|ambient_1shot_scream)", '
+                      r'"(oq4_prison_\w+)", (\d+), (\d+) \}', source)
+    pak = ROOT / "content/baseoq4/pak3"
+    declarations = read(pak / "sound/openq4_prison_ambience.sndshd")
+    banks = dict(re.findall(r'^sound (\w+) \{([^}]*)\}', declarations, re.M))
+    if len(rows) != 8 or len(banks) != 8 or {r[2] for r in rows} != banks.keys():
+        raise AssertionError("M04: each of the eight prison speakers needs its own bank")
+    if entities is not None:
+        original = {(name, e["s_shader"]) for name, e in entities.items()
+                    if re.search("scream|prison_pain", e.get("s_shader", ""), re.I)}
+        if original != {(r[0], r[1]) for r in rows} or entities["trigger_once_19"].get("target2") != "screamer1_1":
+            raise AssertionError("M04: the original scream sources or scientist trigger changed")
+    paths = set()
+    for name, shader, bank, wait, jitter in rows:
+        triggered = name == "screamer1_1"
+        if triggered != (shader == "ambient_1shot_scream") or triggered != (int(wait) == int(jitter) == 0):
+            raise AssertionError(f"{name}: only the scientist encounter is a triggered one-shot")
+        if entities is not None:
+            args = entities[name]
+            if (args["classname"] != "speaker" or (args.get("s_waitfortrigger") == "1") != triggered
+                    or (args.get("s_looping") == "1") == triggered or float(args.get("wait", 0))
+                    or float(args.get("random", 0))):
+                raise AssertionError(f"{name}: custom timing or activation now present")
+        samples = re.findall(r"sound/openq4/awakening/prison/\w+\.ogg", banks[bank])
+        if (len(samples) != 6 or ("no_dups" in banks[bank]) != triggered or "minSamples 6" not in banks[bank]
+                or re.search(r"\b(looping|global)\b", banks[bank])):
+            raise AssertionError(f"{bank}: expected six local one-shots with repeat protection")
+        for path in samples:
+            ogg = (pak / path).read_bytes()
+            header = ogg.find(b"\x01vorbis")
+            end = ogg.rfind(b"OggS")
+            if (path in paths or not ogg.startswith(b"OggS") or header < 0 or end <= header
+                    or ogg[header + 11] != 1 or int.from_bytes(ogg[header + 12:header + 16], "little") != 44100):
+                raise AssertionError(f"{path}: expected a dedicated mono 44.1 kHz Vorbis take")
+            paths.add(path)
+            duration = int.from_bytes(ogg[end + 6:end + 14], "little") / 44100
+            if duration <= 0 or (not triggered and duration >= int(wait) - int(jitter)):
+                raise AssertionError(f"{path}: invalid duration or tail overlaps the next possible cry")
+
+
+def check_prison_scenes(content: "Content", entities: dict, live: str) -> None:
+    """Review the entire recovered level, including references outside the main script."""
+    names = {name.lower() for name in entities}
+    missing = set(re.findall(r"\$(\w+)", live.lower())) - names
+    expected = {
+        "player1",  # supplied by the game
+        "repbot_1", "cb_1_lwr_pos_1", "cb_1_upr_pos_1", "gunner_3_tobridge",  # earlier repairs
+        "item_objectivefailed_3", "monster_scientist_7",
+        "cinematic_endlevel_mitchell", "cinematic_endlevel_tolson", "deckard_cine_endlevel_pos_1",
+        "mitchell_cine_endlevel_pos_1", "tolson_cine_endlevel_pos_1",
+    }
+    if missing != expected:
+        raise AssertionError(f"M04: review changed script references {sorted(missing ^ expected)}")
+    functions = set(re.findall(r"\bvoid\s+(\w+)\s*\([^)]*\)\s*\{", live))
+    dangling = set()
+    for name, args in entities.items():
+        for key, value in args.items():
+            if re.fullmatch(r"call\d*|(?:spawn_)?script_\w+", key, re.I) and value not in functions:
+                raise AssertionError(f"M04: {name}.{key} calls missing function {value}")
+            if re.fullmatch(r"target\d*|triggerOpened\d*|spawn_target|cameraTarget|bind|tether_target|entityname", key, re.I):
+                if value.lower() not in names:
+                    dangling.add((name, key, value))
+    known = {
+        ("trigger_once_83", "target3", "monster_scientist_3"),
+        ("transfer_room_counter", "target", "trigger_relay_23"),
+        ("tactical_secRoom_1", "target", "trigger_once_133"),
+        ("turretWaveSpawnerBig", "target", "spawner2_pos_7"),
+    }
+    for door in ("entry_door_3", "entry_door_6"):
+        known.add((door, "triggerOpened", "monster_tactical_blaster_2"))
+        known.add((door, "triggerOpened2", "monster_tactical_mgun_3"))
+    if dangling != known:
+        raise AssertionError(f"M04: review changed map links {sorted(dangling ^ known)}")
+
+    for name, key, value in (
+        ("trigger_relay_32", "call2", "scientistLeavesRoom"),
+        ("trigger_once_19", "call2", "scientistComesOut"),
+        ("scientist_moveTo_2", "origin", "1088 -1280 502"),
+        ("monster_scientist_2", "target", "transfer_room_counter"),
+        ("transfer_room_counter", "count", "2"),
+        ("trigger_hurt_2", "def_damage", "damage_crush"),
+        ("trigger_hurt_2", "playerOnly", "0"),
+        ("monster_q4x_tank_1", "script_death", "enableExitLift"),
+        ("exit_lift", "gui", "guis/movers/strogg/activate_lift.gui"),
+        ("exit_lift", "target", "trigger_relay_38"),
+        ("trigger_relay_38", "target", "target_endlevel_1"),
+        ("camera_cine_levelEnd_1", "bind", "exit_lift"),
+        ("camTarget_cine_levelEnd_1", "bind", "exit_lift"),
+        ("target_endlevel_1", "nextMap", "game/m05_bio"),
+    ):
+        if entities[name].get(key) != value:
+            raise AssertionError(f"M04: changed scene anchor {name}.{key}")
+    for actor in ("grunt_dragger_1", "grunt_dragee"):
+        if entities[actor]["anim"] != "pr_drag_marine" or entities[actor]["origin"] != "1160 -1272 496":
+            raise AssertionError(f"M04: changed drag take {actor}")
+    dialogue = read(content.awakening / "scripts/maps/m04_prison_vo.script")
+    if not re.search(r"VO_dek_taktube\b.*VO_strauss_muff\b.*VO_tak_hangmom\b", dialogue, re.S):
+        raise AssertionError("M04: transfer dialogue order changed")
+    if content.keys(entities["strauss"]["classname"]).get("lipsync_strauss_muff") != "vo_strauss_muff":
+        raise AssertionError("M04: Strauss no longer has the muffled reply")
+    require(live, 'aiScriptedAnimWait( $cinematic_endLevel_dekard, "point_down", 4, 0);', "M04 lift signal")
+
+
 def check_m04_revision4(content: "Content") -> None:
     """Each repair still meets the content it was written for."""
     script = read(content.awakening / M04_SCRIPT).replace("\r\n", "\n")
@@ -813,6 +1176,118 @@ def check_m04_revision4(content: "Content") -> None:
     posed = re.findall(r'"classname" "char_marine_unarmed"[^}]*?"on_activate" "(\w+)"', text)
     if len([pose for pose in posed if pose in M04_POSES]) < 20:
         raise AssertionError(f"{M04_MAP}: fewer posed prisoners than revision 4 was written for")
+    cast = check_prisoner_cast(read(ROOT / "src/game/awakening/CampaignRepairs.inl"))
+    entities = map_entities(content.awakening / f"{M04_MAP}.map")
+    check_cellblock_scientist(content, entities, live)
+    check_prison_ambience(entities)
+    check_prison_scenes(content, entities, live)
+    prisoners = {n for n in entities if re.fullmatch(r"cellblock\d_prisoner_\d+", n)}
+    if prisoners != {n for n in cast if n.startswith("cellblock")}:
+        raise AssertionError("M04: prisoner placements no longer match the cast")
+    rescued = {n for n in prisoners if n.startswith("cellblock1_")}
+    evacuated = read(ROOT / SOURCE).split("bool Awakening_PrisonEvacuated(", 1)[1].split("\n}", 1)[0]
+    if (rescued != set(re.findall(r'"(cellblock1_prisoner_\d+)"', evacuated))
+            or rescued != set(re.findall(r'\$(cellblock1_prisoner_\d+)\.remove\(\)', live))):
+        raise AssertionError("M04: room ambience must wait for the six scripted departures")
+    for grid, count in (("CB1", 12), ("CB2", 24)):
+        for i in range(1, count + 1):
+            name = f"{grid}_grid_{i}"
+            field = entities[name]
+            if field["classname"] != "func_static" or field.get("solid") != "1" or field.get("model") != name:
+                raise AssertionError(f"{name}: review prisoner conversation through this grid")
+    for name in cast:
+        args = entities[name]
+        expected = "char_marine_unarmed" if name.startswith("cellblock") else "env_ragdoll_corpse_standard"
+        if args["classname"] != expected or {"skin", "def_head", "model"} & args.keys():
+            raise AssertionError(f"{name}: map now supplies its own actor or appearance")
+        if name.startswith("cellblock") and args.get("on_activate") not in (
+                "ad_wounded_on_knee_loop", "waving_down_tram", "lay_loop_2a", "idle_sitting_2"):
+            raise AssertionError(f"{name}: unknown activation pose")
+        if name in prisoners and args.get("undying" if name in rescued else "noDamage") != "1":
+            raise AssertionError(f"{name}: review the map's protection during captivity and escape")
+    for clip in ("wounded_loop", "lay_loop_1a", "weaponless_run"):
+        require(read(content.roots[1] / f"models/characters/marine/{clip}.md5anim"), "numJoints 62", clip)
+
+
+def check_m07_scenes(content: Content) -> None:
+    """Audit all three installed race maps and the script inputs to the v4 repairs."""
+    for shot in ("01", "02"):
+        original = f"sound/strogg/turrets/network_turretfire{shot}"
+        alternate = f"sound/strogg/turrets/convoy_turretfire{shot}.ogg"
+        if original not in content.sounds.get("strogg_flyer_fire", ""):
+            raise AssertionError(f"M07: review fighter muzzle flash {shot}")
+        if not any(content.playable(original+ext) for ext in (".ogg", ".wav", ".roq")) and not content.playable(alternate):
+            raise AssertionError(f"M07: missing fighter gunfire {shot}")
+    # These names occur only in leftover bindings, copied tethers or
+    # effect/removal targets. Flag any change to that inventory for review.
+    leftovers = {
+        "m07_race": {"convoy_char_marine_front", "movingCamTarget"},
+        "m07_race1": {"func_fx_roofexplosion_25", *(f"ai_tether_radius_c_{i}" for i in range(8, 12))},
+        "m07_race2": {"vents_low_south", *(f"func_static_551{i:02}" for i in (5, 9, 11, 17, 21, 23))},
+    }
+    for stem, unused in (
+        ("m07_race", ("rollerBallOut", "takeSplineUpPipes")),
+        ("m07_race1", ()),
+        ("m07_race2", ("trenchFlyThrough01", "trenchFlyThrough02", "trenchFlyThrough03",
+                       "move_trench_gates02", "lockTrenchGates_1")),
+    ):
+        path = content.awakening / f"maps/game/{stem}.map"
+        actors = {n.lower(): a for n, a in map_entities(path).items()}
+        unresolved = {v for a in actors.values() for k, v in a.items()
+                      if re.fullmatch(r"target\d*|bind", k) and v.lower() not in actors}
+        if unresolved != leftovers[stem]:
+            raise AssertionError(f"{stem}: review changed map links {sorted(unresolved ^ leftovers[stem])}")
+        script = strip_comments(read(path.with_suffix(".script")))
+        functions = set(re.findall(r"\bvoid\s+(\w+)\s*\(", script))
+        callbacks = {v for a in actors.values() for k, v in a.items() if k in ("call", "call2", "call_spawned", "script_death")}
+        supplied = {"bomberExplode_3", "bomberExplode_4"} if stem == "m07_race1" else set()
+        if callbacks - functions != supplied:
+            raise AssertionError(f"{stem}: review race callbacks {sorted(callbacks - functions)}")
+        # Discard only uncalled leftovers from deleted sections of the course.
+        for name in unused:
+            if name in callbacks or len(re.findall(rf"\b{name}\b", script)) != 1:
+                raise AssertionError(f"{stem}: review previously unused function {name}")
+            script = re.sub(rf"\bvoid\s+{name}\(\)\s*\{{[^}}]*\}}", "", script)
+        spawned = {a["spawn_name"].lower() for a in actors.values() if "spawn_name" in a}
+        refs = set(re.findall(r"\$(\w+)", script.lower()))
+        missing = refs - actors.keys() - spawned - {"null_entity", "nullentity", "player1"}
+        if missing:
+            raise AssertionError(f"{stem}: missing race entities {sorted(missing)}")
+        for shader in re.findall(r'\bradioChatterPlay(?:Wait)?\s*\(\s*\$\w+,\s*"([^"]+)"', script):
+            if not content.has_sample(shader):
+                raise AssertionError(f"{stem}: missing radio sample for {shader}")
+        anims = re.findall(r'\baiScriptedAnim(?:Loop|Wait)?\s*\(\s*\$(\w+),\s*"([^"]+)"', script)
+        for name, actor in actors.items():
+            if "def_spawn" in actor and not content.keys(actor["def_spawn"]):
+                raise AssertionError(f"{stem}: unknown spawn class on {name}")
+            if actor["classname"].startswith(("monster_", "char_")):
+                if not content.keys(actor["classname"]):
+                    raise AssertionError(f"{stem}: unknown actor class on {name}")
+                anims.extend((name, actor[k]) for k in ("trigger_anim", "on_activate") if k in actor)
+        for name, anim in anims:
+            actor = actors[name.lower()]
+            model = content.keys(actor["classname"]).get("model", "")
+            if anim.lower() not in model_anims(content, model):
+                raise AssertionError(f"{stem}: {name} cannot play {anim}")
+        if stem == "m07_race1":
+            targets = {v.lower() for a in actors.values() for k, v in a.items() if re.fullmatch(r"target\d*", k)}
+            for relay, first, second in (("trigger_once_36", 8, 11), ("trigger_relay_11", 9, 10)):
+                if [actors[relay][k] for k in ("target", "target1")] != [f"ai_tether_radius_{i}" for i in (first, second)]:
+                    raise AssertionError(f"{stem}: review the two bay waves at {relay}")
+            for trigger, key, existing, extra in (
+                ("37", "call", "lockBayDoorTeam1", "trigger_relay_11"),
+                ("67", "target", "monster_turret_flying_c_13", "monster_strogg_marine_9"),
+                ("57", "target", "monster_turret_flying_c_16", "monster_turret_flying_c_17"),
+                ("51", "target2", "monster_turret_flying_c_18", "monster_turret_flying_c_19"),
+            ):
+                if actors[f"trigger_once_{trigger}"].get(key) != existing or extra not in actors or extra in targets:
+                    raise AssertionError(f"{stem}: review bay activation of {extra}")
+        if stem == "m07_race2":
+            for i in range(4, 10):
+                if actors[f"trenchflyer_{i:02}"].get("bind") != f"trenchFlyerMover_{i:02}":
+                    raise AssertionError(f"{stem}: broken trench flight {i}")
+            if actors["trigger_once_160"].get("call") != "beginBomberRun_3" or "takMovesAhead_2" in callbacks:
+                raise AssertionError(f"{stem}: review Tak's middle pass")
 
 
 def check_m07_riders(content: "Content") -> None:
@@ -938,10 +1413,10 @@ def check_m09_finale(awakening: Path) -> None:
 
 def function_with_args(script: str, name: str) -> str:
     """The body of a script function, whatever its parameter list."""
-    body = re.search(r"\nvoid " + name + r"\([^)]*\)\s*\{(.*?)\n\}", script, re.S)
+    body = re.search(r"^([ \t]*)void " + re.escape(name) + r"\([^)]*\)\s*\{(.*?)^\1\}", script, re.S | re.M)
     if not body:
         raise AssertionError(f"no script function {name}")
-    return body.group(1)
+    return body.group(2)
 
 
 def map_entities(path: Path) -> dict[str, dict[str, str]]:
@@ -1074,7 +1549,10 @@ def check_content(tables: dict[str, list[tuple[str, ...]]], awakening: Path, ret
     check_m09_finale(awakening)
     content = Content(awakening, retail)
     check_m05_revision3(content)
+    check_m05_scenes(content)
+    check_m06_scenes(content)
     check_m04_revision4(content)
+    check_m07_scenes(content)
     check_m07_riders(content)
     check_m09_taunts(content)
 
@@ -1170,7 +1648,7 @@ def check_content(tables: dict[str, list[tuple[str, ...]]], awakening: Path, ret
             raise AssertionError(f"speech: '{declared}' is on disk; the row for '{speech}' is obsolete")
         if content.has_sample(speech):
             raise AssertionError(f"speech: '{speech}' is declared with a sample; the row is obsolete")
-        if not content.playable(sample):
+        if not content.playable(sample) and not (ROOT / "content/baseoq4/pak3" / sample).is_file():
             raise AssertionError(f"speech: the recording '{sample}' is not in the content")
         if lip_sync.lower() not in lipsyncs:
             raise AssertionError(f"speech: no lip-sync declaration '{lip_sync}'")

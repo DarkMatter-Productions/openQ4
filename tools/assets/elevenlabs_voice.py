@@ -3,14 +3,15 @@
 
 The lines, their voices and the voice profiles live in
 docs/dev/voice-generation-lines.json; docs/dev/voice-generation-breakdown.md
-explains them. Everything this tool writes goes under .tmp/voice/<voice>/ and
-nothing is installed: a chosen take is integrated by hand.
+explains them. Work files go under .tmp/voice/<voice>/. Only install writes
+the chosen takes and declarations into the content packs.
 
   python tools/assets/elevenlabs_voice.py list   --voice valkaryne
   python tools/assets/elevenlabs_voice.py voice  --voice strauss [--voice-id ID]
   python tools/assets/elevenlabs_voice.py design --voice valkaryne [--seed N] [--previews-only]
   python tools/assets/elevenlabs_voice.py create --voice valkaryne --preview <generated_voice_id> [--name NAME]
   python tools/assets/elevenlabs_voice.py speak  --voice valkaryne [--takes 3] [--only ID ...] [--dry-run]
+  python tools/assets/elevenlabs_voice.py speak  --voice prisoners --takes 1 --sfx
   python tools/assets/elevenlabs_voice.py align  --voice darnell [--only ID ...] [--all-takes]
   python tools/assets/elevenlabs_voice.py process --voice valkaryne [--input DIR] [--only ID ...] [--all-takes]
   python tools/assets/elevenlabs_voice.py install --voice valkaryne [--awakening DIR]
@@ -27,7 +28,7 @@ take, and install writes a lip-sync declaration per line whose mouth shapes are
 the original line's, retimed to the new take's words.
 
 voice records a voice id the user supplies and refuses one the account lists as
-cloned: openQ4 voices are designed.
+cloned. Ensembles list their stock and project-designed voices by name and category.
 
 design, create and speak call the API and spend the account's credits; they
 read the key from ELEVENLABS_API_KEY, or else from the file
@@ -296,11 +297,26 @@ def cmd_speak(args) -> None:
         return
     state = out_dir(args.voice) / "voice.json"
     voice_id = args.voice_id or (json.loads(state.read_text())["voice_id"] if state.exists() else None)
-    if speech and not voice_id:
+    cast = {}
+    if speech and profile.get("cast"):
+        # Never silently substitute a namesake from a different category.
+        voices = request("GET", "/v1/voices")["voices"]
+        for name in {line["speaker"] for line in speech}:
+            category = profile["cast"][name]
+            if category not in ("premade", "generated"):
+                sys.exit(f"unsupported cast category: {category}")
+            matches = [v["voice_id"] for v in voices if v["category"] == category and
+                       (v["name"].split(" - ")[0] if category == "premade" else v["name"]) == name]
+            if len(matches) != 1:
+                sys.exit(f"expected one {category} voice named {name}, found {len(matches)}")
+            cast[name] = matches[0]
+    if speech and not voice_id and not cast:
         sys.exit("no voice id: run create, or pass --voice-id")
     rate = int(args.format.split("_")[1])
     dry = out_dir(args.voice) / "dry"
     for l in speech:
+        if cast:
+            voice_id = cast[l["speaker"]]
         for take in range(args.takes):
             path = dry / f"{l['id']}.take{take}.wav"
             if path.exists() and not args.force:
@@ -308,7 +324,7 @@ def cmd_speak(args) -> None:
             body = {"text": l["text"], "model_id": args.model or profile.get("tts_model", "eleven_v3"),
                     # a line may loosen or tighten the profile's settings (Navajas's rage: lower stability)
                     "voice_settings": {**profile.get("voice_settings", {}), **l.get("voice_settings", {})},
-                    "seed": args.seed + take}
+                    "seed": (args.seed if args.seed is not None else l.get("seed", 1000)) + take}
             if profile.get("visemes"):
                 # word timings for the lip sync: character times in the returned audio
                 result = request("POST", f"/v1/text-to-speech/{voice_id}/with-timestamps", body,
@@ -328,7 +344,7 @@ def cmd_speak(args) -> None:
             if path.exists() and not args.force:
                 continue
             body = {"text": l["text"], "duration_seconds": l.get("duration_seconds"),
-                    "loop": bool(l.get("loop")), "prompt_influence": 0.5,
+                    "loop": bool(l.get("loop")), "prompt_influence": profile.get("prompt_influence", 0.5),
                     "model_id": profile.get("sfx_model", "eleven_text_to_sound_v2")}
             data = request("POST", "/v1/sound-generation", body,
                            {"output_format": "wav_" + args.format.split("_")[1]}, expect_json=False)
@@ -1036,15 +1052,21 @@ def cmd_install_announcer(args, profile: dict, lines: list[dict]) -> None:
 
 
 def cmd_install(args) -> None:
-    """Copy the processed takes into pak0 and declare them as oq4_<shader>."""
+    """Install the processed takes and declare them as oq4_<shader>."""
     import re
     profile, lines = load(args.voice)
     if profile.get("install") == "announcer":
         cmd_install_announcer(args, profile, lines)
         return
+    if profile.get("install") == "prison_ambience":
+        # The distant answers and room responses are mixed into each cue.
+        from awakening_prison_ambience import main as install_ambience
+        install_ambience()
+        return
     awakening = Path(args.awakening) if args.awakening else ROOT / ".home" / "q4xbase"
-    shaders = original_shaders(awakening)
-    if not shaders:
+    mix = profile.get("mix")
+    shaders = {} if mix else original_shaders(awakening)
+    if not shaders and not mix:
         sys.exit(f"no Awakening sound declarations under {awakening}: give --awakening")
     processed = out_dir(args.voice) / "processed"
     groups: dict[str, list[dict]] = {}
@@ -1054,6 +1076,15 @@ def cmd_install(args) -> None:
     declarations = []
     for shader, members in groups.items():
         body = shaders.get(shader.lower())
+        if mix:
+            # New performances with no corresponding alpha sound declaration.
+            sfx = members[0].get("kind") == "sfx"
+            body = "\n".join(mix["sfx" if sfx else "speech"])
+            if not sfx:
+                if "volume_db" in members[0]:
+                    body = re.sub(r"(?m)^volumeDb .+$", f'volumeDb {members[0]["volume_db"]}', body)
+                caption = members[0]["caption"].replace('"', "'")
+                body += f'\ndescription "<{mix["speaker"]}:> {caption}"'
         like = members[0].get("like")
         if body is None and like:
             # an openQ4 original line, which the content never declared: the
@@ -1118,12 +1149,16 @@ def cmd_install(args) -> None:
               f"// tools/assets/elevenlabs_voice.py, which writes this file (install).\n"
               f"// Each oq4_<name> replaces the Awakening's <name> while {cvar} is 1;\n"
               f"// distances, volume and captions are the original declarations'.\n")
+    if profile.get("cast"):
+        header = ("// Original openQ4 performances generated with ElevenLabs.\n"
+                  "// See docs/dev/voice-generation-lines.json and tools/assets/elevenlabs_voice.py.\n")
     out = PACK / "sound" / f"openq4_{args.voice}.sndshd"
     out.write_text(header + "\n" + "\n\n".join(declarations) + "\n", encoding="ascii", newline="\n")
     # Captions: the originals take theirs from a lip-sync declaration named like
     # the shader. A single-sample shader's authored caption is subtitle/<shader>.
     lipsyncs, visemes = {}, {}
-    for path in sorted((awakening / "lipsync").glob("*.lipsync")):
+    originals = [] if mix else sorted((awakening / "lipsync").glob("*.lipsync"))
+    for path in originals:
         text = path.read_text(encoding="cp1252", errors="replace")
         for match in re.finditer(r"^\s*lipSync\s+(\S+)\s*\{(.*?)^\s*\}", text, re.M | re.S):
             said = re.search(r'\btext\s+"([^"]*)"', match.group(2))
@@ -1192,7 +1227,7 @@ def main() -> int:
             p.add_argument("--force", action="store_true")
         if name == "speak":
             p.add_argument("--takes", type=int, default=3)
-            p.add_argument("--seed", type=int, default=1000)
+            p.add_argument("--seed", type=int, help="override line seeds (otherwise 1000 for unseeded lines)")
             p.add_argument("--model")
             p.add_argument("--voice-id")
             p.add_argument("--format", default="pcm_24000",

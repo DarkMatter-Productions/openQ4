@@ -1,0 +1,422 @@
+// Captions for sound/openq4_prisoners.sndshd: the original lines' text,
+// written by tools/assets/elevenlabs_voice.py (install).
+
+lipSync oq4_prisoner1_call
+{
+	text		"Open the damn cage! Let me OUT!"
+	visemes	"english"	"x9a <open> AA5q p6q EH6q n5q <the> t4q h5q EH4q <damn> d6q AE6q m7q n6q <cage> k14q AE15q g14q EH14q x55a <ah> AE31q h30q <let> l4q EH4q t4q <me> m14q EH14q <out> AA16q AH15q t16q x28a <ha> h11q AE11q x29a <ha> h13q AE13q x27a "
+}
+
+lipSync oq4_prisoner1_wait
+{
+	text		"Can't feel my hands..."
+	visemes	"english"	"x10a <ha> h24q AE23q x72a <cant> k6q AE5q n6q t6q <feel> f9q EH10q l9q <my> m7q IY7q <hands> h12q AE12q n12q d12q s12q "
+}
+
+lipSync oq4_prisoner1_distress
+{
+	text		"Help!"
+	visemes	"english"	"x9a <heeelp> h26q EH27q l27q p27q x27a "
+}
+
+lipSync oq4_prisoner1_mutter
+{
+	text		"One more crack at 'em. Just one."
+	visemes	"english"	"x9a <one> AA2q n2q EH2q <more> m6q AA5q r6q EH6q <crack> k6q r6q AE6q k5q k6q <at> AE7q t7q <em> EH5q m4q x59a <just> j5q AH5q s6q t5q <one> AA11q n11q EH11q x20a "
+}
+
+lipSync oq4_prisoner1_alarm
+{
+	text		"Friendly! FRIENDLY!"
+	visemes	"english"	"x13a <friendly> f4q r5q IH4q EH4q n5q d4q l5q IY4q x28a <friendly> f7q r7q IH6q EH7q n7q d6q l7q IY7q x32a "
+}
+
+lipSync oq4_prisoner1_panic
+{
+	text		"Shoot the bastard!"
+	visemes	"english"	"x18a <shoot> s7q h6q AA7q t7q <the> t4q h5q EH4q <bastard> b9q AE8q s9q t8q AE8q r9q d8q x50a "
+}
+
+lipSync oq4_prisoner1_reply1
+{
+	text		"You gotta get this damn grid down."
+	visemes	"english"	"x7a <you> IY6q AA5q AH6q <gotta> g6q AA7q t6q AE7q <get> g7q EH8q t7q <this> t5q h6q IH5q s6q <damn> d10q AE10q m10q n10q <grid> g12q r12q IH12q d12q <down> d17q AA16q w17q n16q x58a <ha> h30q AE29q x36a "
+}
+
+lipSync oq4_prisoner1_reply2
+{
+	text		"Give me a gun. I'll walk."
+	visemes	"english"	"x9a <ha> h36q AE36q <give> g5q IH4q v5q EH5q <me> m7q EH7q <a> AE9q <gun> g13q AH13q n13q x38a <ill> IH13q l14q <walk> w17q AE17q l18q k17q "
+}
+
+lipSync oq4_prisoner1_reply3
+{
+	text		"Those are my guys on the floor."
+	visemes	"english"	"x12a <those> t1q h1q AA1q s1q EH1q <are> AE3q r3q EH3q <my> m9q IY9q <guys> g8q AH8q IY9q s8q <on> AA4q n3q <the> t11q h11q EH11q <floor> f8q l9q AA8q r9q x27a "
+}
+
+lipSync oq4_prisoner1_pain1
+{
+	text		"[Grunts]"
+	visemes	"english"	"x13a <agh> AE13q g12q h12q x32a "
+}
+
+lipSync oq4_prisoner1_pain2
+{
+	text		"[Cries out]"
+	visemes	"english"	"x11a <aaaagh> AE35q g36q h35q x30a "
+}
+
+lipSync oq4_prisoner1_death
+{
+	text		"[Chokes]"
+	visemes	"english"	"x10a <uh> AH18q h17q x27a <ah> AE18q h18q x46a <ah> AE23q h23q x57a "
+}
+
+lipSync oq4_prisoner1_free
+{
+	text		"Ha! I'm clear!"
+	visemes	"english"	"x8a <ha> h14q AE15q x27a <im> IH9q m10q <clear> k5q l4q EH5q AE5q r5q x26a "
+}
+
+lipSync oq4_prisoner1_escape
+{
+	text		"Outta my way!"
+	visemes	"english"	"x99a x22a <outta> AA10q AH11q t11q AE11q <my> m6q IY5q <way> w7q AE6q IY7q x99a x12a "
+}
+
+lipSync oq4_prisoner2_call
+{
+	text		"MEDIC! I need a medic in here!"
+	visemes	"english"	"x8a <medic> m13q EH12q d13q IH12q k13q x17a <ha> h24q AE23q <i> IH11q <need> n10q EH10q d10q <a> AE13q <medic> m9q EH8q d9q IH8q k9q <in> IH9q n9q <here> h11q EH11q r10q EH11q "
+}
+
+lipSync oq4_prisoner2_wait
+{
+	text		"Stay with me, son. Stay with me."
+	visemes	"english"	"x8a <stay> s3q t2q AE3q IY2q <with> w5q IH6q t5q h5q <me> m6q EH7q x18a <son> s18q AA18q n17q x99a x7a <stay> s6q t6q AE6q IY6q <with> w8q IH8q t8q h8q <me> m9q EH9q x31a "
+}
+
+lipSync oq4_prisoner2_distress
+{
+	text		"It hurts... It hurts so bad..."
+	visemes	"english"	"x10a <oh> AA37q h37q x36a <it> IH12q t11q <hurts> h12q AH13q r12q t13q s12q x49a <it> IH12q t12q <hurts> h8q AH7q r8q t7q s8q <so> s19q AA19q <bad> b24q AE24q d25q "
+}
+
+lipSync oq4_prisoner2_mutter
+{
+	text		"Easy now. Easy..."
+	visemes	"english"	"x6a <easy> EH4q AE4q s5q IY4q <now> n49q AA49q w49q x93a <easy> EH15q AE15q s15q IY15q x29a "
+}
+
+lipSync oq4_prisoner2_alarm
+{
+	text		"Get down!"
+	visemes	"english"	"x5a <get> g6q EH5q t6q <down> d11q AA11q w12q n11q x20a "
+}
+
+lipSync oq4_prisoner2_panic
+{
+	text		"Hold your fire! We've got wounded!"
+	visemes	"english"	"x7a <hold> h2q AA2q l2q d2q <your> IY6q AA6q AH6q r6q <fire> f9q IH9q r9q EH9q x15a <weve> w5q EH4q v5q EH4q <got> g15q AA16q t15q <wounded> w9q AA8q AH8q n9q d8q EH9q d8q "
+}
+
+lipSync oq4_prisoner2_reply1
+{
+	text		"Lost two more this morning."
+	visemes	"english"	"x5a <lost> l5q AA5q s4q t5q <two> t12q w13q AA12q <more> m13q AA12q r13q EH12q <this> t11q h10q IH10q s11q <morning> m15q AA15q r15q n16q IH15q n15q g15q "
+}
+
+lipSync oq4_prisoner2_reply2
+{
+	text		"Give 'em my water. I can wait."
+	visemes	"english"	"x6a <give> g6q IH6q v6q EH6q <em> EH10q m10q <my> m7q IY7q <water> w5q AE6q t5q EH6q r5q x99a x99a x11a <i> IH14q <can> k8q AE7q n8q <wait> w8q AE8q IH8q t8q x28a "
+}
+
+lipSync oq4_prisoner2_reply3
+{
+	text		"You get my boys home, Marine."
+	visemes	"english"	"x7a <you> IY3q AA4q AH4q <get> g11q EH12q t12q <my> m13q IY13q <boys> b11q AA10q IY11q s10q <home> h11q AA11q m10q EH11q <marine> m6q AE7q r6q IH6q n6q EH7q x18a "
+}
+
+lipSync oq4_prisoner2_pain1
+{
+	text		"[Groans]"
+	visemes	"english"	"x6a <ugh> AH20q g20q h21q x17a "
+}
+
+lipSync oq4_prisoner2_pain2
+{
+	text		"[Coughs in pain]"
+	visemes	"english"	"x6a <ah> AE30q h30q x19a <uh> AH14q h14q x19a <uh> AH27q h27q "
+}
+
+lipSync oq4_prisoner2_death
+{
+	text		"[Gasps]"
+	visemes	"english"	"x5a <ha> h20q AE19q <ah> AE26q h27q x33a <ha> h28q AE28q x22a "
+}
+
+lipSync oq4_prisoner2_free
+{
+	text		"Wounded first. Move!"
+	visemes	"english"	"x7a <wounded> w7q AA7q AH7q n7q d8q EH7q d7q <first> f5q IH4q r5q s5q t5q x36a <move> m10q AA9q v10q EH10q x23a "
+}
+
+lipSync oq4_prisoner2_escape
+{
+	text		"On my feet. Go."
+	visemes	"english"	"x5a <on> AA5q n4q <my> m11q IY11q <feet> f16q EH17q t16q x36a <go> g20q AA20q "
+}
+
+lipSync oq4_prisoner3_call
+{
+	text		"Somebody! Anybody?"
+	visemes	"english"	"x7a <ha> h17q AE17q <somebody> s13q AA13q m13q EH13q b13q AA13q d13q IY13q x29a <ha> h20q AE19q x16a <anybody> AE14q n14q IY14q b14q AA14q d14q IY14q "
+}
+
+lipSync oq4_prisoner3_wait
+{
+	text		"Make it stop! Please... make it stop."
+	visemes	"english"	"x8a <make> m6q AE5q k6q EH6q <it> IH2q t3q x25a <stop> s12q t11q AA12q p12q x99a x9a <please> p13q l13q EH14q AE13q s14q EH13q x99a x29a <make> m3q AE3q k2q EH3q <it> IH13q t13q <stop> s14q t15q AA14q p14q x32a "
+}
+
+lipSync oq4_prisoner3_distress
+{
+	text		"Don't let them take me back."
+	visemes	"english"	"x6a <dont> d4q AA5q n4q t4q <let> l9q EH8q t9q <them> t7q h7q EH6q m7q <take> t7q AE7q k7q EH7q <me> m11q EH12q <back> b12q AE13q k13q k13q "
+}
+
+lipSync oq4_prisoner3_mutter
+{
+	text		"No... no, no, no."
+	visemes	"english"	"x6a <no> n45q AA44q x29a <no> n53q AA53q <no> n7q AA7q x17a <no> n25q AA24q "
+}
+
+lipSync oq4_prisoner3_alarm
+{
+	text		"Keep it away from me!"
+	visemes	"english"	"x6a <ah> AE26q h27q <keep> k9q EH10q p9q <it> IH7q t7q <away> AE11q w11q AE12q IY11q <from> f6q r6q AA6q m6q <me> m23q EH22q "
+}
+
+lipSync oq4_prisoner3_panic
+{
+	text		"They're coming back!"
+	visemes	"english"	"x6a <theyre> t3q h2q EH3q IY2q r2q EH3q <coming> k6q AA6q m6q IH6q n6q g6q <back> b9q AE8q k8q k8q x23a "
+}
+
+lipSync oq4_prisoner3_reply1
+{
+	text		"You can see me, right?"
+	visemes	"english"	"x6a <you> IY3q AA3q AH2q <can> k9q AE9q n9q <see> s15q EH14q <me> m15q EH14q x24a <right> r10q IH9q g9q h10q t9q "
+}
+
+lipSync oq4_prisoner3_reply2
+{
+	text		"Please, don't go. I'll be quiet."
+	visemes	"english"	"x20a <please> p1q l1q EH1q AE1q s1q EH1q x15a <dont> d8q AA7q n7q t8q x16a <go> g14q AA15q x85a <ill> IH39q l39q <be> b2q EH3q x14a <quiet> k16q AH16q IH16q EH15q t16q x26a "
+}
+
+lipSync oq4_prisoner3_reply3
+{
+	text		"They were awake when they cut 'em."
+	visemes	"english"	"x6a <they> t1q h2q EH1q IY1q <were> w6q EH6q r6q EH6q <awake> AE10q w10q AE10q k10q EH9q <when> w5q h4q EH5q n5q <they> t5q h5q EH6q IY5q <cut> k8q AH9q t8q <em> EH7q m7q x31a "
+}
+
+lipSync oq4_prisoner3_pain1
+{
+	text		"[Yelps]"
+	visemes	"english"	"x6a <ah> AE19q h19q x32a "
+}
+
+lipSync oq4_prisoner3_pain2
+{
+	text		"[Screams]"
+	visemes	"english"	"x6a <aah> AE34q h35q x40a "
+}
+
+lipSync oq4_prisoner3_death
+{
+	text		"[Gasps]"
+	visemes	"english"	"x7a <ha> h14q AE14q x19a <ah> AE17q h17q x82a <ha> h43q AE44q x20a "
+}
+
+lipSync oq4_prisoner3_free
+{
+	text		"Oh God, thank you!"
+	visemes	"english"	"x10a <oh> AA9q h8q <god> g17q AA18q d17q x61a <thank> t10q h9q AE10q n9q k10q <you> IY12q AA13q AH12q "
+}
+
+lipSync oq4_prisoner3_escape
+{
+	text		"Wait! Wait for me!"
+	visemes	"english"	"x7a <wait> w8q AE7q IH8q t7q x39a <wait> w5q AE6q IH5q t5q <for> f10q AA9q r10q <me> m18q EH17q "
+}
+
+lipSync oq4_prisoner4_call
+{
+	text		"[Laughs] Hey! Over here!"
+	visemes	"english"	"x6a <ha> h12q AE13q <ha> h12q AE11q <ha> h18q AE17q <hey> h13q EH12q IY13q <over> AA9q v8q EH9q r9q <here> h15q EH15q r16q EH15q x23a <ha> h16q AE17q <ha> h13q AE12q <ha> h13q AE13q <ha> h13q AE14q <ha> h13q AE13q <ha> h18q AE18q x46a "
+}
+
+lipSync oq4_prisoner4_wait
+{
+	text		"One, two, three... I counted him twice."
+	visemes	"english"	"x5a <one> AA2q n2q EH3q x24a <two> t29q w29q AA28q x21a <three> t11q h10q r10q EH10q x41a <i> IH17q x31a <counted> k6q AA5q AH6q n5q t6q EH5q d6q <him> h7q IH6q m7q <twice> t10q w10q IH11q k10q EH10q "
+}
+
+lipSync oq4_prisoner4_distress
+{
+	text		"[Laughs, then sobs]"
+	visemes	"english"	"x5a <ha> h11q AE10q <ha> h10q AE9q <ha> h12q AE12q <ha> h11q AE11q <ha> h11q AE12q <ha> h11q AE10q <ha> h13q AE14q <ha> h18q AE17q x23a <ah> AE25q h24q <ah> AE15q h15q <ha> h13q AE13q <ha> h18q AE18q x52a "
+}
+
+lipSync oq4_prisoner4_mutter
+{
+	text		"Don't look up. Don't look up."
+	visemes	"english"	"x6a <dont> d3q AA3q n4q t3q <look> l9q AA10q k9q <up> AH17q p17q x25a <dont> d15q AA16q n16q t16q <look> l8q AA9q k8q <up> AH13q p13q x15a "
+}
+
+lipSync oq4_prisoner4_alarm
+{
+	text		"[Laughs] Again! Hit him again!"
+	visemes	"english"	"x8a <ha> h15q AE15q <ha> h12q AE13q <ha> h14q AE14q <ha> h23q AE22q <again> AE15q g14q AE15q IH14q n15q <hit> h7q IH7q t7q <him> h7q IH8q m7q <again> AE15q g14q AE15q IH14q n15q x29a "
+}
+
+lipSync oq4_prisoner4_panic
+{
+	text		"Not again!"
+	visemes	"english"	"x5a <not> n3q AA4q t3q x35a <again> AE36q g36q AE36q IH36q n36q "
+}
+
+lipSync oq4_prisoner4_reply1
+{
+	text		"They can hear you think."
+	visemes	"english"	"x9a <they> t2q h2q EH3q IY2q <can> k9q AE10q n9q <hear> h9q EH9q AE9q r10q <you> IY10q AA10q AH10q <think> t10q h11q IH11q n11q k10q "
+}
+
+lipSync oq4_prisoner4_reply2
+{
+	text		"You still got all your fingers?"
+	visemes	"english"	"x4a <ha> h12q AE13q <ha> h15q AE16q x18a <you> IY6q AA7q AH6q <still> s4q t5q IH4q l4q <got> g6q AA7q t6q <all> AE9q l8q <your> IY6q AA5q AH5q r6q <fingers> f9q IH10q n9q g9q EH10q r9q s9q "
+}
+
+lipSync oq4_prisoner4_reply3
+{
+	text		"The dead ones talk at night."
+	visemes	"english"	"x6a <the> t3q h2q EH3q <dead> d8q EH8q AE8q d8q <ones> AA9q n8q EH9q s8q <talk> t9q AE10q l9q k10q <at> AE9q t8q <night> n8q IH8q g8q h7q t8q "
+}
+
+lipSync oq4_prisoner4_pain1
+{
+	text		"[Grunts]"
+	visemes	"english"	"x12a <ngh> n13q g14q h14q x41a "
+}
+
+lipSync oq4_prisoner4_pain2
+{
+	text		"[Howls in pain]"
+	visemes	"english"	"x19a <aaaagh> AE45q g46q h45q "
+}
+
+lipSync oq4_prisoner4_death
+{
+	text		"[Chokes]"
+	visemes	"english"	"x4a <heh> h17q EH16q h17q x25a <uh> AH11q h12q x22a <uh> AH10q h9q x25a <ah> AE21q h21q x79a <ha> h19q AE18q x19a "
+}
+
+lipSync oq4_prisoner4_free
+{
+	text		"Look... I'm out!"
+	visemes	"english"	"x7a <ha> h13q AE14q <ha> h14q AE13q <ha> h16q AE16q <look> l12q AA13q k12q x32a <im> IH19q m19q <out> AA21q AH21q t21q "
+}
+
+lipSync oq4_prisoner4_escape
+{
+	text		"Quick, before they notice."
+	visemes	"english"	"x7a <quick> k5q AH5q IH5q k5q k5q <before> b6q EH5q f6q AA5q r5q EH6q <they> t5q h5q EH6q IY5q <notice> n8q AA8q t8q IH9q k8q EH8q "
+}
+
+lipSync oq4_prisoner5_call
+{
+	text		"Still breathing... over here."
+	visemes	"english"	"x6a <still> s3q t4q IH3q l4q <breathing> b7q r8q EH8q AE8q t7q h8q IH8q n7q g8q x69a <over> AA8q v8q EH8q r8q <here> h8q EH8q r9q EH8q "
+}
+
+lipSync oq4_prisoner5_wait
+{
+	text		"You hear that? That's the saw."
+	visemes	"english"	"x5a <you> IY4q AA5q AH4q <hear> h5q EH6q AE5q r5q <that> t7q h8q AE8q t7q x94a <thats> t6q h5q AE6q t5q s6q <the> t5q h4q EH5q <saw> s21q AE21q w21q "
+}
+
+lipSync oq4_prisoner5_distress
+{
+	text		"Just kill me. Please."
+	visemes	"english"	"x6a <just> j3q AH3q s3q t3q <kill> k12q IH12q l13q <me> m22q EH23q x99a x18a <please> p10q l10q EH9q AE10q s10q EH10q "
+}
+
+lipSync oq4_prisoner5_mutter
+{
+	text		"The horror..."
+	visemes	"english"	"x6a <the> t6q h6q EH6q <horror> h15q AA15q r15q AA15q r15q x51a <ha> h42q AE41q x15a "
+}
+
+lipSync oq4_prisoner5_alarm
+{
+	text		"They've found us."
+	visemes	"english"	"x6a <theyve> t5q h4q EH5q IY4q v4q EH5q <found> f8q AA9q AH9q n8q d9q <us> AH17q s18q "
+}
+
+lipSync oq4_prisoner5_panic
+{
+	text		"For God's sake, finish it."
+	visemes	"english"	"x9a <for> f3q AA3q r3q <gods> g13q AA12q d12q s13q <sake> s10q AE10q k10q EH10q <finish> f6q IH6q n6q IH7q s6q h6q <it> IH9q t8q x22a "
+}
+
+lipSync oq4_prisoner5_reply1
+{
+	text		"Water... Please."
+	visemes	"english"	"x5a <water> w9q AE10q t9q EH10q r9q x50a <uh> AH11q h11q x29a <please> p10q l9q EH10q AE9q s10q EH9q "
+}
+
+lipSync oq4_prisoner5_reply2
+{
+	text		"I can't feel my legs."
+	visemes	"english"	"x6a <i> IH8q <cant> k8q AE9q n8q t8q <feel> f10q EH10q l10q <my> m13q IY13q <legs> l10q EH11q g11q s10q "
+}
+
+lipSync oq4_prisoner5_reply3
+{
+	text		"Leave the light on. Please."
+	visemes	"english"	"x6a <leave> l1q EH2q AE1q v1q EH2q <the> t6q h6q EH7q <light> l7q IH8q g8q h7q t8q <on> AA9q n9q x31a <please> p23q l24q EH23q AE24q s23q EH23q "
+}
+
+lipSync oq4_prisoner5_pain1
+{
+	text		"[Groans]"
+	visemes	"english"	"x6a <ah> AE21q h21q x19a "
+}
+
+lipSync oq4_prisoner5_pain2
+{
+	text		"[Coughs]"
+	visemes	"english"	"x7a <ngh> n18q g19q h18q x59a <uh> AH19q h20q <uh> AH12q h13q x20a <uh> AH15q h15q "
+}
+
+lipSync oq4_prisoner5_death
+{
+	text		"[Exhales]"
+	visemes	"english"	"x5a <ahh> AE46q h45q x22a "
+}
+
+lipSync oq4_prisoner5_free
+{
+	text		"It's open."
+	visemes	"english"	"x9a <its> IH7q t7q s7q <open> AA14q p14q EH14q n14q "
+}
+
+lipSync oq4_prisoner5_escape
+{
+	text		"I'll crawl if I have to."
+	visemes	"english"	"x7a <ill> IH8q l7q <crawl> k8q r7q AE7q w7q l7q <if> IH8q f8q <i> IH10q <have> h8q AE7q v8q EH7q <to> t12q AA13q "
+}

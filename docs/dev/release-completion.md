@@ -3145,10 +3145,48 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   failed: Rescue Strauss", as losing Darnell on the bridge already did.
 - **"Locate mainframe control room" appears when Tak says you need it.** The
   level completed this objective at the control room but never gave it.
-- **Prisoners look like prisoners.** The captured marines in the cellblocks
-  kneel wounded or wave for help instead of standing idle, and the marines
-  in the conveyor's tubes float unconscious, as the level asked. Five
-  prisoners whose sitting or lying pose never shipped keep standing.
+- **Five voices bring the cellblocks to life.** The captured marines
+  wear torn olive shorts and show different injuries. Across the cells,
+  listen for defiant shouts, sobs, broken laughter and whispers inspired
+  by Quake II. The five voices have 70 new performances. Prisoners sharing
+  a voice cycle through different calls and run barefoot when freed. Five
+  matching casualty variants lie in the cells. The conveyor's occupants
+  float unconscious.
+  Start Prison afresh to see the new cast.
+- **Prison sounds different from room to room.** Listen for a prisoner
+  pounding on a door, a distant answer and a shout that breaks into sobs.
+  Seven areas each cycle through six recordings. The scientist encounter
+  has six more possible screams. Existing Prison saves pick up the new
+  sounds automatically. Stand close to a cell's force field to talk to
+  the prisoner behind it. Cellblock 1 falls quiet once all six marines
+  escape. Their barefoot steps vary even on the lowest sound setting.
+- **Cellblock 2 has its scientist again.** After the turret defence a
+  Strogg scientist operates on the patient behind the force field.
+  Start Prison afresh to see the restored scene.
+- **The Prison finale is back.** Fight the tank that comes up the lift,
+  then watch the squad descend to Bio-Processing. Earlier in the mission,
+  a scientist flees ahead of a captured marine, another guards the transfer
+  room and Strauss answers from inside his pod. Start Prison afresh for
+  these scenes. Existing saves keep their previous mission script.
+- **Follow Strauss through Bio-Processing.** Mitchell spots him in the
+  passing tubes, the scanner ambush waits for your approach, and Viper
+  Squad stays to finish the bridge defence. The Pain Lord's machinery
+  releases the pods when you win, and Darnell calls you aboard the lift.
+  The ten captives now wear prison clothes and show different wounds.
+  Five rooms have distinct background cries, and three prisoners scream
+  as the Pain Lord processes them.
+  Restart Bio-Processing to pick up the restored scenes.
+- **Back aboard the MCC.** Strauss rejoins the landing party and briefs
+  the squad. Morris settles beside the table and the reinforcement column
+  clears the corridor. In MCC Invasion the Sci-Tech alarm and hatch climbs
+  play once, and the hangar crew is present even if you miss the approach
+  explosion. Restart each level to pick up the restored scenes. Earlier
+  saves keep their mission scripts.
+- **Speeder bike race.** Tak and Darnell finish their departure calls. Watch
+  for the Strogg ambush in the pipe bays and a second turret dropping through
+  each of the last two roofs. Tak leads the middle trench run, the next fighter
+  makes its pass and all three bikes reach the Cryofac platform before the fade.
+  Restart the current leg for these scenes and the restored checkpoints.
 - **Two cellblocks have their last prisoner.** Each had one marine who never
   appeared in the bottom cell.
 - **More of the squad's recorded lines:** Tak radios while you cross the heat

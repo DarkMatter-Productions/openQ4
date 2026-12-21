@@ -1,0 +1,191 @@
+// M04 cellblock cast. The virtual body is assembled from the installed
+// medical marine and the squad rig (Model_md5_prisoner.inl).
+model model_oq4_prisoner {
+    inherit model_char_q4x_marine
+    mesh models/openq4/awakening/prisoner.md5mesh
+    channel torso ( *waist )
+    channel legs ( *origin *hips -*waist )
+
+    // Grounded substitutes for the two poses missing from the alpha.
+    anim idle_sitting_2 models/characters/marine/wounded_loop.md5anim { ai_no_look }
+    anim lay_loop_2a models/characters/marine/lay_loop_1a.md5anim { ai_no_look }
+    anim unarmed_run models/characters/marine/weaponless_run.md5anim {
+        sync_cycle
+        frame 8,17 footstep
+    }
+}
+
+// M05 keeps its own actor class and scripted pod animation.
+model model_oq4_bio_prisoner {
+    inherit model_oq4_prisoner
+    anim floating_tube models/monsters/tactical/floating_tube.md5anim { ai_no_look }
+}
+
+entityDef char_oq4_prisoner_base {
+    "inherit"               "char_marine_unarmed"
+    "editor_ignore"         "1"
+    "model"                 "model_oq4_prisoner"
+    "passive"               "1"
+    "notarget"              "1"
+    "oq4_squadChatter"      "1"
+    "chatter_rate_idle"     "38"
+    "chatter_rate_combat"   "28"
+    "snd_gear"              ""
+    "snd_footstep"          "oq4_prisoner_step"
+    "snd_footstep_hollowmetal" "oq4_prisoner_step"
+    "snd_footstep_rock"     "oq4_prisoner_step"
+    "snd_footstep_sand"     "oq4_prisoner_step"
+    "snd_footstep_dirt"     "oq4_prisoner_step"
+}
+
+entityDef env_oq4_prisoner_base {
+    "inherit"               "env_ragdoll_marine_fullgear"
+    "editor_ignore"         "1"
+    "model"                 "model_oq4_prisoner"
+    "bleed"                 "1"
+}
+
+entityDef char_oq4_prisoner_1 {
+    "inherit"                "char_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_white"
+    "skin"                   "skins/openq4/prisoner/live1"
+    "oq4_prisonerCallDelay"  "2400"
+    "lipsync_chatter_idle1"  "oq4_prisoner1_call"
+    "lipsync_chatter_idle2"  "oq4_prisoner1_wait"
+    "lipsync_chatter_idle3"  "oq4_prisoner1_distress"
+    "lipsync_chatter_idle4"  "oq4_prisoner1_mutter"
+    "lipsync_chatter_combat1" "oq4_prisoner1_alarm"
+    "lipsync_chatter_combat2" "oq4_prisoner1_panic"
+    "lipsync_busy_1"         "oq4_prisoner1_reply1"
+    "lipsync_busy_2"         "oq4_prisoner1_reply2"
+    "lipsync_busy_3"         "oq4_prisoner1_reply3"
+    "lipsync_pain1"          "oq4_prisoner1_pain1"
+    "lipsync_pain2"          "oq4_prisoner1_pain2"
+    "lipsync_death1"         "oq4_prisoner1_death"
+    "lipsync_prisoner_free"  "oq4_prisoner1_free"
+    "lipsync_prisoner_free2" "oq4_prisoner1_escape"
+}
+
+entityDef env_oq4_prisoner_1 {
+    "inherit"                "env_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_white"
+    "skin"                   "skins/openq4/prisoner/dead1"
+}
+
+entityDef char_oq4_prisoner_2 {
+    "inherit"                "char_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_african_american"
+    "skin"                   "skins/openq4/prisoner/live2"
+    "oq4_prisonerCallDelay"  "8500"
+    "lipsync_chatter_idle1"  "oq4_prisoner2_call"
+    "lipsync_chatter_idle2"  "oq4_prisoner2_wait"
+    "lipsync_chatter_idle3"  "oq4_prisoner2_distress"
+    "lipsync_chatter_idle4"  "oq4_prisoner2_mutter"
+    "lipsync_chatter_combat1" "oq4_prisoner2_alarm"
+    "lipsync_chatter_combat2" "oq4_prisoner2_panic"
+    "lipsync_busy_1"         "oq4_prisoner2_reply1"
+    "lipsync_busy_2"         "oq4_prisoner2_reply2"
+    "lipsync_busy_3"         "oq4_prisoner2_reply3"
+    "lipsync_pain1"          "oq4_prisoner2_pain1"
+    "lipsync_pain2"          "oq4_prisoner2_pain2"
+    "lipsync_death1"         "oq4_prisoner2_death"
+    "lipsync_prisoner_free"  "oq4_prisoner2_free"
+    "lipsync_prisoner_free2" "oq4_prisoner2_escape"
+}
+
+entityDef env_oq4_prisoner_2 {
+    "inherit"                "env_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_african_american"
+    "skin"                   "skins/openq4/prisoner/dead2"
+}
+
+entityDef char_oq4_prisoner_3 {
+    "inherit"                "char_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_asian"
+    "skin"                   "skins/openq4/prisoner/live3"
+    "oq4_prisonerCallDelay"  "14500"
+    "lipsync_chatter_idle1"  "oq4_prisoner3_call"
+    "lipsync_chatter_idle2"  "oq4_prisoner3_wait"
+    "lipsync_chatter_idle3"  "oq4_prisoner3_distress"
+    "lipsync_chatter_idle4"  "oq4_prisoner3_mutter"
+    "lipsync_chatter_combat1" "oq4_prisoner3_alarm"
+    "lipsync_chatter_combat2" "oq4_prisoner3_panic"
+    "lipsync_busy_1"         "oq4_prisoner3_reply1"
+    "lipsync_busy_2"         "oq4_prisoner3_reply2"
+    "lipsync_busy_3"         "oq4_prisoner3_reply3"
+    "lipsync_pain1"          "oq4_prisoner3_pain1"
+    "lipsync_pain2"          "oq4_prisoner3_pain2"
+    "lipsync_death1"         "oq4_prisoner3_death"
+    "lipsync_prisoner_free"  "oq4_prisoner3_free"
+    "lipsync_prisoner_free2" "oq4_prisoner3_escape"
+}
+
+entityDef env_oq4_prisoner_3 {
+    "inherit"                "env_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_asian"
+    "skin"                   "skins/openq4/prisoner/dead3"
+}
+
+entityDef char_oq4_prisoner_4 {
+    "inherit"                "char_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_white_2"
+    "skin"                   "skins/openq4/prisoner/live4"
+    "oq4_prisonerCallDelay"  "5200"
+    "lipsync_chatter_idle1"  "oq4_prisoner4_call"
+    "lipsync_chatter_idle2"  "oq4_prisoner4_wait"
+    "lipsync_chatter_idle3"  "oq4_prisoner4_distress"
+    "lipsync_chatter_idle4"  "oq4_prisoner4_mutter"
+    "lipsync_chatter_combat1" "oq4_prisoner4_alarm"
+    "lipsync_chatter_combat2" "oq4_prisoner4_panic"
+    "lipsync_busy_1"         "oq4_prisoner4_reply1"
+    "lipsync_busy_2"         "oq4_prisoner4_reply2"
+    "lipsync_busy_3"         "oq4_prisoner4_reply3"
+    "lipsync_pain1"          "oq4_prisoner4_pain1"
+    "lipsync_pain2"          "oq4_prisoner4_pain2"
+    "lipsync_death1"         "oq4_prisoner4_death"
+    "lipsync_prisoner_free"  "oq4_prisoner4_free"
+    "lipsync_prisoner_free2" "oq4_prisoner4_escape"
+}
+
+entityDef env_oq4_prisoner_4 {
+    "inherit"                "env_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_white_2"
+    "skin"                   "skins/openq4/prisoner/dead4"
+}
+
+entityDef char_oq4_prisoner_5 {
+    "inherit"                "char_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_asian_2"
+    "skin"                   "skins/openq4/prisoner/live5"
+    "oq4_prisonerCallDelay"  "19200"
+    "lipsync_chatter_idle1"  "oq4_prisoner5_call"
+    "lipsync_chatter_idle2"  "oq4_prisoner5_wait"
+    "lipsync_chatter_idle3"  "oq4_prisoner5_distress"
+    "lipsync_chatter_idle4"  "oq4_prisoner5_mutter"
+    "lipsync_chatter_combat1" "oq4_prisoner5_alarm"
+    "lipsync_chatter_combat2" "oq4_prisoner5_panic"
+    "lipsync_busy_1"         "oq4_prisoner5_reply1"
+    "lipsync_busy_2"         "oq4_prisoner5_reply2"
+    "lipsync_busy_3"         "oq4_prisoner5_reply3"
+    "lipsync_pain1"          "oq4_prisoner5_pain1"
+    "lipsync_pain2"          "oq4_prisoner5_pain2"
+    "lipsync_death1"         "oq4_prisoner5_death"
+    "lipsync_prisoner_free"  "oq4_prisoner5_free"
+    "lipsync_prisoner_free2" "oq4_prisoner5_escape"
+}
+
+entityDef env_oq4_prisoner_5 {
+    "inherit"                "env_oq4_prisoner_base"
+    "editor_ignore"          "0"
+    "def_head"               "char_marinehead_gen_asian_2"
+    "skin"                   "skins/openq4/prisoner/dead5"
+}

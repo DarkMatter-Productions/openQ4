@@ -155,11 +155,10 @@ or serialized fields are added for this change. Computer samples use implicit
 one-shot declarations: setting `s_looping 0` alone cannot clear a loop flag
 inside the original sound declaration.
 
-The review found unused M03 ammo-jam/rear-fire sequences and an abandoned M04
-ending cinematic with references to actors the map does not contain. These are
-not reactivated. The shipped ending uses its direct end-level relay. Missing
-M04 scientist dressing, effects and screen assets remain content limitations;
-they are distinct from the corrected live encounter callbacks.
+The November review left M03's unused ammo-jam and rear-fire sequences
+alone. It also found an incomplete M04 ending cinematic. The recovered map
+sent the exit console straight to the next level. [Prison revision 5](#m04-revision-5)
+restores that scene and revisits the other missing actors and effects.
 
 ### Validation
 
@@ -1436,11 +1435,8 @@ declaration that does reach a sample is left alone.
 
 Ten declarations have no recording under any name. The Pain Lord's three tube
 marines' screams (`vo_marine1_agony1` to `vo_marine3_agony1`, spoken by
-m05's script) now play stand-in screams through the same table (16 November):
-the expansion's unused `scrmar4_pain` take for the first, and two of retail
-Quake 4's medical-lab Stroggification screams for the others, so the three men
-do not share one voice. The screams have no words, and each line keeps its own
-caption. The other seven are two m01 lines nothing calls and five empty
+m05's script) now use three wordless cries from the prison procedure set.
+Each line keeps its own caption. The other seven are two m01 lines nothing calls and five empty
 generated entries in m06, duplicates of the recorded `vo_7_6_2` to `vo_7_6_5`.
 See the [register](awakening-missing-voice-lines.md).
 
@@ -2695,6 +2691,286 @@ view; lowering her would put her claws at the floor. Saves made before this
 change keep their revision; a save made on revision 5 keeps the old hang.
 Vulkan, Linux and macOS were not run.
 
+## M04 cellblock cast
+
+Start Prison from the beginning to see the new cast. Existing saves keep
+their spawned actors. The substitution runs during fresh single-player map
+preparation in active `q4xbase`. It changes neither the mission script nor
+the save format.
+
+The four blocks have 25 living prisoners and 13 cell casualties. Each
+placement has a fixed variant. The five survivors wear torn olive shorts
+and show restraint marks, shoulder bruising, a grazed leg, cuts across the
+ribs or a chest wound. Five matching casualty skins have their own wounds.
+The bodies keep the map's drop positions and directions. Each variant rolls
+to a different starting angle before the marine ragdoll settles, with its
+head attached. They have no AI or dialogue. Corridor bodies, the drag scene, Hoff,
+Strauss and the conveyor patients keep their own models.
+
+The virtual MD5 model uses the installed medical patient's intact body on
+the standard marine skeleton. It keeps the squad animation channels and
+takes the five unhelmeted talking heads. The renderer builds it at load
+time so the packs need no copied mesh or skin. Run
+`python tools/assets/awakening_prisoners.py` with NumPy and Pillow to
+regenerate the left and right injury masks, materials and skins. The game
+combines the masks with the installed medical marine textures.
+
+The pose key from revision 4 now covers all 25 prisoners. The three missing
+lying and two missing sitting takes use `lay_loop_1a` and `wounded_loop`
+respectively. The other placements keep the map's wave and wounded loops.
+Prisoners call out in turn within 480 units, listen for nearby speech and
+radio traffic, react to gunfire and answer the player. A successful escape
+move ends cell dialogue and allows a release line. The 25 actors share
+five voices. For each voice the game picks an initial call at random and
+cycles through all four calls before repeating. Gunfire, pain and escape
+each have a separate rotation. The world saves those positions in its
+existing dictionary. Direct replies start at different points in the
+three-line set for successive placements of the same voice. The
+[voice breakdown](voice-generation-breakdown.md) covers the five voices
+and shared barefoot steps. The game plays the installed sounds offline.
+Old saves keep the dialogue keys they stored. Start Prison again for
+the full set of 70 lines.
+
+`awakening_content_repairs.py --require-content` checks the placement list
+against the installed map. `voice_generation_lines.py` checks the cue sets,
+captions, mouth shapes and samples.
+
+On 19 December 2026 the staged Windows x64 OpenGL client ran all four
+`cellblockN_prisoners` functions through `testMission call`. All 25 actors
+were visible, captures covered all ten variants, and `openq4_testSpeak`
+resolved all 45 cues of the first cast with positive durations.
+A save made during speech loaded with the living actor and casualty intact
+and saved again. Use the map functions directly for this check. Inline
+`script` commands add a temporary console source that cannot be reloaded.
+In `awakening_chapter_followup.py --case rescue`,
+the final grid opened and all six Cellblock 1 prisoners escaped under
+simulated covering fire.
+
+The second cast replaced every voice cue. On Windows x64 Vulkan, activate
+`testMission call cellblock1_prisoners` from `355 -2768 448` with
+`s_logSpeech 1`. The staged client played all four idle lines for each
+voice before repeating. Prisoners 01 and 08 shared a rotation but had
+different first replies. Saving and loading in a fresh client preserved
+the next line for all five voices. On prisoners 01, 07, 05, 03 and 02,
+`openq4_testSpeak` resolved all 70 keys to distinct performances with
+positive durations and `SOUND_SPEECH` reported a transcript for each.
+
+### Cellblock interactions and evacuation
+
+The staged Vulkan `awakening_prison_runtime.py --case cells` probe
+checks the spawned models, heads and skins for 25 living marines and
+13 casualties. It activates `trigger_once_2`, `trigger_once_155`, `turretWaveOverTrig`
+and `trigger_once_158` in encounter order. The first activation of
+`turretWaveOverTrig` only arms it. All 25 actors go from hidden to
+their looping poses. Cellblock 2 also starts its scientist.
+
+The solid translucent grids used to intercept the talk trace. Aiming
+at a prisoner and pressing attack fired the weapon. At normal talking
+distance the player can now address a visible prisoner through one
+grid. Only the conversation check continues past the grid. The shot
+and movement traces are unchanged. The probe gets replies with player
+input in blocks 1, 2 and 3, whose fields the map names `CB1_grid_1…12`
+and `CB2_grid_1…24`. Block 0 has no such interactive grids.
+
+The 19 captives in blocks 0, 2 and 3 have `noDamage`. The six in
+block 1 have `undying`. They can feel hits, but the mission protects
+them throughout the rescue. Scripted poses and runs skip the marine
+pain animation, so the AI plays the pain cue on damage with the normal
+cooldown. The probe verified both reactions on the same prisoner.
+Death lines remain available to the actor definitions.
+
+`awakening_chapter_followup.py --case rescue` positions Tak and Darnell
+at the approach, then activates `trigger_once_158` and `trigger_once_123`.
+Klauson climbs down and the mission dispatches both rescue teams. The
+test supplies covering fire after the first fight starts. It checks the
+radio calls, release lines, all three barefoot steps at minimum sound
+quality, the last grid, all six departures and both unlocked exit doors.
+
+### Prisoner cries in M04
+
+Seven speakers in the recovered map share two roughly 16-second stereo
+loops from `sound/m05_prison1.sndshd`. The eighth plays a single scream
+when the scientist encounter starts. The map and script never call
+`prison_pains`. The sounds on the moving restraints belong to the machinery.
+The encounter with Hoff and the voices of the prisoners you can approach
+have separate dialogue.
+
+| Location | Speaker | Original shader | New takes | Interval |
+| --- | --- | --- | --- | --- |
+| Cellblock 0 | `speaker_7` | `prison_screamloop2` | `cells0` | 11–21 s |
+| Cellblock 1 | `speaker_8` | `prison_screamloop1` | `cells1` | 14–26 s |
+| Cellblock 2 | `speaker_14` | `prison_screamloop1` | `cells2` | 13–23 s |
+| Cellblock 3 | `speaker_10` | `prison_screamloop2` | `cells3` | 11–19 s |
+| Hall of Horrors | `hallofhorrors1` | `prison_screamloop1` | `hall` | 12–18 s |
+| Transfer room | `speaker_11` | `prison_screamloop1` | `transfer` | 11–23 s |
+| Lower level | `speaker_12` | `prison_screamloop2` | `lower` | 11–21 s |
+| Scientist encounter | `screamer1_1` | `ambient_1shot_scream` | `procedure` | Once on `trigger_once_19` |
+
+With content repairs enabled, M04 selects six positional mono clips per
+speaker. Map gain, distance and occlusion still apply. Each timed speaker
+uses all six before reshuffling and excludes the last cry on the next
+draw. Its spawn arguments preserve the remaining choices across saves.
+During radio chatter, cinematics or nearby marine speech the timer tries
+again in two to three seconds. The scientist cue stays on the original
+trigger alongside `scientistComesOut`.
+
+Only Cellblock 1 goes quiet after evacuation. Its speaker stops on the
+next timer when grid 8 is down and all six escape threads have removed
+their prisoners. This avoids silencing the room while the grids flicker.
+The rescue test observes the empty room for another 42 seconds. A
+separate save test reproduced the final grid and removal state, loaded
+it in a new client and heard the other six areas continue.
+
+`tools/tests/awakening_content_repairs.py --require-content` checks the
+placements, trigger, declarations, audio format and room for the echoes
+to decay. `tools/tests/awakening_prison_runtime.py --case ambience` checks
+the rotation and trigger with `s_maxSoundsPerShader 1`. A staged SP run
+also verified that all seven speakers retained their choices on reload
+and the encounter stayed silent after it had fired. Loading an older
+Prison save replaced the two loops and left the pending scream on its
+trigger. A real-time OpenAL capture covered all eight locations.
+
+### Cellblock 2 scientist
+
+The recovered `m04_prison.script` arms `turretWaveOverTrig` after the turret
+defence. Its second callback, `cellblock2_prisoners`, wakes the prisoners
+and then triggers `monster_scientist_7`, calls `becomeNonSolid`, waits
+0.1 seconds and loops `work_on_human3_loop`. The missing actor used to
+terminate the thread at that last trigger. The sequence matches
+`candidCamScientist1` exactly apart from the actor name. The security
+camera has its own hidden, passive `monster_scientist_5`.
+
+The map still has the patient (`func_static_54173`) on the gurney
+(`func_static_1305`) under the scanner (`func_static_1306`), between
+`scientist_cell_beam_2` and `scientist_cell_beam_3`. The machine sound
+comes from `torture_dude1`. The unused `firstScientistPos1` marker is
+near the feet, beyond the tools' reach from the torso. The original
+scientist transform is missing. The reconstructed position is 36 units
+to the side of the patient, 16 towards the head and 46 above the model
+origin, facing across the gurney. This puts the actor at
+(-660, -1856, 540), with room for the scanner and the stock flying
+scientist's 186-frame loop.
+
+On a fresh start the campaign repair adds the actor after the authored
+entities, provided its name is free and the trigger, patient and camera
+reference match. The existing script binds it by name. The actor's body
+contents stay zero and damage stays disabled when `WakeUp` calls `Show`
+after the script has requested non-solid behaviour. The camera scientist,
+force fields, patient, sound and saved mission program are unchanged.
+Existing saves retain their original entity list. The
+`awakening_chapter_followup.py --case scientist` probe checks arming,
+the callback, the final prisoner, the independent camera actor and a
+mid-procedure save and reload.
+
+On 19 December 2026 the staged Windows x64 OpenGL client passed both
+legs of the probe. In a separate run, we placed Tak and Darnell at
+their post-turret marks, unlocked the exit and crossed the armed
+corridor trigger. Both marines reached their next positions, all seven
+prisoners woke and the scientist continued working behind the force
+field for the full 30 seconds of observation.
+
+## M04 revision 5
+
+On 19 December 2026 we checked the recovered Prison map's 3,186 named
+entities against the 179 functions in `m04_prison.script`. The check
+covers 526 distinct script entity names, all 138 map callbacks, targets,
+door-open triggers, bindings and camera targets. The script itself is
+still read from the player's installation. New Prison starts select
+`m04_prison.openq4-v5.script`. The previous virtual script stays available
+for saves made with revision 4.
+
+### Bridge and damaged gallery
+
+The bridge door fires `trigger_relay_32`. Its second callback sent
+`monster_scientist_8` from outside the walking navigation mesh to
+`scientist_moveTo_2`. That move failed immediately, so the script removed
+the actor before it crossed the hall. The scientist released by
+`trigger_once_19` also failed to reach that mark after shutting down its
+cell field. Only those two flights use direct steering. The destination
+keeps the map's horizontal coordinates at the scientist's 48-unit hover
+height. The door still opens on approach and the second scientist still
+becomes aggressive.
+
+Both `pr_drag_marine` takes start hundreds of units from their shared
+origin. Their stationary collision boxes blocked the first flight at the
+end of the drag. The paired actors now wake together on the animation cue,
+stay non-solid and disappear when the drag finishes. The flying actor
+finishes its own move independently.
+
+The gallery names six missing development smoke emitters, two fires and
+two spark effects. The fallbacks use Quake 4's `scorchsmoke_32`, `spot_32`,
+`generic` and `generic4` effects at the map's origins. Three missing screen
+assignments use an installed Strogg monitor and the expansion's warning
+sign. The original files take precedence if supplied.
+
+### Transfer room
+
+`trigger_once_83` targets two scientists and a shotgunner. Its
+`monster_scientist_3` was missing. The new flyer's placement mirrors the
+surviving scientist across the entrance, 32 units higher to clear the
+shotgunner. The original two guards still drive `transfer_room_counter`.
+It arms the next encounter when both die.
+
+The writers' `scripts/maps/m04_prison_vo.script` puts Strauss's muffled
+reply between Dekard's question about the tube and Tak's response.
+The actor already has `lipsync_strauss_muff`. The transfer cinematic
+now plays it in that order. Dekard uses the unarmed marine's rifle mask
+for the shot where he beats both hands against the glass.
+
+### Exit lift
+
+The shaft's `trigger_hurt_2` covered the full ascent path. Its 9,999
+crush damage killed the tank underground and started `enableExitLift`
+before the bridge extended. The pit still kills a falling player. The
+tank now rides up to fight, and an early kill waits for the bridge thread
+to release both navigation obstacles before Mitchell and Tolson board.
+
+The recovered `cinematicEndLevel` has a lift-mounted camera, Dekard,
+Tolson's facing mark, a pointing animation, a bridge retraction and an
+explicit handoff to Bio-Processing. It lacked Mitchell, Tolson and all
+three walking destinations. The stand-ins use the two boarding marines'
+classes and heads. Their starting places, three deck marks and the camera
+aim are reconstructed to fit the surviving bridge and keep all three
+marines in shot. The onboard GUI sends both a floor change and an
+activation. Only the restored lift defers descent to the script. Its
+one-shot relay keeps the direct exit if the cast cannot be assembled.
+
+### Unresolved references in the recovered map
+
+Two locked, touch-disabled turret staging doors name absent tacticals.
+Neither door has an opening cue. The large turret spawner has five usable
+points alongside a stale sixth reference (`spawner2_pos_7`). No transform
+or choice of enemy survives for that point. The missing `trigger_relay_23`
+and `trigger_once_133` have no surviving actions. The transfer counter's
+other output still arms the wave. These references have no reconstructed
+events or extra enemies. The content check records them so any changes
+in the source material get reviewed.
+
+### Revision 5 validation
+
+The staged Windows x64 client reached Bio-Processing on OpenGL. After
+Windows fell back to software OpenGL, the final regression runs used
+Vulkan on Intel Iris Xe. Both cases in `awakening_chapter_followup.py`
+passed on 19 December 2026.
+
+- `--case scenes` ran the bridge relay, verified the paired animation
+  and cleanup, checked the two flights and sampled each effect family.
+  The transfer-room trigger woke the additional guard. The original
+  counter armed the encounter and the Makron screen appeared. The probe
+  called the cinematic cue directly to skip the random wave, verified the
+  three voice starts in order and saw control return to the player.
+- `--case lift` started at the exit approach and let both marines reach
+  their triggers. A save during the ascent restored with the tank alive.
+  At the top it had 1,562 health and the panel was disabled. After test
+  damage killed the tank, both marines crossed, the panel enabled, the
+  three actors boarded in the cinematic and the lift descended into
+  `game/m05_bio`. A separate load of the earlier revision 4 Cellblock 2
+  save preserved its working scientist.
+
+These are targeted encounter runs. They skip travel between scenes and
+use test damage to advance combat. The map and callback audit runs with
+`awakening_content_repairs.py --require-content`.
+
 ## M04 revision 4 — 28 November 2026
 
 The user asked for the prison to be scrutinised for bugs and for gaps in what
@@ -2730,8 +3006,9 @@ installed script exactly once, or the level keeps its installed behaviour.
 | Each cellblock's seventh prisoner never appears. | `cellblock2_prisoners` and `cellblock3_prisoners` trigger prisoners 1 to 6. Prisoner 7 of each block shares the bottom cell with prisoner 6 and has an activation pose like the others. | Both lists trigger the seventh. |
 | The prisoners and tube marines stand idle. | Twenty-eight marines name the pose they take when triggered in `on_activate`. That is a Doom 3 key: no Quake 4 code reads it (neither the SDK nor the expansion's game library), and the script's matching `aiScriptedAnimLoop` calls are commented out. The prisoners were placed as retail `char_marine_unarmed`, whose model lacks the poses. The conveyor's three marines, named `char_marine_naked_1` to `_3`, are the same clothed class and stood upright in their pods. | On fresh starts a prisoner whose pose the expansion's own unarmed-marine model has (`waving_down_tram`, `ad_wounded_on_knee_loop`) uses that model, which is the same mesh (`char_q4x_marine_unarmed` is exactly this class with it), and holds the pose once triggered until a script moves him on. The tube marines become retail's naked marine, the only model with `med_tube_float`, with no talk name. Retail's non-AI `env_tube_marines` cannot be used: its model names an animation that never shipped, so it fails to load. |
 
-Twenty prisoners now kneel or wave, and the three tube marines float. The
-three `lay_loop_2a` and two `idle_sitting_2` prisoners keep standing: both
+At revision 4, twenty prisoners held a wounded pose or waved, and the three
+tube marines floated. The three `lay_loop_2a` and two `idle_sitting_2`
+prisoners kept standing until the [cellblock cast](#m04-cellblock-cast). Both
 poses are commented out of both marine models; only the fatigues marine,
 another mesh, has a sitting take. Strauss and the working scientist, the
 level's other two `on_activate` keys, already play theirs.
@@ -2767,14 +3044,8 @@ in the old one and hidden `lostStraussDialog` from it.
 - **`tubeTransportSystem2` starts twice** (from `main` and `trigger_once_36`),
   but the second start is after the conveyors are switched off and returns
   at once.
-- **Broken links nothing relies on**, all content gaps with nothing to
-  restore: the scientist `cellblock2_prisoners` names
-  (`monster_scientist_7`; the thread ends there after the prisoners are
-  triggered), a turret-room spawn point (`spawner2_pos_7`), two door wake-ups
-  (`monster_tactical_blaster_2`, `monster_tactical_mgun_3`), a scientist
-  (`monster_scientist_3`), two death targets (`trigger_relay_23`,
-  `trigger_once_133`) and the abandoned ending cinematic, already described
-  in the 4 November review. The exit lift's console ends the level as before.
+- **The remaining broken links** were revisited in [revision 5](#m04-revision-5),
+  including the transfer-room scientist and the exit cinematic.
 - **Tak's and Darnell's "busy" lines** ("Ready when you are, Sarge…") are
   reached through `lipsync_busy_*` when the player talks to them during a
   scene; they are not unplayed.
@@ -2791,7 +3062,6 @@ or trigger exists for them:
   [Lieutenant Rose's radio](#m04-lieutenant-roses-radio--30-november-2026));
 - Navajas's offer of the lightning gun, an alternate of Markswell's, which
   plays;
-- Strauss's muffled line;
 - Tak's door lines 3 to 6, whose scenes are commented out.
 
 ### Validation

@@ -1134,7 +1134,16 @@ bool idAI::MoveToTether ( rvAITether* tether ) {
 		return false;
 	}
 	
-	if ( !tether->FindGoal ( this, goal ) ) {		
+	// The M07 bay ambush starts outside the recovered navigation areas.
+	// Keep the authored radius, normal combat logic and collision response.
+	if ( !gameLocal.isMultiplayer && tether->spawnArgs.GetBool( "oq4_bayApproach" ) && FS_AwakeningActive() ) {
+		const idVec3 &post = tether->GetPhysics()->GetOrigin();
+		if ( !PointReachableAreaNum( physicsObj.GetOrigin() ) || !PointReachableAreaNum( post ) ) {
+			return StartMove( MOVE_TO_TETHER, post, 0, tether, NULL, tether->spawnArgs.GetFloat( "radius" ) * 0.5f );
+		}
+	}
+
+	if ( !tether->FindGoal ( this, goal ) ) {
 		//This is extremely bad - if 2 guys both try to get to the center of a tether, they get hosed.
 		return MoveTo ( tether->GetPhysics()->GetOrigin ( ), tether->GetOriginReachedRange() );
 	}
@@ -1964,6 +1973,22 @@ bool idAI::GetMovePos( idVec3 &seekPos, idReachability** seekReach ) {
 		case MOVE_NONE :
 			seekPos = move.moveDest;
 			return false;
+
+		case MOVE_TO_TETHER:
+			// Only the direct bay approach has a goal entity and no area.
+			// Feed the destination to local obstacle avoidance, skipping
+			// route lookup and its random wander fallback.
+			if ( !move.toAreaNum && move.goalEntity.GetEntity() && move.goalEntity.GetEntity() == tether.GetEntity() ) {
+				// The last roller can reach its assigned radius but the wall
+				// beside the bend prevents it reaching the exact centre.
+				if ( IsWithinTether() ) {
+					StopMove( MOVE_STATUS_DONE );
+					return false;
+				}
+				seekPos = move.moveDest;
+				return true;
+			}
+			break;
 
 		case MOVE_FACE_ENEMY :
 		case MOVE_FACE_ENTITY :

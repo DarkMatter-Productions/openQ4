@@ -67,25 +67,110 @@ those allowances, movements and failure conditions.
   refill the boost. Zero-length decay cannot produce an invalid envelope at its
   endpoint. The authored acceleration, cooldown and input binding are retained.
 
+## Race scenes and encounters
+
+The December 2026 review covered 3,338 named entities in the three recovered
+maps, including 99 with monster or character classes. The maps have 114
+callback entries across `call`, `call2`, `call_spawned` and `script_death`.
+The two missing bomber callbacks in the aqueduct already have v1 repairs.
+The installed-content test checks the remaining references, bindings, actor
+classes, animation names and 36 scripted radio calls. It also checks that the
+unused routines for deleted gates, flights and pipe paths have no callers.
+
+### Canyon
+
+Tak's warning and Darnell's reply shared a radio channel. The reply started
+after 1.4 seconds, during Tak's recording. A separate thread now waits for
+each recording before the next call, including the first reactor warning.
+The launches and MCC explosions keep their times. The fourth fighter now
+names its thread so its existing death callback can cancel the pending bridge
+strike. Starting the fifth bike's last pass retires the previous spline waiter.
+The final harvester still swaps from its mountain animation to its combat actor.
+
+The opening fighters' muzzle flashes requested `network_turretfire01` and
+`02`. Both clips are absent here. When those exact samples are missing in
+Awakening single-player, the sound shader uses the corresponding installed
+convoy shots. This keeps the original distances and shake data. A sound-enabled
+run logged `strogg_flyer_fire` playing the convoy sample during the attack.
+
+### Aqueduct and pipe bays
+
+The trigger choices below are reconstructions from placement, facing, the
+surviving pairs and their delays. The recovered map contains all five actors
+but no activation path for them. The script adds links once at map start.
+
+| Existing crossing | Restored action |
+| --- | --- |
+| `trigger_once_37` at the first shutter lock | Wake `trigger_relay_11`, whose two radius tethers direct the ground convoy units around the bend. |
+| `trigger_once_67` at the next turret | Activate the Strogg marine facing the approaching rider. |
+| `trigger_once_57` with drop 16 | Launch 17 after its own one-second delay. |
+| `trigger_once_51` with drop 18 | Launch 19 after its own 1.5-second delay. |
+
+The earlier `trigger_once_36` still owns the gunner and two balcony troops.
+The gunner now waits for the others. His `aas48` contains only area zero.
+The convoy's `aas96` fits his hull and lets him accept a tether, but both
+ground meshes have a gap across the first bay. Opening the door did not
+change the failed path query. Tethers 8, 10, 11 and 12 use local steering when
+an endpoint has no walk area. The ordinary movement code handles obstacle
+avoidance, collision, facing and combat. Tether 9 uses its existing route.
+All five defenders and the heavy hover tank reached their original radii in
+the staged test. In a separate run with a visible rider the tank also fired
+through the opening while advancing.
+
+The pipe stop can rearm after 40 seconds. Only its first activation now
+retires the roller spawner and launches the bridge Tank. Cleanup checks
+each named roller because the spawner can have fewer than four present.
+
+### Trenches and arrival
+
+Flight seven removed fighter eight before its approach. Each pass now
+retires its own surviving fighter. Tak previously jumped straight from
+spline one to the third launch point. His first pass now ends at the
+second spline's origin. The third bomber crossing on the preceding bend
+starts the unused middle pass with its original three-second delay.
+That cue is inferred from the course geometry. Passing the next crossing
+early cancels older waits. Darnell still joins at the grate. The camera
+waits for Dekard's seven-second arrival before fading to Cryofac.
+
+Two first-checkpoint functions still had save entities but no callers.
+Their exact trigger volumes are lost. The canyon uses the halfway gate
+and its original three-second clearance delay. The trenches use the first
+boost warning, before the surviving second and third checkpoint triggers.
+
+### Runtime checks
+
+Use `tools/tests/awakening_m07_runtime.py --case scenes` with each map and
+the same path arguments as the gate checks below. The staged Vulkan runs
+used isolated saves and logs under `.tmp/race-review/`. In the canyon the
+early kill kept the bridge column intact and the last bike finished its pass.
+The pipe test observed both pairs of roof panels open and both late drops
+land at floor height. The trench test sampled Tak on all three paths, observed
+fighter eight in flight and checked all three arrival riders before the map
+change. Separate runs checked both gate failures on every leg, transitions,
+pipe machinery and fresh-process restores of v3 saves from all three maps.
+Both restored checkpoints loaded with a running clock and an occupied bike.
+The pipe checkpoint also loaded, then saved with the tank crossing the shutter.
+After a second reload the tank reached its post, both delayed turrets landed,
+the clock kept running and another save succeeded.
+
 ## Script and save ownership
 
 `M07MissionScript.inl` makes bounded edits to the installed scripts in memory.
-Every required anchor must match its expected count; an unrecognized revision
-keeps its installed behaviour on a fresh start and logs a warning. No recovered map,
+Every required anchor must match its expected count. If only the new scene
+edits fail to match, fresh starts fall back to the complete v3 program.
+Earlier mismatches retain the installed script with a warning. No recovered map,
 script, voice, model, navigation file or texture is added to the repository.
 Design references remain credited to Raven Software and Ritual Entertainment,
 whose alpha was recovered by Justin Marshall; see the [upstream
 credits](../../AGENTS.md#upstream-credits) and [licensing](../../LICENSING.md).
 
-Fresh starts use `maps/game/m07_race.openq4-v3.script`,
-`maps/game/m07_race1.openq4-v3.script` or
-`maps/game/m07_race2.openq4-v3.script`. Saves record that virtual filename and
-restore the same transformation. The original installed identities and v1/v2
-transformations remain supported without changing their statement layouts.
-Restart the current race leg to adopt v3's bomber lifecycle corrections;
-earlier saves retain their saved script behaviour until the next map. Boost
-fixes apply independently of that choice. Keep all versioned transformations
-stable; further changes require a new identity.
+Fresh starts use `maps/game/m07_race.openq4-v4.script`,
+`maps/game/m07_race1.openq4-v4.script` or
+`maps/game/m07_race2.openq4-v4.script`. Saves record that virtual filename and
+restore the same transformation. The installed identities and v1 through v3
+retain their original statement layouts. Restart the current leg to pick up
+the restored scenes. Older saves keep their scripts until the next map.
+Boost fixes apply independently. Further script changes need a new identity.
 
 ## Validation
 
@@ -254,8 +339,13 @@ runs. Existing media, navigation, ragdoll and later-map warnings remain visible.
   `m07_race1.aas128` and `.aas250`, and `m07_race2.aas96`, contain no useful
   navigation areas. A spline-bound cinematic actor and an independently moving
   combat AI must be assessed separately before choosing a fallback hull.
-- The second map retains four missing tether references and a missing roof
-  explosion target; the third retains seven obsolete removal-target references.
+- The canyon has a hidden crate with a missing parent and a camera target
+  whose original mover is absent. The existing stationary target frames the
+  crash. The aqueduct retains four copied tether names and an isolated
+  roof effect with no matching drop. Six parked trench fighters there
+  have no flight routes. Their counterparts have routes in the next map.
+  The trenches retain seven obsolete removal targets and six missing steam
+  bindings to a deleted vent. No substitute props or extra waves were added.
   The first map can also warn that a harvester lacks `range_attack`. These
   warnings remain visible in the reports. Removing a warning alone would not
   establish the intended positioning, animation or effect.
@@ -265,7 +355,7 @@ runs. Existing media, navigation, ragdoll and later-map warnings remain visible.
 - Callback probes qualify mission state, not collision-safe driving through
   every hazard, combat balance, the feel of steering, or cinematic audiovisual
   fidelity. An uninterrupted driven playthrough remains a Q4-04 acceptance gate.
-- The transition also exposes unrelated M08 missing callbacks in this build:
+- Historical transition runs also exposed unrelated M08 missing callbacks:
   `VO_9_5_1`, `ValkaryneEscape`, `FirstLabCleared`, `FlashLightsOut` and
   `RemoveDoorIce3`. Arrival succeeds; the M07 test does not certify those later
   encounters or hide their warnings.

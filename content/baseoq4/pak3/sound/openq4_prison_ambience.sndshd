@@ -1,0 +1,106 @@
+// Original ElevenLabs performances. Mixed by tools/assets/awakening_prison_ambience.py.
+
+sound oq4_prison_cells0 {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/cells0_1.ogg
+    sound/openq4/awakening/prison/cells0_2.ogg
+    sound/openq4/awakening/prison/cells0_3.ogg
+    sound/openq4/awakening/prison/cells0_4.ogg
+    sound/openq4/awakening/prison/cells0_5.ogg
+    sound/openq4/awakening/prison/cells0_6.ogg
+}
+
+sound oq4_prison_cells1 {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/cells1_1.ogg
+    sound/openq4/awakening/prison/cells1_2.ogg
+    sound/openq4/awakening/prison/cells1_3.ogg
+    sound/openq4/awakening/prison/cells1_4.ogg
+    sound/openq4/awakening/prison/cells1_5.ogg
+    sound/openq4/awakening/prison/cells1_6.ogg
+}
+
+sound oq4_prison_cells2 {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/cells2_1.ogg
+    sound/openq4/awakening/prison/cells2_2.ogg
+    sound/openq4/awakening/prison/cells2_3.ogg
+    sound/openq4/awakening/prison/cells2_4.ogg
+    sound/openq4/awakening/prison/cells2_5.ogg
+    sound/openq4/awakening/prison/cells2_6.ogg
+}
+
+sound oq4_prison_cells3 {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/cells3_1.ogg
+    sound/openq4/awakening/prison/cells3_2.ogg
+    sound/openq4/awakening/prison/cells3_3.ogg
+    sound/openq4/awakening/prison/cells3_4.ogg
+    sound/openq4/awakening/prison/cells3_5.ogg
+    sound/openq4/awakening/prison/cells3_6.ogg
+}
+
+sound oq4_prison_hall {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/hall_1.ogg
+    sound/openq4/awakening/prison/hall_2.ogg
+    sound/openq4/awakening/prison/hall_3.ogg
+    sound/openq4/awakening/prison/hall_4.ogg
+    sound/openq4/awakening/prison/hall_5.ogg
+    sound/openq4/awakening/prison/hall_6.ogg
+}
+
+sound oq4_prison_transfer {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/transfer_1.ogg
+    sound/openq4/awakening/prison/transfer_2.ogg
+    sound/openq4/awakening/prison/transfer_3.ogg
+    sound/openq4/awakening/prison/transfer_4.ogg
+    sound/openq4/awakening/prison/transfer_5.ogg
+    sound/openq4/awakening/prison/transfer_6.ogg
+}
+
+sound oq4_prison_lower {
+    minSamples 6
+    minDistance 228
+    maxDistance 712
+    volumeDb -6
+    sound/openq4/awakening/prison/lower_1.ogg
+    sound/openq4/awakening/prison/lower_2.ogg
+    sound/openq4/awakening/prison/lower_3.ogg
+    sound/openq4/awakening/prison/lower_4.ogg
+    sound/openq4/awakening/prison/lower_5.ogg
+    sound/openq4/awakening/prison/lower_6.ogg
+}
+
+sound oq4_prison_procedure {
+    minSamples 6
+    minDistance 39
+    maxDistance 708
+    volumeDb 1
+    no_dups
+    sound/openq4/awakening/prison/procedure_1.ogg
+    sound/openq4/awakening/prison/procedure_2.ogg
+    sound/openq4/awakening/prison/procedure_3.ogg
+    sound/openq4/awakening/prison/procedure_4.ogg
+    sound/openq4/awakening/prison/procedure_5.ogg
+    sound/openq4/awakening/prison/procedure_6.ogg
+}

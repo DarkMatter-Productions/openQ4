@@ -314,6 +314,11 @@ Completion substeps must keep three forms of evidence distinct:
   per destroyed flyer, safe paired-shot cancellation, assembly and temporary
   aim cleanup, and completion of mover-waiting attack threads. Existing v1/v2 script
   programs remain unchanged for restore compatibility.
+  The [fourth review](../awakening-m07.md#race-scenes-and-encounters) checks all
+  three maps against the recovered cast, routes and radio cues. It reconnects
+  the bay ambushes, Tak's middle pass and the next trench fighter, restores two
+  checkpoints and holds the arrival shot through Dekard's landing. The staged
+  tests cover triggered encounters, gate outcomes and the Cryofac handoff.
   Full driven traversal and race balance remain open under this item.
 
   M08/M09 scrutiny, 4 November: versioned mission corrections address the
@@ -553,9 +558,44 @@ Completion substeps must keep three forms of evidence distinct:
   exchanger, play Markswell's three recorded urgings and the Viper Mitchell's
   lift warning, release each cellblock's seventh prisoner, and hold the
   prisoners' and tube marines' authored poses (a Doom 3 `on_activate` key no
-  Quake 4 code reads). Fresh and original saves restore. Fox Squad's five
-  combat calls and the abandoned ending cinematic are listed, not placed. See
+  Quake 4 code reads). Fresh and original saves restore. See
   [M04 revision 4](../awakening-missions.md#m04-revision-4--28-november-2026).
+  The [M04 cellblock cast](../awakening-missions.md#m04-cellblock-cast)
+  now covers all 25 survivors and 13 cell casualties with five living and
+  five dead variants. The content and voice checks cover the placements,
+  asymmetric wounds, 70 voiced reactions and three barefoot steps. Windows
+  x64 OpenGL restored a mid-dialogue save and passed the six-person
+  Cellblock 1 rescue on 19 December. Vulkan verified all 70 dialogue
+  routes and the five voices' call rotations across a save and reload.
+  The [cellblock interaction and rescue probes](../awakening-missions.md#cellblock-interactions-and-evacuation)
+  verified all 25 activations, replies through the grids, pain reactions,
+  the evacuation and both exit locks. Only the evacuated block goes quiet.
+  [Prisoner cries](../awakening-missions.md#prisoner-cries-in-m04) now
+  vary by room. The staged M04 probe checks the seven rotations and the
+  scientist cue on the lowest sound setting. Both old and new saves were
+  checked in separate clients.
+  The [Cellblock 2 scientist](../awakening-missions.md#cellblock-2-scientist)
+  now takes the original post-turret procedure cue at the surviving gurney.
+  Windows x64 OpenGL passed the corridor trigger and mid-procedure reload
+  checks on 19 December.
+  [Prison revision 5](../awakening-missions.md#m04-revision-5) restores the
+  bridge flights and drag, damaged gallery effects, transfer-room guard,
+  Strauss's reply, exit tank fight and lift cinematic. The 19 December
+  Windows x64 OpenGL run reached Bio-Processing with all three marines aboard.
+  Vulkan passed the scene checks, mid-ascent save and reload, Bio-Processing
+  transition and a separate revision 4 save load.
+  [Bio-Processing revision 5](../awakening-m05-m06.md#m05-revision-5)
+  restores the missing opening reinforcement, Viper encounter, Strauss
+  sightings, scanner ambush, processing and boarding cues. The Windows x64
+  Vulkan probes passed fresh and restored conveyor runs, a revision 4 load,
+  a rescue mid-rotation and the MCC transition on 19 December.
+  The [Bio-Processing prisoner review](../awakening-m05-m06.md#bio-processing-prisoners)
+  covers all ten anonymous pod passengers, five background speakers and
+  three missing Pain Lord screams. Both Strauss actors keep their own models.
+  The [MCC and Invasion review](../awakening-m05-m06.md#mcc-arrival-revision-3-and-invasion-revision-4)
+  covered both maps, their retail callbacks and the five fighter routes.
+  Windows x64 Vulkan probes checked the landing, briefings, medical bay,
+  corridor, Sci-Tech evacuation, cannon, escape and both level transitions.
   The same key in M05 and M07, 28 November: M05's tube marines already float
   (their script loops the pose). `m07_race1`'s Tak and Darnell, never named by
   their race's script, rode upright; riders bound with `speeder_idle` now

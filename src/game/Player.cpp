@@ -7,6 +7,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "awakening/ContentRepairs.h"
 #include "gamesys/HudPrimitives.h"
 #include "VRWristDisplay.h"
 
@@ -9878,7 +9879,8 @@ void idPlayer::UpdateFocus( void ) {
 					if ( renderTrace.fraction == -1 ) {
 						gameLocal.TracePoint( this, renderTrace, start, end, MASK_SHOT_RENDERMODEL, this );
 					}
-					if ( ( renderTrace.fraction < 1.0f ) && ( renderTrace.c.entityNum == ent->entityNumber ) ) {
+					if ( renderTrace.fraction < 1.0f && ( renderTrace.c.entityNum == ent->entityNumber ||
+						( focusLength < 80.0f && Awakening_PrisonerBehindGrid( this, body, renderTrace, end ) ) ) ) {
 						SetFocus ( FOCUS_CHARACTER, FOCUS_TIME, body, NULL );
 						if ( focusLength < 80.0f ) {
 							talkCursor = 1;
@@ -9896,7 +9898,8 @@ void idPlayer::UpdateFocus( void ) {
 					if ( renderTrace.fraction == -1 ) {
 						gameLocal.TracePoint( this, renderTrace, start, end, MASK_SHOT_RENDERMODEL, this );
 					}
-					if ( ( renderTrace.fraction < 1.0f ) && ( renderTrace.c.entityNum == ent->entityNumber ) ) {
+					if ( renderTrace.fraction < 1.0f && ( renderTrace.c.entityNum == ent->entityNumber ||
+						( focusLength < 80.0f && Awakening_PrisonerBehindGrid( this, ent, renderTrace, end ) ) ) ) {
 						SetFocus ( FOCUS_CHARACTER, FOCUS_TIME, ent, NULL );
 						if ( focusLength < 80.0f ) {
 							talkCursor = 1;

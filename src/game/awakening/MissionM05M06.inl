@@ -201,6 +201,81 @@ static const awakeningMissionCorrection_t awakeningBioV4[] = {
 	  "\t\taiSpeak( $redshirt2, \"lipsync_mitch_chkdoor\" );\n\t\tsys.wait( 2 );" },
 };
 
+// The writers put Strauss's muffled response between Tak's radio messages
+// and the processing screams. Leave the forty-second combat window intact.
+static const awakeningMissionCorrection_t awakeningPainLordV5[] = {
+	{ "sys.wait( 40 );\n\t\t\t\t\n\t\tprocessGuy1();",
+	  "sys.wait( 6 );\n\t\taiSpeak( $pl_tubemarine_4, \"lipsync_strauss_muffled\" );\n"
+	  "\t\tsys.wait( 34 );\n\n\t\tprocessGuy1();" },
+};
+
+static const awakeningMissionCorrection_t awakeningBioV5[] = {
+	// The generator can fall while the two marines are still giving hints.
+	// Stop the parallel directions before swapping Toalson for the stunt actor.
+	{ "void getUpThere()\n\t{", "void getUpThere()\n\t{\n\t\tif ( $redshirt1.isHidden() ) { return; }" },
+	{ "aiSpeak( $redshirt1, \"lipsync_fox5_incom\" );",
+	  "sys.killthread( \"map_m05::toalsonIsSmart\" );\n\t\t$redshirt1.scriptedStop();\n"
+	  "\t\taiSpeak( $redshirt1, \"lipsync_fox5_incom\" );" },
+	// A dead technician used to unlock both doors, work the console and
+	// upgrade the player's weapon. Use the same protection as Toalson until
+	// the Viper pair hand the bridge back to the player.
+	{ "$redshirt1.setUndying( 1 );", "$redshirt1.setUndying( 1 );\n"
+	  "\t\t$squadx1.setUndying( 1 );\n\t\t$squadx2.setUndying( 1 );" },
+	{ "$bridge_gui_2_real.show();", "$bridge_gui_2_real.show();\n"
+	  "\t\t$squadx1.setUndying( 0 );\n\t\t$squadx2.setUndying( 0 );" },
+	// bind_2 repeats after 288 frames at 24 fps. Keep this same Strauss
+	// actor for Mitchell's two subsequent sightings, offstage between them.
+	{ "sys.wait( 22 );\n\t\t$introtubemarine_1.remove();",
+	  "sys.wait( 12 );\n\t\tif ( $introtubemarine_1.getBindMaster() == $env_medlabs_registration_2 ) {\n"
+	  "\t\t\t$introtubemarine_1.hide();\n\t\t\t$introtubemarine_1.unbind();\n\t\t}" },
+	// Both conveyors have two outbound pods and one hidden return. Borrow
+	// the incoming visible seat, never a fixed pod number. The normal loop
+	// restores its marine at the next entrance. A fast second sighting can
+	// take ownership before the first pod has cleared its window.
+	{ "void mitchCallout1()", R"script(void openq4_straussPass( entity entry, entity a, entity b, entity c, string line )
+	{
+		entity rider = a;
+		if ( !b.isHidden() && ( rider.isHidden() || b.distanceTo( entry ) < rider.distanceTo( entry ) ) ) { rider = b; }
+		if ( !c.isHidden() && ( rider.isHidden() || c.distanceTo( entry ) < rider.distanceTo( entry ) ) ) { rider = c; }
+		entity pod = rider.getBindMaster();
+		if ( rider.isHidden() || !isValidEntity( pod ) ) { return; }
+		rider.hide();
+		$introtubemarine_1.unbind();
+		$introtubemarine_1.setOrigin( rider.getWorldOrigin() );
+		$introtubemarine_1.setAngles( '0 180 0' );
+		$introtubemarine_1.bind( pod );
+		$introtubemarine_1.show();
+		aiScriptedAnimLoop( $introtubemarine_1, "floating_tube", 4 );
+		aiSpeak( $redshirt2, line );
+		while ( !pod.isHidden() ) {
+			sys.waitFrame();
+			if ( $introtubemarine_1.getBindMaster() != pod ) {
+				if ( !pod.isHidden() ) { rider.show(); }
+				return;
+			}
+		}
+		$introtubemarine_1.hide();
+		$introtubemarine_1.unbind();
+	}
+
+	void mitchCallout1())script" },
+	{ "aiSpeak( $redshirt2, \"lipsync_mitch_thereheis\" );",
+	  "openq4_straussPass( $transport_target_4, $tubemarine4, $tubemarine5, $tubemarine6, \"lipsync_mitch_thereheis\" );" },
+	{ "aiSpeak( $redshirt2, \"lipsync_mitch_iseehim\" );",
+	  "openq4_straussPass( $transport_target_3, $tubemarine1, $tubemarine2, $tubemarine3, \"lipsync_mitch_iseehim\" );" },
+	// Victory can cancel processGuy1/2/3 between bind and unbind.
+	{ "void setupProcessingLineDeath()\n\t{", R"script(void setupProcessingLineDeath()
+	{
+		$moverpod1.unbind();
+		$moverpod2.unbind();
+		$moverpod3.unbind();
+		$moverpod4.unbind();)script" },
+	// The recorded boarding order follows Tak thanking Strauss for the
+	// bypass. Cue the player when all four squadmates are aboard.
+	{ "sys.trigger( $trig_lastelevator );",
+	  "aiSpeak( $darnell, \"lipsync_darn_evlift\" );\n\t\tsys.trigger( $trig_lastelevator );" },
+};
+
 static bool Awakening_CorrectTeleporterV2( idStr &source, const char *flag, const char *monitor,
 	const char *spin, const char *core, const char *broken, const char *spawner ) {
 	const idStr entry = va( "void %s()\n\t{", monitor );
@@ -231,14 +306,91 @@ static const awakeningMissionCorrection_t awakeningInvasionV3[] = {
 	  "\t\t\tif ( $comm_tele_ball.getHealth() > 1 ) { sys.trigger( $func_spawner_command_dropin ); }\n\t\t}" },
 };
 
+// MCC v3 starts from the recovered landing, before v1 removed the fifth
+// walker. CampaignRepairs changes the corresponding map slot before defaults.
+static const awakeningMissionCorrection_t awakeningMccV3[] = {
+	{ "$mitchell_intro.setMoveSpeed( AIMOVESPEED_WALK );", "$strauss_intro.setMoveSpeed( AIMOVESPEED_WALK );" },
+	{ "aiScriptedMove( $mitchell_intro, $introwalk_1, 32, 0 );", "aiScriptedMove( $strauss_intro, $introwalk_1, 32, 0 );" },
+	{ "$mitchell_intro.remove();", "$strauss_intro.remove();" },
+	// Keep the body and swivel chair on the same take until the cut. The
+	// recorded lines run longer than either of the two motion clips.
+	{ "void mcc2Briefing()\n\t{", R"script(void openq4_straussTalk( string take )
+	{
+		if ( take == "" ) {
+			aiScriptedAnimLoop( $cin_mcc2_strauss, "mcc2_cin_idle_strauss", 0 );
+			$mcc2StraussChair.playCycle( ANIMCHANNEL_ALL, "mcc2_idle5" );
+		} else {
+			aiScriptedAnimLoop( $cin_mcc2_strauss, "mcc2_cin_strauss_talks" + take, 0 );
+			$mcc2StraussChair.playCycle( ANIMCHANNEL_ALL, "mcc2_strauss_talks" + take );
+		}
+	}
+
+	void mcc2Briefing()
+	{)script" },
+	{ "sys.setCamera( $introcam_strauss_1 );", "sys.setCamera( $introcam_strauss_1 );\n\t\t\topenq4_straussTalk( \"1\" );" },
+	{ "sys.setCamera( $introcam_strauss_2 );", "sys.setCamera( $introcam_strauss_2 );\n\t\t\topenq4_straussTalk( \"2\" );" },
+	{ "aiSpeakWait( $cin_mcc2_strauss, \"lipsync_strauss_thatsaid\" );",
+	  "aiSpeakWait( $cin_mcc2_strauss, \"lipsync_strauss_thatsaid\" );\n\t\t\topenq4_straussTalk( \"\" );" },
+	{ "aiSpeakWait( $cin_mcc2_strauss, \"lipsync_strauss_leftdecrypt\" );",
+	  "aiSpeakWait( $cin_mcc2_strauss, \"lipsync_strauss_leftdecrypt\" );\n\t\t\topenq4_straussTalk( \"\" );" },
+	// The briefing furniture stops Morris 37 units short of the marker.
+	{ "aiScriptedMoveWait( $MORRIS2, $tar_morris_spot, 4, 0 );", "aiScriptedMoveWait( $MORRIS2, $tar_morris_spot, 40, 0 );" },
+	{ "$player1.setOrigin( $dekardStop.getOrigin() );\n\t\t$dekard_kane_cine.remove();",
+	  "$dekard_kane_cine.remove();\n\t\tsys.waitFrame();\n\t\t$player1.setOrigin( $dekardStop.getOrigin() );" },
+	// Two starts before a one-shot volume retires would count each runner
+	// twice but remove him only once, permanently sealing the passage.
+	{ "void runningMarines()\n\t{", "boolean runnersStarted;\n\tvoid runningMarines()\n\t{\n"
+	  "\t\tif ( runnersStarted ) { return; }\n\t\trunnersStarted = true;" },
+};
+
+static const awakeningMissionCorrection_t awakeningInvasionV4[] = {
+	// Re-entry during a pending trigger removal used to run two copies of
+	// the PA, checkpoints, music teardown and every subsequent radio cue.
+	{ "void sciTechMeeting()\n\t{", "boolean meetingStarted;\n\tvoid sciTechMeeting()\n\t{\n"
+	  "\t\tif ( meetingStarted ) { return; }\n\t\tmeetingStarted = true;" },
+	// The earlier corridor and explosion triggers normally wake these actors.
+	// A player can reach the scene volume without crossing its staging volume.
+	{ "void hatchGuy1()\n\t{", R"script(void openq4_wakeCrew( entity crew )
+	{
+		if ( isValidEntity( crew ) && crew.isHidden() ) { sys.trigger( crew ); }
+	}
+
+	boolean guardClimbing;
+	void hatchGuy1()
+	{
+		if ( guardClimbing ) { return; }
+		guardClimbing = true;
+		openq4_wakeCrew( $randomGuard1 );
+		openq4_wakeCrew( $RED_SHIRT_6 );)script" },
+	{ "void hatchGuy0()\n\t{", "boolean millsClimbing;\n\tvoid hatchGuy0()\n\t{\n"
+	  "\t\tif ( millsClimbing ) { return; }\n\t\tmillsClimbing = true;" },
+	{ "void hatchGuy2()\n\t{", "boolean darnellClimbing;\n\tvoid hatchGuy2()\n\t{\n"
+	  "\t\tif ( darnellClimbing ) { return; }\n\t\tdarnellClimbing = true;" },
+	{ "void enterSpeederHangar()\n\t{", R"script(boolean briefingStarted;
+	void enterSpeederHangar()
+	{
+		if ( briefingStarted ) { return; }
+		briefingStarted = true;
+		openq4_wakeCrew( $markswell );
+		openq4_wakeCrew( $tak_outro );
+		openq4_wakeCrew( $morgan );
+		openq4_wakeCrew( $naymushin );)script" },
+	{ "$dekard.remove();\n\t\tsys.firstPerson();", "$dekard.remove();\n\t\tsys.waitFrame();\n\t\tsys.firstPerson();" },
+};
+
 static bool Awakening_LoadM05M06Script( const char *filename, idStr &source ) {
 	idStr file = filename;
 	file.BackSlashesToSlashes();
-	const bool bioVersion4 = file.Icmp( "maps/game/m05_bio.openq4-v4.script" ) == 0;
+	const bool bioVersion5 = file.Icmp( "maps/game/m05_bio.openq4-v5.script" ) == 0;
+	const bool bioVersion4 = bioVersion5 || file.Icmp( "maps/game/m05_bio.openq4-v4.script" ) == 0;
 	const bool bioVersion3 = bioVersion4 || file.Icmp( "maps/game/m05_bio.openq4-v3.script" ) == 0;
-	const bool version3 = bioVersion3 || file.Icmp( "maps/game/m06_mcc_invasion.openq4-v3.script" ) == 0;
+	const bool mccVersion3 = file.Icmp( "maps/game/m06_mcc.openq4-v3.script" ) == 0;
+	const bool invasionVersion4 = file.Icmp( "maps/game/m06_mcc_invasion.openq4-v4.script" ) == 0;
+	const bool version3 = bioVersion3 || mccVersion3 || invasionVersion4 || file.Icmp( "maps/game/m06_mcc_invasion.openq4-v3.script" ) == 0;
 	const bool version2 = version3 || file.Find( ".openq4-v2.script", false ) >= 0;
-	if ( bioVersion4 ) {
+	if ( bioVersion5 ) {
+		file.Replace( ".openq4-v5.script", ".openq4-v1.script" );
+	} else if ( bioVersion4 || invasionVersion4 ) {
 		file.Replace( ".openq4-v4.script", ".openq4-v1.script" );
 	} else if ( version3 ) {
 		file.Replace( ".openq4-v3.script", ".openq4-v1.script" );
@@ -270,6 +422,11 @@ static bool Awakening_LoadM05M06Script( const char *filename, idStr &source ) {
 				sizeof( awakeningBioV4 ) / sizeof( awakeningBioV4[0] ) ) ) {
 			return false;
 		}
+		if ( bioVersion5 && ( !Awakening_CorrectSource( boss, awakeningPainLordV5,
+				sizeof( awakeningPainLordV5 ) / sizeof( awakeningPainLordV5[0] ) ) ||
+			!Awakening_CorrectSource( level, awakeningBioV5, sizeof( awakeningBioV5 ) / sizeof( awakeningBioV5[0] ) ) ) ) {
+			return false;
+		}
 		source = boss + "\n" + level;
 		source.Replace( "namespace painlord", "namespace oq4_m05_painlord" );
 		source.Replace( "namespace map_m05", "namespace oq4_m05" );
@@ -278,8 +435,14 @@ static bool Awakening_LoadM05M06Script( const char *filename, idStr &source ) {
 		return true;
 	}
 	if ( file.Icmp( "maps/game/m06_mcc.openq4-v1.script" ) == 0 ) {
-		if ( !Awakening_ReadMissionSource( "scripts/maps/m06_mcc.script", source ) ||
-			 !Awakening_CorrectSource( source, awakeningMccV1, sizeof( awakeningMccV1 ) / sizeof( awakeningMccV1[0] ) ) ) {
+		if ( !Awakening_ReadMissionSource( "scripts/maps/m06_mcc.script", source ) ) {
+			return false;
+		}
+		if ( mccVersion3 ) {
+			if ( !Awakening_CorrectSource( source, awakeningMccV3, sizeof( awakeningMccV3 ) / sizeof( awakeningMccV3[0] ) ) ) {
+				return false;
+			}
+		} else if ( !Awakening_CorrectSource( source, awakeningMccV1, sizeof( awakeningMccV1 ) / sizeof( awakeningMccV1[0] ) ) ) {
 			return false;
 		}
 		source.Replace( "namespace m06", "namespace oq4_m06" );
@@ -305,6 +468,10 @@ static bool Awakening_LoadM05M06Script( const char *filename, idStr &source ) {
 			sizeof( awakeningInvasionV3 ) / sizeof( awakeningInvasionV3[0] ) ) ) {
 			return false;
 		}
+		if ( invasionVersion4 && !Awakening_CorrectSource( source, awakeningInvasionV4,
+			sizeof( awakeningInvasionV4 ) / sizeof( awakeningInvasionV4[0] ) ) ) {
+			return false;
+		}
 		source.Replace( "namespace m06b", "namespace oq4_m06b" );
 		source.Replace( "\"m06b::", "\"oq4_m06b::" ); // thread names, not model flag
 		return true;
@@ -327,21 +494,115 @@ void Awakening_PrepareM05M06( idDict &worldArgs ) {
 	if ( fileSystem->ReadFile( map + ".script", NULL, NULL ) > 0 ) {
 		return;
 	}
-	const int versionNumber = map.Icmp( "maps/game/m05_bio" ) == 0 ? 4 : map.Icmp( "maps/game/m06_mcc_invasion" ) == 0 ? 3 : 2;
+	int versionNumber = map.Icmp( "maps/game/m05_bio" ) == 0 ? 5 : map.Icmp( "maps/game/m06_mcc_invasion" ) == 0 ? 4 : 3;
 	idStr version = map + va( ".openq4-v%d.script", versionNumber );
 	idStr source;
 	if ( !Awakening_LoadM05M06Script( version, source ) ) {
-		gameLocal.Warning( "Awakening mission corrections unavailable for %s; keeping installed scripts", map.c_str() );
-		return;
+		--versionNumber;
+		version = map + va( ".openq4-v%d.script", versionNumber );
+		if ( !Awakening_LoadM05M06Script( version, source ) ) {
+			gameLocal.Warning( "Awakening mission corrections unavailable for %s; keeping installed scripts", map.c_str() );
+			return;
+		}
 	}
 	gameLocal.program.CompileFile( version );
 	Awakening_CorrectM05M06Entity( worldArgs );
 	gameLocal.Printf( "Awakening mission corrections v%d: %s\n", versionNumber, map.c_str() );
 }
 
+// Restore the relay's deleted third target after map slots have been assigned,
+// before FindTargets runs. Stage him on the lower walk beside the retch.
+void Awakening_StartBioProcessing() {
+	if ( gameLocal.isMultiplayer || !FS_AwakeningActive() ||
+		!gameLocal.program.FindFunction( "oq4_m05::openq4_straussPass" ) ) {
+		return;
+	}
+	const char *name = "monster_strogg_marine_15";
+	const idEntity *relay = gameLocal.FindEntity( "trigger_once_120" );
+	const idEntity *retch = gameLocal.FindEntity( "monster_q4x_retch_2" );
+	if ( !relay || !retch || gameLocal.FindEntity( name ) ||
+		idStr::Icmp( relay->spawnArgs.GetString( "classname" ), "trigger_relay" ) ||
+		idStr::Icmp( relay->spawnArgs.GetString( "target" ), name ) ||
+		idStr::Icmp( relay->spawnArgs.GetString( "target1" ), retch->GetName() ) ||
+		idStr::Icmp( relay->spawnArgs.GetString( "target2" ), "monster_slimy_transfer_3" ) ) {
+		return;
+	}
+	idDict args;
+	args.Set( "classname", "monster_strogg_marine" );
+	args.Set( "name", name );
+	args.SetVector( "origin", retch->GetPhysics()->GetOrigin() + idVec3( 0, 360, 0 ) );
+	args.SetFloat( "angle", 45 );
+	args.SetInt( "hide", 2 );
+	gameLocal.SpawnEntityDef( args );
+}
+
 void Awakening_CorrectM05M06Entity( idDict &args ) {
 	if ( gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
 		return;
+	}
+	// The seated talks lean forward from the idle pose the close-ups aimed at.
+	if ( gameLocal.program.FindFunction( "oq4_m06::openq4_straussTalk" ) &&
+		!idStr::Icmp( args.GetString( "classname" ), "target_null" ) ) {
+		if ( !idStr::Icmp( args.GetString( "name" ), "target_null_33" ) && !idStr::Cmp( args.GetString( "origin" ), "-3624 -208 52" ) ) {
+			args.Set( "origin", "-3602 -203 49" );
+		} else if ( !idStr::Icmp( args.GetString( "name" ), "target_null_34" ) && !idStr::Cmp( args.GetString( "origin" ), "-3600 -224 48" ) ) {
+			args.Set( "origin", "-3600 -198 49" );
+		}
+	}
+	// The Sci-Tech console seats and moving displays still name their old
+	// parents. The two opposed lights under the speeder lift belong together.
+	if ( args.FindKey( "bind" ) && gameLocal.program.FindFunction( "oq4_m06b::openq4_wakeCrew" ) ) {
+		static const struct { const char *name, *oldParent, *parent; } bindings[] = {
+			{ "func_static_54958", "poisson_1", "poisson" },
+			{ "decomp_chair_45", "dakin_1", "dakin" },
+			{ "light_8475", "horz_mon02", "horz_mon_2" },
+			{ "light_8476", "horz_mon01", "horz_mon_1" },
+			{ "light_8477", "vert_mon01", "vert_mon_1" },
+			{ "light_8478", "vert_mon02", "vert_mon_2" },
+			{ "hangar_floor_light_1", "hangar_floor_1", "speeder_hangar_floor" },
+		};
+		for ( const auto &binding : bindings ) {
+			if ( !idStr::Icmp( args.GetString( "name" ), binding.name ) && !idStr::Icmp( args.GetString( "bind" ), binding.oldParent ) ) {
+				args.Set( "bind", binding.parent );
+				break;
+			}
+		}
+	}
+	if ( gameLocal.program.FindFunction( "oq4_m05::openq4_straussPass" ) ) {
+		const char *name = args.GetString( "name" );
+		// A trigger_anim plays only once. These two must stay on their
+		// tables until catscanGetup releases them two seconds apart.
+		if ( ( !idStr::Icmp( name, "catscan_tactical_1" ) || !idStr::Icmp( name, "catscan_tactical_2" ) ) &&
+			!idStr::Icmp( args.GetString( "classname" ), "monster_q4x_tactical_mgun" ) &&
+			!idStr::Icmp( args.GetString( "trigger_anim" ), "bio_catscan_loop" ) && args.GetBool( "passive" ) ) {
+			args.Delete( "trigger_anim" );
+			args.Set( "oq4_activatePose", "bio_catscan_loop" );
+		} else if ( !idStr::Icmp( name, "squadx1" ) && !idStr::Icmp( args.GetString( "classname" ), "char_marine_bioproc" ) &&
+			!idStr::Icmp( args.GetString( "enemy" ), "monster_q4x_strogg_marine_1" ) ) {
+			// The tactical on the same trigger already names Burleson.
+			args.Set( "enemy", "monster_q4x_tactical_3" );
+		} else if ( !idStr::Icmp( name, "glassMarine" ) &&
+			!idStr::Icmp( args.GetString( "npc_description" ), "Hades Squad" ) &&
+			!idStr::Icmp( args.GetString( "anim" ), "prison_glass" ) ) {
+			args.Set( "npc_description", "Fox Squad" );
+			args.SetBool( "noDamage", true );
+		} else if ( !idStr::Icmp( name, "tar_painlord_intro_cam_3" ) &&
+			!idStr::Icmp( args.GetString( "classname" ), "target_null" ) &&
+			!idStr::Cmp( args.GetString( "origin" ), "1400 2336 -360" ) ) {
+			// Frame Mitchell at painlordmitchellspot, 60 units above the deck.
+			args.Set( "origin", "1392 2288 -388" );
+		} else if ( ( !idStr::Icmp( name, "painlordRotatingArm" ) || !idStr::Icmp( name, "painlordMachinePushingDown" ) ) &&
+			!idStr::Icmp( args.GetString( "classname" ), "func_mover" ) && !idStr::Icmp( args.GetString( "model" ), name ) &&
+			!args.FindKey( "shader" ) && !args.FindKey( "skin" ) ) {
+			// Both brushes still have the pink 128-unit editor grid. Use
+			// the adjacent pod clamps' trim only on the unfinished brushes.
+			idRenderModel *model = renderModelManager->CheckModel( name );
+			const modelSurface_t *surface = model && model->NumSurfaces() == 1 ? model->Surface( 0 ) : NULL;
+			if ( surface && surface->shader && !idStr::Icmp( surface->shader->GetName(), "textures/common/128_128" ) &&
+				declManager->FindMaterial( "textures/medlabs/steptrim", false ) ) {
+				args.Set( "shader", "textures/medlabs/steptrim" );
+			}
+		}
 	}
 	// The service lift was renamed in the map; its lamp retained the deleted
 	// name and stayed downstairs. Preserve mapper overrides of either key.

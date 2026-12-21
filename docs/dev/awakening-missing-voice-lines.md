@@ -57,16 +57,12 @@ processes each marine. Everything is declared except the recording.
 
 | Line | Script line | Speaker | Text | Speaker key | Sound decl | Sample | Lip-sync | Visemes | Plays now |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `vo_marine1_agony1` | 102 | `pl_tubemarine_1` | "(Screams of agony)" | yes (`def/levels/m05_bio.def`) | yes (`m05_bio_vo.sndshd`) | **no** (`sound/vo/M05_Bio/marine1_agony1.wav`) | yes (`m05_bio_vo.lipsync`) | no | `sound/vo/m05_bio/scrmar4_pain.wav` |
-| `vo_marine2_agony1` | 224 | `pl_tubemarine_2` | "(Screams of agony)" | yes | yes | **no** (`.../marine2_agony1.wav`) | yes | no | `sound/vo/medlabs_1/2_1_1_01_5.ogg` |
-| `vo_marine3_agony1` | 249 | `pl_tubemarine_3` | "(Screams of agony)" | yes | yes | **no** (`.../marine3_agony1.wav`) | yes | no | `sound/vo/medlabs_1/2_1_1_01_7.ogg` |
+| `vo_marine1_agony1` | 102 | `pl_tubemarine_1` | "(Screams of agony)" | yes (`def/levels/m05_bio.def`) | yes (`m05_bio_vo.sndshd`) | **no** (`sound/vo/M05_Bio/marine1_agony1.wav`) | yes (`m05_bio_vo.lipsync`) | no | `sound/openq4/awakening/prison/procedure_1.ogg` |
+| `vo_marine2_agony1` | 224 | `pl_tubemarine_2` | "(Screams of agony)" | yes | yes | **no** (`.../marine2_agony1.wav`) | yes | no | `sound/openq4/awakening/prison/procedure_4.ogg` |
+| `vo_marine3_agony1` | 249 | `pl_tubemarine_3` | "(Screams of agony)" | yes | yes | **no** (`.../marine3_agony1.wav`) | yes | no | `sound/openq4/awakening/prison/procedure_5.ogg` |
 
-The screams have no words, so a stand-in take loses nothing the writers
-specified. The first is the expansion's own unused take of a screaming marine
-(`vo_scrmar4_pain`, "(Screams in pain)", 4.9 s). The other two are retail Quake
-4's Stroggification screams from the medical labs (`vo_2_1_1_01_1`, "(Screams of
-pain for varying durations)", 5.3 s and 5.5 s), the same kind of scene, so the
-three men do not share one voice. The rows are in the `awakeningSpeech` table:
+Three different performances from the prison procedure set cover the missing
+cries. The scene keeps its original timing, speakers and captions. The rows are in the `awakeningSpeech` table:
 each line starts under its own lip-sync declaration, so its caption shows, and
 plays the stand-in by path. Content that supplies the missing recordings takes
 over.

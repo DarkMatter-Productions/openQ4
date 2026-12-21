@@ -1,0 +1,573 @@
+// Original openQ4 performances generated with ElevenLabs.
+// See docs/dev/voice-generation-lines.json and tools/assets/elevenlabs_voice.py.
+
+sound oq4_prisoner1_call {
+	description	"<Marine:> Open the damn cage! Let me OUT!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner1_call.ogg
+}
+
+sound oq4_prisoner1_wait {
+	description	"<Marine:> Can't feel my hands..."
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner1_wait.ogg
+}
+
+sound oq4_prisoner1_distress {
+	description	"<Marine:> Help!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner1_distress.ogg
+}
+
+sound oq4_prisoner1_mutter {
+	description	"<Marine:> One more crack at 'em. Just one."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner1_mutter.ogg
+}
+
+sound oq4_prisoner1_alarm {
+	description	"<Marine:> Friendly! FRIENDLY!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner1_alarm.ogg
+}
+
+sound oq4_prisoner1_panic {
+	description	"<Marine:> Shoot the bastard!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner1_panic.ogg
+}
+
+sound oq4_prisoner1_reply1 {
+	description	"<Marine:> You gotta get this damn grid down."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner1_reply1.ogg
+}
+
+sound oq4_prisoner1_reply2 {
+	description	"<Marine:> Give me a gun. I'll walk."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner1_reply2.ogg
+}
+
+sound oq4_prisoner1_reply3 {
+	description	"<Marine:> Those are my guys on the floor."
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner1_reply3.ogg
+}
+
+sound oq4_prisoner1_pain1 {
+	description	"<Marine:> [Grunts]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner1_pain1.ogg
+}
+
+sound oq4_prisoner1_pain2 {
+	description	"<Marine:> [Cries out]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner1_pain2.ogg
+}
+
+sound oq4_prisoner1_death {
+	description	"<Marine:> [Chokes]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner1_death.ogg
+}
+
+sound oq4_prisoner1_free {
+	description	"<Marine:> Ha! I'm clear!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner1_free.ogg
+}
+
+sound oq4_prisoner1_escape {
+	description	"<Marine:> Outta my way!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner1_escape.ogg
+}
+
+sound oq4_prisoner2_call {
+	description	"<Marine:> MEDIC! I need a medic in here!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner2_call.ogg
+}
+
+sound oq4_prisoner2_wait {
+	description	"<Marine:> Stay with me, son. Stay with me."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner2_wait.ogg
+}
+
+sound oq4_prisoner2_distress {
+	description	"<Marine:> It hurts... It hurts so bad..."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner2_distress.ogg
+}
+
+sound oq4_prisoner2_mutter {
+	description	"<Marine:> Easy now. Easy..."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner2_mutter.ogg
+}
+
+sound oq4_prisoner2_alarm {
+	description	"<Marine:> Get down!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner2_alarm.ogg
+}
+
+sound oq4_prisoner2_panic {
+	description	"<Marine:> Hold your fire! We've got wounded!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner2_panic.ogg
+}
+
+sound oq4_prisoner2_reply1 {
+	description	"<Marine:> Lost two more this morning."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner2_reply1.ogg
+}
+
+sound oq4_prisoner2_reply2 {
+	description	"<Marine:> Give 'em my water. I can wait."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner2_reply2.ogg
+}
+
+sound oq4_prisoner2_reply3 {
+	description	"<Marine:> You get my boys home, Marine."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner2_reply3.ogg
+}
+
+sound oq4_prisoner2_pain1 {
+	description	"<Marine:> [Groans]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner2_pain1.ogg
+}
+
+sound oq4_prisoner2_pain2 {
+	description	"<Marine:> [Coughs in pain]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner2_pain2.ogg
+}
+
+sound oq4_prisoner2_death {
+	description	"<Marine:> [Gasps]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner2_death.ogg
+}
+
+sound oq4_prisoner2_free {
+	description	"<Marine:> Wounded first. Move!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner2_free.ogg
+}
+
+sound oq4_prisoner2_escape {
+	description	"<Marine:> On my feet. Go."
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner2_escape.ogg
+}
+
+sound oq4_prisoner3_call {
+	description	"<Marine:> Somebody! Anybody?"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner3_call.ogg
+}
+
+sound oq4_prisoner3_wait {
+	description	"<Marine:> Make it stop! Please... make it stop."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner3_wait.ogg
+}
+
+sound oq4_prisoner3_distress {
+	description	"<Marine:> Don't let them take me back."
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner3_distress.ogg
+}
+
+sound oq4_prisoner3_mutter {
+	description	"<Marine:> No... no, no, no."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner3_mutter.ogg
+}
+
+sound oq4_prisoner3_alarm {
+	description	"<Marine:> Keep it away from me!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner3_alarm.ogg
+}
+
+sound oq4_prisoner3_panic {
+	description	"<Marine:> They're coming back!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner3_panic.ogg
+}
+
+sound oq4_prisoner3_reply1 {
+	description	"<Marine:> You can see me, right?"
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner3_reply1.ogg
+}
+
+sound oq4_prisoner3_reply2 {
+	description	"<Marine:> Please, don't go. I'll be quiet."
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner3_reply2.ogg
+}
+
+sound oq4_prisoner3_reply3 {
+	description	"<Marine:> They were awake when they cut 'em."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner3_reply3.ogg
+}
+
+sound oq4_prisoner3_pain1 {
+	description	"<Marine:> [Yelps]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner3_pain1.ogg
+}
+
+sound oq4_prisoner3_pain2 {
+	description	"<Marine:> [Screams]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner3_pain2.ogg
+}
+
+sound oq4_prisoner3_death {
+	description	"<Marine:> [Gasps]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner3_death.ogg
+}
+
+sound oq4_prisoner3_free {
+	description	"<Marine:> Oh God, thank you!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner3_free.ogg
+}
+
+sound oq4_prisoner3_escape {
+	description	"<Marine:> Wait! Wait for me!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner3_escape.ogg
+}
+
+sound oq4_prisoner4_call {
+	description	"<Marine:> [Laughs] Hey! Over here!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner4_call.ogg
+}
+
+sound oq4_prisoner4_wait {
+	description	"<Marine:> One, two, three... I counted him twice."
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner4_wait.ogg
+}
+
+sound oq4_prisoner4_distress {
+	description	"<Marine:> [Laughs, then sobs]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -3
+	sound/vo/awakening/prisoners/prisoner4_distress.ogg
+}
+
+sound oq4_prisoner4_mutter {
+	description	"<Marine:> Don't look up. Don't look up."
+	minDistance 56
+	maxDistance 560
+	volumeDb -6
+	sound/vo/awakening/prisoners/prisoner4_mutter.ogg
+}
+
+sound oq4_prisoner4_alarm {
+	description	"<Marine:> [Laughs] Again! Hit him again!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner4_alarm.ogg
+}
+
+sound oq4_prisoner4_panic {
+	description	"<Marine:> Not again!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner4_panic.ogg
+}
+
+sound oq4_prisoner4_reply1 {
+	description	"<Marine:> They can hear you think."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner4_reply1.ogg
+}
+
+sound oq4_prisoner4_reply2 {
+	description	"<Marine:> You still got all your fingers?"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner4_reply2.ogg
+}
+
+sound oq4_prisoner4_reply3 {
+	description	"<Marine:> The dead ones talk at night."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner4_reply3.ogg
+}
+
+sound oq4_prisoner4_pain1 {
+	description	"<Marine:> [Grunts]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner4_pain1.ogg
+}
+
+sound oq4_prisoner4_pain2 {
+	description	"<Marine:> [Howls in pain]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -1
+	sound/vo/awakening/prisoners/prisoner4_pain2.ogg
+}
+
+sound oq4_prisoner4_death {
+	description	"<Marine:> [Chokes]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner4_death.ogg
+}
+
+sound oq4_prisoner4_free {
+	description	"<Marine:> Look... I'm out!"
+	minDistance 56
+	maxDistance 560
+	volumeDb -2
+	sound/vo/awakening/prisoners/prisoner4_free.ogg
+}
+
+sound oq4_prisoner4_escape {
+	description	"<Marine:> Quick, before they notice."
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner4_escape.ogg
+}
+
+sound oq4_prisoner5_call {
+	description	"<Marine:> Still breathing... over here."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_call.ogg
+}
+
+sound oq4_prisoner5_wait {
+	description	"<Marine:> You hear that? That's the saw."
+	minDistance 56
+	maxDistance 560
+	volumeDb -6
+	sound/vo/awakening/prisoners/prisoner5_wait.ogg
+}
+
+sound oq4_prisoner5_distress {
+	description	"<Marine:> Just kill me. Please."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_distress.ogg
+}
+
+sound oq4_prisoner5_mutter {
+	description	"<Marine:> The horror..."
+	minDistance 56
+	maxDistance 560
+	volumeDb -7
+	sound/vo/awakening/prisoners/prisoner5_mutter.ogg
+}
+
+sound oq4_prisoner5_alarm {
+	description	"<Marine:> They've found us."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_alarm.ogg
+}
+
+sound oq4_prisoner5_panic {
+	description	"<Marine:> For God's sake, finish it."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_panic.ogg
+}
+
+sound oq4_prisoner5_reply1 {
+	description	"<Marine:> Water... Please."
+	minDistance 56
+	maxDistance 560
+	volumeDb -6
+	sound/vo/awakening/prisoners/prisoner5_reply1.ogg
+}
+
+sound oq4_prisoner5_reply2 {
+	description	"<Marine:> I can't feel my legs."
+	minDistance 56
+	maxDistance 560
+	volumeDb -6
+	sound/vo/awakening/prisoners/prisoner5_reply2.ogg
+}
+
+sound oq4_prisoner5_reply3 {
+	description	"<Marine:> Leave the light on. Please."
+	minDistance 56
+	maxDistance 560
+	volumeDb -7
+	sound/vo/awakening/prisoners/prisoner5_reply3.ogg
+}
+
+sound oq4_prisoner5_pain1 {
+	description	"<Marine:> [Groans]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner5_pain1.ogg
+}
+
+sound oq4_prisoner5_pain2 {
+	description	"<Marine:> [Coughs]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -4
+	sound/vo/awakening/prisoners/prisoner5_pain2.ogg
+}
+
+sound oq4_prisoner5_death {
+	description	"<Marine:> [Exhales]"
+	minDistance 56
+	maxDistance 560
+	volumeDb -6
+	sound/vo/awakening/prisoners/prisoner5_death.ogg
+}
+
+sound oq4_prisoner5_free {
+	description	"<Marine:> It's open."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_free.ogg
+}
+
+sound oq4_prisoner5_escape {
+	description	"<Marine:> I'll crawl if I have to."
+	minDistance 56
+	maxDistance 560
+	volumeDb -5
+	sound/vo/awakening/prisoners/prisoner5_escape.ogg
+}
+
+sound oq4_prisoner_step {
+	minSamples 3
+	minDistance 24
+	maxDistance 320
+	volumeDb -10
+	no_dups
+	sound/openq4/awakening/prisoners/prisoner_step1.ogg
+	sound/openq4/awakening/prisoners/prisoner_step2.ogg
+	sound/openq4/awakening/prisoners/prisoner_step3.ogg
+}

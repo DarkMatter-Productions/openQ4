@@ -155,7 +155,7 @@ def ogg_vorbis_format(path: Path) -> tuple[int, int] | None:
 
 
 def check_installed_voice(valk: list[dict], voice: str = "valkaryne", face: bool = True) -> None:
-    """The installed voice in pak0 and the game's swap (ContentRepairs.inl)."""
+    """Check packaged takes and their game bindings."""
     shaders_path = PACK / f"sound/openq4_{voice}.sndshd"
     captions_path = VOICE_PACK / f"lipsync/openq4_{voice}.lipsync"
     installed = [l for l in valk if l.get("install")]
@@ -174,6 +174,10 @@ def check_installed_voice(valk: list[dict], voice: str = "valkaryne", face: bool
         body = re.search(r"^sound oq4_" + re.escape(shader) + r" \{(.*?)^\}", declared, re.M | re.S)
         if not body or sorted(re.findall(r"sound/\S+\.ogg", body.group(1))) != sorted(targets):
             fail(f"{shaders_path.name}: oq4_{shader} does not declare exactly its installed takes")
+        if voice == "prisoners" and len(targets) == 1:
+            line = next(l for l in installed if l["shader"] == shader)
+            if not re.search(rf'\bvolumeDb\s+{line["volume_db"]}\s', body.group(1)):
+                fail(f"{shader}: volume differs from the selected performance")
     captions = captions_path.read_text(encoding="ascii")
     for line in installed:
         if line.get("kind") == "sfx":
@@ -190,6 +194,41 @@ def check_installed_voice(valk: list[dict], voice: str = "valkaryne", face: bool
             fail(f"{captions_path.name}: oq4_{line['shader']} needs its caption and visemes")
         if not all(VISEME.match(token) for token in shapes.group(1).split()):
             fail(f"{captions_path.name}: oq4_{line['shader']} has a malformed viseme")
+        if voice == "prisoners" and f'"{line["caption"]}"' not in body.group(1):
+            fail(f"{line['id']}: caption does not match its voice line")
+    if voice == "prisoners":
+        # Original dialogue, no alpha recordings to switch back to. Each
+        # face keeps one speaker across all its reactions.
+        actors = (PACK / "def/openq4_prisoners.def").read_text(encoding="ascii")
+        cast = set()
+        cues = {
+            "call": "chatter_idle1", "wait": "chatter_idle2",
+            "distress": "chatter_idle3", "mutter": "chatter_idle4",
+            "alarm": "chatter_combat1", "panic": "chatter_combat2",
+            "reply1": "busy_1", "reply2": "busy_2", "reply3": "busy_3",
+            "pain1": "pain1", "pain2": "pain2", "death": "death1",
+            "free": "prisoner_free", "escape": "prisoner_free2",
+        }
+        for i in range(1, 6):
+            role = f"prisoner{i}_"
+            lines = [line for line in installed if line["id"].startswith(role)]
+            speakers = {line["speaker"] for line in lines}
+            actor = re.search(rf"^entityDef char_oq4_prisoner_{i} \{{(.*?)^\}}", actors, re.M | re.S)
+            if len(speakers) != 1 or not actor or {line["id"][len(role):] for line in lines} != cues.keys():
+                fail(f"{role}: expected {len(cues)} reactions from one voice")
+            cast.update(speakers)
+            if len({line["volume_db"] for line in lines}) < 2:
+                fail(f"{role}: calls and subdued lines need distinct levels")
+            bindings = dict(re.findall(r'"lipsync_(\w+)"\s+"(\w+)"', actor.group(1)))
+            for line in lines:
+                cue = cues[line["id"][len(role):]]
+                if bindings.get(cue) != f'oq4_{line["shader"]}':
+                    fail(f"{line['id']}: expected actor key lipsync_{cue}")
+        steps = re.search(r"sound oq4_prisoner_step \{([^}]*)\}", declared)
+        if (len(cast) != 5 or len(shaders.get("prisoner_step", [])) != 3 or not steps
+                or "no_dups" not in steps[1] or "minSamples 3" not in steps[1]):
+            fail("prisoners: expected five voices and three footfalls even at minimum sound quality")
+        return
     repairs = REPAIRS.read_text(encoding="utf-8")
     if voice != "valkaryne":
         setting = f"g_awakening{voice.capitalize()}Voice"
@@ -300,6 +339,11 @@ def main() -> int:
             fail(f"{TOOL.name}: no processing for preset {preset}")
 
     check_installed_voice(valk)
+    prisoners = [line for line in data["lines"] if line["voice"] == "prisoners"]
+    cast = data["voices"]["prisoners"]["cast"]
+    if set(cast) != {l["speaker"] for l in prisoners if l.get("kind") != "sfx"} or not set(cast.values()) <= {"generated", "premade"}:
+        fail("prisoners: the selected voices must resolve to the listed cast")
+    check_installed_voice(prisoners, "prisoners")
 
     packs = {pack["name"]: pack for pack in json.loads(PACKS_TABLE.read_text(encoding="utf-8"))["packs"]}
     language = packs.get("zpak_english_awakening.pk4")

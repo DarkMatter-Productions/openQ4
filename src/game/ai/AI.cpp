@@ -2284,6 +2284,13 @@ idAI::Pain
 =====================
 */
 bool idAI::Pain( idEntity *inflictor, idEntity *attacker, int damage, const idVec3 &dir, int location ) {
+	// The prisoners hold scripted poses and run to safety without entering
+	// the marine pain animation that normally plays this frame command.
+	if ( !gameLocal.isMultiplayer && aifl.scripted && damage > 0 && health > 0 &&
+		gameLocal.time >= pain_debounce_time && spawnArgs.FindKey( "oq4_prisonerCallDelay" ) &&
+		FS_AwakeningActive() && !IsHidden() && !IsSpeaking() ) {
+		Speak( "lipsync_pain", true );
+	}
 	aifl.pain   = idActor::Pain( inflictor, attacker, damage, dir, location );
 	aifl.damage = true;
 
@@ -5454,7 +5461,8 @@ bool idAI::Speak( const char *lipsync, bool random ){
 	if ( random ) {
 		// If there is no lipsync then skip it
 		if ( spawnArgs.MatchPrefix ( lipsync ) ) {
-			lipsync = spawnArgs.RandomPrefix ( lipsync, gameLocal.random );
+			const char *prisonerLine = Awakening_PrisonerLine( spawnArgs, lipsync );
+			lipsync = prisonerLine ? prisonerLine : spawnArgs.RandomPrefix ( lipsync, gameLocal.random );
 		} else { 
 			lipsync = NULL;
 		}
@@ -5651,9 +5659,25 @@ void idAI::ScriptedMove ( idEntity* destEnt, float minDist, bool endWithIdle ) {
 	//disable all temporary blocked reachabilities due to teammate obstacle avoidance
 	aiManager.UnMarkAllReachBlocked();
 	//attempt the move - NOTE: this *can* fail if there's no route or AAS obstacles are in the way!
-	const bool moveStarted = MoveToEntity ( destEnt, minDist );
+	// Two Prison flights cross gaps in the walking AAS. Only the marked
+	// leg uses direct steering. Retain normal flight physics and collisions.
+	const bool directFlight = move.moveType == MOVETYPE_FLY && destEnt && !gameLocal.isMultiplayer &&
+		spawnArgs.FindKey( "oq4_flyDirectTo" ) && FS_AwakeningActive() &&
+		!idStr::Icmp( spawnArgs.GetString( "oq4_flyDirectTo" ), destEnt->GetName() );
+	const bool moveStarted = directFlight ?
+		StartMove( MOVE_TO_POSITION_DIRECT, destEnt->GetPhysics()->GetOrigin(), 0, destEnt, NULL, minDist ) :
+		MoveToEntity( destEnt, minDist );
 	//re-enable all temporary blocked reachabilities due to teammate obstacle avoidance
 	aiManager.ReMarkAllReachBlocked();
+	// The prison script releases each marine with a single move to safety.
+	// Stop cell replies even across a mid-escape save (both fields are saved).
+	if ( moveStarted && !gameLocal.isMultiplayer && spawnArgs.FindKey( "lipsync_prisoner_free" ) && FS_AwakeningActive() ) {
+		SetTalkState( TALK_NEVER );
+		chatterTime = idMath::INT_MAX;
+		if ( !IsSpeaking() && Awakening_SquadChatter( this, "lipsync_prisoner_free" ) ) {
+			Speak( "lipsync_prisoner_free", true );
+		}
+	}
 
 	// A scripted move that cannot run is a hard progression blocker: the map
 	// script waits on scriptedDone() forever, or the sequence "completes"

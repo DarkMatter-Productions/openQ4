@@ -160,12 +160,31 @@ int main(int argc,char **argv) {
 			const std::string expected="sys.waitFor( $strafeBase_"+std::to_string(bomber)+" );\n\t\tremoveFlyerBits(\""+std::to_string(bomber)+"\");";
 			CHECK(corrected.Find(expected.c_str())>=0);
 		}
-		CHECK(!std::strcmp(Awakening_M07MissionScriptName(awakeningM07Sources[race]),awakeningM07Versions3[race]));
+		CHECK(!std::strcmp(Awakening_M07MissionScriptName(awakeningM07Sources[race]),awakeningM07Versions4[race]));
 		idStr previous2; CHECK(Awakening_LoadM07MissionScript(awakeningM07Versions2[race],previous2));
 		CHECK(previous2.Find("oq4_bomberDestroyed_")<0);
-		idStr latest; CHECK(Awakening_LoadM07MissionScript(awakeningM07Versions3[race],latest));
+		idStr previous3; CHECK(Awakening_LoadM07MissionScript(awakeningM07Versions3[race],previous3));
+		idStr latest; CHECK(Awakening_LoadM07MissionScript(awakeningM07Versions4[race],latest));
 		CHECK(latest.Find("boolean oq4_raceFailed;")>=0 && latest!=corrected);
 		CHECK(latest.Find("boolean oq4_bomberDestroyed_2;")>=0 && latest!=previous2);
+		const char *markers[]={"thread oq4_departureRadio();", "boolean oq4_pipeCleared;", "thread takMovesAhead_2();"};
+		CHECK(previous3.Find(markers[race])<0 && latest.Find(markers[race])>=0);
+		if (race==0) {
+			CHECK(latest.Find("sys.threadname( \"flyThrough04\" );")>=0);
+			CHECK(latest.Find("sys.killthread( \"oq4_canyonPass\" );")>=0);
+		} else if (race==1) {
+			CHECK(latest.Find("$trigger_once_57.appendTarget( $monster_turret_flying_c_17 );")>=0);
+			CHECK(latest.Find("$trigger_once_51.appendTarget( $monster_turret_flying_c_19 );")>=0);
+			CHECK(latest.Find("if ( isValidEntity( $rollerballer4 ) )")>=0);
+		} else {
+			CHECK(latest.Find("$trenchFlyerMover_07.remove();\n\t\tif ( isValidEntity( $trenchFlyer_07 ) )")>=0);
+			CHECK(latest.Find("sys.waitFor( $dekard_speeder_cine );")>=0);
+		}
+		const char *anchors[]={"void start_your_engines()", "$rollerballer4.remove();", "$trenchFlyer_09.remove();"};
+		files.files[awakeningM07Sources[race]]+="\n// "+std::string(anchors[race])+"\n";
+		idStr v4Rejected; CHECK(!Awakening_LoadM07MissionScript(awakeningM07Versions4[race],v4Rejected) && v4Rejected.empty());
+		CHECK(!std::strcmp(Awakening_M07MissionScriptName(awakeningM07Sources[race]),awakeningM07Versions3[race]));
+		files.files[awakeningM07Sources[race]]=original;
 		files.files[awakeningM07Sources[race]]+="\n// setNewTimes($strafeBase_2,\n";
 		idStr v3Rejected; CHECK(!Awakening_LoadM07MissionScript(awakeningM07Versions3[race],v3Rejected) && v3Rejected.empty());
 		CHECK(Awakening_LoadM07MissionScript(awakeningM07Versions2[race],v3Rejected));
@@ -184,6 +203,8 @@ int main(int argc,char **argv) {
 		files.game="baseoq4"; CHECK(!Awakening_LoadM07MissionScript(windows,repeated)); files.game="q4xbase";
 		gameLocal.isMultiplayer=true; CHECK(!Awakening_LoadM07MissionScript(windows,repeated)); gameLocal.isMultiplayer=false;
 		windows=awakeningM07Versions3[race]; windows.Replace("/","\\");
+		CHECK(Awakening_LoadM07MissionScript(windows,repeated) && repeated==previous3);
+		windows=awakeningM07Versions4[race]; windows.Replace("/","\\");
 		CHECK(Awakening_LoadM07MissionScript(windows,repeated) && repeated==latest);
 		files.game="baseoq4"; CHECK(!Awakening_LoadM07MissionScript(windows,repeated)); files.game="q4xbase";
 		gameLocal.isMultiplayer=true; CHECK(!Awakening_LoadM07MissionScript(windows,repeated)); gameLocal.isMultiplayer=false;

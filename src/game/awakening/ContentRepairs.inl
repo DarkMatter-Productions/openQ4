@@ -987,6 +987,99 @@ static void Awakening_AddSquadBarks( idDict &args ) {
 	gameLocal.DPrintf( "Awakening: '%s' (%s) has %d combat barks\n", args.GetString( "name" ), classname, count );
 }
 
+// The translucent CB1 and CB2 grids (including CB2_grid_13..24 in block
+// three) are solid for shots. Continue only the close-range conversation
+// trace past one such grid. Walls and other actors still block the ray.
+bool Awakening_PrisonerBehindGrid( const idPlayer *player, const idEntity *prisoner, const trace_t &hit, const idVec3 &end ) {
+	if ( gameLocal.isMultiplayer || !prisoner->spawnArgs.FindKey( "oq4_prisonerCallDelay" ) || !FS_AwakeningActive() ) {
+		return false;
+	}
+	const idEntity *grid = gameLocal.entities[hit.c.entityNum];
+	if ( !grid || ( idStr::Icmpn( grid->GetName(), "CB1_grid_", 9 ) && idStr::Icmpn( grid->GetName(), "CB2_grid_", 9 ) ) ||
+		idStr::Icmp( grid->spawnArgs.GetString( "classname" ), "func_static" ) ) {
+		return false;
+	}
+	trace_t behind;
+	gameLocal.TracePoint( player, behind, hit.endpos, end, MASK_SHOT_RENDERMODEL, grid );
+	if ( behind.fraction >= 1.0f ) {
+		return false;
+	}
+	const idEntity *target = gameLocal.entities[behind.c.entityNum];
+	return target == prisoner || ( target && target->IsType( idAFAttachment::Type ) &&
+		static_cast<const idAFAttachment *>( target )->GetBody() == prisoner );
+}
+
+// Two cells in the same block can have the same voice. Cycle through every
+// take before repeating, even when the next call is from the other actor.
+// The world's saved dictionary keeps each voice and cue's position across a
+// reload. Count the actual bindings, including in saves with the older cast.
+const char *Awakening_PrisonerLine( const idDict &args, const char *prefix ) {
+	if ( !args.FindKey( "oq4_prisonerCallDelay" ) || !gameLocal.world || gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
+		return NULL;
+	}
+	idList<const char *> lines;
+	for ( const idKeyValue *kv = args.MatchPrefix( prefix ); kv; kv = args.MatchPrefix( prefix, kv ) ) {
+		if ( kv->GetValue().Length() ) {
+			lines.Append( kv->GetValue().c_str() );
+		}
+	}
+	if ( lines.Num() < 2 ) {
+		return lines.Num() ? lines[0] : NULL;
+	}
+	idDict &history = gameLocal.world->spawnArgs;
+	const idStr key = va( "oq4_next_%s_%s", args.GetString( "classname" ), prefix );
+	int next = history.GetInt( key, "-1" );
+	if ( next < 0 || next >= lines.Num() ) {
+		next = gameLocal.random.RandomInt( lines.Num() );
+	}
+	history.SetInt( key, ( next + 1 ) % lines.Num() );
+	return lines[next];
+}
+
+static bool Awakening_AllySpeaking( aiTeam_t team, const idVec3 &origin, float range, const idAI *exclude ) {
+	for ( idActor *actor = aiManager.GetAllyTeam( team ); actor; actor = actor->teamNode.Next() ) {
+		if ( actor == exclude || actor->fl.hidden || actor->health <= 0 || !actor->IsType( idAI::GetClassType() ) ) {
+			continue;
+		}
+		if ( static_cast<idAI *>( actor )->IsSpeaking() &&
+			( actor->GetPhysics()->GetOrigin() - origin ).LengthSqr() < Square( range ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Only the seven timers yield to dialogue. The cry behind the scientist's
+// door must start with trigger_once_19, even if a squadmate is speaking.
+bool Awakening_DelayPrisonAmbience( void ) {
+	const idPlayer *player = gameLocal.GetLocalPlayer();
+	return gameLocal.inCinematic || idFuncRadioChatter::IsPlaying() ||
+		( player && Awakening_AllySpeaking( AITEAM_MARINE, player->GetPhysics()->GetOrigin(), 640.0f, NULL ) );
+}
+
+// Only Cellblock 1 is evacuated. Its grids blink off and on as the medics
+// work, so wait until the escape threads have removed all six marines.
+// Check the map state on each timer, including the first after an old save.
+bool Awakening_PrisonEvacuated( const idDict &args ) {
+	if ( idStr::Icmp( args.GetString( "s_shader" ), "oq4_prison_cells1" ) ) {
+		return false;
+	}
+	const idEntity *lastGrid = gameLocal.FindEntity( "CB1_grid_8" );
+	if ( !lastGrid || !lastGrid->IsHidden() ) {
+		return false;
+	}
+	static const char *const rescued[] = {
+		"cellblock1_prisoner_01", "cellblock1_prisoner_02", "cellblock1_prisoner_03",
+		"cellblock1_prisoner_05", "cellblock1_prisoner_07", "cellblock1_prisoner_08"
+	};
+	for ( const char *name : rescued ) {
+		if ( gameLocal.FindEntity( name ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // Barks wait while a squadmate within earshot or the radio speaks, so they
 // never talk over the story; a beach turret as the enemy picks its own set.
 const char *Awakening_SquadChatter( const idAI *speaker, const char *chatter ) {
@@ -997,14 +1090,20 @@ const char *Awakening_SquadChatter( const idAI *speaker, const char *chatter ) {
 		return NULL;
 	}
 	const idVec3 &origin = speaker->GetPhysics()->GetOrigin();
-	for ( idActor *actor = aiManager.GetAllyTeam( (aiTeam_t)speaker->team ); actor != NULL; actor = actor->teamNode.Next() ) {
-		if ( actor == speaker || actor->fl.hidden || actor->health <= 0 || !actor->IsType( idAI::GetClassType() ) ) {
-			continue;
-		}
-		if ( static_cast<idAI *>( actor )->IsSpeaking() &&
-			( actor->GetPhysics()->GetOrigin() - origin ).LengthSqr() < Square( 1200.0f ) ) {
+	// The prisoners are passive and may never acquire an enemy. React to
+	// nearby gunfire even while their scripted pose owns their AI state.
+	if ( speaker->spawnArgs.FindKey( "oq4_prisonerCallDelay" ) ) {
+		const idPlayer *player = gameLocal.GetLocalPlayer();
+		if ( !player || ( player->GetPhysics()->GetOrigin() - origin ).LengthSqr() > Square( 480.0f ) ) {
 			return NULL;
 		}
+		if ( player->lastWeaponFireTime > 0 && gameLocal.time - player->lastWeaponFireTime < 2500 &&
+			!idStr::Icmp( chatter, "lipsync_chatter_idle" ) ) {
+			chatter = "lipsync_chatter_combat";
+		}
+	}
+	if ( Awakening_AllySpeaking( (aiTeam_t)speaker->team, origin, 1200.0f, speaker ) ) {
+		return NULL;
 	}
 	const idEntity *enemy = speaker->GetEnemy();
 	if ( enemy != NULL && idStr::Icmp( chatter, "lipsync_chatter_combat" ) == 0 &&
@@ -1052,7 +1151,89 @@ static void Awakening_CorrectDialogue( idDict &args ) {
 	}
 }
 
+// Keep the unplayed takes on the speaker, including across a save. The
+// first draw of a new set also excludes the previous set's final take.
+// The sound system maps diversity in [0,1) to a sample by truncation.
+float Awakening_PrisonCryDiversity( idDict &args, int count, float draw ) {
+	if ( count < 2 || count > 30 ) {
+		return draw;
+	}
+	const int all = ( 1 << count ) - 1;
+	const int remaining = args.GetInt( "oq4_criesLeft" ) & all;
+	const int last = args.GetInt( "oq4_lastCry", "-1" );
+	int choices[30], numChoices = 0;
+	for ( int i = 0; i < count; ++i ) {
+		if ( remaining ? ( remaining & ( 1 << i ) ) != 0 : i != last ) {
+			choices[numChoices++] = i;
+		}
+	}
+	const int chosen = choices[ (int)( draw * numChoices ) ];
+	args.SetInt( "oq4_criesLeft", ( remaining ? remaining : all ) & ~( 1 << chosen ) );
+	args.SetInt( "oq4_lastCry", chosen );
+	return ( chosen + 0.5f ) / count;
+}
+
+// M04 shares two short stereo loops between seven rooms. Use the speaker's
+// own timer and a separate shuffle for each, retaining each placement's gain,
+// radius and occlusion. Match the original name, sound and activation mode
+// so a custom edit or a save already using these banks keeps its settings.
+bool Awakening_RepairPrisonAmbience( idDict &args ) {
+	if ( idStr::Icmp( args.GetString( "classname" ), "speaker" ) || !Awakening_ContentRepairsActive() ||
+		args.GetFloat( "wait" ) || args.GetFloat( "random" ) ) {
+		return false;
+	}
+	idStr map = gameLocal.GetMapName();
+	map.BackSlashesToSlashes();
+	map.StripFileExtension();
+	const bool bio = !map.Icmp( "maps/game/m05_bio" );
+	if ( !bio && map.Icmp( "maps/game/m04_prison" ) ) {
+		return false;
+	}
+	static const struct {
+		const char *name;
+		const char *original;
+		const char *replacement;
+		int wait, random;
+	} speakers[] = {
+		{ "speaker_7", "prison_screamloop2", "oq4_prison_cells0", 16, 5 },
+		{ "speaker_8", "prison_screamloop1", "oq4_prison_cells1", 20, 6 },
+		{ "speaker_14", "prison_screamloop1", "oq4_prison_cells2", 18, 5 },
+		{ "speaker_10", "prison_screamloop2", "oq4_prison_cells3", 15, 4 },
+		{ "hallofhorrors1", "prison_screamloop1", "oq4_prison_hall", 15, 3 },
+		{ "speaker_11", "prison_screamloop1", "oq4_prison_transfer", 17, 6 },
+		{ "speaker_12", "prison_screamloop2", "oq4_prison_lower", 16, 5 },
+		{ "screamer1_1", "ambient_1shot_scream", "oq4_prison_procedure", 0, 0 },
+		{ "intro_hall", "prison_painloop_02", "oq4_prison_lower", 24, 5 },
+		{ "second_room_amb", "prison_painloop_02", "oq4_prison_hall", 22, 6 },
+		{ "cinematic_scary1", "prison_painloop_01", "oq4_prison_cells3", 19, 5 },
+		{ "storage1", "prison_painloop_02", "oq4_prison_cells2", 22, 5 },
+		{ "bedroom1", "prison_painloop_02", "oq4_prison_transfer", 18, 4 }
+	};
+	for ( const auto &s : speakers ) {
+		if ( bio != ( idStr::Icmpn( s.original, "prison_painloop_", 16 ) == 0 ) ||
+			idStr::Icmp( args.GetString( "name" ), s.name ) || idStr::Icmp( args.GetString( "s_shader" ), s.original ) ||
+			args.GetBool( "s_looping" ) != ( s.wait > 0 ) || args.GetBool( "s_waitfortrigger" ) != ( s.wait == 0 ) ||
+			!Awakening_SoundDeclared( s.replacement ) ) {
+			continue;
+		}
+		args.Set( "s_shader", s.replacement );
+		if ( bio ) {
+			// Leave room for the elevator dialogue and its two triggered cries.
+			args.SetFloat( "s_volume", args.GetFloat( "s_volume" ) - 5.0f );
+		}
+		if ( s.wait ) {
+			args.SetBool( "s_looping", false );
+			args.SetBool( "oq4_prisonAmbience", true );
+			args.SetInt( "wait", s.wait );
+			args.SetInt( "random", s.random );
+		}
+		return true;
+	}
+	return false;
+}
+
 void Awakening_CorrectEntitySounds( idDict &args ) {
+	Awakening_RepairPrisonAmbience( args );
 	Awakening_CorrectDialogue( args );
 	Awakening_AddSquadBarks( args );
 	Awakening_PrecachePersonaBarks( args );
@@ -1122,13 +1303,11 @@ static const awakeningSpeech_t awakeningSpeech[] = {
 	{ "maps/game/m04_prison",	"vo_fox3_prismed",			"vo_fox_prismed",			"sound/vo/M04_Prison/fox_prismed.wav",			"sound/vo/m04_prison/fox3_prismed.wav" },
 	// The Pain Lord's three tube marines scream as the machine processes each
 	// one (m05). Their lines are declared, keyed and captioned "(Screams of
-	// agony)", but no take was ever recorded. These are stand-in screams with
-	// no words: the expansion's unused take of a screaming marine for the
-	// first, and two of retail Quake 4's Stroggification screams (medlabs) for
-	// the others, so the three men do not share one voice.
-	{ "maps/game/m05_bio",		"vo_marine1_agony1",		"vo_marine1_agony1",		"sound/vo/M05_Bio/marine1_agony1.wav",			"sound/vo/m05_bio/scrmar4_pain.wav" },
-	{ "maps/game/m05_bio",		"vo_marine2_agony1",		"vo_marine2_agony1",		"sound/vo/M05_Bio/marine2_agony1.wav",			"sound/vo/medlabs_1/2_1_1_01_5.ogg" },
-	{ "maps/game/m05_bio",		"vo_marine3_agony1",		"vo_marine3_agony1",		"sound/vo/M05_Bio/marine3_agony1.wav",			"sound/vo/medlabs_1/2_1_1_01_7.ogg" },
+	// agony)", but no take was ever recorded. Use three distinct wordless
+	// cries from the procedure set if the original takes are absent.
+	{ "maps/game/m05_bio",		"vo_marine1_agony1",		"vo_marine1_agony1",		"sound/vo/M05_Bio/marine1_agony1.wav",			"sound/openq4/awakening/prison/procedure_1.ogg" },
+	{ "maps/game/m05_bio",		"vo_marine2_agony1",		"vo_marine2_agony1",		"sound/vo/M05_Bio/marine2_agony1.wav",			"sound/openq4/awakening/prison/procedure_4.ogg" },
+	{ "maps/game/m05_bio",		"vo_marine3_agony1",		"vo_marine3_agony1",		"sound/vo/M05_Bio/marine3_agony1.wav",			"sound/openq4/awakening/prison/procedure_5.ogg" },
 };
 
 // Whether each row applies to the installed content: 0 not yet asked, 1 yes,
@@ -1259,11 +1438,22 @@ void Awakening_PrecacheContentRepairs( void ) {
 	for ( int i = 0; i < (int)( sizeof( awakeningEffects ) / sizeof( awakeningEffects[ 0 ] ) ); i++ ) {
 		declManager->FindType( DECL_EFFECT, awakeningEffects[ i ].effect, false );
 	}
-	// the recordings a map's speech plays by path
-	memset( awakeningSpeechApplies, 0, sizeof( awakeningSpeechApplies ) );
 	idStr map = gameLocal.GetMapName();
 	map.BackSlashesToSlashes();
 	map.StripFileExtension();
+	// Restoring a save precaches the map's unarmed marine definitions
+	// without rerunning Awakening_CastPrisoner. Load the replacements
+	// here so the first call from each cell has its sound and lip sync.
+	if ( !map.Icmp( "maps/game/m05_bio" ) ) {
+		declManager->FindType( DECL_MODELDEF, "model_oq4_bio_prisoner", false );
+	}
+	if ( !map.Icmp( "maps/game/m04_prison" ) || !map.Icmp( "maps/game/m05_bio" ) ) {
+		for ( int i = 1; i <= 5; ++i ) {
+			gameLocal.FindEntityDef( va( "char_oq4_prisoner_%d", i ), false );
+		}
+	}
+	// the recordings a map's speech plays by path
+	memset( awakeningSpeechApplies, 0, sizeof( awakeningSpeechApplies ) );
 	for ( int i = 0; i < (int)( sizeof( awakeningSpeech ) / sizeof( awakeningSpeech[ 0 ] ) ); i++ ) {
 		const char *lipSync = NULL, *sound = NULL;
 		if ( map.Icmp( awakeningSpeech[ i ].map ) == 0 && Awakening_SpeechNames( awakeningSpeech[ i ].speech, lipSync, sound ) ) {

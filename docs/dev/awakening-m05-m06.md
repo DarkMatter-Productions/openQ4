@@ -1,8 +1,7 @@
 # Awakening M05 and M06 mission audit
 
-Supporting evidence for **Q4-04** in the [roadmap](roadmap.md), reviewed on
-4 November 2026. This is an encounter audit, not a separate development plan
-or a claim that the complete campaign has been played through.
+Supporting evidence for **Q4-04** in the [roadmap](roadmap.md). The initial
+review was on 4 November 2026. The latest scene review was on 19 December 2026.
 
 ## Intent and evidence
 
@@ -45,8 +44,8 @@ the alpha. See [upstream credits](../../AGENTS.md#upstream-credits) and
   deleted entities. A localized rescue objective now starts with the boss
   fight and completes with victory, before the existing escort objective.
   It uses the existing objective UI and installed Strauss image.
-- **MCC continuity:** the landing no longer brings Mitchell back after his
-  explicit M05 death. The remaining squad keeps its authored paths and cameras.
+- **MCC continuity.** The original correction removed Mitchell after his
+  explicit M05 death. Arrival revision 3 gives his walk to Strauss.
 - **Cannon encounter:** the release-intended exit lock is active, entry is
   guarded against repetition, and hull monitoring ends with the defense.
   Hull destruction fails immediately instead of queueing a failure that can
@@ -276,6 +275,161 @@ Validation used the same hidden, soundless runtime as the callouts
 | `save_v3`, `load_v3` | A save made with the game module before this change (revision 3) restores with the candidate in a fresh process, recompiles `m05_bio.openq4-v3.script` with its eleven light threads, and resaves. |
 | `save_v4`, `load_v4` | A fresh revision 4 save restores, recompiles `m05_bio.openq4-v4.script`, keeps Mitchell's callout keys and their rate, and resaves. |
 
+## Bio-Processing prisoners
+
+Six conveyor passengers and four Pain Lord captives use the five living
+prisoner looks. They keep their Bio-Processing class, pod bindings and
+`floating_tube` animation. Both Strauss actors keep their own models. The
+map has no separate dead marine props. The three crucified figures belong
+to animated machines.
+
+Five speakers now draw from different sets of six calls, with a quieter
+mix and pauses between cries. The elevator keeps both scripted recordings.
+The [voice register](awakening-missing-voice-lines.md) lists the three
+substitutes for the Pain Lord's missing screams.
+
+A Windows x64 Vulkan run on 21 December 2026 checked the ten bindings,
+two instances of each living skin, the floating poses and Strauss in pod 4.
+The sound log showed playback from all five banks and three distinct
+procedure takes. The original missing filenames still warn during precache.
+A separate client restored the save and resumed the speaker timers with
+game time running. The test used OpenAL's null driver, so it verified
+playback events and left the final mix for listening in game.
+
+## M05 revision 5
+
+The 19 December 2026 review covered the recovered `m05_bio.map`, both mission
+scripts (`m05_bio` and `m05_painlord`), the writers' `m05_bio_vo.script` and
+the installed actor, animation and sound declarations. The map has 3,230
+named entities, including 92 marine and monster placements. The scripts
+define 104 functions. All 56 map callbacks, counting the world entry and
+the Pain Lord's six AI hooks, resolve in their respective namespaces.
+The only script references outside the map are the player and null entity.
+The audit also checked 64 scripted AI animation calls and 81 speech calls.
+
+### Scene changes
+
+| Scene | Recovered evidence and repair |
+| --- | --- |
+| First ambush | The two slimy transfers feed a two-death counter. Its delayed relay names three reinforcements but lacks `monster_strogg_marine_15`. Spawn that class and name hidden before the relay resolves its targets. The exact position is lost. The lower walk 360 units along the corridor from the retch is an openQ4 staging choice. |
+| Glass corridor | On a fast approach Toalson could keep directing the player from behind the glass after falling through it. Stop his parallel directions at the handoff and keep the double in Fox Squad. The prone double no longer takes a second death. |
+| Viper Squad | Burleson now targets the tactical on his own trigger, which already targets him. The map had kept an obsolete opponent name. The earlier death probe showed that a dead tech could silently unlock the bridge and upgrade the weapon. Give the pair Toalson's temporary survival protection through the handoff, then release it. |
+| Registration and both conveyors | Mitchell's two name triggers coincide with the transport windows. Both lines refer to Strauss but all six passengers were generic marines. The registration animation repeats after 288 frame intervals at 24 fps, replaying Strauss's entrance before his old 22-second removal. Use one pass, then put the same actor in the incoming visible pod at each callout. The original passenger returns on the next circuit. This staging is inferred from the sightlines, callouts and the writers' order. |
+| CAT scanners | A one-shot trigger animation ran out after 2.375 seconds. Both tacticals then stood inside their tables. Hold the installed loop until the separate get-up trigger releases them two seconds apart. |
+| Pain Lord | Aim the close-up at Mitchell's speaking mark. The two machine brushes still wearing the pink editor grid use the adjacent pod trim. Play Strauss's recorded muffled call six seconds into the first 40-second interval. Release any pod still attached to the rotating arm when victory cancels the line. |
+| Evacuation | The writers place Darnell's boarding order after Tak thanks Strauss. Play it when all four marines finish boarding, without delaying the player trigger. |
+
+The service-lift scientist and retch initially look unconnected because
+neither has a map activation target. Their scripted loops wake both actors.
+The second scientist, stream protector, rising sentries, storage-room plate
+drop, three defence waves, freight pursuers and evacuation marine retain
+their original triggers. Two stale light links and the locked scenery door's
+missing disc relay have no surviving scene to reconnect. No new route or
+unplaced combat or rescue dialogue was added for those links.
+
+### Verification
+
+Windows x64 SP tests used the staged Vulkan client, the installed retail
+archives and the recovered expansion. These were directed gameplay probes
+with console positioning, trigger calls and controlled damage. They do not
+constitute a continuous manual playthrough. The earlier revision 4 save
+recompiled its original script and resaved. The `bio-scenes` case in
+`tools/tests/awakening_m05_m06_runtime.py` passed both from a fresh map and
+with its `phase.save` loaded in a separate client. It checks the reinforcement,
+scanner poses, staggered rise, registration, both conveyor bindings and final
+release. `tools/tests/awakening_content_repairs.py --require-content` checks
+the recovered links, actors, script anchors, animation and speech keys.
+
+Separate sound-enabled probes verified the handoffs at the glass and bridge,
+the Pain Lord's entrance and rescue, and Darnell's boarding order. A kill
+during the arm's first rotation left pod 1 bound in revision 4. Revision 5
+returned it unbound to the same authored exit mark. The freight lift reached
+Z 3008 with all four escorts alive. From the upper landing save the exit
+trigger played Vansen's call once, started the MCC landing sequence and
+wrote the `game/m06_mcc` autosave.
+
+## MCC arrival revision 3 and Invasion revision 4
+
+The December review compared the recovered maps and mission scripts with
+`def/levels/m06_mcc.def`, the Bio-Processing extraction dialogue, the
+installed animations and voice samples, and the retail `mcc_1` and `mcc_2`
+scripts that still supply eight callbacks.
+
+| Recovered content | MCC | MCC Invasion |
+| --- | ---: | ---: |
+| Named entities | 2,636 | 2,039 |
+| Character and monster placements | 81 | 40 |
+| Script functions | 76 | 67 |
+| Namespaced callbacks including world entry | 54 | 31 |
+| Direct scripted AI animation calls | 110 | 23 |
+| Direct speech calls outside the orphan Tarrant function | 80 | 32 |
+
+`tools/tests/awakening_content_repairs.py --require-content` checks the
+script anchors, actor classes, named references, callbacks, trigger poses,
+dialogue keys and samples. The five fighter routes also resolve their
+35 dynamically named spawners, movers, splines, speakers and start marks.
+The original maps have 32 and 128 dangling target or binding references
+respectively. These include discarded retail intro and convoy relays,
+lights in unused influence groups and medical staff in the closed section
+of the invaded ship. No surviving M06 script sends the player to meet
+those staff. The unused Tarrant function has no caller, actor or destination.
+The spare chair has a retail Kane animation for a different model. Kane's
+live Awakening scene is in the medical bay.
+
+### MCC arrival
+
+The fifth landing actor is an inference. The alpha still assigns
+`introwalk_1` to Mitchell, but M05 reports his death and evacuates Strauss
+with Dekard, Tak, Darnell and Navajas. The technician uses the same persona
+and unarmed role as the rescued actor. His placement, destination and
+departure match the original fifth walker. The briefing uses the two
+Strauss body and chair takes together, with the close-ups aimed at his
+leaning position. Both return to idle at the camera cuts.
+
+Morris stopped about 37 units from his mark and walked in place until
+the 30-second movement timeout. A 40-unit arrival tolerance lets him turn
+and settle beside the table. The medical camera now holds until Dekard's
+double has retired. Starting the reinforcement column twice in the same
+trigger interval previously counted the same marines twice and left the
+player barrier up. The column now starts once.
+
+### MCC Invasion
+
+The Sci-Tech alarm, three hatch climbs and hangar briefing each admit one
+start. The second hatch checks the guard and console operator before
+starting. The hangar normally stages its personnel through
+`trig_explosion_3`. When that volume was missed, the camera cut to empty
+floor while Tak and Markswell spoke. The briefing now wakes any still
+hidden members of that group, including Morgan and Naymushin, without
+restarting active characters. The player returns to Dekard's mark after
+his double is gone. The two lab chairs, four moving monitor lights and
+the second light on the bike lift follow their surviving map parents.
+
+### MCC verification
+
+The staged Windows x64 Vulkan SP client ran the `arrival` and `speeder`
+cases in `tools/tests/awakening_m05_m06_runtime.py`. Sound-enabled probes
+also checked both Strauss close-ups, the return of Morris and Cortez,
+the salutes, Kane and Yoshida, the doctors, Cloud's escort, the officer
+conversation, the column clearing its barrier, the mess and news area,
+and the Sci-Tech exit relay loading Invasion.
+
+The Invasion probes covered the Sci-Tech conversation and attack, all
+three hatch departures, the two corridor guards, vehicle entry, both
+harvesters, Belica's weapon handoff and the trip back through the damaged
+ship. A post-defence save resumed through the command-room attack, door
+repair, gladiator pull, thrown crate, Darnell and Navajas, and hangar
+briefing. With the approach explosion skipped, all four hangar crew were
+visible. A separate run waited for the last spoken order, verified player
+control and the unlocked bike, then boarded and reached `game/m07_race`.
+The teleporter case destroyed all three cores and verified their broken
+models, spawner cleanup and thread shutdown. Destroying the hull during
+the defence failed the mission and blocked a subsequent save. An arrival v2 checkpoint
+after the briefing and an Invasion v3 checkpoint in the locked cannon
+both recompiled their original scripts, resumed and saved again.
+These were directed runs with console positioning, scripted triggers
+and controlled damage. They leave uninterrupted player traversal open.
+
 ## Save and campaign boundaries
 
 Fresh starts compile corrected copies of the installed scripts into private
@@ -286,10 +440,11 @@ The harvester's installed animation frame callback deliberately keeps its
 original `m06b::TURRET_DEAD` flag; the corrected encounter waits for that flag.
 
 Saved corrected programs recompile the same virtual version, regardless of the
-fresh-start toggle. Fresh starts use v4 for M05, v3 for MCC invasion, and v2 for MCC arrival. The
-v1 to v3 generated script statements remain unchanged for their existing saves. Unknown
-source anchors, a changed world callback, or a mapper's
-map sidecar leave the original mission in control. Missing source on a corrected
+fresh-start toggle. Fresh starts use v5 for M05, v4 for MCC Invasion and v3 for MCC arrival.
+Earlier generated scripts retain their statement layouts. If a new edit
+no longer matches, the loader tries that map's previous revision. Unrecognised
+source, a changed world callback, or a mapper's map sidecar leave the original
+mission in control. Missing source on a corrected
 save fails its load instead of substituting a different suspended program.
 
 Restart these maps to adopt script changes. `g_awakeningM05M06 0` selects original
@@ -297,10 +452,11 @@ scripts on a fresh start for comparison; it does not disable Pain Lord AI fixes.
 Retail and multiplayer receive no mission-script substitution. The payload
 format is unchanged. The third review leaves both v1 and v2 script statements
 unchanged. AI improvements apply to existing saves; restart a map to adopt its
-corrected entity panels, lights and monitor assignments. Restart MCC invasion
-to adopt the v3 delayed-activation guard, and M05 to adopt its revision 3
+corrected entity panels, lights and monitor assignments. Restart each MCC map
+to adopt its new scenes, and M05 to adopt its revision 3
 (Mitchell after the lift, the stinger, Tak's radio and Toalson's persona) and
-revision 4 (Mitchell's callouts and his two scene lines).
+revision 4 (Mitchell's callouts and his two scene lines), along with the
+revision 5 scenes above.
 
 ## Validation
 

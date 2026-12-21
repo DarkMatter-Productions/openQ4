@@ -1974,6 +1974,8 @@ void idRenderModelMD5::InitFromFile( const char *fileName ) {
 	LoadModel();
 }
 
+#include "Model_md5_prisoner.inl"
+
 /*
 ====================
 idRenderModelMD5::LoadModel
@@ -1993,6 +1995,10 @@ void idRenderModelMD5::LoadModel() {
 	idMD5Joint	*joint;
 	idJointMat *poseMat3;
 	const idStr sourceName = name;
+	// This virtual mesh depends on two installed files. Neither one's cache
+	// stamp alone identifies it. Assemble once per load, never persist it.
+	const bool prisoner = !sourceName.Icmp( "models/openq4/awakening/prisoner.md5mesh" ) && FS_AwakeningActive();
+	const char *rig = prisoner ? "models/characters/marine/newmarine_mesh2.md5mesh" : sourceName.c_str();
 
 	if ( !purged ) {
 		PurgeModel();
@@ -2014,7 +2020,7 @@ void idRenderModelMD5::LoadModel() {
 		requestedSubdivLevel, static_cast<int>( requestedSubdivScope ),
 		requestedCreaseAngle, requestedStrength );
 	const idStr cacheSettings = cacheSettingsBuffer;
-	if ( R_TryReadGeneratedRenderModelCache( *this, sourceName.c_str(),
+	if ( !prisoner && R_TryReadGeneratedRenderModelCache( *this, sourceName.c_str(),
 			MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() ) ) {
 		if ( name.Icmp( sourceName ) == 0 ) {
 			loadedSubdivLevel = requestedSubdivLevel;
@@ -2030,7 +2036,7 @@ void idRenderModelMD5::LoadModel() {
 		name = sourceName;
 	}
 
-	if ( !parser.LoadFile( sourceName ) ) {
+	if ( !parser.LoadFile( rig ) ) {
 		MakeDefaultModel();
 		purged = false;
 		return;
@@ -2069,7 +2075,7 @@ void idRenderModelMD5::LoadModel() {
 		parser.Error( "Invalid size: %d", num );
 	}
 	meshes.SetGranularity( 1 );
-	meshes.SetNum( num );
+	meshes.SetNum( prisoner ? 2 : num );
 
 	//
 	// parse joints
@@ -2097,7 +2103,8 @@ void idRenderModelMD5::LoadModel() {
 		skinSpaceToLocalMats[i].Invert();
 	}
 
-	if ( requestedSubdivLevel <= 0 || requestedStrength <= 0.0f ) {
+	const bool subdivide = requestedSubdivLevel > 0 && requestedStrength > 0.0f;
+	if ( !prisoner && !subdivide ) {
 		for( i = 0; i < meshes.Num(); i++ ) {
 			parser.ExpectTokenString( "mesh" );
 			meshes[ i ].ParseMesh( parser, defaultPose.Num(), poseMat3 );
@@ -2106,12 +2113,22 @@ void idRenderModelMD5::LoadModel() {
 		idList<md5ParsedMesh_s> parsedMeshes;
 		parsedMeshes.SetGranularity( 1 );
 		parsedMeshes.SetNum( meshes.Num() );
+		idList<idVec3> prisonerNormals[2];
+		if ( prisoner && !R_AssemblePrisoner( *this, poseMat3, skinSpaceToLocalMats.Ptr(), parsedMeshes.Ptr(), prisonerNormals ) ) {
+			common->Warning( "Cannot fit the installed medical marine to the Awakening prisoner rig" );
+			PurgeModel();
+			MakeDefaultModel();
+			purged = false;
+			return;
+		}
 		bool anyEligible = false;
 
 		std::vector<md5RefinementMeshInput_t> refineInputs( static_cast<size_t>( meshes.Num() ) );
 		for ( i = 0; i < meshes.Num(); ++i ) {
-			parser.ExpectTokenString( "mesh" );
-			R_ParseMD5MeshData( parser, defaultPose.Num(), parsedMeshes[i] );
+			if ( !prisoner ) {
+				parser.ExpectTokenString( "mesh" );
+				R_ParseMD5MeshData( parser, defaultPose.Num(), parsedMeshes[i] );
+			}
 
 			const md5ParsedMesh_s &parsed = parsedMeshes[i];
 			const idMaterial *mat = parsed.shader;
@@ -2122,7 +2139,7 @@ void idRenderModelMD5::LoadModel() {
 				&& ( mat->IsDrawn() || mat->SurfaceCastsShadow() ) );
 
 			md5RefinementMode_t mode = MD5_REFINE_MODE_DEFAULT;
-			const bool eligible = nonCollision
+			const bool eligible = subdivide && nonCollision
 				&& parsed.texCoords.Num() > 0
 				&& parsed.numTris > 0
 				&& Md5RefinementCore_ResolveSubMeshPolicy( sourceName.c_str(), mat->GetName(), requestedSubdivScope, mode );
@@ -2168,12 +2185,19 @@ void idRenderModelMD5::LoadModel() {
 				in.indexes[idx] = parsed.tris[idx];
 			}
 
-			R_DeriveUnrefinedBindPoseNormals( parsed, in.positions, in.shadingNormals );
+			if ( prisoner ) {
+				for ( int v = 0; v < vertCount; ++v ) {
+					const idVec3 &n = prisonerNormals[i][v];
+					in.shadingNormals.push_back( Md5RefinementCoreDetail::MakeVec3( n.x, n.y, n.z ) );
+				}
+			} else {
+				R_DeriveUnrefinedBindPoseNormals( parsed, in.positions, in.shadingNormals );
+			}
 		}
 
 		if ( !anyEligible ) {
 			for ( i = 0; i < meshes.Num(); ++i ) {
-				meshes[i].BuildFromParsedMesh( parsedMeshes[i], defaultPose.Num(), poseMat3, NULL );
+				meshes[i].BuildFromParsedMesh( parsedMeshes[i], defaultPose.Num(), poseMat3, prisoner ? &prisonerNormals[i] : NULL );
 			}
 		} else {
 			md5RefinementParams_t refineParams;
@@ -2191,7 +2215,7 @@ void idRenderModelMD5::LoadModel() {
 				const md5ParsedMesh_s &origParsed = parsedMeshes[i];
 				const md5RefinementMeshOutput_t &refined = refineOutputs[i];
 				if ( !refined.refined ) {
-					meshes[i].BuildFromParsedMesh( origParsed, defaultPose.Num(), poseMat3, NULL );
+					meshes[i].BuildFromParsedMesh( origParsed, defaultPose.Num(), poseMat3, prisoner ? &prisonerNormals[i] : NULL );
 					continue;
 				}
 
@@ -2284,10 +2308,12 @@ void idRenderModelMD5::LoadModel() {
 	loadedSubdivStrength = requestedStrength;
 
 	// set the timestamp for reloadmodels
-	fileSystem->ReadFile( sourceName, NULL, &timeStamp );
+	fileSystem->ReadFile( rig, NULL, &timeStamp );
 	purged = false;
-	R_WriteGeneratedRenderModelCache( *this, sourceName.c_str(),
-		MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+	if ( !prisoner ) {
+		R_WriteGeneratedRenderModelCache( *this, sourceName.c_str(),
+			MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+	}
 }
 
 /*

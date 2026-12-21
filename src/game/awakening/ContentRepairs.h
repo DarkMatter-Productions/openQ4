@@ -24,6 +24,15 @@ void Awakening_RestoreActivationPose( idDict &args );
 // gathered: its spawn arguments and both precache passes.
 void Awakening_CorrectEntitySounds( idDict &args );
 
+// The M04 speakers also need the new samples when restoring an alpha save.
+bool Awakening_RepairPrisonAmbience( idDict &args );
+bool Awakening_DelayPrisonAmbience( void );
+bool Awakening_PrisonEvacuated( const idDict &args );
+float Awakening_PrisonCryDiversity( idDict &args, int count, float draw );
+
+// Only the talk cursor can see through a cell's force field.
+bool Awakening_PrisonerBehindGrid( const idPlayer *player, const idEntity *prisoner, const trace_t &hit, const idVec3 &end );
+
 // For a line whose sound declaration cannot reach its recording: the lip-sync
 // declaration to start it under and the recording to play. False, with both
 // left alone, for every other line.
@@ -44,11 +53,13 @@ int Awakening_RadioFlags( const char *sound );
 // another of the speaker's dialogue keys (m01's talk replies), that key's line.
 const char *Awakening_DialogueValue( const idDict &args, const char *value );
 
-// The chatter key family an m01 squad member speaks (ContentRepairs.inl, "The
-// m01 squad's combat barks"), or NULL while it should wait because a squadmate
-// within earshot or the radio is speaking. Every other speaker keeps its chatter.
+// Chatter for the m01 squad and m04 prisoners, or NULL while the radio
+// or a nearby ally is speaking. Every other speaker keeps its chatter.
 class idAI;
 const char *Awakening_SquadChatter( const idAI *speaker, const char *chatter );
+
+// Characters sharing a prisoner voice share its playback history.
+const char *Awakening_PrisonerLine( const idDict &args, const char *prefix );
 
 // The persona keys to copy over an entity's spawn arguments: the persona's
 // own, or, for Darnell's and Markswell's while their new voices speak, edited
