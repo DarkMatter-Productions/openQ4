@@ -1,0 +1,30 @@
+// Original ElevenLabs machine effects, layered and mastered by
+// tools/assets/awakening_turret/motor.py. The drive follows barrel speed.
+sound oq4_turret_clutch {
+	minDistance 3
+	maxDistance 42
+	volumeDb -4
+	sound/openq4/awakening/turret/clutch.wav
+}
+
+sound oq4_turret_drive {
+	minDistance 3
+	maxDistance 36
+	volumeDb -6
+	looping
+	sound/openq4/awakening/turret/drive.wav
+}
+
+sound oq4_turret_coast {
+	minDistance 3
+	maxDistance 42
+	volumeDb -4
+	sound/openq4/awakening/turret/coast.wav
+}
+
+sound oq4_turret_brake {
+	minDistance 3
+	maxDistance 42
+	volumeDb -5
+	sound/openq4/awakening/turret/brake.wav
+}

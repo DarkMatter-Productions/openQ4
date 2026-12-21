@@ -2,7 +2,7 @@
 
 blender -b --factory-startup --python blender_preview.py -- --mesh M --tex T.json --out DIR
     [--res 640] [--engine eevee|cycles|workbench] [--views front,left,...]
-    [--samples N] [--uvcheck]
+    [--samples N] [--uvcheck] [--rotary]
 
 T.json maps a shader name to {"diffuse":..., "normal":..., "specular":...,
 "glow":..., "alphatest":0.5}; missing entries render as mid-grey clay.
@@ -30,6 +30,7 @@ ap.add_argument("--samples", type=int, default=32)
 ap.add_argument("--views", default="front34,back34,left,right,top,low34")
 ap.add_argument("--uvcheck", action="store_true")
 ap.add_argument("--islands", action="store_true")
+ap.add_argument("--rotary", action="store_true", help="fit the rotary assembly to the muzzle joint")
 ap.add_argument("--only", default="")
 ap.add_argument("--flipgreen", action="store_true")
 ap.add_argument("--blend", default="")
@@ -149,6 +150,24 @@ if args.islands:
 
 for ob in objs:
     ob.data.materials.append(make_material(ob["md5_shader"]))
+
+if args.rotary:
+    import rotary
+    joint = bpy.data.objects["joint_muzzle"]
+    tex[rotary.MATERIAL] = {"diffuse": str(rotary.OUTPUT / "rotary_d.jpg"),
+                            "specular": str(rotary.OUTPUT / "rotary_s.jpg")}
+    finish = make_material(rotary.MATERIAL)
+    for name, part in (("Socket", rotary.socket()), ("Rotor", rotary.rotor())):
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(part.points, [], part.faces)
+        layer = me.uv_layers.new(name="UVMap")
+        for loop in me.loops:
+            layer.data[loop.index].uv = part.uv[loop.vertex_index]
+        ob = bpy.data.objects.new(name, me)
+        ob.parent = joint
+        ob.location = (0, 0.04, 0.17)
+        me.materials.append(finish)
+        bpy.context.scene.collection.objects.link(ob)
 
 # bounds
 pts = [ob.matrix_world @ mathutils.Vector(c) for ob in objs for c in ob.bound_box]

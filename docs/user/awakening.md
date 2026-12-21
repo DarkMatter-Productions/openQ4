@@ -95,7 +95,7 @@ The alpha's own code or content kept these from working as designed. openQ4 fixe
 - **Two effects show (not in 0.14.1).** The opening's dropships (m01) light both thrusters instead of only the left one. The Tank's rockets leave its launcher with a muzzle flash: its rocket attack was copied from Quake 4's Iron Maiden without her flash, so openQ4 gives it hers.
 - **The goob gun's burning effect** shows from the first hit; the alpha looked it up in the wrong place.
 - **The goob gun's burning globs stick to enemies (not in 0.15.0).** When a shot hit an enemy, its six smaller globs used to pile up in the air in front of it and burn there, hanging where the enemy had stood once it moved on or died. They now cling to the enemy where the shot struck and move with it while it burns; if it is blown apart they drop to the floor and burn out there. On walls and floors the globs burn where the shot landed, as before.
-- **The Strogg chaingun turret you man (Stranarus Trench, the prison)** was never textured: the alpha left it bare grey. openQ4 paints it as a battle-worn Strogg emplacement, with oxblood and field-grey armour, brushed steel, brass fittings, glowing vents and a red sensor lens. Firing it now has the weight of the game's other mounted guns: a heavier muzzle flash that lights the gun, tracers, heavier impacts, ejected casings and smoke after a long burst, with servos whining as it turns. Its rounds land under the crosshair (the alpha fired them parallel to your view from a muzzle well to the side, so close targets were missed), and the zoom button magnifies its view, as the machinegun's does. It has its own HUD, showing your health and armour, since you stand exposed behind the gun, and its barrel heat (see [Deliberate differences from the alpha](#deliberate-differences-from-the-alpha)).
+- **The Strogg chaingun turret in Stranarus Trench and the prison** takes about 0.3 seconds to fire from a standstill. A quick tap just engages the clutch. Let go after a burst and you’ll hear the six barrels wind down for just over a second before the brake catches. Pull the trigger again while they’re still turning and you’ll fire sooner. Your shots land under the crosshair even at close range, and you can zoom in as you would with the machinegun. The muzzle flash lights up the worn red and grey armour. Tracers mark your shots, casings fly and smoke trails from the barrels after a long burst. The HUD shows [barrel heat](#deliberate-differences-from-the-alpha), health and armour. Keep an eye on all three while you’re exposed behind the gun.
 - **The machinegun hits as hard as in Quake 4 again.** The alpha set the chaingun turret's damage by changing the damage your machinegun shares with it, so your machinegun hit for 40 a round instead of 15, more than its zoomed shots (20), and lost its bleeding, flesh-hit sounds and knockback. The machinegun is back to Quake 4's values, and the turret keeps its own 40.
 
 ## Deliberate differences from the alpha
@@ -207,7 +207,7 @@ These help when testing the campaign. The commands need cheats enabled; the sett
 | `damage <entity> <amount> [damage def] [joint]` | Hits an entity, in a chosen joint's damage zone. |
 | `g_debugVehicle 1` | Reports the cannons' overheating and missile lock. |
 | `g_debugDamage 1` | Reports damage and burns. |
-| `g_debugTurretGun 1` | Prints the chaingun turret's heat. |
+| `g_debugTurretGun 1` | Shows the turret’s heat and reports when the barrels reach full speed or stop. |
 | `g_awakeningM01Cinematic 0` | Plays the opening dropship scene (m01) with the alpha's own direction. Set it before starting the map. |
 | `ai_valkaryneShots <n>` | How many bolts the Valkaryne's blast wave fires (1 to 180, default 60, the alpha's own figure). |
 | `g_awakeningValkaryneVoice 0` | Gives the Valkaryne the alpha's recordings instead of openQ4's voice. Set it before starting the map; radio lines follow at once. Saved with your settings. |
@@ -228,4 +228,4 @@ The development record, with the evidence behind each change, is the [support pl
 
 ## Credits
 
-Quake 4: The Awakening was developed by Raven Software and Ritual Entertainment. Justin Marshall recovered and published the expansion. openQ4's support for it is written independently and includes none of its content; the chaingun turret's skin and effects and the Falcon, Fox, Atlas, Hades and Razor squad patches are openQ4's own work.
+Raven Software and Ritual Entertainment developed Quake 4: The Awakening. Justin Marshall recovered and published the expansion. openQ4 adds independently written support and ships none of the original expansion files. The openQ4 team created the turret’s skin, rotary assembly and effects, as well as the Falcon, Fox, Atlas, Hades and Razor squad patches.

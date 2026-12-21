@@ -93,14 +93,16 @@ def main():
 
     paint = [sys.executable, os.path.join(HERE, "paint.py"), "--awakening", args.awakening, "--work", args.work]
     run(paint + (["--export"] if args.export else []))
+    if args.export:
+        run([sys.executable, os.path.join(HERE, "rotary.py")])
 
     if args.preview:
         preview_sets = os.path.join(args.work, "preview_textures.json")
         json.dump(texture_sets(drop, out, True), open(preview_sets, "w"), indent=1)
         run([blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", os.path.join(HERE, "blender_preview.py"), "--",
              "--mesh", mesh, "--tex", preview_sets, "--out", os.path.join(args.work, "preview"),
-             "--engine", "cycles", "--samples", "48", "--res", "720",
-             "--views", "front34,back34,f2,b2,custom:270:15:2.6:-15:-12:56,custom:60:25:2.4:-6:-10:48"])
+             "--engine", "cycles", "--samples", "48", "--res", "720", "--rotary",
+             "--views", "front34,back34,f2,b2,custom:311:12:5:-13.6:-37:58,custom:270:15:2.6:-15:-12:56,custom:60:25:2.4:-6:-10:48"])
 
 
 if __name__ == "__main__":

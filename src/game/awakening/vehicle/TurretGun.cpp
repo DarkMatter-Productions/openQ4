@@ -36,12 +36,14 @@ public:
 	CLASS_PROTOTYPE( idVehicleTurretGun );
 
 							idVehicleTurretGun( void );
+	virtual					~idVehicleTurretGun( void );
 
 	void					Spawn( void );
 	void					Save( idSaveGame *savefile ) const;
 	void					Restore( idRestoreGame *savefile );
 
 	virtual void			RunPostPhysics( void );
+	virtual void			RunInactivePostPhysics( void );
 	virtual void			Activate( bool activate );
 	virtual bool			Fire( void );
 	virtual void			UpdateHUD( idUserInterface *gui );
@@ -49,6 +51,10 @@ public:
 
 private:
 	void					ReadHeatParms( void );
+	void					InitBarrels( void );
+	void					UpdateBarrels( bool trigger );
+	void					UpdateMotorSound( float previous, bool driven );
+	void					StopMotorSound( void );
 	idPlayer *				GetPlayerDriver( void ) const;
 	void					Cool( void );
 	void					Overheat( void );
@@ -76,13 +82,35 @@ private:
 	// presentation (not saved): a loaded overheated gun vents silently
 	bool					attackHeld;
 	bool					ventSoundOn;
+
+	// Two render-only parts share the muzzle frame. Only the cage rolls.
+	struct barrelPart_t {
+		renderEntity_t		model;
+		int					handle;
+		void				Init( const char *name );
+		void				Present( const idVec3 &origin, const idMat3 &axis );
+		void				Hide( void );
+	};
+	barrelPart_t			socket;
+	barrelPart_t			rotor;
+	float					roll;
+	float					spin;	// normalised travel along the motor's acceleration curve
+	float					peakSpin;
+	int						spinTime;
+	int						driveUntil;
+	bool					motorDriven;
+	bool					clearSavedMotor;
+	const idSoundShader *	clutchSound;
+	const idSoundShader *	driveSound;
+	const idSoundShader *	coastSound;
+	const idSoundShader *	brakeSound;
 };
 
 CLASS_DECLARATION( rvVehicleWeapon, idVehicleTurretGun )
 END_CLASS
 
 static idCVar g_debugTurretGun( "g_debugTurretGun", "0", CVAR_GAME | CVAR_BOOL,
-	"print the Awakening turret gun's heat as it fires, overheats and recovers" );
+	"print the Awakening turret's drive, barrel speed and heat transitions" );
 
 /*
 ================
@@ -107,6 +135,183 @@ idVehicleTurretGun::idVehicleTurretGun( void ) {
 	lastShotTime = 0;
 	attackHeld = false;
 	ventSoundOn = false;
+	socket.handle = rotor.handle = -1;
+	socket.model.hModel = rotor.model.hModel = NULL;
+	roll = spin = peakSpin = 0.0f;
+	spinTime = driveUntil = 0;
+	motorDriven = clearSavedMotor = false;
+	clutchSound = driveSound = coastSound = brakeSound = NULL;
+}
+
+idVehicleTurretGun::~idVehicleTurretGun( void ) {
+	if ( spin > 0.0f ) {
+		StopMotorSound();
+	}
+	socket.Hide();
+	rotor.Hide();
+}
+
+void idVehicleTurretGun::barrelPart_t::Init( const char *name ) {
+	memset( &model, 0, sizeof( model ) );
+	model.hModel = renderModelManager->CheckModel( name );
+	if ( model.hModel ) {
+		model.shaderParms[ SHADERPARM_RED ] = model.shaderParms[ SHADERPARM_GREEN ] =
+			model.shaderParms[ SHADERPARM_BLUE ] = model.shaderParms[ SHADERPARM_ALPHA ] = 1.0f;
+		model.bounds = model.hModel->Bounds( &model );
+	}
+}
+
+void idVehicleTurretGun::barrelPart_t::Present( const idVec3 &origin, const idMat3 &axis ) {
+	if ( handle != -1 && model.origin == origin && model.axis == axis ) {
+		return;
+	}
+	model.origin = origin;
+	model.axis = axis;
+	if ( handle == -1 ) {
+		handle = gameRenderWorld->AddEntityDef( &model );
+	} else {
+		gameRenderWorld->UpdateEntityDef( handle, &model );
+	}
+}
+
+void idVehicleTurretGun::barrelPart_t::Hide( void ) {
+	if ( handle != -1 && gameRenderWorld ) {
+		gameRenderWorld->FreeEntityDef( handle );
+	}
+	handle = -1;
+}
+
+void idVehicleTurretGun::InitBarrels( void ) {
+	if ( gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
+		return;
+	}
+	socket.Init( "models/openq4/awakening/turret_strogg/socket.lwo" );
+	rotor.Init( "models/openq4/awakening/turret_strogg/rotor.lwo" );
+	clutchSound = declManager->FindSound( "oq4_turret_clutch", false );
+	driveSound = declManager->FindSound( "oq4_turret_drive", false );
+	coastSound = declManager->FindSound( "oq4_turret_coast", false );
+	brakeSound = declManager->FindSound( "oq4_turret_brake", false );
+	spinTime = gameLocal.time;
+}
+
+// Keep the continuous gearbox and the clutch/ratchet on separate channels.
+// The shot, traverse servos and overheat vent already have their own.
+static const s_channelType TURRET_DRIVE = SND_CHANNEL_BODY;
+static const s_channelType TURRET_MECHANISM = SND_CHANNEL_ITEM;
+
+void idVehicleTurretGun::StopMotorSound( void ) {
+	if ( parent.GetEntity() ) {
+		parent->StopSound( TURRET_DRIVE, false );
+		parent->StopSound( TURRET_MECHANISM, false );
+	}
+}
+
+static float TurretAngularSpeed( float t ) {
+	return t * t * ( 3.0f - 2.0f * t );
+}
+
+void idVehicleTurretGun::UpdateMotorSound( float previous, bool driven ) {
+	if ( previous == 0.0f && spin > 0.0f ) {
+		parent->StartSoundShader( clutchSound, TURRET_MECHANISM, 0, false, NULL );
+		parent->StartSoundShader( driveSound, TURRET_DRIVE, 0, false, NULL );
+	}
+	idSoundEmitter *emitter = soundSystem->EmitterForIndex( SOUNDWORLD_GAME, parent->GetSoundEmitter() );
+	if ( !emitter ) {
+		return;
+	}
+	if ( spin == 0.0f ) {
+		emitter->StopSound( TURRET_DRIVE );
+		// A switch tap barely moves the rotor. Let its clutch sound finish.
+		if ( peakSpin >= 0.30f && brakeSound ) {
+			parent->StartSoundShader( brakeSound, TURRET_MECHANISM, 0, false, NULL );
+			soundShaderParms_t brake = {};
+			brake.volume = brakeSound->GetParms()->volume * peakSpin;
+			emitter->ModifySound( TURRET_MECHANISM, &brake );
+		}
+		return;
+	}
+	if ( motorDriven && !driven && previous >= 0.65f && coastSound ) {
+		// Shorten the decelerating ratchet to the remaining coast time.
+		parent->StartSoundShader( coastSound, TURRET_MECHANISM, 0, false, NULL );
+		soundShaderParms_t coast = {};
+		coast.frequencyShift = 1.0f / previous;
+		coast.volume = coastSound->GetParms()->volume * previous;
+		emitter->ModifySound( TURRET_MECHANISM, &coast );
+	} else if ( !motorDriven && driven && previous > 0.0f ) {
+		// Catch a still-turning cage without a second cold-start clunk.
+		emitter->FadeSound( TURRET_MECHANISM, -60.0f, 0.035f );
+	}
+	if ( driveSound && spin != previous ) {
+		soundShaderParms_t motor = {};
+		motor.frequencyShift = 0.31f + 0.69f * TurretAngularSpeed( spin );
+		motor.volume = driveSound->GetParms()->volume * idMath::Sqrt( spin );
+		emitter->ModifySound( TURRET_DRIVE, &motor );
+	}
+}
+
+void idVehicleTurretGun::UpdateBarrels( bool trigger ) {
+	const int now = gameLocal.time;
+	const int elapsed = idMath::ClampInt( 0, 100, now - spinTime );
+	spinTime = now;
+	// The sound world restores loops independently of the transient rotor.
+	if ( clearSavedMotor && parent ) {
+		StopMotorSound();
+		if ( overheated ) {
+			parent->StopSound( soundChannel, false );
+		}
+		// The seat still holds its saved command until the next input poll.
+		trigger = false;
+		clearSavedMotor = false;
+	}
+	idVec3 origin;
+	idMat3 axis;
+	if ( !parent || parent->IsHidden() || !joints.Num() || joints[0] == INVALID_JOINT ||
+			!parent->GetJointWorldTransform( joints[0], now, origin, axis ) ) {
+		if ( spin > 0.0f ) {
+			StopMotorSound();
+		}
+		spin = peakSpin = 0.0f;
+		motorDriven = false;
+		driveUntil = 0;
+		socket.Hide();
+		rotor.Hide();
+		return;
+	}
+
+	// Reverse the same curve at the current speed on a quick re-press.
+	// At full speed one of the six tubes passes the firing line every 64 ms.
+	const bool driven = !overheated && ( trigger || now < driveUntil );
+	const float previous = spin;
+	if ( elapsed > 0 && ( driven || spin > 0.0f ) ) {
+		spin = idMath::ClampFloat( 0.0f, 1.0f, spin + elapsed / ( driven ? 320.0f : -1120.0f ) );
+		peakSpin = Max( peakSpin, spin );
+		const float average = 0.5f * ( TurretAngularSpeed( previous ) + TurretAngularSpeed( spin ) );
+		roll = idMath::AngleNormalize360( roll + average * MS2SEC( elapsed ) * 937.5f );
+		if ( previous != spin || motorDriven != driven ) {
+			UpdateMotorSound( previous, driven );
+			if ( g_debugTurretGun.GetBool() && ( motorDriven != driven || spin == 0.0f || spin == 1.0f ) ) {
+				gameLocal.Printf( "%d TURRET_GUN rotor speed=%.2f angle=%.1f drive=%d\n",
+					now, TurretAngularSpeed( spin ), roll, driven );
+			}
+		}
+		motorDriven = driven;
+		if ( spin == 0.0f ) {
+			peakSpin = 0.0f;
+		}
+	}
+
+	if ( !rotor.model.hModel || !socket.model.hModel ) {
+		return;
+	}
+	// The visual spindle sits just above the muzzle joint. Offset before
+	// rolling so the cage runs true without moving the hitscan or flash.
+	origin += axis[1] * 0.04f + axis[2] * 0.17f;
+	socket.Present( origin, axis );
+	rotor.Present( origin, idAngles( 0.0f, 0.0f, roll ).ToMat3() * axis );
+}
+
+void idVehicleTurretGun::RunInactivePostPhysics( void ) {
+	UpdateBarrels( false );
 }
 
 /*
@@ -138,6 +343,7 @@ idVehicleTurretGun::Spawn
 */
 void idVehicleTurretGun::Spawn( void ) {
 	ReadHeatParms();
+	InitBarrels();
 	heat = 0.0f;
 	overheated = false;
 	lastHeatTime = gameLocal.time;
@@ -169,6 +375,8 @@ void idVehicleTurretGun::Restore( idRestoreGame *savefile ) {
 	savefile->ReadInt( lastHeatTime );
 	savefile->ReadInt( lastShotTime );
 	ReadHeatParms();
+	InitBarrels();
+	clearSavedMotor = true;
 	heat = idMath::ClampFloat( 0.0f, heatTolerance, heat );
 	attackHeld = false;
 	ventSoundOn = false;
@@ -286,6 +494,7 @@ void idVehicleTurretGun::Activate( bool activate ) {
 	Cool();
 	rvVehicleWeapon::Activate( activate );
 	if ( !activate ) {
+		driveUntil = 0;
 		if ( ventSoundOn && parent.GetEntity() ) {
 			parent->StopSound( soundChannel, false );
 		}
@@ -306,7 +515,9 @@ void idVehicleTurretGun::RunPostPhysics( void ) {
 	Cool();
 
 	const bool attack = ( position->mInputCmd.buttons & BUTTON_ATTACK ) != 0;
-	if ( overheated && IsActive() && parent->IsShootingEnabled() ) {
+	const bool enabled = IsActive() && parent->IsShootingEnabled();
+	UpdateBarrels( enabled && attack && position->IsOccupied() );
+	if ( overheated && enabled ) {
 		// locked: the trigger only clicks, once a pull
 		if ( attack && !attackHeld && GetPlayerDriver() ) {
 			parent->StartSoundShader( declManager->FindSound( spawnArgs.GetString( "snd_overheatFire" ), false ), SND_CHANNEL_ANY, 0, false, NULL );
@@ -319,6 +530,12 @@ void idVehicleTurretGun::RunPostPhysics( void ) {
 
 	// the spread the next round leaves with
 	idPlayer *player = GetPlayerDriver();
+	// Let the clutch engage before a player's first shot. Scripted fire
+	// keeps its authored timing and does not pass through this input gate.
+	if ( player && enabled && attack && spin < 0.9f ) {
+		UpdateLock();
+		return;
+	}
 	if ( player && heatTolerance > 0.0f ) {
 		spread = spreadCold + ( spreadHot - spreadCold ) * HeatFraction();
 		if ( player->IsZoomed() ) {
@@ -342,6 +559,10 @@ bool idVehicleTurretGun::Fire( void ) {
 	}
 	if ( !rvVehicleWeapon::Fire() ) {
 		return false;
+	}
+	if ( !attackHeld ) {
+		// A script can call Fire directly between position updates.
+		driveUntil = gameLocal.time + fireDelay + 40;
 	}
 	if ( GetPlayerDriver() && heatTolerance > 0.0f ) {
 		Cool();

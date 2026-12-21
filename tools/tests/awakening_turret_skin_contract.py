@@ -27,7 +27,12 @@ the effects its alpha content left out (docs/user/awakening.md).
 
 from __future__ import annotations
 
+import math
 import re
+import runpy
+import sys
+import wave
+from array import array
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -213,6 +218,61 @@ def check_content() -> None:
     assert not shipped, f"openQ4 never ships expansion paths: {shipped}"
 
 
+def check_rotary_assembly() -> None:
+    # Reconstruct the two original meshes without Blender or the expansion.
+    builder = runpy.run_path(str(ROOT / "tools/assets/awakening_turret/rotary.py"))
+    material = builder["MATERIAL"]
+    folder = (PAK3 / material).parent
+    body = decl_bodies(read(PAK3 / MATERIAL_FILE))[material]
+    for suffix in ("d", "s"):
+        image = f"{material}_{suffix}.jpg"
+        assert image in body and (PAK3 / image).is_file(), image
+    gun = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
+    for name in ("socket", "rotor"):
+        path = folder / f"{name}.lwo"
+        part = builder[name]()
+        assert part.lwo() == path.read_bytes(), f"rebuild {name}.lwo with rotary.py"
+        assert path.relative_to(PAK3).as_posix() in gun
+        assert len(part.points) == len(part.uv) and all(0 <= c <= 1 for uv in part.uv for c in uv)
+        assert all(len({part.points[i] for i in face}) == 3 for face in part.faces)
+
+    # Six twelve-sided crowns share a plane. Their inside edges bound open
+    # recesses, with enough radial clearance to turn around the old hex tube.
+    points = builder["rotor"]().points
+    tip = max(x for x, _, _ in points)
+    crown = {(round(y, 5), round(z, 5)) for x, y, z in points if x == tip}
+    assert len(crown) == 6 * 12 * 2
+    for i in range(6):
+        a = math.tau * i / 6
+        y, z = 2.23 * math.cos(a), 2.23 * math.sin(a)
+        radii = [math.hypot(u - y, v - z) for u, v in crown]
+        assert sum(r < 0.52 for r in radii) == 24 and min(radii) > 0.36
+    assert min(math.hypot(y, z) for x, y, z in points if x <= 0.04) > 1.55
+
+
+def check_motor() -> None:
+    source = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
+    shaders = read(PAK3 / "sound/openq4_awakening_turret.sndshd")
+    for cue in ("clutch", "drive", "coast", "brake"):
+        name = f"oq4_turret_{cue}"
+        body = function_body(shaders, "sound " + name, "openq4_awakening_turret.sndshd")
+        assert f'"{name}"' in source and ("looping" in body) == (cue == "drive")
+        sample = f"sound/openq4/awakening/turret/{cue}.wav"
+        assert sample in body
+        with wave.open(str(PAK3 / sample), "rb") as stream:
+            assert (stream.getnchannels(), stream.getframerate(), stream.getsampwidth()) == (1, 44100, 2)
+            pcm = array("h", stream.readframes(stream.getnframes()))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        assert 10000 < max(map(abs, pcm)) < 30000, f"{cue} has signal and peak headroom"
+        if cue == "drive":
+            assert len(pcm) == round(18 * 0.064 * 44100), "three complete revolutions per loop"
+            mean_step_sq = sum((a - b) ** 2 for a, b in zip(pcm, pcm[1:])) / (len(pcm) - 1)
+            assert abs(pcm[0] - pcm[-1]) < 3 * math.sqrt(mean_step_sq), "audible step at the loop seam"
+        else:
+            assert pcm[0] == pcm[-1] == 0, f"{cue} fades at the boundaries"
+
+
 def check_turret_gun() -> None:
     source = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
     assert "CLASS_DECLARATION( rvVehicleWeapon, idVehicleTurretGun )" in source
@@ -223,6 +283,14 @@ def check_turret_gun() -> None:
     assert "spread = spreadHot;" in post and "zoomSpreadScale" in post, "an AI gunner keeps the def's spread"
     save = function_body(source, "void idVehicleTurretGun::Save( idSaveGame *savefile ) const", "TurretGun.cpp")
     restore = function_body(source, "void idVehicleTurretGun::Restore( idRestoreGame *savefile )", "TurretGun.cpp")
+    assert "InitBarrels();" in restore and "InitBarrels();" in function_body(
+        source, "void idVehicleTurretGun::Spawn( void )", "TurretGun.cpp")
+    assert fire.index("rvVehicleWeapon::Fire()") < fire.index("driveUntil =") < fire.index("GetPlayerDriver()")
+    assert post.index("UpdateBarrels(") < post.index("if ( overheated"), "coast while locked"
+    assert post.index("player && enabled && attack && spin <") < post.index("rvVehicleWeapon::RunPostPhysics();")
+    assert "clearSavedMotor = true;" in restore
+    barrels = function_body(source, "void idVehicleTurretGun::UpdateBarrels( bool trigger )", "TurretGun.cpp")
+    assert barrels.index("StopMotorSound();") < barrels.index("trigger = false;") < barrels.index("UpdateMotorSound(")
     fields = ["heat", "overheated", "lastHeatTime", "lastShotTime"]
     assert re.findall(r"Write\w+\( (\w+) \)", save) == fields, "heat state is saved in order"
     assert re.findall(r"Read\w+\( (\w+) \)", restore) == fields, "and restored in the same order"
@@ -262,6 +330,8 @@ def main() -> None:
     check_vehicle_weapon()
     check_decl_override_files()
     check_content()
+    check_rotary_assembly()
+    check_motor()
     check_turret_gun()
     print("awakening_turret_skin_contract: ok")
 

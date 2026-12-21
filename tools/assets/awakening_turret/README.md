@@ -10,8 +10,11 @@ The runtime files live in `content/baseoq4/pak3`.
 
 | File | What it is |
 |---|---|
-| `materials/00_awakening_turret_openq4.mtr` | The model's four materials, loaded ahead of the expansion's `q4x_mapobjects.mtr` |
+| `materials/00_awakening_turret_openq4.mtr` | Four skin materials and the finish for the new muzzle assembly |
 | `models/openq4/awakening/turret_strogg/turret_strogg0N_{d,s,h,glow}` | Colour, specular, height and glow maps |
+| `models/openq4/awakening/turret_strogg/{socket,rotor}.lwo` | Fixed bearing housing and rotating barrel assembly |
+| `models/openq4/awakening/turret_strogg/rotary_{d,s}.jpg` | Shared metal and enamel finishes for both pieces |
+| `sound/openq4_awakening_turret.sndshd` and `sound/openq4/awakening/turret/*.wav` | Clutch, gearbox loop, ratchet and brake |
 | `effects/openq4_awakening_turret_*.fx` | Muzzle flash, tracer and barrel smoke |
 | `def/vehicles/awakening_turret_openq4.def` | The turret weapon's `_q4x_openq4` definition and its tracer hitscan and casing defs |
 
@@ -36,6 +39,29 @@ The rounds use the expansion's normal map directly. No expansion files ship.
 - **Mount (03).** Band placement follows the column's height in the bind
   pose. The deck tread stops before the rim and fasteners. The two banks
   of eight vents follow the rake and spacing of the slots in the casting.
+- **Rotary assembly.** The existing hexagonal tube fits inside the spindle
+  sleeve. Both pieces follow the muzzle joint with the same small offset to
+  the centre of the tube. Only the six-barrel cage rolls. The ochre clamp
+  marks one barrel so it can be followed through a full turn. The motor
+  winds up in 320 ms. A player can fire from 90% of the way through that
+  ramp. Trigger release, overheat and dismount let it run down in up to
+  1.12 s. Scripted shots keep their original timing.
+
+## Motor sounds
+
+Six original ElevenLabs Sound Effects v2 takes supply the steel impacts,
+gearbox, bearing and ratchet. `motor.py` layers and trims them to four
+44.1 kHz mono PCM files. The loop spans three revolutions at full speed.
+Its pitch and level follow the rotor. The descending ratchet and final
+brake share a separate channel so a quick restart can fade the ratchet
+while the motor keeps turning. Restoring a save starts the rotor at rest.
+
+The shipped WAV files are ready to use. `python tools/assets/awakening_turret/motor.py`
+masters cached takes under `.tmp/turret-art/drive` into its `mix` folder.
+Use `--generate` to request missing takes with the project's ElevenLabs
+API client. This spends credits and new performances will vary. Audition
+them before running with `--export` to replace the four game samples.
+The skin builder and normal game builds never call the audio service.
 
 ## Rebuilding
 
@@ -57,7 +83,9 @@ python tools/assets/awakening_turret/build_skin.py --awakening "<path>/q4xbase" 
    heat tint. Only the drum windows' outline comes from the alpha channel
    of the expansion's placeholder colour map.
 3. `--preview` renders a Cycles turnaround to `.tmp/awakening_turret/preview`.
-4. `--export` copies the masters into `content/baseoq4/pak3`. Rebuild and
+4. `--export` copies the masters into `content/baseoq4/pak3` and builds the
+   rotary assembly. Run `python tools/assets/awakening_turret/rotary.py`
+   to regenerate just the two LightWave models and their maps. Rebuild and
    stage the client with the pack so its expected checksum matches.
 
 For paint iterations after baking, run `paint.py` with the same

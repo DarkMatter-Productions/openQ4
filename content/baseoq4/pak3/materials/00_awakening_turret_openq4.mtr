@@ -33,6 +33,19 @@ models/mapobjects/q4x/common_turret_strogg/common_turret_strogg01
 	}
 }
 
+// The fixed socket and the rotating six-barrel cage share a finish atlas.
+models/openq4/awakening/turret_strogg/rotary
+{
+	noselfshadow
+	diffusemap		models/openq4/awakening/turret_strogg/rotary_d.jpg
+	specularmap		models/openq4/awakening/turret_strogg/rotary_s.jpg
+	{
+		blend		add
+		map			models/openq4/awakening/turret_strogg/rotary_d.jpg
+		rgb			0.16
+	}
+}
+
 // ammunition drum and pivot hub; the drum's side plates are windowed
 models/mapobjects/q4x/common_turret_strogg/common_turret_strogg02
 {

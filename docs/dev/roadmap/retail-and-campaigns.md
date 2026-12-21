@@ -201,13 +201,24 @@ Completion substeps must keep three forms of evidence distinct:
   cycle (overheat after 5.3 s of fire, 2.0 s vent), the 40/15/20 damage, one
   hot-gun save/reload and both HUD layouts; a sustained wave defence and
   audio listening remain.
+
   Turret art, 19 December. The [skin builder](../../../tools/assets/awakening_turret/README.md)
   follows the folded shield, receiver, drum and pedestal. The three height
   maps combine with the installed normals. M01 on OpenGL and M04 on Vulkan
   show the final skin from eight exterior angles per map, from the gunner’s
-  seat and during a short burst of fire.
-  The 24 drum openings retain their original cut-outs. The skin contract
-  checks the material inputs, height sizes and drum alpha tests.
+  seat and during a short burst of fire. The 24 drum openings retain their
+  original cut-outs. The skin contract checks the material inputs, height
+  sizes, drum alpha tests and six recessed barrel crowns.
+
+  The socket and rotating cage attach to the muzzle joint. The M04 Vulkan
+  and OpenAL stereo run covered a short tap without firing, a cold burst,
+  re-engagement during rundown, 84 rounds to overheat, recovery in 2 s and
+  dismount under power. The motor reaches full speed in 320 ms and coasts
+  for 1.12 s from full speed. Re-engagement kept the live loop and skipped
+  the clutch. The OpenGL occupied save, load, second burst, reload and exit
+  passed in fresh clients with sound enabled. Restoring the seat clears
+  the saved loop and stale trigger command. The save format, hitscan origin,
+  sustained fire interval and damage are unchanged.
 
   Arena was covered only as `game_mp` on `baseoq4`, not as a switch from the
   Awakening menu. Full playthroughs remain.
