@@ -1532,6 +1532,20 @@ static bool RB_GLPBR_ResourcesAvailable( void ) {
 		&& RB_GLPBR_LoadUnshadowedProgram();
 }
 
+bool RB_GLPBR_PrecacheLevel( void ) {
+	if ( !r_rendererModernQuality.GetBool() || !r_pbrMaterials.GetBool() || !r_glPBR.GetBool() ) {
+		return false;
+	}
+	const int count = declManager->GetNumDecls( DECL_MATERIAL );
+	for ( int i = 0; i < count; ++i ) {
+		const idDecl *decl = declManager->DeclByIndex( DECL_MATERIAL, i, false );
+		if ( decl != NULL && decl->GetState() == DS_PARSED && static_cast<const idMaterial *>( decl )->HasPBR() ) {
+			return RB_GLPBR_ResourcesAvailable();
+		}
+	}
+	return false;
+}
+
 static bool RB_GLPBR_Translucent( const drawSurf_t *surf ) {
 	return surf != NULL && surf->material != NULL && surf->material->Coverage() == MC_TRANSLUCENT;
 }

@@ -447,6 +447,14 @@ and untested drivers remain open, with no tolerance or support-tier change.
   asset uploads), and broader pipeline precompilation beyond persisted cache + async warm-up
   ([profile closure](../vulkan-resource-profiling.md#hierarchical-state-cache-dirty-rect-shadow-compose--vk-06-closure-11-december-2026),
   [report section 43](../performance-report.md#43-vulkan-hierarchical-state-cache-persistent-dirty-rect-shadow-compose--vk-06-closure-vk-06-11-december-2026)).
+  Follow-up on 19 December 2026. The Hangar 1 Remaster overlay exposed a
+  first-use stall in the projected shadow receiver for two-layer PBR materials.
+  On Windows x64 with an RTX 4060 Laptop GPU (591.74), the first three frames
+  after `testFlashlight 1` took 14.30 s at 1280×720 with 2× MSAA and a 60 fps
+  cap. A single filter loop and loading-screen preparation on the actual world
+  target reduced that interval to 47 ms with an empty Vulkan pipeline cache.
+  Preparation took 1.40 s during loading. Validation was clean and the light
+  drew 34 shadowed interactions. No change to the wider platform gates.
 - [x] **VK-07 — P2, qualification: capture and developer diagnostics.** Compare
   Vulkan debug views and engine captures with their GL contracts for color/depth/
   stencil interpretation, cubemap faces, nested targets, clipping/depth hacks,

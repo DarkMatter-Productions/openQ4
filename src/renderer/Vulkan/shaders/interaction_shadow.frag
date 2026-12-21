@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 #include "../../PBRMath.h"
 
 // openQ4 Vulkan shadow-receiving interaction â€” fragment stage (Phase F2a).
@@ -694,33 +695,14 @@ float WholeLightHeld(int wholeLight) {
     return clamp(CascadeHoldMargin(wholeLight - 1) / kWholeLightFade, 0.0, 1.0);
 }
 
-float SampleShadowFactor() {
-    int cascadeIndex = SelectShadowCascade(vViewDepth);
-    gShadowCascadeIndex = cascadeIndex;
-    gShadowCascadeBlend = 0.0;
-    int wholeLight = WholeLightCascade();
-    if (wholeLight > 0 && cascadeIndex >= wholeLight) {
-        float held = WholeLightHeld(wholeLight);
-        if (held >= 1.0) {
-            gShadowCascadeIndex = wholeLight - 1;
-            return SampleCascadeByIndex(wholeLight - 1);
-        }
-        float whole = SampleCascadeByIndex(wholeLight);
-        if (held <= 0.0) {
-            return whole;
-        }
-        gShadowCascadeIndex = wholeLight - 1;
-        gShadowCascadeBlend = 1.0 - held;
-        return mix(whole, SampleCascadeByIndex(wholeLight - 1), held);
-    }
-    float shadowFactor = SampleCascadeByIndex(cascadeIndex);
+float InteriorCascadeBlend(int cascadeIndex, int wholeLight) {
     int lastInteriorIndex = ShadowCascadeCount() - 2;
     float cascadeBlend = shadow.biasParams.z;
     // Inside the reach a receiver never blends toward the whole-light map:
     // the fitted cascade it is in is finer.
     if (cascadeIndex > lastInteriorIndex || cascadeBlend <= 0.0
             || cascadeIndex + 1 == wholeLight) {
-        return shadowFactor;
+        return 0.0;
     }
 
     float previousSplit = cascadeIndex == 0 ? 0.0
@@ -730,16 +712,49 @@ float SampleShadowFactor() {
         (currentSplit - previousSplit) * cascadeBlend);
     float blendStart = currentSplit - blendWidth;
     if (vViewDepth <= blendStart) {
-        return shadowFactor;
+        return 0.0;
+    }
+    return clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
+}
+
+float SampleShadowFactor() {
+    int cascadeIndex = SelectShadowCascade(vViewDepth);
+    gShadowCascadeIndex = cascadeIndex;
+    gShadowCascadeBlend = 0.0;
+    int wholeLight = WholeLightCascade();
+    int nextIndex = cascadeIndex + 1;
+    float blend = 0.0;
+    if (wholeLight > 0 && cascadeIndex >= wholeLight) {
+        float held = WholeLightHeld(wholeLight);
+        cascadeIndex = wholeLight;
+        nextIndex = wholeLight - 1;
+        if (held > 0.0) {
+            gShadowCascadeIndex = nextIndex;
+            gShadowCascadeBlend = 1.0 - held;
+            if (held >= 1.0) {
+                cascadeIndex = nextIndex;
+            } else {
+                blend = held;
+            }
+        }
+    } else {
+        blend = InteriorCascadeBlend(cascadeIndex, wholeLight);
+        if (blend <= 0.02) {
+            blend = 0.0;
+        }
+        gShadowCascadeBlend = blend;
     }
 
-    float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
-    if (blend <= 0.02) {
-        return shadowFactor;
+    // Keep one copy of the full PCSS/PCF filter in the driver compiler.
+    // Inlining it at every cascade exit made the first projected light take
+    // seconds to compile, even for a flashlight with just one cascade.
+    float shadowFactor = 1.0;
+    int count = blend > 0.0 ? 2 : 1;
+    [[dont_unroll]] for (int i = 0; i < count; ++i) {
+        float factor = SampleCascadeByIndex(i == 0 ? cascadeIndex : nextIndex);
+        shadowFactor = i == 0 ? factor : mix(shadowFactor, factor, blend);
     }
-    gShadowCascadeBlend = blend;
-    return mix(shadowFactor, SampleCascadeByIndex(cascadeIndex + 1),
-        blend);
+    return shadowFactor;
 }
 
 // GL SampleFilteredMoments: the center plus four half-offset taps, all
@@ -831,23 +846,10 @@ vec3 SampleTranslucentShadow() {
         return mix(whole, SampleTranslucentCascadeByIndex(wholeLight - 1), held);
     }
     vec3 transmittance = SampleTranslucentCascadeByIndex(cascadeIndex);
-    int lastInteriorIndex = ShadowCascadeCount() - 2;
-    float cascadeBlend = shadow.biasParams.z;
-    if (cascadeIndex > lastInteriorIndex || cascadeBlend <= 0.0
-            || cascadeIndex + 1 == wholeLight) {
+    float blend = InteriorCascadeBlend(cascadeIndex, wholeLight);
+    if (blend <= 0.0) {
         return transmittance;
     }
-
-    float previousSplit = cascadeIndex == 0 ? 0.0
-        : CascadeComponent(shadow.splitDepths, cascadeIndex - 1);
-    float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);
-    float blendWidth = max(1.0,
-        (currentSplit - previousSplit) * cascadeBlend);
-    float blendStart = currentSplit - blendWidth;
-    if (vViewDepth <= blendStart) {
-        return transmittance;
-    }
-    float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
     return mix(transmittance, SampleTranslucentCascadeByIndex(cascadeIndex + 1), blend);
 }
 
@@ -1104,7 +1106,14 @@ void main() {
     vec2 bumpTexCoord = vBumpTexCoord;
     vec2 diffuseTexCoord = vDiffuseTexCoord;
     vec2 specularTexCoord = vSpecularTexCoord;
-    if (pc.d.x > 0.5) {
+#ifdef VK_PBR_BLEND_LAYER
+    // Only native PBR binds the second layer. Let the driver drop the
+    // entire classic lighting path, including its copy of the shadow filter.
+    const bool nativePBR = true;
+#else
+    bool nativePBR = pc.d.x > 0.5;
+#endif
+    if (nativePBR) {
         vec3 localNormal = PBRDirectNormal(bumpTexCoord);
         // EvaluatePBRDirect builds its radiance from these two samples, so
         // where they are black the result is black whatever the shadow says:

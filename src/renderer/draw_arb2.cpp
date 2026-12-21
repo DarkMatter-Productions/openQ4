@@ -20406,6 +20406,12 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 	if ( r_useShadowMap.GetBool() ) {
 		RB_ShadowMapLoadProgram();
 		common->LoadingCheckpoint();
+		// The first projected light may be the player's flashlight. Its PBR
+		// receiver links separately from the classic program above.
+		if ( r_shadows.GetBool() && !r_skipInteractions.GetBool() && RB_GLPBR_PrecacheLevel() ) {
+			RB_ShadowMapLoadPBRVariant( false );
+			common->LoadingCheckpoint();
+		}
 		RB_ShadowMapLoadCasterProgram();
 		common->LoadingCheckpoint();
 		if ( glConfig.cubeMapAvailable ) {

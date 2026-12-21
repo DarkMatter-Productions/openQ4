@@ -1483,6 +1483,37 @@ def validate_shadow_depth_format_selection() -> None:
         )
 
 
+def validate_projected_pbr_warmup() -> None:
+    """The flashlight can be the first projected light on a blended surface."""
+    precache = braced_body(
+        read("src/renderer/Vulkan/vk_Backend.cpp"), "void R_PrecacheLevelMaterialPrograms(",
+        "Vulkan level precache",
+    )
+    require_order(precache, (
+        "decl->GetState() != DS_PARSED", "material->HasPBR()",
+        "material->GetPBRInfo().blendLayer.enabled",
+        "VK_GuiExecutor_QueuePBRShadowWarmup( hasPBR, hasBlend );",
+    ), "discover PBR layers without forcing new material loads")
+    executor = read("src/renderer/Vulkan/vk_GuiExecutor.cpp")
+    draw = braced_body(executor, "void VK_GuiExecutor_Draw3DView(", "world view")
+    require_order(draw, (
+        "VK_ClassicInteraction_DrawOwnedView( viewDef );", "VK_HDRScene_BeginView(",
+        "vkExec.warmPBRShadows && profileMainView", "VK_Exec_WarmPBRShadows( viewDef );",
+        "VK_Interactions_DrawLights( viewDef );",
+    ), "warm the actual world target after HDR selection")
+    warm = braced_body(executor, "static void VK_Exec_WarmPBRShadows(", "projected PBR warm-up")
+    require_order(warm, (
+        "vkExec.warmPBRShadows = false;", "!r_pbrMaterials.GetBool()", "!r_useShadowMap.GetBool()",
+        "VK_Exec_ShadowInteractionPipeline()", "if ( vkExec.warmPBRBlendShadows )",
+        "VK_Exec_PBRBlendInteractionPipeline( 1 )",
+    ), "one-shot projected receiver warm-up")
+    gl = braced_body(read("src/renderer/draw_arb2.cpp"), "void R_PrecacheLevelMaterialPrograms(",
+                     "OpenGL level precache")
+    require_order(gl, (
+        "r_useShadowMap.GetBool()", "RB_GLPBR_PrecacheLevel()", "RB_ShadowMapLoadPBRVariant( false )",
+    ), "prelink the separate OpenGL PBR projected receiver")
+
+
 def validate_csm_atlas_and_receiver_contract() -> None:
     header = read("src/renderer/Vulkan/vk_ShadowMap.h")
     require(header, '#include "../ShadowMapProjected.h"', "Vulkan CSM shared state")
@@ -1831,27 +1862,51 @@ def validate_csm_atlas_and_receiver_contract() -> None:
         "view-depth cascade selection",
     )
 
-    shadow_factor = braced_body(
+    interior_blend = braced_body(
         fragment_shader,
-        "float SampleShadowFactor()",
+        "float InteriorCascadeBlend(",
         "cascade split-band blending",
+    )
+    require_order(
+        interior_blend,
+        (
+            "int lastInteriorIndex = ShadowCascadeCount() - 2;",
+            "float cascadeBlend = shadow.biasParams.z;",
+            "cascadeIndex + 1 == wholeLight",
+            "float previousSplit = cascadeIndex == 0 ? 0.0",
+            "float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);",
+            "(currentSplit - previousSplit) * cascadeBlend",
+            "float blendStart = currentSplit - blendWidth;",
+            "return clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);",
+        ),
+        "cascade split-band blending",
+    )
+    shadow_factor = braced_body(
+        fragment_shader, "float SampleShadowFactor()", "projected shadow filter"
     )
     require_order(
         shadow_factor,
         (
             "int cascadeIndex = SelectShadowCascade(vViewDepth);",
-            "float shadowFactor = SampleCascadeByIndex(cascadeIndex);",
-            "int lastInteriorIndex = ShadowCascadeCount() - 2;",
-            "float cascadeBlend = shadow.biasParams.z;",
-            "float previousSplit = cascadeIndex == 0 ? 0.0",
-            "float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);",
-            "(currentSplit - previousSplit) * cascadeBlend",
-            "float blendStart = currentSplit - blendWidth;",
-            "float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);",
-            "return mix(shadowFactor, SampleCascadeByIndex(cascadeIndex + 1), blend);",
+            "int nextIndex = cascadeIndex + 1;",
+            "float held = WholeLightHeld(wholeLight);",
+            "cascadeIndex = wholeLight;",
+            "nextIndex = wholeLight - 1;",
+            "if (held >= 1.0)",
+            "cascadeIndex = nextIndex;",
+            "blend = held;",
+            "blend = InteriorCascadeBlend(cascadeIndex, wholeLight);",
+            "if (blend <= 0.02)",
+            "blend = 0.0;",
+            "int count = blend > 0.0 ? 2 : 1;",
+            "[[dont_unroll]] for (int i = 0; i < count; ++i)",
+            "SampleCascadeByIndex(i == 0 ? cascadeIndex : nextIndex);",
+            "mix(shadowFactor, factor, blend)",
         ),
-        "cascade split-band blending",
+        "one filter body for single, split and whole-light cascades",
     )
+    if shadow_factor.count("SampleCascadeByIndex(") != 1:
+        raise AssertionError("Projected lights must not inline a filter per cascade exit")
 
 
 def validate_shadow_descriptor_abi() -> None:
@@ -12335,6 +12390,7 @@ def main() -> None:
     validate_runtime_failure_gates()
     validate_receiver_ownership_split()
     validate_shadow_depth_format_selection()
+    validate_projected_pbr_warmup()
     validate_csm_atlas_and_receiver_contract()
     validate_shadow_descriptor_abi()
     validate_shadow_filtering_contract()

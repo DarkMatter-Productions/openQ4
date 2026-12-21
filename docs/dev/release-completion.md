@@ -61,6 +61,19 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   - **Worker-parallel & zero-copy owner codecs (`src/game/anim/Anim.{h,cpp}`, `src/renderer/Model.{h,cpp}`, `Model_md5.cpp`, `Model_md5r.cpp`, `RenderWorld_load.cpp`, `src/cm/CollisionModel_files.cpp`):** added worker-safe `ParseGeneratedAnimFromBuffer` / `SerializeGeneratedAnimBuffer` for parallel `.oqcb` animation encode/decode inside `PrefetchAnimsParallel`, parallel `localModels` render-world encoding with zero-copy `ReadZeroCopySlice` warm reads, buffered 8 KiB / batched little-endian MD5 model encoding, and flat pointer-index / Floyd-cycle / zero-virtual-call collision caching.
   - **Verification:** `openq4-level-load-cache-format`, `openq4-level-load-pipeline`, `level_load_cache.py`, `pure_level_load_cache_contract.py --mutations` (`25` mutations), `generated_animation_cache.py`, `performance_cvar_defaults.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; Windows x64 `game/airdefense1` cut cold overhead from `+38.2%` to within the `≤ 5%` promotion bar (`-5.68%` to `+0.52%` on Vulkan) while cutting warm load time **-27.3% to -42.3%** (Vulkan) and **-21.7% to -36.7%** (OpenGL) (`1,205/1,205` bundle hits, `1` `.oqcb` `99.85 MiB` + `1` `.oqpm` `0.56 MiB`); 24-load (3-lap × 8-map `mp/q4dm1..8`) dedicated tours ran **-21.2%** faster warm under normal LRU (`-60.7%` under `com_purgeAll 1`) and **-28.0%** faster on fresh `mp/q4dm1` boot; live payload bit-flip, half-truncation, corrupt manifest, multi-map + `clearCache` (`0` locked `.oqcb` files), and `si_pure 1` server/client (`0` hits/writes) drills plus Vulkan `0` vs `1` visual-parity captures all pass with `0` errors.
 
+## Flashlight on PBR materials, 19 December 2026
+
+- Fixed a first-use pause when the flashlight was the first projected light
+  on a PBR map. Vulkan prepares the normal and, where needed, two-layer
+  receivers on the first world draw during loading. OpenGL links its PBR
+  receiver alongside the classic program. Both reuse the existing caches.
+- On the Hangar 1 Remaster overlay, the Vulkan delay came from a 14.24 s
+  pipeline build. The projected filter now uses one loop for the selected
+  cascade and optional blend, and the two-layer shader omits classic lighting.
+  Cold preparation took 1.40 s during loading. The first three frames after
+  switching on the light took 47 ms at a 60 fps cap. See the
+  [VK-06 evidence](roadmap/vulkan.md) for the setup.
+
 ## Vulkan ray-traced lighting and shadows, 19 December 2026
 
 - Thin blockers beside a model can cast shadows even when one of its materials

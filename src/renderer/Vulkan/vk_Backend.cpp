@@ -127,6 +127,7 @@ static const classicSubviewDomainView_t *VK_ClassicSubview_Preflight(
 // vk_GuiExecutor.cpp
 void VK_GuiExecutor_SetClearColor( const float color[ 4 ] );
 void VK_GuiExecutor_FrontEndFrame( int frameCount );
+void VK_GuiExecutor_QueuePBRShadowWarmup( bool hasPBR, bool hasBlend );
 void VK_GuiExecutor_Draw2DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_PrepareSpecialEffects( const drawSpecialEffectsCommand_t *cmd );
@@ -1829,18 +1830,25 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 	VK_GuiExecutor_PollAsyncPipelineWarmup();
 	const int start = Sys_Milliseconds();
 	int materials = 0, programs = 0;
+	bool hasPBR = false, hasBlend = false;
 	const int numMaterials = declManager->GetNumDecls( DECL_MATERIAL );
 	for ( int i = 0; i < numMaterials; i++ ) {
 		const idDecl *decl = declManager->DeclByIndex( DECL_MATERIAL, i, false );
 		if ( decl == NULL || decl->GetState() != DS_PARSED ) {
 			continue;
 		}
-		const int ready = VK_MaterialPrograms_Precache( static_cast<const idMaterial *>( decl ) );
+		const idMaterial *material = static_cast<const idMaterial *>( decl );
+		if ( material->HasPBR() ) {
+			hasPBR = true;
+			hasBlend |= material->GetPBRInfo().blendLayer.enabled;
+		}
+		const int ready = VK_MaterialPrograms_Precache( material );
 		if ( ready > 0 ) {
 			materials++;
 			programs += ready;
 		}
 	}
+	VK_GuiExecutor_QueuePBRShadowWarmup( hasPBR, hasBlend );
 	// Precompile retained-UI scope blur and masked-resolve GLSL programs behind
 	// the loading screen using transient stage descriptors (so synthetic
 	// materials are not created before their render-target images exist).

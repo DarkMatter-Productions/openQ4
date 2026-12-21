@@ -41,6 +41,9 @@ bool		RB_GLPBR_NativePassActive( void );
 void		RB_GLPBR_BeginNativePass( void );
 void		RB_GLPBR_EndNativePass( void );
 bool		RB_GLPBR_ChainHasOwned( const drawSurf_t *chain );
+// Prepare the base interaction program and report whether this level
+// can use the native shadow receiver variants.
+bool		RB_GLPBR_PrecacheLevel( void );
 
 // Unshadowed and stencil-shadowed lights: draw the owned surfaces of a chain
 // under the current stencil state.

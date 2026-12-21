@@ -826,6 +826,8 @@ typedef struct vkGuiExecutor_s {
 	VkImageView			activeDepthAttachmentView;
 	VkExtent2D			activeExtent;
 	vkPipelineTarget_t	activePipelineTarget;
+	bool				warmPBRShadows;
+	bool				warmPBRBlendShadows;
 	// Direct 3D presentation is isolated from the native swapchain so dynamic
 	// resolution never filters the HUD/menu views that follow it.  Game-owned
 	// feedback render targets use the same coordinate mapper but keep their own
@@ -21385,6 +21387,31 @@ bool VK_Exec_DrawWorldDepth( const viewDef_t *viewDef, bool ( *accept )( const d
 	return true;
 }
 
+// Level precache runs with the render thread synchronized. Defer creation
+// until the loading screen draws the first world view: only then do we know
+// the actual attachment formats, HDR domain and MSAA count. The flashlight
+// may be the first projected light, including on two-layer terrain.
+void VK_GuiExecutor_QueuePBRShadowWarmup( bool hasPBR, bool hasBlend ) {
+	vkExec.warmPBRShadows = hasPBR;
+	vkExec.warmPBRBlendShadows = hasBlend;
+}
+
+static void VK_Exec_WarmPBRShadows( const viewDef_t *viewDef ) {
+	vkExec.warmPBRShadows = false;
+	if ( !r_rendererModernQuality.GetBool() || !r_pbrMaterials.GetBool()
+			|| !r_shadows.GetBool() || !r_useShadowMap.GetBool() || r_skipInteractions.GetBool()
+			|| VK_RayTracing_HybridShadowsActive( viewDef ) ) {
+		return;
+	}
+	const int start = Sys_Milliseconds();
+	(void)VK_Exec_ShadowInteractionPipeline();
+	if ( vkExec.warmPBRBlendShadows ) {
+		(void)VK_Exec_PBRBlendInteractionPipeline( 1 );
+	}
+	common->DPrintf( "Vulkan: projected PBR shadow warm-up (blend=%d) took %d msec\n",
+		vkExec.warmPBRBlendShadows, Sys_Milliseconds() - start );
+}
+
 // ============================================================================
 // REN-26: Physically reactive surface-modifying decals (Vulkan)
 // ============================================================================
@@ -22369,6 +22396,9 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 		if ( VK_HDRScene_Requested() || VK_HDRScene_PreviewRequested( viewDef ) ) {
 			VK_PBR_PrepareBakedView( viewDef );
 			(void)VK_HDRScene_BeginView( viewDef, VK_Exec_HDRSceneRejection( viewDef ) );
+		}
+		if ( vkExec.warmPBRShadows && profileMainView && !( viewDef->renderFlags & RF_INDEPENDENT_VIEW ) ) {
+			VK_Exec_WarmPBRShadows( viewDef );
 		}
 		VK_Interactions_DrawLights( viewDef );
 	}
