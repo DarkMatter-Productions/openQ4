@@ -1876,6 +1876,13 @@ bool R_HeatHazeDepthRejectCaptures( void );	// the haze may copy the depth for i
 extern idCVar r_softParticles;			// depth-fade eligible BSE particle surfaces against the opaque scene depth: -1 = by preset tier, 0 = off, 1 = on
 bool R_SoftParticlesEnabled( void );	// r_softParticles resolved: -1 is on from the Performance preset up
 extern idCVar r_softParticleFadeDistance;	// world-unit fade distance for r_softParticles
+// Opt-in environment-aware lit and absorbing raster smoke (REN-24)
+extern idCVar r_smokeLighting;			// 0 = off (stock particle shading), 1 = environment-aware lit/absorbing raster smoke
+extern idCVar r_smokeDarknessFade;		// strength of background/environment darkness attenuation (0..1)
+extern idCVar r_smokeDarknessFloor;		// minimum unlit smoke floor in pitch-dark corridors (0..1)
+extern idCVar r_smokeLightStrength;		// local scene-light 6-axis cube + dominant light modulation strength (0..2)
+extern idCVar r_smokeAbsorbDensity;		// absorbing soot and dense smoke core darkening / opacity boost (0..1.5)
+extern idCVar r_smokeForwardScatter;	// Henyey-Greenstein forward-scatter anisotropy g for backlit smoke (0..0.85)
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialSpecularBoost;	// specular intensity scale when enhanced material shading is enabled

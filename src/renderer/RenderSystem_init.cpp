@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "EmissiveFillLights.h"
 #include "MaterialLightingHelpers.h"
+#include "RasterSmoke.h"
 #include "VolumetricLighting.h"
 #if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GLES_MODULE )
 #include "draw_pbr.h"
@@ -789,6 +790,13 @@ bool R_HeatHazeDepthRejectCaptures( void ) {
 }
 
 idCVar r_softParticleFadeDistance( "r_softParticleFadeDistance", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "world-unit distance over which r_softParticles fades particle intersections", 1.0f, 512.0f );
+// Opt-in environment-aware lit and absorbing raster smoke (REN-24).
+idCVar r_smokeLighting( "r_smokeLighting", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in environment-aware lighting, dark-corridor fade, and soot absorption on raster smoke, steam, and dust particles" );
+idCVar r_smokeDarknessFade( "r_smokeDarknessFade", "0.75", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "strength of dark-corridor background luminance attenuation on lit raster smoke", 0.0f, 1.0f );
+idCVar r_smokeDarknessFloor( "r_smokeDarknessFloor", "0.18", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "minimum residual luminance floor for raster smoke in unlit dark rooms", 0.0f, 1.0f );
+idCVar r_smokeLightStrength( "r_smokeLightStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "modulation strength for nearby scene-light 6-axis cube and prime-light smoke illumination", 0.0f, 2.0f );
+idCVar r_smokeAbsorbDensity( "r_smokeAbsorbDensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "soot core darkening and alpha-absorption density multiplier for raster smoke", 0.0f, 1.5f );
+idCVar r_smokeForwardScatter( "r_smokeForwardScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Henyey-Greenstein forward-scattering anisotropy g for backlit raster smoke plumes", 0.0f, 0.85f );
 idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use enhanced GLSL interaction shading for existing materials when supported" );
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
 idCVar r_enhancedMaterialSpecularBoost( "r_enhancedMaterialSpecularBoost", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "specular intensity scale when enhanced material shading is enabled", 0.0f, 4.0f );
@@ -7308,6 +7316,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "rendererModernGLDrawPlanSelfTest", R_RendererModernGLDrawPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL draw-plan self tests" );
 	cmdSystem->AddCommand( "rendererModernGLSubmitPlanSelfTest", R_RendererModernGLSubmitPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL submit-plan self tests" );
 	cmdSystem->AddCommand( "rendererEmissiveFillStatus", R_EmissiveFill_Status_f, CMD_FL_RENDERER, "prints status and active candidate diagnostics for REN-25 emissive fill lights (pass 'verbose' for per-light details)" );
+	cmdSystem->AddCommand( "rendererSmokeLightingStatus", R_RasterSmoke_Status_f, CMD_FL_RENDERER, "prints status and active smoke surface diagnostics for REN-24 raster smoke lighting (pass 'verbose' for per-surface details)" );
 	cmdSystem->AddCommand( "modulateLights", R_ModulateLights_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "modifies shader parms on all lights" );
 	cmdSystem->AddCommand( "testImage", R_TestImage_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given image centered on screen", idCmdSystem::ArgCompletion_ImageName );
 	cmdSystem->AddCommand( "testVideo", R_TestVideo_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given cinematic", idCmdSystem::ArgCompletion_VideoName );

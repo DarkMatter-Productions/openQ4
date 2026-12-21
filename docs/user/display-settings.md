@@ -75,7 +75,7 @@ The list reads **Custom** when your shadow settings match none of these, which o
 - **Skin Subsurface** (`r_skinSubsurface 1`): softens and warms lighting on character skin and organic Strogg flesh with RGB wrapped diffuse and red-shifted shadow-edge scattering while leaving armor, glass and world architecture untouched. Works across classic, PBR and hybrid ray-traced lighting; waits on OpenGL ES.
 - **Lit Decal Highlights** (`r_decalLitHighlights 1`): modulates bright additive bullet-hole and cracked-glass decal highlight stages by the lit surface underneath so impacts do not glow uniformly in dark rooms.
 - **Reactive Decals** (`r_decalSurfaceResponse 1`): makes blood splatters and grime/scorch decals physically modify the surface underneath — wet blood gains shadow-gated Fresnel specular sheen, meniscus film-edge relief and glossy reflections, while matte scorch, soot and dirt dull specular glare, mask PBR metalness and break up screen-space reflections without affecting painted signs or glowing embers. Works across OpenGL and Vulkan; waits on OpenGL ES.
-- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`, and `r_emissiveFillLights 1` synthesizes bounded projected fill lights from bright in-world GUI consoles, emissive panels and glowing view weapons without editing maps.
+- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`, `r_smokeLighting 1` adds environment-aware dark-corridor fade, local scene-light tinting and absorbing soot density to soft smoke/steam/dust particles without hardware ray tracing, and `r_emissiveFillLights 1` synthesizes bounded projected fill lights from bright in-world GUI consoles, emissive panels and glowing view weapons without editing maps.
 
 ### Custom settings
 
@@ -680,6 +680,13 @@ All off (`0`) or neutral (`1.0`) by default; changes apply on the next frame (af
 | `r_emissiveFillMaxDist` | `768.0` | Maximum camera distance in world units for synthesized fill lights (`128.0` to `4096.0`, smoothly faded over the outer 30%). |
 | `r_showEmissiveFillLights` | `0` | Debug overlay drawing origins, forward normals and bounding volumes of active synthesized fill lights. |
 | `rendererEmissiveFillStatus` | | Console command printing active fill-light settings, candidate counts, linked receivers and CPU time (`verbose` lists each active light). |
+| `r_smokeLighting` | `0` | Environment-aware lit and absorbing raster smoke (`1` on, OpenGL and Vulkan; cooperates with `r_rtLitParticles` under Vulkan ray tracing so RT-lit alpha smoke is never double-lit). Attenuates self-lit smoke in dark halls, samples nearby colored lights into a 6-axis directional ambient cube plus dominant forward-scattering light, and darkens absorbing soot plumes while leaving fire, sparks, plasma and emissive FX untouched. |
+| `r_smokeDarknessFade` | `0.75` | Strength of background-luminance dark-corridor attenuation on lit raster smoke (`0.0` to `1.0`). |
+| `r_smokeDarknessFloor` | `0.18` | Minimum residual luminance floor for unlit smoke in pitch-dark corridors (`0.0` to `1.0`). |
+| `r_smokeLightStrength` | `1.0` | Local scene-light 6-axis directional cube and prime-light modulation strength (`0.0` to `2.0`). |
+| `r_smokeAbsorbDensity` | `0.65` | Absorbing soot core darkening and alpha-absorption density multiplier (`0.0` to `1.5`). |
+| `r_smokeForwardScatter` | `0.35` | Henyey-Greenstein forward-scattering anisotropy `g` for backlit smoke plumes (`0.0` to `0.85`). |
+| `rendererSmokeLightingStatus` | | Console command printing active smoke-lighting settings, lit/soot/additive/RT-bypassed/skipped-emissive surface counts and CPU time (`verbose` lists per-surface lighting samples). |
 
 ### Tone mapping, color grading and dithering
 

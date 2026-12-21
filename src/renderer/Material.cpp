@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "MaterialLightingHelpers.h"
+#include "RasterSmokeCore.h"
 #include "RendererResourceSettings.h"
 
 #include <atomic>
@@ -4722,6 +4723,33 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		SetMaterialFlag( MF_DECAL_WET );
 	} else if ( decalClass == openq4::material_lighting::DecalSurfaceClass::MatteGrime ) {
 		SetMaterialFlag( MF_DECAL_MATTE );
+	}
+
+	// Cache conservative atmospheric smoke / absorbing soot classification
+	// once at parse time (REN-24, shared with REN-29) so soft-particle draws
+	// never perform string heuristics per draw and flames/sparks/emissive FX
+	// stay strictly untouched.
+	const char *primaryParticleImage = NULL;
+	for ( int pi = 0; pi < numStages; ++pi ) {
+		const shaderStage_t &st = pd->parseStages[pi];
+		if ( st.lighting == SL_AMBIENT && st.texture.image != NULL ) {
+			primaryParticleImage = st.texture.image->GetName();
+			break;
+		}
+	}
+	const bool isSmokeExcludedSurface = isDecalCandidate || isOverlayOrSubview
+		|| sort < SS_FAR || sort >= SS_POST_PROCESS || TestMaterialFlag( MF_SKY );
+	const openq4::ParticleOpticalClass_t particleClass =
+		openq4::RasterSmoke_ClassifyMaterial(
+			GetName(),
+			primaryParticleImage,
+			receivesLighting,
+			isSmokeExcludedSurface );
+	ClearMaterialFlag( MF_PARTICLE_SMOKE | MF_PARTICLE_ABSORBING );
+	if ( particleClass == openq4::PARTICLE_CLASS_ABSORBING_SOOT ) {
+		SetMaterialFlag( MF_PARTICLE_SMOKE | MF_PARTICLE_ABSORBING );
+	} else if ( particleClass == openq4::PARTICLE_CLASS_SCATTER_SMOKE ) {
+		SetMaterialFlag( MF_PARTICLE_SMOKE );
 	}
 
 	// add a tiny offset to the sort orders, so that different materials

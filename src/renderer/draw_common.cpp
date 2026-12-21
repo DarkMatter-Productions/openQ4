@@ -50,6 +50,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "MotionBlurCore.h"
 #include "DepthOfFieldCore.h"
 #include "FilmicToneMapCore.h"
+#include "RasterSmoke.h"
 #include "ARBHeatHazeDepthReject.h"
 
 #ifndef GL_FRAMEBUFFER_SRGB
@@ -9142,11 +9143,90 @@ enum rbSoftParticleUniformIndex_t {
 	RB_SOFT_PARTICLE_UNIFORM_INV_DEPTH_TEX_SIZE,
 	RB_SOFT_PARTICLE_UNIFORM_FADE_DISTANCE,
 	RB_SOFT_PARTICLE_UNIFORM_ADDITIVE_BLEND,
+	RB_SOFT_PARTICLE_UNIFORM_INV_SCENE_COLOR_TEX_SIZE,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PARAMS,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_EXTRA,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_X,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_X,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Y,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Y,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Z,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Z,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_DIR,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_COLOR,
 	RB_SOFT_PARTICLE_UNIFORM_COUNT
 };
 
 static newShaderStage_t rbSoftParticleStage;
 static bool rbSoftParticleStageInitialized = false;
+static int rbSmokeSceneColorFrame = -1;
+static const viewDef_t *rbSmokeSceneColorView = NULL;
+static bool rbSmokeSceneColorIsDownsampled = false;
+static idImage *rbSmokeSceneColorImage = NULL;
+static idRenderTexture *rbSmokeSceneColorRenderTexture = NULL;
+
+static bool RB_CaptureSmokeSceneColorDownsampled( int vpX, int vpY, int vpW, int vpH ) {
+	if ( globalImages == NULL || glBlitFramebuffer == NULL || glBindFramebuffer == NULL
+			|| vpW <= 0 || vpH <= 0 ) {
+		return false;
+	}
+	// Require single-sampled active color target so glBlitFramebuffer with GL_LINEAR
+	// succeeds without MSAA resolve restrictions; MSAA falls back cleanly.
+	if ( backEnd.renderTexture != NULL ) {
+		if ( backEnd.renderTexture->GetNumColorImages() <= 0 ) {
+			return false;
+		}
+		const idImage *srcColor = backEnd.renderTexture->GetColorImage( 0 );
+		if ( srcColor == NULL || srcColor->GetOpts().numMSAASamples > 1 ) {
+			return false;
+		}
+	} else if ( R_DefaultFramebufferSamples() > 1 ) {
+		return false;
+	}
+
+	const int dstW = Max( 16, vpW / 8 );
+	const int dstH = Max( 16, vpH / 8 );
+	idImageOpts opts;
+	memset( &opts, 0, sizeof( opts ) );
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = dstW;
+	opts.height = dstH;
+	opts.numLevels = 1;
+	opts.numMSAASamples = 0;
+	opts.isPersistant = true;
+	rbSmokeSceneColorImage = globalImages->ScratchImage( "_smokeSceneColor", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	if ( rbSmokeSceneColorImage == NULL ) {
+		return false;
+	}
+	if ( rbSmokeSceneColorRenderTexture == NULL ) {
+		rbSmokeSceneColorRenderTexture = tr.CreateRenderTexture( rbSmokeSceneColorImage, NULL );
+	} else if ( rbSmokeSceneColorRenderTexture->GetWidth() != dstW || rbSmokeSceneColorRenderTexture->GetHeight() != dstH ) {
+		tr.ResizeRenderTexture( rbSmokeSceneColorRenderTexture, dstW, dstH );
+	}
+	if ( rbSmokeSceneColorRenderTexture == NULL || !rbSmokeSceneColorRenderTexture->EnsureDeviceHandle() ) {
+		return false;
+	}
+	const GLuint dstFbo = static_cast<GLuint>( rbSmokeSceneColorRenderTexture->GetDeviceHandle() );
+	if ( dstFbo == 0 ) {
+		return false;
+	}
+
+	GLint prevDrawFbo = 0;
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo );
+	const GLboolean scissorWasEnabled = glIsEnabled( GL_SCISSOR_TEST );
+	if ( scissorWasEnabled ) {
+		glDisable( GL_SCISSOR_TEST );
+	}
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, dstFbo );
+	glBlitFramebuffer( vpX, vpY, vpX + vpW, vpY + vpH,
+		0, 0, dstW, dstH, GL_COLOR_BUFFER_BIT, GL_LINEAR );
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast<GLuint>( prevDrawFbo ) );
+	if ( scissorWasEnabled ) {
+		glEnable( GL_SCISSOR_TEST );
+	}
+	return true;
+}
 
 static void RB_InitSoftParticleStage( void ) {
 	if ( rbSoftParticleStageInitialized ) {
@@ -9156,9 +9236,9 @@ static void RB_InitSoftParticleStage( void ) {
 	memset( &rbSoftParticleStage, 0, sizeof( rbSoftParticleStage ) );
 	rbSoftParticleStage.glslProgram = true;
 	// A shared program carries the record of what its uniforms hold, so the
-	// values that are the same for every particle stage of a view (the two
-	// sampler units, the depth projection, the viewport origin, the depth
-	// image's size and the fade distance) are uploaded once, not once a stage.
+	// values that are the same for every particle stage of a view (the sampler
+	// units, the depth projection, the viewport origin, the depth image's size
+	// and the fade distance) are uploaded once, not once a stage.
 	// Every write to this program goes through RB_GLSLStageUniform /
 	// RB_GLSLStageSampler; r_glslSkipRedundantUniforms 0 uploads them all again.
 	rbSoftParticleStage.glslProgramShareable = true;
@@ -9171,7 +9251,18 @@ static void RB_InitSoftParticleStage( void ) {
 		{ "viewportOrigin", 2 },
 		{ "invDepthTexSize", 2 },
 		{ "fadeDistance", 1 },
-		{ "additiveBlend", 1 }
+		{ "additiveBlend", 1 },
+		{ "invSceneColorTexSize", 2 },
+		{ "smokeParams", 4 },
+		{ "smokeExtra", 4 },
+		{ "smokeCubePosX", 4 },
+		{ "smokeCubeNegX", 4 },
+		{ "smokeCubePosY", 4 },
+		{ "smokeCubeNegY", 4 },
+		{ "smokeCubePosZ", 4 },
+		{ "smokeCubeNegZ", 4 },
+		{ "smokePrimeDir", 4 },
+		{ "smokePrimeColor", 4 }
 	};
 
 	rbSoftParticleStage.numShaderParms = RB_SOFT_PARTICLE_UNIFORM_COUNT;
@@ -9180,9 +9271,10 @@ static void RB_InitSoftParticleStage( void ) {
 		rbSoftParticleStage.shaderParmNumRegisters[i] = uniforms[i].components;
 	}
 
-	rbSoftParticleStage.numShaderTextures = 2;
+	rbSoftParticleStage.numShaderTextures = 3;
 	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[0], "ParticleTexture", sizeof( rbSoftParticleStage.shaderTextureNames[0] ) );
 	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[1], "SceneDepth", sizeof( rbSoftParticleStage.shaderTextureNames[1] ) );
+	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[2], "SceneColor", sizeof( rbSoftParticleStage.shaderTextureNames[2] ) );
 
 	rbSoftParticleStageInitialized = true;
 }
@@ -9263,7 +9355,9 @@ static bool RB_SoftParticleStageVisible( const shaderStage_t *pStage, const floa
 }
 
 bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
-	if ( !R_SoftParticlesEnabled() || !glConfig.GLSLProgramAvailable ) {
+	const bool softEnabled = R_SoftParticlesEnabled();
+	const bool smokeEnabled = r_smokeLighting.GetBool();
+	if ( ( !softEnabled && !smokeEnabled ) || !glConfig.GLSLProgramAvailable ) {
 		return false;
 	}
 	if ( surf == NULL || surf->material == NULL || surf->geo == NULL ) {
@@ -9271,6 +9365,9 @@ bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
 	}
 	const idMaterial *shader = surf->material;
 	if ( !shader->HasAmbient() ) {
+		return false;
+	}
+	if ( !softEnabled && R_RasterSmoke_ClassifyMaterial( shader ) == openq4::PARTICLE_CLASS_EMISSIVE ) {
 		return false;
 	}
 
@@ -9287,10 +9384,15 @@ bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
 }
 
 static bool RB_SoftParticleStageEligible( const drawSurf_t *surf, const shaderStage_t *pStage ) {
-	if ( !R_SoftParticlesEnabled() || !glConfig.GLSLProgramAvailable ) {
+	const bool softEnabled = R_SoftParticlesEnabled();
+	const bool smokeEnabled = R_RasterSmoke_ViewActive( backEnd.viewDef );
+	if ( ( !softEnabled && !smokeEnabled ) || !glConfig.GLSLProgramAvailable ) {
 		return false;
 	}
-	if ( globalImages == NULL || globalImages->currentDepthImage == NULL || backEnd.viewDef == NULL ) {
+	if ( globalImages == NULL || backEnd.viewDef == NULL ) {
+		return false;
+	}
+	if ( softEnabled && globalImages->currentDepthImage == NULL ) {
 		return false;
 	}
 	// A mirror's oblique near plane (R_SetupObliqueNearPlane) makes depth
@@ -9300,7 +9402,13 @@ static bool RB_SoftParticleStageEligible( const drawSurf_t *surf, const shaderSt
 		return false;
 	}
 
-	return RB_SoftParticleStageContractSupported( surf, pStage );
+	if ( !RB_SoftParticleStageContractSupported( surf, pStage ) ) {
+		return false;
+	}
+	if ( !softEnabled && R_RasterSmoke_StageClass( backEnd.viewDef, surf, pStage ) == openq4::PARTICLE_CLASS_EMISSIVE ) {
+		return false;
+	}
+	return true;
 }
 
 static float RB_SoftParticleVertexColorModeValue( stageVertexColor_t vertexColor ) {
@@ -9397,19 +9505,83 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 		return false;
 	}
 
-	if ( !backEnd.currentDepthCopied ) {
-		RB_CaptureCurrentDepthImage( viewportWidth, viewportHeight );
+	const bool softDepthActive = R_SoftParticlesEnabled();
+	idImage *depthImage = softDepthActive ? globalImages->currentDepthImage : NULL;
+	int depthTextureWidth = 1;
+	int depthTextureHeight = 1;
+	if ( softDepthActive ) {
+		if ( !backEnd.currentDepthCopied ) {
+			RB_CaptureCurrentDepthImage( viewportWidth, viewportHeight );
+		}
+		if ( depthImage == NULL || !backEnd.currentDepthCopied ) {
+			return false;
+		}
+		depthTextureWidth = depthImage->GetOpts().width;
+		depthTextureHeight = depthImage->GetOpts().height;
+		if ( depthTextureWidth <= 0 || depthTextureHeight <= 0 ) {
+			return false;
+		}
 	}
 
-	idImage *depthImage = globalImages->currentDepthImage;
-	if ( depthImage == NULL || !backEnd.currentDepthCopied ) {
-		return false;
+	const openq4::ParticleOpticalClass_t smokeClass = R_RasterSmoke_StageClass( backEnd.viewDef, surf, pStage );
+	const bool smokeLitActive = ( smokeClass != openq4::PARTICLE_CLASS_EMISSIVE );
+	if ( !smokeLitActive && R_RasterSmoke_ViewActive( backEnd.viewDef ) ) {
+		R_RasterSmoke_RecordSkippedEmissive( backEnd.viewDef );
 	}
 
-	const int depthTextureWidth = depthImage->GetOpts().width;
-	const int depthTextureHeight = depthImage->GetOpts().height;
-	if ( depthTextureWidth <= 0 || depthTextureHeight <= 0 ) {
-		return false;
+	// Lazily capture a tiny 1/8-res RGBA8 background color downsample once per
+	// view for lit smoke darkness fade (keeping VRAM bandwidth and fragment cache
+	// pressure negligible at 1440p+), while preserving backEnd.currentRenderCopied
+	// so the SS_POST_PROCESS pass-ordering sentinel stays unaffected.
+	bool smokeSceneColorReady = false;
+	idImage *sceneColorImage = globalImages->whiteImage;
+	GLfloat invSceneColorTexSize[2] = { 1.0f, 1.0f };
+	if ( smokeLitActive ) {
+		const bool smokeCopiedThisView = ( rbSmokeSceneColorFrame == backEnd.frameCount
+			&& rbSmokeSceneColorView == backEnd.viewDef );
+		if ( !backEnd.currentRenderCopied && !smokeCopiedThisView && RB_AutomaticCurrentRenderCaptureAllowed() ) {
+			if ( RB_CaptureSmokeSceneColorDownsampled(
+					backEnd.viewDef->viewport.x1, backEnd.viewDef->viewport.y1,
+					viewportWidth, viewportHeight ) ) {
+				rbSmokeSceneColorFrame = backEnd.frameCount;
+				rbSmokeSceneColorView = backEnd.viewDef;
+				rbSmokeSceneColorIsDownsampled = true;
+			} else if ( globalImages->currentRenderImage != NULL ) {
+				const bool colorSelfAlias = ( backEnd.renderTexture != NULL
+					&& backEnd.renderTexture->GetNumColorImages() > 0
+					&& backEnd.renderTexture->GetColorImage( 0 ) == globalImages->currentRenderImage );
+				if ( !colorSelfAlias ) {
+					const bool prevCurrentRenderCopied = backEnd.currentRenderCopied;
+					RB_CaptureCurrentRenderImage( viewportWidth, viewportHeight );
+					backEnd.currentRenderCopied = prevCurrentRenderCopied;
+					rbSmokeSceneColorFrame = backEnd.frameCount;
+					rbSmokeSceneColorView = backEnd.viewDef;
+					rbSmokeSceneColorIsDownsampled = false;
+				}
+			}
+		}
+		const bool hasSmokeCopy = ( rbSmokeSceneColorFrame == backEnd.frameCount
+			&& rbSmokeSceneColorView == backEnd.viewDef );
+		if ( hasSmokeCopy && rbSmokeSceneColorIsDownsampled && rbSmokeSceneColorImage != NULL ) {
+			sceneColorImage = rbSmokeSceneColorImage;
+			invSceneColorTexSize[0] = 1.0f / static_cast<GLfloat>( viewportWidth );
+			invSceneColorTexSize[1] = 1.0f / static_cast<GLfloat>( viewportHeight );
+			smokeSceneColorReady = true;
+		} else if ( ( backEnd.currentRenderCopied || hasSmokeCopy ) && globalImages->currentRenderImage != NULL ) {
+			const bool colorSelfAlias = ( backEnd.renderTexture != NULL
+				&& backEnd.renderTexture->GetNumColorImages() > 0
+				&& backEnd.renderTexture->GetColorImage( 0 ) == globalImages->currentRenderImage );
+			if ( !colorSelfAlias ) {
+				const int scW = globalImages->currentRenderImage->GetOpts().width;
+				const int scH = globalImages->currentRenderImage->GetOpts().height;
+				if ( scW > 0 && scH > 0 ) {
+					sceneColorImage = globalImages->currentRenderImage;
+					invSceneColorTexSize[0] = 1.0f / static_cast<GLfloat>( scW );
+					invSceneColorTexSize[1] = 1.0f / static_cast<GLfloat>( scH );
+					smokeSceneColorReady = true;
+				}
+			}
+		}
 	}
 
 	const bool useColorArray = pStage->vertexColor != SVC_IGNORE;
@@ -9433,8 +9605,18 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 	}
 
 	GL_SelectTexture( 1 );
-	depthImage->Bind();
-	RB_EnsureCurrentDepthSampledPlain( depthImage );
+	if ( softDepthActive && depthImage != NULL ) {
+		depthImage->Bind();
+		RB_EnsureCurrentDepthSampledPlain( depthImage );
+	} else {
+		globalImages->whiteImage->Bind();
+	}
+	GL_SelectTexture( 2 );
+	if ( sceneColorImage != NULL ) {
+		sceneColorImage->Bind();
+	} else {
+		globalImages->whiteImage->Bind();
+	}
 	GL_SelectTexture( 0 );
 
 	if ( glConfig.ARBVertexProgramAvailable ) {
@@ -9447,6 +9629,7 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 
 	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[0], 0 );
 	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[1], 1 );
+	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[2], 2 );
 
 	const GLfloat depthProjection[2] = {
 		backEnd.viewDef->projectionMatrix[10],
@@ -9460,12 +9643,26 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 		1.0f / static_cast<GLfloat>( depthTextureWidth ),
 		1.0f / static_cast<GLfloat>( depthTextureHeight )
 	};
-	const GLfloat fadeDistance = idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() );
-	const GLfloat vertexColorMode = RB_SoftParticleVertexColorModeValue( pStage->vertexColor );
-	const GLfloat additiveBlend =
-		( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) )
-		? 1.0f
+	const GLfloat fadeDistance = softDepthActive
+		? idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() )
 		: 0.0f;
+	const GLfloat vertexColorMode = RB_SoftParticleVertexColorModeValue( pStage->vertexColor );
+	const bool isAdditiveBlend =
+		( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) );
+	const GLfloat additiveBlend = isAdditiveBlend ? 1.0f : 0.0f;
+
+	openq4::RasterSmokeUniformData_t smokeUniforms;
+	memset( &smokeUniforms, 0, sizeof( smokeUniforms ) );
+	if ( smokeLitActive ) {
+		R_RasterSmoke_EvaluateSurface(
+			backEnd.viewDef,
+			surf,
+			smokeClass,
+			isAdditiveBlend,
+			R_ModernGLExecutor_PBRLinearSceneActive(),
+			smokeSceneColorReady,
+			smokeUniforms );
+	}
 
 	const int *locations = rbSoftParticleStage.shaderParmLocations;
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_STAGE_COLOR], 4, color );
@@ -9475,10 +9672,23 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_INV_DEPTH_TEX_SIZE], 2, invDepthTexSize );
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_FADE_DISTANCE], 1, &fadeDistance );
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_ADDITIVE_BLEND], 1, &additiveBlend );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_INV_SCENE_COLOR_TEX_SIZE], 2, invSceneColorTexSize );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PARAMS], 4, smokeUniforms.smokeParams );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_EXTRA], 4, smokeUniforms.smokeExtra );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_X], 4, smokeUniforms.cubePosX );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_X], 4, smokeUniforms.cubeNegX );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Y], 4, smokeUniforms.cubePosY );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Y], 4, smokeUniforms.cubeNegY );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Z], 4, smokeUniforms.cubePosZ );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Z], 4, smokeUniforms.cubeNegZ );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_DIR], 4, smokeUniforms.primeLightDir );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_COLOR], 4, smokeUniforms.primeLightColor );
 
 	RB_DrawElementsWithCounters( tri );
 
 	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 2 );
+	globalImages->BindNull();
 	GL_SelectTexture( 1 );
 	globalImages->BindNull();
 	GL_SelectTexture( 0 );
@@ -9763,6 +9973,11 @@ void RB_ShutdownScenePostProcess( void ) {
 	RB_Volumetric_GL_Shutdown();
 	RB_DestroyPostProcessRenderTexture( rbSceneRenderTexture );
 	rbSceneRenderTextureSamples = -1;
+	RB_DestroyPostProcessRenderTexture( rbSmokeSceneColorRenderTexture );
+	rbSmokeSceneColorImage = NULL;
+	rbSmokeSceneColorFrame = -1;
+	rbSmokeSceneColorView = NULL;
+	rbSmokeSceneColorIsDownsampled = false;
 	RB_DestroyPostProcessRenderTexture( rbWindowViewRenderTexture );
 	RB_DestroyPostProcessRenderTexture( rbWindowViewResolveRenderTexture );
 	rbWindowViewResolveImage = NULL;
@@ -19530,6 +19745,9 @@ void	RB_STD_DrawView( void ) {
 
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 	RB_GLPBR_BeginView();
+	rbSmokeSceneColorFrame = -1;
+	rbSmokeSceneColorView = NULL;
+	R_RasterSmoke_BeginView( backEnd.viewDef );
 
 	drawSurfs = (drawSurf_t **)&backEnd.viewDef->drawSurfs[0];
 	numDrawSurfs = backEnd.viewDef->numDrawSurfs;

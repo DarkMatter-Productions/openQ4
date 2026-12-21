@@ -34,6 +34,7 @@
 #include "../RenderModuleAPI.h"
 #include "../HDRExposureCore.h"
 #include "../FilmicToneMapCore.h"
+#include "../RasterSmoke.h"
 #include "../BuiltinModelPreviewShader.h"
 
 #undef snprintf
@@ -472,12 +473,25 @@ typedef struct vkBumpyEnvironmentBlock_s {
 	float			modelRow2[ 4 ];
 } vkBumpyEnvironmentBlock_t;
 
-// std140 layout of SoftParticleBlock in soft_particle.frag
+// std140 layout of SoftParticleBlock in soft_particle.frag (208 bytes <= 256-byte set-6 slice)
 typedef struct vkSoftParticleBlock_s {
-	float			depthInfo[ 4 ];		// P[10], P[14], fade distance, additive blend
+	float			depthInfo[ 4 ];		// P[10], P[14], fade distance (<=0 off), additive blend
 	float			viewInfo[ 4 ];		// viewport origin (OpenGL window space), 1 / depth texture size
-	float			framebuffer[ 4 ];	// x: framebuffer height
+	float			framebuffer[ 4 ];	// x: framebuffer height, yz: 1 / scene color texture size, w: unused
+	float			smokeParams[ 4 ];
+	float			smokeExtra[ 4 ];
+	float			smokeCubePosX[ 4 ];
+	float			smokeCubeNegX[ 4 ];
+	float			smokeCubePosY[ 4 ];
+	float			smokeCubeNegY[ 4 ];
+	float			smokeCubePosZ[ 4 ];
+	float			smokeCubeNegZ[ 4 ];
+	float			smokePrimeDir[ 4 ];
+	float			smokePrimeColor[ 4 ];
 } vkSoftParticleBlock_t;
+
+static_assert( sizeof( vkSoftParticleBlock_t ) == 208 && sizeof( vkSoftParticleBlock_t ) <= 256,
+	"vkSoftParticleBlock_t must match 208-byte GLSL layout and fit in 256-byte set-6 slice" );
 
 // std140 layout of RTLitParticleBlock in soft_particle_rt.vert / soft_particle_rt.frag (96 bytes <= 256-byte set-6 slice)
 typedef struct vkRTLitParticleBlock_s {
@@ -492,6 +506,7 @@ typedef struct vkRTLitParticleBlock_s {
 static_assert( sizeof( vkRTLitParticleBlock_t ) == 96,
 	"vkRTLitParticleBlock_t must match 96-byte GLSL layout and fit in 256-byte set-6 slice" );
 
+bool VK_SoftParticleStageContractSupported( const drawSurf_t *surf, const shaderStage_t *pStage );
 bool VK_SoftParticleStageSupported( const drawSurf_t *surf, const shaderStage_t *pStage );
 
 // std140-compatible block consumed by temporal_resolve.frag. Keep this under
@@ -920,6 +935,12 @@ typedef struct vkGuiExecutor_s {
 	int					softParticleUniformFbHeight;
 	unsigned long long	softParticleUniformDepthGen;
 	int					softParticleUniformOffsets[ 2 ];
+	// Per-view 1/8-res background color capture latch for REN-24 lit raster smoke
+	// (decoupled from backEnd.currentRenderCopied so SS_POST_PROCESS ordering stays intact).
+	int					smokeSceneColorFrame;
+	const viewDef_t *	smokeSceneColorView;
+	idImage *			smokeSceneColorImage;
+	bool				smokeSceneColorIsDownsampled;
 } vkGuiExecutor_t;
 
 static vkGuiExecutor_t vkExec;
@@ -10277,6 +10298,105 @@ static bool VK_Exec_CaptureCurrentRender( const viewDef_t *viewDef ) {
 	return true;
 }
 
+static bool VK_Exec_CaptureSmokeSceneColor( const viewDef_t *viewDef ) {
+	if ( !VK_GuiExecutor_BeginFrame() || globalImages == NULL || viewDef == NULL ) {
+		return false;
+	}
+	int x = viewDef->viewport.x1;
+	int y = viewDef->viewport.y1;
+	int width = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	int height = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	const int sourceWidth = VK_Exec_ActiveFramebufferWidth();
+	const int sourceHeight = VK_Exec_ActiveFramebufferHeight();
+	if ( x < 0 ) { width += x; x = 0; }
+	if ( y < 0 ) { height += y; y = 0; }
+	if ( x + width > sourceWidth ) { width = sourceWidth - x; }
+	if ( y + height > sourceHeight ) { height = sourceHeight - y; }
+	if ( width <= 0 || height <= 0 ) {
+		return false;
+	}
+
+	vkImageEntry_t *sourceEntry = vkExec.activeRenderTexture != NULL ? vkExec.activeColorEntries[ 0 ] : NULL;
+	if ( vkExec.activeRenderTexture != NULL && sourceEntry == NULL ) {
+		return false;
+	}
+	VkImage sourceImage = sourceEntry != NULL ? sourceEntry->image : VK_Exec_DefaultColorImage();
+	if ( sourceImage == VK_NULL_HANDLE
+			|| ( sourceEntry == NULL && !VK_Exec_DefaultTransferSrc() )
+			|| ( sourceEntry != NULL && ( ( sourceEntry->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT ) == 0
+				|| sourceEntry->samples != VK_SAMPLE_COUNT_1_BIT ) ) ) {
+		return false;
+	}
+
+	const int dstW = Max( 16, width / 8 );
+	const int dstH = Max( 16, height / 8 );
+	idImageOpts opts;
+	memset( &opts, 0, sizeof( opts ) );
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = dstW;
+	opts.height = dstH;
+	opts.numLevels = 1;
+	opts.numMSAASamples = 0;
+	opts.isPersistant = true;
+	vkExec.smokeSceneColorImage = globalImages->ScratchImage( "_smokeSceneColor", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	if ( vkExec.smokeSceneColorImage == NULL ) {
+		return false;
+	}
+	vkImageEntry_t *destination = NULL;
+	if ( !VK_Exec_PrepareCopyDestination( vkExec.smokeSceneColorImage, dstW, dstH, destination )
+			|| destination == NULL || destination->image == sourceImage
+			|| destination->samples != VK_SAMPLE_COUNT_1_BIT
+			|| ( destination->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT ) == 0 ) {
+		return false;
+	}
+
+	const bool lowerSource = sourceEntry != NULL && !sourceEntry->materialSampleFlipY;
+	const uint32_t sourceLayer = ( sourceEntry != NULL && sourceEntry->isCube )
+		? (uint32_t)vkExec.activeCubeFace : 0u;
+
+	VK_Exec_EndMainRendering();
+	vkGpuPhaseScope colorTiming( vkExec.cmd, VK_GPU_PHASE_FEEDBACK_COLOR, true );
+	if ( sourceEntry != NULL ) {
+		VK_Exec_TransitionImage( sourceEntry, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
+	} else {
+		VK_Exec_TransitionSwapchain( VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
+	}
+	VK_Exec_TransitionImage( destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
+
+	VkImageBlit region;
+	memset( &region, 0, sizeof( region ) );
+	region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.srcSubresource.baseArrayLayer = sourceLayer;
+	region.srcSubresource.layerCount = 1;
+	region.srcOffsets[ 0 ].x = x;
+	region.srcOffsets[ 0 ].y = lowerSource ? y : sourceHeight - y;
+	region.srcOffsets[ 1 ].x = x + width;
+	region.srcOffsets[ 1 ].y = lowerSource ? y + height : sourceHeight - y - height;
+	region.srcOffsets[ 1 ].z = 1;
+	region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.dstSubresource.baseArrayLayer = 0;
+	region.dstSubresource.layerCount = 1;
+	region.dstOffsets[ 1 ].x = dstW;
+	region.dstOffsets[ 1 ].y = dstH;
+	region.dstOffsets[ 1 ].z = 1;
+	vkCmdBlitImage( vkExec.cmd, sourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			destination->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR );
+
+	destination->everUploaded = true;
+	destination->materialSampleFlipY = false; // GL row order matching _currentRender.
+	VK_Exec_TransitionImage( destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
+	if ( sourceEntry != NULL ) {
+		VK_Exec_TransitionImage( sourceEntry, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+	} else {
+		VK_Exec_TransitionSwapchain( VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+	}
+	VK_Exec_BeginMainRendering( false );
+	return true;
+}
+
 static bool VK_Exec_CaptureCurrentDepth( const viewDef_t *viewDef ) {
 	vkFeedback.attempts++;
 	if ( globalImages == NULL || globalImages->currentDepthImage == NULL
@@ -18365,36 +18485,223 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 			continue;
 		}
 
-		// soft particles (RB_TryDrawSoftParticleStage) fade against the
-		// prepass depth. Like OpenGL, the capture is taken even under an
-		// explicit offscreen chain, and a failed capture leaves the stage on
-		// the plain path with no fade. A mirror's oblique near plane makes
-		// depth depend on more than eye z, so the fade's linearised depth
-		// would be wrong there: such a view draws its particles plain.
-		bool softParticle = worldDepthState && drawSurf->decalColorCache == NULL
+		// Soft particles (RB_TryDrawSoftParticleStage) + REN-24 lit raster smoke +
+		// RT-lit translucent BSE particles (soft_particle_rt).
+		// Capture prepass depth once when r_softParticles is active so both
+		// soft_particle_rt and soft_particle can share it.
+		const bool softContract = worldDepthState && drawSurf->decalColorCache == NULL
 				&& !viewDef->obliqueNearPlane
-				&& globalImages->currentDepthImage != NULL
-				&& VK_SoftParticleStageSupported( drawSurf, pStage );
-		if ( softParticle && !backEnd.currentDepthCopied ) {
+				&& VK_SoftParticleStageContractSupported( drawSurf, pStage );
+		bool softDepthReady = softContract && R_SoftParticlesEnabled()
+				&& globalImages->currentDepthImage != NULL;
+		if ( softDepthReady && !backEnd.currentDepthCopied ) {
 			const uint64 scopeBeforeSoftDepth = vkExec.mainScopeGeneration;
 			if ( !VK_Exec_CaptureCurrentDepth( viewDef ) ) {
-				softParticle = false;
+				softDepthReady = false;
 			}
 			if ( vkExec.mainScopeGeneration != scopeBeforeSoftDepth ) {
 				VK_Exec_RestoreSurfaceState( cmd, viewDef, drawSurf, shader, worldDepthState, bindCache );
 			}
 		}
 		VkDescriptorSet softDepthDescriptor = VK_NULL_HANDLE;
+		if ( softDepthReady ) {
+			idImage *depthImage = globalImages->currentDepthImage;
+			if ( depthImage != NULL && depthImage->GetOpts().width > 0 && depthImage->GetOpts().height > 0 ) {
+				softDepthDescriptor = VK_Exec_ImageDescriptor( depthImage->GetDeviceHandle(), true );
+			}
+			if ( softDepthDescriptor == VK_NULL_HANDLE ) {
+				softDepthReady = false;
+			}
+		}
+
+		// 3D world-space RT-lit translucent BSE smoke/dust particles:
+		// Route ONLY alpha-blended BSE effects (SRC_ALPHA | ONE_MINUS_SRC_ALPHA) through
+		// soft_particle_rt so additive emissive fire/sparks/plasma stay untouched while smoke
+		// receives shadowed direct light, ambient, and world-space GI cache illumination.
+		// Checked before REN-24 raster smoke so RT-lit alpha smoke is never double-lit.
+		bool rtLitParticle = worldDepthState && drawSurf->decalColorCache == NULL
+				&& !viewDef->obliqueNearPlane
+				&& ( drawSurf->dsFlags & DSF_BSE_EFFECT ) != 0
+				&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
+				&& !R_TriHasPrimBatchMesh( drawSurf->geo )
+				&& pStage->newStage == NULL && !pStage->hasAlphaTest
+				&& ( texgen == TG_EXPLICIT || texgen == TG_POT_CORRECTION )
+				&& !cubeStage && !reflectStage && !glassStage && !screenStage
+				&& nativePBREmission == NULL
+				&& shader->GetSort() >= SS_FAR && shader->GetSort() < SS_POST_PROCESS
+				&& ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_COLORMASK | GLS_ALPHAMASK ) )
+					== ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+				&& VK_RayTracing_LitParticlesActive( viewDef );
+		int rtLitParticleUniformOffset = -1;
+		VkDescriptorSet rtLitParticleDepthDesc = VK_NULL_HANDLE;
+		VkDescriptorSet rtLitParticleSceneSet = VK_NULL_HANDLE;
+		if ( rtLitParticle ) {
+			rtLitParticleSceneSet = VK_RayTracing_SceneDescriptorSet( vkExec.frameSlot );
+			rtLitParticleDepthDesc = softDepthReady
+				? softDepthDescriptor
+				: ( globalImages->whiteImage != NULL
+					? VK_Exec_ImageDescriptor( globalImages->whiteImage->GetDeviceHandle(), true )
+					: VK_NULL_HANDLE );
+			if ( rtLitParticleSceneSet != VK_NULL_HANDLE && rtLitParticleDepthDesc != VK_NULL_HANDLE ) {
+				vkRTLitParticleBlock_t rtBlock;
+				memset( &rtBlock, 0, sizeof( rtBlock ) );
+				rtBlock.depthInfo[ 0 ] = viewDef->projectionMatrix[ 10 ];
+				rtBlock.depthInfo[ 1 ] = viewDef->projectionMatrix[ 14 ];
+				rtBlock.depthInfo[ 2 ] = softDepthReady
+					? idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() )
+					: 0.0f;
+				rtBlock.depthInfo[ 3 ] = VK_HDRScene_LinearActive() ? 1.0f : 0.0f;
+				if ( softDepthReady && globalImages->currentDepthImage != NULL ) {
+					const int depthWidth = Max( 1, globalImages->currentDepthImage->GetOpts().width );
+					const int depthHeight = Max( 1, globalImages->currentDepthImage->GetOpts().height );
+					rtBlock.viewInfo[ 0 ] = (float)viewDef->viewport.x1;
+					rtBlock.viewInfo[ 1 ] = (float)viewDef->viewport.y1;
+					rtBlock.viewInfo[ 2 ] = 1.0f / (float)depthWidth;
+					rtBlock.viewInfo[ 3 ] = 1.0f / (float)depthHeight;
+				}
+				rtBlock.framebuffer[ 0 ] = (float)VK_Exec_ActiveFramebufferHeight();
+				rtBlock.framebuffer[ 1 ] = 1.0f;
+				rtBlock.framebuffer[ 2 ] = ( VK_RayTracing_ActiveMode() == 2 || VK_RT_FrameSnapshot().shadows ) ? 1.0f : 0.0f;
+				const float *mm = drawSurf->space->modelMatrix;
+				rtBlock.modelRow0[ 0 ] = mm[ 0 ]; rtBlock.modelRow0[ 1 ] = mm[ 4 ]; rtBlock.modelRow0[ 2 ] = mm[ 8 ];  rtBlock.modelRow0[ 3 ] = mm[ 12 ];
+				rtBlock.modelRow1[ 0 ] = mm[ 1 ]; rtBlock.modelRow1[ 1 ] = mm[ 5 ]; rtBlock.modelRow1[ 2 ] = mm[ 9 ];  rtBlock.modelRow1[ 3 ] = mm[ 13 ];
+				rtBlock.modelRow2[ 0 ] = mm[ 2 ]; rtBlock.modelRow2[ 1 ] = mm[ 6 ]; rtBlock.modelRow2[ 2 ] = mm[ 10 ]; rtBlock.modelRow2[ 3 ] = mm[ 14 ];
+				rtLitParticleUniformOffset = VK_Exec_InteractionUniformAlloc( &rtBlock, sizeof( rtBlock ) );
+			}
+			if ( rtLitParticleUniformOffset < 0 || rtLitParticleSceneSet == VK_NULL_HANDLE
+					|| rtLitParticleDepthDesc == VK_NULL_HANDLE ) {
+				rtLitParticle = false;
+			}
+		}
+
+		openq4::ParticleOpticalClass_t smokeClass = openq4::PARTICLE_CLASS_EMISSIVE;
+		if ( rtLitParticle ) {
+			if ( R_RasterSmoke_StageClass( viewDef, drawSurf, pStage ) != openq4::PARTICLE_CLASS_EMISSIVE ) {
+				R_RasterSmoke_RecordRTBypass( viewDef, drawSurf );
+			}
+		} else if ( softContract ) {
+			smokeClass = R_RasterSmoke_StageClass( viewDef, drawSurf, pStage );
+		}
+
+		const bool smokeLitActive = !rtLitParticle && ( smokeClass != openq4::PARTICLE_CLASS_EMISSIVE );
+		bool softParticle = !rtLitParticle && softContract && ( softDepthReady || smokeLitActive );
+		if ( softParticle && !smokeLitActive && R_RasterSmoke_ViewActive( viewDef ) ) {
+			R_RasterSmoke_RecordSkippedEmissive( viewDef );
+		}
+
+		VkDescriptorSet softSceneColorDescriptor = VK_NULL_HANDLE;
 		int softUniformOffset = -1;
 		if ( softParticle ) {
-			idImage *depthImage = globalImages->currentDepthImage;
-			const int depthWidth = depthImage->GetOpts().width;
-			const int depthHeight = depthImage->GetOpts().height;
-			softDepthDescriptor = VK_Exec_ImageDescriptor( depthImage->GetDeviceHandle(), true );
-			if ( depthWidth > 0 && depthHeight > 0 && softDepthDescriptor != VK_NULL_HANDLE ) {
-				const int fbHeight = VK_Exec_ActiveFramebufferHeight();
-				const unsigned long long depthGen = depthImage->GetStorageGeneration();
-				const int additiveIndex = ( blendBits == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) ? 1 : 0;
+			const VkDescriptorSet whiteDesc = ( globalImages->whiteImage != NULL )
+				? VK_Exec_ImageDescriptor( globalImages->whiteImage->GetDeviceHandle(), true )
+				: VK_NULL_HANDLE;
+			if ( !softDepthReady ) {
+				softDepthDescriptor = whiteDesc;
+			}
+			softSceneColorDescriptor = whiteDesc;
+
+			const int depthWidth = ( softDepthReady && globalImages->currentDepthImage != NULL )
+				? Max( 1, globalImages->currentDepthImage->GetOpts().width ) : 1;
+			const int depthHeight = ( softDepthReady && globalImages->currentDepthImage != NULL )
+				? Max( 1, globalImages->currentDepthImage->GetOpts().height ) : 1;
+			const int fbHeight = VK_Exec_ActiveFramebufferHeight();
+			const int additiveIndex = ( blendBits == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) ? 1 : 0;
+
+			if ( smokeLitActive ) {
+				bool smokeSceneColorReady = false;
+				float invSceneW = 1.0f;
+				float invSceneH = 1.0f;
+				const int vpW = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+				const int vpH = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+				const bool smokeCopiedThisView = ( vkExec.smokeSceneColorFrame == backEnd.frameCount
+					&& vkExec.smokeSceneColorView == viewDef );
+				if ( !backEnd.currentRenderCopied && !smokeCopiedThisView && VK_Exec_AutomaticCaptureAllowed() ) {
+					const uint64 scopeBeforeSmokeColor = vkExec.mainScopeGeneration;
+					bool captured = VK_Exec_CaptureSmokeSceneColor( viewDef );
+					bool downsampled = captured;
+					if ( !captured && globalImages->currentRenderImage != NULL ) {
+						const bool prevCurrentRenderCopied = backEnd.currentRenderCopied;
+						captured = VK_Exec_CaptureCurrentRender( viewDef );
+						backEnd.currentRenderCopied = prevCurrentRenderCopied;
+						downsampled = false;
+					}
+					if ( vkExec.mainScopeGeneration != scopeBeforeSmokeColor ) {
+						VK_Exec_RestoreSurfaceState( cmd, viewDef, drawSurf, shader, worldDepthState, bindCache );
+					}
+					if ( captured ) {
+						vkExec.smokeSceneColorFrame = backEnd.frameCount;
+						vkExec.smokeSceneColorView = viewDef;
+						vkExec.smokeSceneColorIsDownsampled = downsampled;
+					}
+				}
+				const bool hasSmokeCopy = ( vkExec.smokeSceneColorFrame == backEnd.frameCount
+					&& vkExec.smokeSceneColorView == viewDef );
+				if ( hasSmokeCopy && vkExec.smokeSceneColorIsDownsampled && vkExec.smokeSceneColorImage != NULL ) {
+					const VkDescriptorSet scDesc = VK_Exec_ImageDescriptor( vkExec.smokeSceneColorImage->GetDeviceHandle(), true );
+					if ( scDesc != VK_NULL_HANDLE ) {
+						softSceneColorDescriptor = scDesc;
+						invSceneW = 1.0f / (float)vpW;
+						invSceneH = 1.0f / (float)vpH;
+						smokeSceneColorReady = true;
+					}
+				} else if ( ( backEnd.currentRenderCopied || hasSmokeCopy ) && globalImages->currentRenderImage != NULL ) {
+					const bool colorSelfAlias = ( backEnd.renderTexture != NULL
+						&& backEnd.renderTexture->GetNumColorImages() > 0
+						&& backEnd.renderTexture->GetColorImage( 0 ) == globalImages->currentRenderImage );
+					if ( !colorSelfAlias ) {
+						idImage *sceneImage = globalImages->currentRenderImage;
+						const int scW = sceneImage->GetOpts().width;
+						const int scH = sceneImage->GetOpts().height;
+						const VkDescriptorSet scDesc = VK_Exec_ImageDescriptor( sceneImage->GetDeviceHandle(), true );
+						if ( scW > 0 && scH > 0 && scDesc != VK_NULL_HANDLE ) {
+							softSceneColorDescriptor = scDesc;
+							invSceneW = 1.0f / (float)scW;
+							invSceneH = 1.0f / (float)scH;
+							smokeSceneColorReady = true;
+						}
+					}
+				}
+
+				if ( softDepthDescriptor != VK_NULL_HANDLE && softSceneColorDescriptor != VK_NULL_HANDLE ) {
+					openq4::RasterSmokeUniformData_t smokeUniforms;
+					R_RasterSmoke_EvaluateSurface(
+						viewDef,
+						drawSurf,
+						smokeClass,
+						additiveIndex != 0,
+						VK_HDRScene_LinearActive(),
+						smokeSceneColorReady,
+						smokeUniforms );
+
+					vkSoftParticleBlock_t block;
+					memset( &block, 0, sizeof( block ) );
+					block.depthInfo[ 0 ] = viewDef->projectionMatrix[ 10 ];
+					block.depthInfo[ 1 ] = viewDef->projectionMatrix[ 14 ];
+					block.depthInfo[ 2 ] = softDepthReady
+						? idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() )
+						: 0.0f;
+					block.depthInfo[ 3 ] = additiveIndex ? 1.0f : 0.0f;
+					block.viewInfo[ 0 ] = (float)viewDef->viewport.x1;
+					block.viewInfo[ 1 ] = (float)viewDef->viewport.y1;
+					block.viewInfo[ 2 ] = 1.0f / (float)depthWidth;
+					block.viewInfo[ 3 ] = 1.0f / (float)depthHeight;
+					block.framebuffer[ 0 ] = (float)fbHeight;
+					block.framebuffer[ 1 ] = invSceneW;
+					block.framebuffer[ 2 ] = invSceneH;
+					memcpy( block.smokeParams, smokeUniforms.smokeParams, sizeof( block.smokeParams ) );
+					memcpy( block.smokeExtra, smokeUniforms.smokeExtra, sizeof( block.smokeExtra ) );
+					memcpy( block.smokeCubePosX, smokeUniforms.cubePosX, sizeof( block.smokeCubePosX ) );
+					memcpy( block.smokeCubeNegX, smokeUniforms.cubeNegX, sizeof( block.smokeCubeNegX ) );
+					memcpy( block.smokeCubePosY, smokeUniforms.cubePosY, sizeof( block.smokeCubePosY ) );
+					memcpy( block.smokeCubeNegY, smokeUniforms.cubeNegY, sizeof( block.smokeCubeNegY ) );
+					memcpy( block.smokeCubePosZ, smokeUniforms.cubePosZ, sizeof( block.smokeCubePosZ ) );
+					memcpy( block.smokeCubeNegZ, smokeUniforms.cubeNegZ, sizeof( block.smokeCubeNegZ ) );
+					memcpy( block.smokePrimeDir, smokeUniforms.primeLightDir, sizeof( block.smokePrimeDir ) );
+					memcpy( block.smokePrimeColor, smokeUniforms.primeLightColor, sizeof( block.smokePrimeColor ) );
+					softUniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
+				}
+			} else if ( softDepthReady && softDepthDescriptor != VK_NULL_HANDLE && softSceneColorDescriptor != VK_NULL_HANDLE ) {
+				const unsigned long long depthGen = globalImages->currentDepthImage->GetStorageGeneration();
 				if ( vkExec.softParticleUniformFrame != backEnd.frameCount
 						|| vkExec.softParticleUniformView != viewDef
 						|| vkExec.softParticleUniformFbHeight != fbHeight
@@ -18419,71 +18726,14 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 					block.viewInfo[ 2 ] = 1.0f / (float)depthWidth;
 					block.viewInfo[ 3 ] = 1.0f / (float)depthHeight;
 					block.framebuffer[ 0 ] = (float)fbHeight;
+					block.framebuffer[ 1 ] = 1.0f;
+					block.framebuffer[ 2 ] = 1.0f;
 					softUniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 					vkExec.softParticleUniformOffsets[ additiveIndex ] = softUniformOffset;
 				}
 			}
-			if ( softUniformOffset < 0 ) {
+			if ( softUniformOffset < 0 || softDepthDescriptor == VK_NULL_HANDLE || softSceneColorDescriptor == VK_NULL_HANDLE ) {
 				softParticle = false;
-			}
-		}
-
-		// 3D world-space RT-lit translucent BSE smoke/dust particles:
-		// Route ONLY alpha-blended BSE effects (SRC_ALPHA | ONE_MINUS_SRC_ALPHA) through
-		// soft_particle_rt so additive emissive fire/sparks/plasma stay untouched while smoke
-		// receives shadowed direct light, ambient, and world-space GI cache illumination.
-		bool rtLitParticle = worldDepthState && drawSurf->decalColorCache == NULL
-				&& !viewDef->obliqueNearPlane
-				&& ( drawSurf->dsFlags & DSF_BSE_EFFECT ) != 0
-				&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
-				&& !R_TriHasPrimBatchMesh( drawSurf->geo )
-				&& pStage->newStage == NULL && !pStage->hasAlphaTest
-				&& ( texgen == TG_EXPLICIT || texgen == TG_POT_CORRECTION )
-				&& !cubeStage && !reflectStage && !glassStage && !screenStage
-				&& nativePBREmission == NULL
-				&& shader->GetSort() >= SS_FAR && shader->GetSort() < SS_POST_PROCESS
-				&& ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_COLORMASK | GLS_ALPHAMASK ) )
-					== ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
-				&& VK_RayTracing_LitParticlesActive( viewDef );
-		int rtLitParticleUniformOffset = -1;
-		VkDescriptorSet rtLitParticleDepthDesc = VK_NULL_HANDLE;
-		VkDescriptorSet rtLitParticleSceneSet = VK_NULL_HANDLE;
-		if ( rtLitParticle ) {
-			rtLitParticleSceneSet = VK_RayTracing_SceneDescriptorSet( vkExec.frameSlot );
-			rtLitParticleDepthDesc = softParticle
-				? softDepthDescriptor
-				: ( globalImages->whiteImage != NULL
-					? VK_Exec_ImageDescriptor( globalImages->whiteImage->GetDeviceHandle(), true )
-					: VK_NULL_HANDLE );
-			if ( rtLitParticleSceneSet != VK_NULL_HANDLE && rtLitParticleDepthDesc != VK_NULL_HANDLE ) {
-				vkRTLitParticleBlock_t rtBlock;
-				memset( &rtBlock, 0, sizeof( rtBlock ) );
-				rtBlock.depthInfo[ 0 ] = viewDef->projectionMatrix[ 10 ];
-				rtBlock.depthInfo[ 1 ] = viewDef->projectionMatrix[ 14 ];
-				rtBlock.depthInfo[ 2 ] = softParticle
-					? idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() )
-					: 0.0f;
-				rtBlock.depthInfo[ 3 ] = VK_HDRScene_LinearActive() ? 1.0f : 0.0f;
-				if ( softParticle && globalImages->currentDepthImage != NULL ) {
-					const int depthWidth = Max( 1, globalImages->currentDepthImage->GetOpts().width );
-					const int depthHeight = Max( 1, globalImages->currentDepthImage->GetOpts().height );
-					rtBlock.viewInfo[ 0 ] = (float)viewDef->viewport.x1;
-					rtBlock.viewInfo[ 1 ] = (float)viewDef->viewport.y1;
-					rtBlock.viewInfo[ 2 ] = 1.0f / (float)depthWidth;
-					rtBlock.viewInfo[ 3 ] = 1.0f / (float)depthHeight;
-				}
-				rtBlock.framebuffer[ 0 ] = (float)VK_Exec_ActiveFramebufferHeight();
-				rtBlock.framebuffer[ 1 ] = 1.0f;
-				rtBlock.framebuffer[ 2 ] = ( VK_RayTracing_ActiveMode() == 2 || VK_RT_FrameSnapshot().shadows ) ? 1.0f : 0.0f;
-				const float *mm = drawSurf->space->modelMatrix;
-				rtBlock.modelRow0[ 0 ] = mm[ 0 ]; rtBlock.modelRow0[ 1 ] = mm[ 4 ]; rtBlock.modelRow0[ 2 ] = mm[ 8 ];  rtBlock.modelRow0[ 3 ] = mm[ 12 ];
-				rtBlock.modelRow1[ 0 ] = mm[ 1 ]; rtBlock.modelRow1[ 1 ] = mm[ 5 ]; rtBlock.modelRow1[ 2 ] = mm[ 9 ];  rtBlock.modelRow1[ 3 ] = mm[ 13 ];
-				rtBlock.modelRow2[ 0 ] = mm[ 2 ]; rtBlock.modelRow2[ 1 ] = mm[ 6 ]; rtBlock.modelRow2[ 2 ] = mm[ 10 ]; rtBlock.modelRow2[ 3 ] = mm[ 14 ];
-				rtLitParticleUniformOffset = VK_Exec_InteractionUniformAlloc( &rtBlock, sizeof( rtBlock ) );
-			}
-			if ( rtLitParticleUniformOffset < 0 || rtLitParticleSceneSet == VK_NULL_HANDLE
-					|| rtLitParticleDepthDesc == VK_NULL_HANDLE ) {
-				rtLitParticle = false;
 			}
 		}
 
@@ -18832,8 +19082,9 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 					stageLayout, 7, 1, &rtLitParticleSceneSet, 1, &zeroDynOff );
 			vkExec.stateCache.descSetValidMask &= 1u;
 		} else if ( softParticle ) {
+			const VkDescriptorSet softSets[ 2 ] = { softDepthDescriptor, softSceneColorDescriptor };
 			vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-					stageLayout, 1, 1, &softDepthDescriptor, 0, NULL );
+					stageLayout, 1, 2, softSets, 0, NULL );
 			const VkDescriptorSet uniformSet = VK_Exec_InteractionUniformSet();
 			const uint32_t dynamicOffset = (uint32_t)softUniformOffset;
 			vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -20651,6 +20902,8 @@ void VK_GuiExecutor_Draw2DView( const viewDef_t *viewDef ) {
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
 	vkExec.currentDepthClean = false;
+	vkExec.smokeSceneColorFrame = -1;
+	vkExec.smokeSceneColorView = NULL;
 	if ( viewDef->numDrawSurfs <= 0 ) {
 		if ( r_rendererSharedGui.GetBool() ) {
 			if ( !VK_GuiExecutor_BeginFrame() || ( !vkExec.mainScopeOpen && !VK_Exec_BeginMainRendering( false ) ) ) {
@@ -21782,6 +22035,9 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
 	vkExec.currentDepthClean = false;
+	vkExec.smokeSceneColorFrame = -1;
+	vkExec.smokeSceneColorView = NULL;
+	R_RasterSmoke_BeginView( viewDef );
 	if ( viewDef->numDrawSurfs <= 0 ) {
 		VK_RecordCinematicPostFallbackIfPending( viewDef,
 			CLASSIC_CINEMATIC_POST_SCOPE_AUTHORED_POST,
