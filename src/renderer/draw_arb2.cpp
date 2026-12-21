@@ -1909,6 +1909,9 @@ typedef struct {
 	GLint			params0;
 	GLint			params1;
 	GLint			sssParams;
+	GLint			decalMap;
+	GLint			decalViewport;
+	GLint			decalParams;
 } glInteractionEffectsUniforms_t;
 
 typedef struct {
@@ -3055,6 +3058,8 @@ static void RB_ShadowMapBindMomentTexture( const int unit, const GLenum target, 
 static const int SHADOWMAP_GL_BLUE_NOISE_UNIT = 11;
 // REN-19: scene depth (_currentDepth) on unit 12, free in all direct interaction programs.
 static const int INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT = 12;
+// REN-26: reactive decal surface mask on unit 13, free in all direct interaction programs.
+static const int INTERACTION_GL_DECAL_SURFACE_UNIT = 13;
 
 static void RB_LookupInteractionEffectsUniforms( GLhandleARB programObject, glInteractionEffectsUniforms_t &fx ) {
 	fx.depthMap = glGetUniformLocationARB( programObject, "uContactShadowDepthMap" );
@@ -3066,6 +3071,9 @@ static void RB_LookupInteractionEffectsUniforms( GLhandleARB programObject, glIn
 	fx.params0 = glGetUniformLocationARB( programObject, "uContactShadowParams0" );
 	fx.params1 = glGetUniformLocationARB( programObject, "uContactShadowParams1" );
 	fx.sssParams = glGetUniformLocationARB( programObject, "uSkinSubsurfaceParams" );
+	fx.decalMap = glGetUniformLocationARB( programObject, "uDecalSurfaceMap" );
+	fx.decalViewport = glGetUniformLocationARB( programObject, "uDecalSurfaceViewport" );
+	fx.decalParams = glGetUniformLocationARB( programObject, "uDecalSurfaceParams" );
 }
 
 static bool RB_ContactShadowsActiveForCurrentLight( void ) {
@@ -3089,6 +3097,33 @@ static bool RB_ContactShadowsActiveForCurrentLight( void ) {
 }
 
 static bool RB_BindInteractionEffectsPass( const glInteractionEffectsUniforms_t &fx ) {
+	// REN-26: reactive decal surface mask on unit 13 (independent of contact shadows).
+	idImage *decalMaskImg = ( glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT )
+		? RB_ActiveDecalSurfaceMaskImage( backEnd.viewDef ) : NULL;
+	if ( fx.decalMap >= 0 && glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT ) {
+		idImage *bindDecal = decalMaskImg != NULL ? decalMaskImg
+			: ( globalImages != NULL ? globalImages->blackImage : NULL );
+		glUniform1iARB( fx.decalMap, INTERACTION_GL_DECAL_SURFACE_UNIT );
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_DECAL_SURFACE_UNIT, GL_TEXTURE_2D, bindDecal );
+	}
+	if ( decalMaskImg != NULL && backEnd.viewDef != NULL ) {
+		const int dVpW = Max( 1, backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 );
+		const int dVpH = Max( 1, backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 );
+		if ( fx.decalViewport >= 0 ) {
+			glUniform4fARB( fx.decalViewport,
+				(float)backEnd.viewDef->viewport.x1, (float)backEnd.viewDef->viewport.y1,
+				1.0f / (float)dVpW, 1.0f / (float)dVpH );
+		}
+		if ( fx.decalParams >= 0 ) {
+			glUniform4fARB( fx.decalParams, 1.0f,
+				idMath::ClampFloat( 0.50f, 1.0f, r_decalMatteRoughness.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_decalMatteSpecDamp.GetFloat() ),
+				idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() ) );
+		}
+	} else if ( fx.decalParams >= 0 ) {
+		glUniform4fARB( fx.decalParams, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+
 	const bool active = RB_ContactShadowsActiveForCurrentLight();
 	if ( fx.depthMap >= 0 && glConfig.maxTextureImageUnits > INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT ) {
 		idImage *bindImg = active ? globalImages->currentDepthImage
@@ -3206,6 +3241,9 @@ static void RB_SetInteractionEffectsSurface( const glInteractionEffectsUniforms_
 static void RB_UnbindInteractionEffectsPass( void ) {
 	if ( glConfig.maxTextureImageUnits > INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT ) {
 		RB_ShadowMapBindMomentTexture( INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT, GL_TEXTURE_2D, NULL );
+	}
+	if ( glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT ) {
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_DECAL_SURFACE_UNIT, GL_TEXTURE_2D, NULL );
 	}
 }
 
@@ -12798,6 +12836,9 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 	// back to ARB and silently lose the item cue.
 	const bool enhanced = RB_EnhancedMaterialShadingActive();
 	const bool contactShadowsLight = glConfig.GLSLProgramAvailable && RB_ContactShadowsActiveForCurrentLight();
+	const bool decalSurfaceActive = glConfig.GLSLProgramAvailable
+		&& glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT
+		&& RB_ActiveDecalSurfaceMaskImage( backEnd.viewDef ) != NULL;
 	auto chainNeedsSkinSSS = []( const drawSurf_t *chain ) -> bool {
 		if ( !r_skinSubsurface.GetBool() ) {
 			return false;
@@ -12815,7 +12856,7 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 	};
 	const bool skinSSSChain = !enhanced && glConfig.GLSLProgramAvailable && chainNeedsSkinSSS( surf );
 	if ( glConfig.GLSLProgramAvailable
-		&& ( RB_DrawSurfChainNeedsFlatDiffuseSweep( surf ) || ( !contactShadowsLight && skinSSSChain ) ) ) {
+		&& ( RB_DrawSurfChainNeedsFlatDiffuseSweep( surf ) || ( !contactShadowsLight && !decalSurfaceActive && skinSSSChain ) ) ) {
 		for ( const drawSurf_t *chainSurf = surf; chainSurf != NULL; chainSurf = chainSurf->nextOnLight ) {
 			drawSurf_t singleSurf = *chainSurf;
 			singleSurf.nextOnLight = NULL;
@@ -12823,7 +12864,7 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 			const bool sssSurface = !enhanced && r_skinSubsurface.GetBool()
 				&& !( backEnd.vLight != NULL && backEnd.vLight->lightShader != NULL && backEnd.vLight->lightShader->IsAmbientLight() )
 				&& R_SkinSubsurfaceActiveForMaterial( singleSurf.material );
-			const bool needsGLSL = enhanced || celBandedSurface || contactShadowsLight || sssSurface
+			const bool needsGLSL = enhanced || celBandedSurface || contactShadowsLight || decalSurfaceActive || sssSurface
 				|| RB_FlatDiffuseSweepActive( &singleSurf );
 			if ( !RB_SurfaceHasActiveCustomGLSLLighting( &singleSurf )
 				&& needsGLSL
@@ -12836,12 +12877,12 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 		return;
 	}
 
-	// Cel banding and contact shadows live in the GLSL interaction shaders;
+	// Cel banding, contact shadows, and reactive decals live in the GLSL interaction shaders;
 	// borrow the GLSL path in neutral stock mode when off enhanced materials so
 	// the requested effect is the only visible change.
 	const bool celBanded = !enhanced && glConfig.GLSLProgramAvailable && RB_DrawSurfChainNeedsCelBanding( surf );
 
-	if ( ( enhanced || celBanded || contactShadowsLight )
+	if ( ( enhanced || celBanded || contactShadowsLight || decalSurfaceActive )
 		&& !RB_DrawSurfChainHasCustomGLSLLighting( surf )
 		&& RB_DrawSurfChainEligibleForStockGLSLInteractions( surf )
 		&& RB_GLSLMaterial_CreateDrawInteractions( surf, !enhanced ) ) {
@@ -16902,6 +16943,7 @@ static bool RB_ARB2_SharedInteractionPreflight( const viewDef_t *viewDef,
 			|| ( view.shadowCasterCount > 0 && !r_shadows.GetBool() )
 			|| r_celShading.GetBool() || r_celShadingWorld.GetBool()
 			|| r_contactShadows.GetBool() || r_skinSubsurface.GetBool()
+			|| r_decalSurfaceResponse.GetBool()
 			|| r_shadowMapAlphaDensity.GetFloat() < 0.999f
 			|| RB_EnhancedMaterialShadingActive()
 			|| RB_AppleGL21AutomaticInteractionPath()

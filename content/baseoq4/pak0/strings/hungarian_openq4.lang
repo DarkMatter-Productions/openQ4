@@ -2831,4 +2831,6 @@
 	"#str_234362"	"Lágyítja és melegíti a fényt a karakterek bőrén és szerves felületein körbefutó szórt fénnyel és meleg árnyékszélekkel. Azonnal érvénybe lép."
 	"#str_234363"	"Megvilágított matrica-fények"
 	"#str_234364"	"A lövésnyomok és repedt üveg világos csillanásait az alatta lévő felület megvilágításához igazítja, így a nyomok nem világítanak sötét helyiségekben. Azonnal érvénybe lép."
+	"#str_234365"	"Reaktív matricák"
+	"#str_234366"	"A nedves vérnyomok fényes csillanást és peremdomborulatot kapnak, míg a matt perzselések és szennyeződések tompítják az alatta lévő csillogást és tükröződéseket. Azonnal érvénybe lép."
 }

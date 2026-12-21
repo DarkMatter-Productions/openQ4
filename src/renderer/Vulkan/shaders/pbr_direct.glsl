@@ -361,6 +361,20 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
             0.5 * (dot(normalDx, normalDx) + dot(normalDy, normalDy)));
         roughness = PBRToksvigRoughness(roughness, gPBRNormalLength);
     }
+#ifdef VK_INTERACTION_EFFECTS
+    if (DecalSurfaceActive()) {
+        vec2 decalWM = SampleDecalSurfaceClass();
+        if (decalWM.y > 0.001) {
+            roughness = mix(roughness, max(roughness, clamp(fx.decalParams.y, 0.5, 1.0)), decalWM.y);
+            metallic *= (1.0 - decalWM.y * 0.95);
+        }
+        if (decalWM.x > 0.001) {
+            metallic *= (1.0 - decalWM.x * 0.90);
+            roughness = mix(roughness, max(roughness, 0.65), decalWM.x * 0.5);
+            albedo *= mix(1.0, 0.90, decalWM.x);
+        }
+    }
+#endif
     vec3 viewDir = SafeNormalize(vViewVector);
     if (pc.a.z > 0.5) {
         // An authored ambient light is a uniform environment, matching

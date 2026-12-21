@@ -1893,9 +1893,20 @@ extern idCVar r_skinSubsurface;				// opt-in analytical skin/flesh subsurface sc
 extern idCVar r_skinSubsurfaceWrap;			// RGB diffuse wrap width for analytical skin SSS
 extern idCVar r_skinSubsurfaceScatter;		// warm red-shifted terminator scatter strength for analytical skin SSS
 extern idCVar r_skinSubsurfaceShadowTint;	// warm red-shifted shadow penumbra tint for analytical skin SSS
+extern idCVar r_decalSurfaceResponse;		// opt-in physically reactive surface-modifying decals (REN-26)
+extern idCVar r_decalBloodRoughness;		// dielectric clearcoat roughness for wet blood decals (0.04..0.5)
+extern idCVar r_decalBloodSheen;			// Fresnel specular sheen strength for wet blood decals (0..2)
+extern idCVar r_decalBloodRelief;			// film-edge meniscus normal relief strength for wet blood decals (0..1)
+extern idCVar r_decalMatteRoughness;		// target surface roughness for matte grime/scorch decals (0.5..1)
+extern idCVar r_decalMatteSpecDamp;			// underlying specular suppression for matte grime/scorch decals (0..1)
 bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage );
 bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive );
 bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader );
+int  R_DecalStageSurfaceCoverageMode( const shaderStage_t *stage );
+bool R_DecalSurfaceResponseViewEligible( const viewDef_t *viewDef );
+int  R_DecalSurface_CollectWetClearcoatLights( const viewDef_t *viewDef, const idVec3 &worldCenter,
+		float outPosRadius[ 4 ][ 4 ], float outColor[ 4 ][ 4 ] );
+idImage *RB_ActiveDecalSurfaceMaskImage( const viewDef_t *viewDef );
 extern idCVar r_useDeferredTangents;	// 1 = don't always calc tangents after deform
 extern idCVar r_useCachedDynamicModels;	// 1 = cache snapshots of dynamic models
 extern idCVar r_useRepeatedStateReuse;	// 1 = keep model-space dynamic snapshots across transform-only entity updates

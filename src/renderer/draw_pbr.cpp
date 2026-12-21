@@ -392,6 +392,20 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"		roughness = PBRFilteredRoughness( roughness, 0.5 * ( dot( normalDx, normalDx ) + dot( normalDy, normalDy ) ) );\n"
 		"		roughness = PBRToksvigRoughness( roughness, gPBRNormalLength );\n"
 		"	}\n"
+		"#ifdef OPENQ4_PBR_DECAL_SURFACE\n"
+		"	if ( uDecalSurfaceParams.x > 0.5 ) {\n"
+		"		vec2 decalWM = SampleDecalSurfaceClass();\n"
+		"		if ( decalWM.y > 0.001 ) {\n"
+		"			roughness = mix( roughness, max( roughness, clamp( uDecalSurfaceParams.y, 0.5, 1.0 ) ), decalWM.y );\n"
+		"			metallic *= ( 1.0 - decalWM.y * 0.95 );\n"
+		"		}\n"
+		"		if ( decalWM.x > 0.001 ) {\n"
+		"			metallic *= ( 1.0 - decalWM.x * 0.90 );\n"
+		"			roughness = mix( roughness, max( roughness, 0.65 ), decalWM.x * 0.5 );\n"
+		"			albedo *= mix( 1.0, 0.90, decalWM.x );\n"
+		"		}\n"
+		"	}\n"
+		"#endif\n"
 		"	vec3 viewDir = PBRSafeNormalize( vViewVector );\n"
 		"	if ( uPBRMode.w > 0.5 ) {\n"
 		"		return PBRDisplayOutput( PBRUniformEnvironmentLight( radiance, albedo, metallic, roughness, PBRScreenAO( data.z ),\n"
@@ -576,6 +590,8 @@ typedef struct {
 	GLint		csParams0;
 	GLint		csParams1;
 	GLint		sssParams;
+	GLint		decalViewport;
+	GLint		decalParams;
 } glPBRProgram_t;
 
 static glPBRProgram_t g_glPBRUnshadowed;
@@ -779,6 +795,8 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 	program.csParams0 = glGetUniformLocationARB( object, "uContactShadowParams0" );
 	program.csParams1 = glGetUniformLocationARB( object, "uContactShadowParams1" );
 	program.sssParams = glGetUniformLocationARB( object, "uSkinSubsurfaceParams" );
+	program.decalViewport = glGetUniformLocationARB( object, "uDecalSurfaceViewport" );
+	program.decalParams = glGetUniformLocationARB( object, "uDecalSurfaceParams" );
 	RB_GLPBR_LookupReceiverUniforms( object, program.pbr );
 
 	static const struct { const char *name; int unit; } samplers[] = {
@@ -791,7 +809,7 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 		// distinct units keep sampler types from colliding.
 		{ "uShadowMap", 5 }, { "uTranslucentShadowMapR", 6 }, { "uTranslucentShadowMapG", 7 },
 		{ "uTranslucentShadowMapB", 8 }, { "uShadowBlueNoiseMap", 11 },
-		{ "uContactShadowDepthMap", 12 },
+		{ "uContactShadowDepthMap", 12 }, { "uDecalSurfaceMap", 13 },
 		// The environment program has no shadow maps: its baked light-grid
 		// atlases take those units.
 		{ "uBakedIrradiance", GL_PBR_UNIT_BAKED_IRRADIANCE }, { "uBakedVisibility", GL_PBR_UNIT_BAKED_VISIBILITY },
@@ -1913,6 +1931,29 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 	if ( !contactShadowsActive && program.csParams0 >= 0 ) {
 		glUniform4fARB( program.csParams0, 0.0f, 0.0f, 0.0f, 0.0f );
 	}
+	idImage *decalMaskImg = ( glConfig.maxTextureImageUnits > 13 )
+		? RB_ActiveDecalSurfaceMaskImage( viewDef ) : NULL;
+	if ( glConfig.maxTextureImageUnits > 13 ) {
+		idImage *bindDecal = decalMaskImg != NULL ? decalMaskImg
+			: ( globalImages != NULL ? globalImages->blackImage : NULL );
+		RB_GLPBR_BindRawUnit( 13, GL_TEXTURE_2D, bindDecal != NULL ? bindDecal->GetDeviceHandle() : 0 );
+	}
+	if ( decalMaskImg != NULL && viewDef != NULL ) {
+		const int dVpW = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+		const int dVpH = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+		if ( program.decalViewport >= 0 ) {
+			glUniform4fARB( program.decalViewport, (float)viewDef->viewport.x1, (float)viewDef->viewport.y1,
+				1.0f / (float)dVpW, 1.0f / (float)dVpH );
+		}
+		if ( program.decalParams >= 0 ) {
+			glUniform4fARB( program.decalParams, 1.0f,
+				idMath::ClampFloat( 0.50f, 1.0f, r_decalMatteRoughness.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_decalMatteSpecDamp.GetFloat() ),
+				idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() ) );
+		}
+	} else if ( program.decalParams >= 0 ) {
+		glUniform4fARB( program.decalParams, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
 	for ( const drawSurf_t *surf = chain; surf != NULL; surf = surf->nextOnLight ) {
 		if ( !RB_GLPBR_SurfaceOwned( surf ) ) {
 			continue;
@@ -1944,6 +1985,9 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 	}
 	if ( glConfig.maxTextureImageUnits > 12 ) {
 		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, 0 );
+	}
+	if ( glConfig.maxTextureImageUnits > 13 ) {
+		RB_GLPBR_BindRawUnit( 13, GL_TEXTURE_2D, 0 );
 	}
 	RB_GLPBR_EndNativePass();
 	RB_GLPBR_EnableVertexArrays( false );

@@ -2831,4 +2831,6 @@
 	"#str_234362"	"Zjemňuje a otepluje světlo na kůži postav a organických tkáních pomocí obalené difuze a tónovaných okrajů stínů. Projeví se okamžitě."
 	"#str_234363"	"Osvětlené odlesky obtisků"
 	"#str_234364"	"Moduluje jasné odlesky děr po kulkách a prasklého skla osvětlením povrchu pod nimi, takže zásahy v tmavých místnostech nesvítí. Projeví se okamžitě."
+	"#str_234365"	"Reaktivní obtisky"
+	"#str_234366"	"Dodává mokrým obtiskům krve zrcadlový lesk a reliéf okrajů, zatímco matné ožehnutí a špína tlumí odlesky a odrazy pod nimi. Projeví se okamžitě."
 }

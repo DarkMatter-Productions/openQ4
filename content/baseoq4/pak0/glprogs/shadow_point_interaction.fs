@@ -23,6 +23,9 @@ uniform vec4 uContactShadowDepthRect;
 uniform vec4 uContactShadowParams0;
 uniform vec4 uContactShadowParams1;
 uniform vec4 uSkinSubsurfaceParams;
+uniform sampler2D uDecalSurfaceMap;
+uniform vec4 uDecalSurfaceViewport;
+uniform vec4 uDecalSurfaceParams;
 
 uniform vec4 uDiffuseColor;
 uniform vec4 uSpecularColor;
@@ -835,8 +838,36 @@ vec3 EvaluateSkinSubsurfaceShadow( float shadowFactor ) {
 	return pow( vec3( sh ), gammaRgb );
 }
 
+vec2 SampleDecalSurfaceClass() {
+	if ( uDecalSurfaceParams.x <= 0.5 ) {
+		return vec2( 0.0 );
+	}
+	vec2 uv = clamp( ( gl_FragCoord.xy - uDecalSurfaceViewport.xy ) * uDecalSurfaceViewport.zw, vec2( 0.0 ), vec2( 1.0 ) );
+	vec4 m = texture2D( uDecalSurfaceMap, uv );
+	if ( m.a <= 0.004 ) {
+		return vec2( 0.0 );
+	}
+	float signedClass = ( m.r - ( 128.0 / 255.0 ) ) * ( 255.0 / 127.0 );
+	return vec2( clamp( signedClass, 0.0, 1.0 ), clamp( -signedClass, 0.0, 1.0 ) );
+}
+
+void ApplyDecalSurfaceClassic( inout vec3 diffuse, inout vec3 specular ) {
+	if ( uDecalSurfaceParams.x <= 0.5 ) {
+		return;
+	}
+	vec2 wm = SampleDecalSurfaceClass();
+	if ( wm.y > 0.001 ) {
+		specular *= ( 1.0 - wm.y * clamp( uDecalSurfaceParams.z, 0.0, 1.0 ) );
+	}
+	if ( wm.x > 0.001 ) {
+		specular *= ( 1.0 - wm.x * 0.70 );
+		diffuse *= mix( 1.0, 0.92, wm.x );
+	}
+}
+
 #ifdef OPENQ4_PBR
 #define OPENQ4_PBR_SKIN_SSS 1
+#define OPENQ4_PBR_DECAL_SURFACE 1
 // Native PBR shading for one light, given its shadow visibility; draw_pbr.cpp
 // appends the library that defines it to this source.
 vec3 OpenQ4PBRDirect( vec3 shadow );
@@ -915,6 +946,7 @@ void main() {
 	vec3 halfAngle = SafeNormalize( vHalfAngleVector );
 	vec3 viewDir = SafeNormalize( vViewVector );
 	vec3 specular = InteractionSpecular( halfAngle, viewDir, localNormal, specularSample );
+	ApplyDecalSurfaceClassic( diffuse, specular );
 
 	if ( sssOn ) {
 		vec3 diffuseLight = CelQuantizeLight( lightAtten * diffuseNdotL * EvaluateSkinSubsurfaceShadow( shadowVis ) * translucentVis );

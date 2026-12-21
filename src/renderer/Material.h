@@ -505,7 +505,9 @@ typedef enum {
 	MF_SKY = BIT(7),
 	MF_NEED_CURRENT_RENDER = BIT(8),
 	MF_NOSHADOWS_EXPLICIT = BIT(9), // authored noShadows/DECAL_MACRO, not inferred from translucent coverage
-	MF_SKIN_SUBSURFACE = BIT(10) // cached parse-time eligibility for opt-in analytical skin SSS (REN-22)
+	MF_SKIN_SUBSURFACE = BIT(10), // cached parse-time eligibility for opt-in analytical skin SSS (REN-22)
+	MF_DECAL_WET = BIT(11), // cached parse-time wet-blood/slime decal surface modifier (REN-26)
+	MF_DECAL_MATTE = BIT(12) // cached parse-time matte-grime/scorch decal surface modifier (REN-26)
 } materialFlags_t;
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
@@ -732,6 +734,9 @@ public:
 	// Cached parse-time eligibility for opt-in analytical skin/flesh subsurface
 	// scattering (REN-22, r_skinSubsurface).
 	bool				EligibleForSkinSubsurface(void) const { return TestMaterialFlag(MF_SKIN_SUBSURFACE); }
+	bool				IsWetDecal(void) const { return TestMaterialFlag(MF_DECAL_WET); }
+	bool				IsMatteDecal(void) const { return TestMaterialFlag(MF_DECAL_MATTE); }
+	bool				HasReactiveDecalSurface(void) const { return TestMaterialFlag(MF_DECAL_WET | MF_DECAL_MATTE); }
 
 	// returns true if the material should generate interactions on sides facing away
 	// from light centers, as with noshadow and noselfshadow options

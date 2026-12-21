@@ -446,6 +446,152 @@ inline void SkinSubsurfaceEvaluateShadow(
 	outRGB[2] = std::pow( sh, gb );
 }
 
+// =========================================================================
+// REN-26: Physically reactive surface-modifying decals.
+// Cached once per material at parse time (MF_DECAL_WET / MF_DECAL_MATTE) so
+// per-frame decal mask and clearcoat passes never run string heuristics.
+// =========================================================================
+enum class DecalSurfaceClass : int {
+	None = 0,
+	WetBlood = 1,
+	MatteGrime = 2
+};
+
+inline DecalSurfaceClass ClassifyDecalSurfaceResponseSpec(
+	const char *materialName,
+	bool isDecalCandidate,
+	bool hasBloodContents,
+	bool hasAmbientStages,
+	bool isOverlayOrSubview ) noexcept {
+	if ( !isDecalCandidate || !hasAmbientStages || isOverlayOrSubview
+		|| materialName == nullptr || materialName[0] == '\0' ) {
+		return DecalSurfaceClass::None;
+	}
+
+	char lower[256];
+	NormalizeLowerPath( materialName, lower, sizeof( lower ) );
+
+	// Preserve HUD overlays, painted signs/arrows/logos, cracked glass,
+	// fake blob shadows, and purely emissive/glowing decals untouched.
+	static constexpr const char *kExclusions[] = {
+		"bloodspray", "toxindamage", "hurt02", "genericdamage",
+		"guis/", "gfx/guis/", "hud", "overlay", "crosshair", "screen",
+		"_marine/", "_strogg/", "painted_", "caution", "arrow", "sign",
+		"logo", "number", "alphabet", "letter", "warning", "hazard",
+		"stripe", "stencil", "poster", "graffiti", "label", "decal_text",
+		"glasscrack", "cracked", "blobshadow", "shadow", "tunnel",
+		"glow", "flare", "beam", "laser", "holo", "light_", "decal_light"
+	};
+	for ( const char *excl : kExclusions ) {
+		if ( ContainsLower( lower, excl ) ) {
+			return DecalSurfaceClass::None;
+		}
+	}
+
+	// Wet blood, slime, ooze, and wet stains -> low dielectric roughness,
+	// Fresnel sheen, meniscus edge normal relief, and boosted SSR response.
+	if ( hasBloodContents ) {
+		return DecalSurfaceClass::WetBlood;
+	}
+	static constexpr const char *kWetTokens[] = {
+		"blood", "splat", "slime", "ooze", "ichor", "gore",
+		"wet", "puddle", "oilspill", "mucus"
+	};
+	for ( const char *tok : kWetTokens ) {
+		if ( ContainsLower( lower, tok ) ) {
+			return DecalSurfaceClass::WetBlood;
+		}
+	}
+
+	// Matte soot, scorch, bullet craters, grunge, dirt, dust, dry stains,
+	// skids, and surface wear -> roughen glossy surfaces, suppress specular
+	// glare, mask underlying PBR metalness, and break up SSR reflections.
+	static constexpr const char *kMatteTokens[] = {
+		"scorch", "burn", "soot", "char", "bullet", "impact", "damage",
+		"blast", "grunge", "dirt", "sdirt", "dust", "stain", "skid",
+		"mud", "rust", "ash", "grime", "smudge", "smear", "scratch",
+		"chip", "crack", "debris", "crater", "mark", "hole", "singe"
+	};
+	for ( const char *tok : kMatteTokens ) {
+		if ( ContainsLower( lower, tok ) ) {
+			return DecalSurfaceClass::MatteGrime;
+		}
+	}
+
+	return DecalSurfaceClass::None;
+}
+
+// Extracts how a single ambient decal stage encodes pixel coverage for the
+// REN-26 surface mask and wet-blood clearcoat pass.
+//   0 = Alpha        (SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
+//   1 = InverseColor (ZERO, ONE_MINUS_SRC_COLOR)
+//   2 = Filter       (DST_COLOR, ZERO)
+//   3 = Mod2x        (DST_COLOR, SRC_COLOR)
+//  -1 = Skip stage   (additive embers/highlights, maskcolor, non-ambient, etc.)
+inline int DecalStageSurfaceCoverageModeSpec(
+	bool isAmbientStage,
+	bool isExplicitTexgen,
+	int srcBlendBits,
+	int dstBlendBits,
+	int srcAlphaBit,
+	int dstOneMinusSrcAlphaBit,
+	int srcZeroBit,
+	int dstOneMinusSrcColorBit,
+	int srcDstColorBit,
+	int dstZeroBit,
+	int dstSrcColorBit,
+	int srcOneBit,
+	int dstOneBit,
+	const char *imageName ) noexcept {
+	if ( !isAmbientStage || !isExplicitTexgen ) {
+		return -1;
+	}
+	// Never rasterize additive glow/ember/rim stages into the surface mask.
+	if ( ( srcBlendBits == srcOneBit && dstBlendBits == dstOneBit )
+		|| ( srcBlendBits == srcAlphaBit && dstBlendBits == dstOneBit ) ) {
+		return -1;
+	}
+	if ( imageName != nullptr && imageName[0] != '\0' ) {
+		char base[160];
+		ExtractLowerBasenameNoExt( imageName, base, sizeof( base ) );
+		if ( ContainsGlowOrEmissiveToken( base ) ) {
+			return -1;
+		}
+	}
+	if ( srcBlendBits == srcAlphaBit && dstBlendBits == dstOneMinusSrcAlphaBit ) {
+		return 0;
+	}
+	if ( srcBlendBits == srcZeroBit && dstBlendBits == dstOneMinusSrcColorBit ) {
+		return 1;
+	}
+	if ( srcBlendBits == srcDstColorBit && dstBlendBits == dstZeroBit ) {
+		return 2;
+	}
+	if ( srcBlendBits == srcDstColorBit && dstBlendBits == dstSrcColorBit ) {
+		return 3;
+	}
+	return -1;
+}
+
+// Exact RGBA8 neutral-centered signed class encoding (128/255 = exact 0.0).
+inline float EncodeDecalSurfaceClassR( DecalSurfaceClass cls, float coverage ) noexcept {
+	const float cov = Clamp01( coverage );
+	const float neutral = 128.0f / 255.0f;
+	if ( cls == DecalSurfaceClass::WetBlood ) {
+		return neutral + cov * ( 127.0f / 255.0f );
+	}
+	if ( cls == DecalSurfaceClass::MatteGrime ) {
+		return neutral - cov * ( 127.0f / 255.0f );
+	}
+	return neutral;
+}
+
+inline void DecodeDecalSurfaceClassR( float r, float &outWet, float &outMatte ) noexcept {
+	const float signedClass = ( r - ( 128.0f / 255.0f ) ) * ( 255.0f / 127.0f );
+	outWet = Clamp01( signedClass );
+	outMatte = Clamp01( -signedClass );
+}
+
 } // namespace material_lighting
 } // namespace openq4
 

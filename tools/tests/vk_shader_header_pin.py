@@ -196,6 +196,12 @@ EXTRA_HEADERS = [
          ("target_test.vert", "target_test.frag", "target_test_five.frag", "target_test_resolve.frag")],
         "__VK_TARGET_TEST_SPV_H__",
     ),
+    (
+        REPO_ROOT / "src/renderer/Vulkan/shaders/decal_surface_spv.h",
+        [REPO_ROOT / "src/renderer/Vulkan/shaders" / name for name in
+         ("decal_surface.vert", "decal_surface.frag", "decal_wet_clearcoat.frag")],
+        "__VK_DECAL_SURFACE_SPV_H__",
+    ),
 ]
 
 

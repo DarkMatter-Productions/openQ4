@@ -4,6 +4,7 @@ layout(set = 0, binding = 0) uniform sampler2D currentScene;
 layout(set = 1, binding = 0) uniform sampler2D sceneDepth;
 layout(set = 2, binding = 0) uniform sampler2D historyScene;
 layout(set = 3, binding = 0) uniform sampler2D objectMotion;
+layout(set = 4, binding = 0) uniform sampler2D decalSurfaceMask;
 
 layout(std140, set = 6, binding = 0) uniform TemporalResolveBlock {
     // xy = inverse scene extent; zw = native output extent.
@@ -35,7 +36,8 @@ layout(std140, set = 6, binding = 0) uniform TemporalResolveBlock {
     // y = camera reprojection valid; z = depth valid;
     // w = flags: sample the scene recentered (1: spatial presents and
     //     upscaling), flip scene/depth/history Y (2/4/8), sharpen the
-    //     presented history (16).
+    //     presented history (16), reactive decal surface mask active (32),
+    //     flip decal surface mask Y (64).
     vec4 motionParams;
     // Conservative current-frame regions whose packet motion domains lack an
     // exact Vulkan velocity stream. Invalid entries have non-positive extent.
@@ -310,12 +312,31 @@ vec3 ApplyScreenSpaceReflection(vec3 baseColor, vec2 cameraUV, float depth,
             || depth >= 0.99999) {
         return baseColor;
     }
+    vec3 ssrNormal = normal;
+    float decalWet = 0.0;
+    float decalMatte = 0.0;
+    if ((int(temporal.motionParams.w + 0.5) & 32) != 0) {
+        vec4 dm = texture(decalSurfaceMask,
+            StoredTextureUV(CameraToTextureUV(cameraUV), 64));
+        if (dm.a > 0.004) {
+            float signedClass = (dm.r - (128.0 / 255.0)) * (255.0 / 127.0);
+            decalWet = clamp(signedClass, 0.0, 1.0);
+            decalMatte = clamp(-signedClass, 0.0, 1.0);
+            if (decalWet > 0.001) {
+                vec2 relief = (dm.gb - (128.0 / 255.0)) * (255.0 / 127.0);
+                vec3 refUp = abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                vec3 tX = normalize(cross(refUp, normal));
+                vec3 tY = cross(normal, tX);
+                ssrNormal = normalize(normal + (tX * relief.x + tY * relief.y) * (0.30 * decalWet));
+            }
+        }
+    }
     vec3 incident = normalize(position);
-    vec3 rayDirection = normalize(reflect(incident, normal));
+    vec3 rayDirection = normalize(reflect(incident, ssrNormal));
     float stepCount = clamp(floor(temporal.previousViewAxis1.w + 0.5),
         4.0, 16.0);
     float stepLength = temporal.previousViewAxis0.w / stepCount;
-    vec3 rayPosition = position + normal
+    vec3 rayPosition = position + ssrNormal
         * max(1.0, abs(position.z) * 0.002);
     vec3 hitColor = baseColor;
     float hitWeight = 0.0;
@@ -347,10 +368,18 @@ vec3 ApplyScreenSpaceReflection(vec3 baseColor, vec2 cameraUV, float depth,
             break;
         }
     }
-    float facing = clamp(dot(-incident, normal), 0.0, 1.0);
+    float facing = clamp(dot(-incident, ssrNormal), 0.0, 1.0);
     float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
-    return mix(baseColor, hitColor,
-        hitWeight * fresnel * temporal.previousViewOrigin.w);
+    float reflMix = hitWeight * fresnel * temporal.previousViewOrigin.w;
+    if (decalMatte > 0.001) {
+        reflMix *= (1.0 - decalMatte * 0.92);
+    }
+    if (decalWet > 0.001) {
+        float wetFresnel = 0.06 + 0.94 * pow(1.0 - facing, 4.0);
+        float wetMix = clamp(hitWeight * (wetFresnel * temporal.previousViewOrigin.w * 2.2 + wetFresnel * 0.24), 0.0, 0.85);
+        reflMix = mix(reflMix, max(reflMix, wetMix), decalWet);
+    }
+    return mix(baseColor, hitColor, reflMix);
 }
 
 void main() {

@@ -2831,4 +2831,6 @@
 	"#str_234362"	"Softens and warms light across character skin and organic flesh with wrapped diffuse and tinted shadow edges. Takes effect at once."
 	"#str_234363"	"Lit Decal Highlights"
 	"#str_234364"	"Modulates bright bullet-hole and cracked-glass decal highlights by the lit surface underneath so impacts no longer glow in dark rooms. Takes effect at once."
+	"#str_234365"	"Reactive Decals"
+	"#str_234366"	"Makes wet blood decals reflect light with specular sheen and meniscus edge relief while matte scorch and grime dull glare and reflections underneath. Takes effect at once."
 }

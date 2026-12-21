@@ -806,6 +806,12 @@ idCVar r_skinSubsurface( "r_skinSubsurface", "0", CVAR_RENDERER | CVAR_ARCHIVE |
 idCVar r_skinSubsurfaceWrap( "r_skinSubsurfaceWrap", "0.42", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "RGB wrapped diffuse width for analytical skin subsurface scattering", 0.0f, 1.0f );
 idCVar r_skinSubsurfaceScatter( "r_skinSubsurfaceScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm terminator scatter intensity for analytical skin subsurface scattering", 0.0f, 1.0f );
 idCVar r_skinSubsurfaceShadowTint( "r_skinSubsurfaceShadowTint", "0.45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm red-shifted shadow penumbra transmission for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_decalSurfaceResponse( "r_decalSurfaceResponse", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable physically reactive surface-modifying decals (wet blood sheen/meniscus relief, matte scorch/grime roughening and SSR modulation)" );
+idCVar r_decalBloodRoughness( "r_decalBloodRoughness", "0.12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "dielectric specular roughness for reactive wet blood and slime decals", 0.04f, 0.50f );
+idCVar r_decalBloodSheen( "r_decalBloodSheen", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Fresnel specular clearcoat sheen intensity for reactive wet blood decals", 0.0f, 2.0f );
+idCVar r_decalBloodRelief( "r_decalBloodRelief", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "film-edge meniscus normal relief strength for reactive wet blood decals", 0.0f, 1.0f );
+idCVar r_decalMatteRoughness( "r_decalMatteRoughness", "0.92", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "target surface roughness over reactive matte grime, dirt, and scorch decals", 0.50f, 1.0f );
+idCVar r_decalMatteSpecDamp( "r_decalMatteSpecDamp", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "underlying specular highlight suppression over reactive matte grime, dirt, and scorch decals", 0.0f, 1.0f );
 
 bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage ) {
 	if ( !r_decalLitHighlights.GetBool() || shader == NULL || stage == NULL ) {
@@ -841,6 +847,131 @@ bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive 
 
 bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader ) {
 	return r_skinSubsurface.GetBool() && shader != NULL && shader->EligibleForSkinSubsurface();
+}
+
+int R_DecalStageSurfaceCoverageMode( const shaderStage_t *stage ) {
+	if ( stage == NULL || stage->texture.image == NULL ) {
+		return -1;
+	}
+	const int srcBlend = stage->drawStateBits & GLS_SRCBLEND_BITS;
+	const int dstBlend = stage->drawStateBits & GLS_DSTBLEND_BITS;
+	return openq4::material_lighting::DecalStageSurfaceCoverageModeSpec(
+		stage->lighting == SL_AMBIENT,
+		stage->texture.texgen == TG_EXPLICIT,
+		srcBlend, dstBlend,
+		GLS_SRCBLEND_SRC_ALPHA, GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA,
+		GLS_SRCBLEND_ZERO, GLS_DSTBLEND_ONE_MINUS_SRC_COLOR,
+		GLS_SRCBLEND_DST_COLOR, GLS_DSTBLEND_ZERO,
+		GLS_DSTBLEND_SRC_COLOR, GLS_SRCBLEND_ONE, GLS_DSTBLEND_ONE,
+		stage->texture.image->GetName() );
+}
+
+bool R_DecalSurfaceResponseViewEligible( const viewDef_t *viewDef ) {
+	if ( !r_decalSurfaceResponse.GetBool() || r_skipDecals.GetBool() || viewDef == NULL ) {
+		return false;
+	}
+	if ( viewDef->isSubview || viewDef->superView != NULL || viewDef->isXraySubview
+			|| viewDef->isMirror || ( viewDef->renderFlags & RF_PORTAL_SKY ) != 0 ) {
+		return false;
+	}
+	return viewDef->viewEntitys != NULL && viewDef->numDrawSurfs > 0;
+}
+
+int R_DecalSurface_CollectWetClearcoatLights( const viewDef_t *viewDef, const idVec3 &worldCenter,
+		float outPosRadius[ 4 ][ 4 ], float outColor[ 4 ][ 4 ] ) {
+	memset( outPosRadius, 0, sizeof( float ) * 16 );
+	memset( outColor, 0, sizeof( float ) * 16 );
+	if ( viewDef == NULL ) {
+		return 0;
+	}
+	float bestScores[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	int count = 0;
+	const float lightScale = Max( 0.25f, r_lightScale.GetFloat() * 0.5f );
+
+	for ( const viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+		if ( vLight->lightShader == NULL
+				|| vLight->lightShader->IsFogLight()
+				|| vLight->lightShader->IsBlendLight()
+				|| vLight->lightShader->IsAmbientLight() ) {
+			continue;
+		}
+		float lr = 1.0f, lg = 1.0f, lb = 1.0f;
+		if ( vLight->lightShader->GetNumStages() > 0 && vLight->shaderRegisters != NULL ) {
+			const shaderStage_t *ls = vLight->lightShader->GetStage( 0 );
+			if ( ls != NULL ) {
+				if ( vLight->shaderRegisters[ ls->conditionRegister ] == 0.0f ) {
+					continue;
+				}
+				lr = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 0 ] ] );
+				lg = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 1 ] ] );
+				lb = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 2 ] ] );
+			}
+		}
+		const float luma = lr * 0.2126f + lg * 0.7152f + lb * 0.0722f;
+		if ( luma <= 0.005f ) {
+			continue;
+		}
+
+		float px = vLight->globalLightOrigin.x;
+		float py = vLight->globalLightOrigin.y;
+		float pz = vLight->globalLightOrigin.z;
+		float invRadius = 0.0f;
+		float score = 0.0f;
+		if ( vLight->parallel ) {
+			idVec3 dir = vLight->globalLightOrigin - worldCenter;
+			if ( dir.Normalize() <= 1.0e-5f ) {
+				dir.Set( 0.0f, 0.0f, 1.0f );
+			}
+			px = dir.x;
+			py = dir.y;
+			pz = dir.z;
+			invRadius = -1.0f;
+			score = luma * 0.85f;
+		} else {
+			const float maxRadius = Max( 32.0f,
+				Max( idMath::Fabs( vLight->lightRadius.x ),
+					Max( idMath::Fabs( vLight->lightRadius.y ), idMath::Fabs( vLight->lightRadius.z ) ) ) );
+			// Expand radius modestly so nearby lights near the edge of a large decal still contribute smoothly.
+			const float effectiveRadius = maxRadius * 1.15f;
+			const float dist = ( vLight->globalLightOrigin - worldCenter ).Length();
+			if ( dist >= effectiveRadius ) {
+				continue;
+			}
+			const float t = 1.0f - ( dist / effectiveRadius );
+			invRadius = 1.0f / effectiveRadius;
+			score = luma * t * t;
+		}
+		if ( score <= 0.001f ) {
+			continue;
+		}
+
+		int slot = -1;
+		if ( count < 4 ) {
+			slot = count++;
+		} else {
+			int minIdx = 0;
+			for ( int i = 1; i < 4; ++i ) {
+				if ( bestScores[ i ] < bestScores[ minIdx ] ) {
+					minIdx = i;
+				}
+			}
+			if ( score > bestScores[ minIdx ] ) {
+				slot = minIdx;
+			}
+		}
+		if ( slot >= 0 ) {
+			bestScores[ slot ] = score;
+			outPosRadius[ slot ][ 0 ] = px;
+			outPosRadius[ slot ][ 1 ] = py;
+			outPosRadius[ slot ][ 2 ] = pz;
+			outPosRadius[ slot ][ 3 ] = invRadius;
+			outColor[ slot ][ 0 ] = Min( lr * lightScale, 4.0f );
+			outColor[ slot ][ 1 ] = Min( lg * lightScale, 4.0f );
+			outColor[ slot ][ 2 ] = Min( lb * lightScale, 4.0f );
+			outColor[ slot ][ 3 ] = 1.0f;
+		}
+	}
+	return count;
 }
 idCVar r_useShadowSurfaceScissor( "r_useShadowSurfaceScissor", "0", CVAR_RENDERER | CVAR_BOOL, "scissor shadows by the scissor rect of the interaction surfaces" );
 idCVar r_useInteractionTable( "r_useInteractionTable", "1", CVAR_RENDERER | CVAR_BOOL, "create a full entityDefs * lightDefs table to make finding interactions faster" );

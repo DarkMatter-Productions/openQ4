@@ -475,7 +475,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// SYSTEM's HDR Output, VRR, Low Latency and lighting-refinement rows (tools/ui/retained_system.py):
 		// applied live on the next frame without restarting or Keep/Revert confirmation.
 		{"r_vrr",{1}},{"r_lowLatency",{0,0,2,true,{},{0,1,2}}},
-		{"r_contactShadows",{1}},{"r_skinSubsurface",{1}},{"r_decalLitHighlights",{1}},
+		{"r_contactShadows",{1}},{"r_skinSubsurface",{1}},{"r_decalLitHighlights",{1}},{"r_decalSurfaceResponse",{1}},
 		{"r_hdrOutput",{0,0,1,true,{},{0,1}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
 		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},
 		{"r_hdrOutputSDRCurve",{0,0,1,true,{},{0,1}}},{"r_hdrOutputCalibration",{0,0,2,true,{},{0,1,2}}},

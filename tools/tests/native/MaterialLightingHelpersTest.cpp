@@ -211,11 +211,105 @@ static void TestShadowDensityPackingAndSkinSSS( void ) {
 		"SSS shadow penumbra shifts warm R > G > B" );
 }
 
+static void TestDecalSurfaceResponseClassifier( void ) {
+	using C = ml::DecalSurfaceClass;
+
+	// Retail Quake 4 wet blood / slime / wet stain decals -> WetBlood.
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/splat2", true, true, true, false ) == C::WetBlood,
+		"splat2 with CONTENTS_BLOOD classifies as WetBlood" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/dsplat11", true, true, true, false ) == C::WetBlood,
+		"dsplat11 classifies as WetBlood" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/blood_drip1", true, false, true, false ) == C::WetBlood,
+		"blood_drip1 classifies as WetBlood by name" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/bloodspread2", true, true, true, false ) == C::WetBlood,
+		"bloodspread2 classifies as WetBlood" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/slime", true, false, true, false ) == C::WetBlood,
+		"slime decal classifies as WetBlood" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/stain01bwet", true, false, true, false ) == C::WetBlood,
+		"stain01bwet classifies as WetBlood" );
+
+	// Retail Quake 4 scorch / bullet / grime / dirt / dry stain / skid decals -> MatteGrime.
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/scorch1", true, false, true, false ) == C::MatteGrime,
+		"scorch1 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/blasterscorch", true, false, true, false ) == C::MatteGrime,
+		"blasterscorch classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/wallbullets1", true, false, true, false ) == C::MatteGrime,
+		"wallbullets1 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/grunge1", true, false, true, false ) == C::MatteGrime,
+		"grunge1 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/grunge5", true, false, true, false ) == C::MatteGrime,
+		"grunge5 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/sdirt2", true, false, true, false ) == C::MatteGrime,
+		"sdirt2 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/stain01b", true, false, true, false ) == C::MatteGrime,
+		"stain01b classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/skid1", true, false, true, false ) == C::MatteGrime,
+		"skid1 classifies as MatteGrime" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/dust1", true, false, true, false ) == C::MatteGrime,
+		"dust1 classifies as MatteGrime" );
+
+	// Painted signs, arrows, logos, cracked glass, blob shadows, HUD overlays -> None.
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/_marine/caution1", true, false, true, false ) == C::None,
+		"marine caution decal stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/_strogg/sign_01", true, false, true, false ) == C::None,
+		"strogg sign decal stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/painted_concrete1", true, false, true, false ) == C::None,
+		"painted concrete stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/mp_arrows", true, false, true, false ) == C::None,
+		"mp_arrows stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/glasscrack1", true, false, true, false ) == C::None,
+		"glasscrack1 stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/BlobShadow", true, false, true, false ) == C::None,
+		"BlobShadow stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/bloodspray", true, true, true, false ) == C::None,
+		"HUD bloodspray stays None even if blood contents set" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/splat2", false, true, true, false ) == C::None,
+		"non-decal candidate stays None" );
+	Expect( ml::ClassifyDecalSurfaceResponseSpec( "textures/decals/splat2", true, true, true, true ) == C::None,
+		"overlay/subview decal stays None" );
+
+	// Stage coverage mode classification.
+	constexpr int kSrcAlpha = 1, kDstInvSrcAlpha = 2, kSrcZero = 3, kDstInvSrcCol = 4;
+	constexpr int kSrcDstCol = 5, kDstZero = 6, kDstSrcCol = 7, kSrcOne = 8, kDstOne = 9;
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcAlpha, kDstInvSrcAlpha,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/bloodpool01_jim.tga" ) == 0, "alpha blend -> mode 0" );
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcZero, kDstInvSrcCol,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/splat2.tga" ) == 1, "inverse color blend -> mode 1" );
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcDstCol, kDstZero,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/blood_drip1.tga" ) == 2, "filter blend -> mode 2" );
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcDstCol, kDstSrcCol,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/scorch1.tga" ) == 3, "mod2x blend -> mode 3" );
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcOne, kDstOne,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/blasterscorch_embers.tga" ) == -1, "additive embers stage skipped" );
+	Expect( ml::DecalStageSurfaceCoverageModeSpec( true, true, kSrcOne, kDstOne,
+		kSrcAlpha, kDstInvSrcAlpha, kSrcZero, kDstInvSrcCol, kSrcDstCol, kDstZero, kDstSrcCol, kSrcOne, kDstOne,
+		"textures/decals/wallbullets1_add.tga" ) == -1, "additive bullet highlight stage skipped" );
+
+	// RGBA8 neutral-centered signed encoding round-trip & exact zero check.
+	float wet = -1.0f, matte = -1.0f;
+	ml::DecodeDecalSurfaceClassR( 128.0f / 255.0f, wet, matte );
+	Expect( wet == 0.0f && matte == 0.0f, "128/255 decodes to exact zero wet & matte" );
+
+	const float encWet = ml::EncodeDecalSurfaceClassR( C::WetBlood, 0.80f );
+	ml::DecodeDecalSurfaceClassR( encWet, wet, matte );
+	Expect( std::fabs( wet - 0.80f ) < 1e-4f && matte == 0.0f, "WetBlood 0.80 round-trips cleanly" );
+
+	const float encMatte = ml::EncodeDecalSurfaceClassR( C::MatteGrime, 0.65f );
+	ml::DecodeDecalSurfaceClassR( encMatte, wet, matte );
+	Expect( std::fabs( matte - 0.65f ) < 1e-4f && wet == 0.0f, "MatteGrime 0.65 round-trips cleanly" );
+}
+
 int main( void ) {
 	TestDecalLitHighlightClassifier();
 	TestSkinSubsurfaceClassifier();
 	TestContactShadowsProjectionAndPacking();
 	TestShadowDensityPackingAndSkinSSS();
+	TestDecalSurfaceResponseClassifier();
 	if ( g_failures != 0 ) {
 		std::fprintf( stderr, "MaterialLightingHelpersTest: %d failure(s)\n", g_failures );
 		return 1;

@@ -69,11 +69,12 @@ Brightness, exposure, CRT emulation and the experimental rendering modes are sep
 
 The list reads **Custom** when your shadow settings match none of these, which only happens if you set the shadow console variables yourself. Choosing a level replaces them with that level's values. [Shadow mapping](shadow-mapping.md) explains each level's settings.
 
-**After 0.15.0: lighting refinements.** Three opt-in lighting controls on **Settings → Display → Effects** apply immediately without **Apply Changes** and are left alone by presets (all off by default):
+**After 0.15.0: lighting refinements.** Four opt-in lighting controls on **Settings → Display → Effects** apply immediately without **Apply Changes** and are left alone by presets (all off by default):
 
 - **Contact Shadows** (`r_contactShadows 1`): adds short per-light screen-space shadows that ground small geometry — feet, pickups, pipes, trim and view-weapon crevices — where shadow-map resolution leaves small contact gaps. Automatically stands down when hardware ray-traced shadows (`r_rayTracing 1`) are active; waits on OpenGL ES.
 - **Skin Subsurface** (`r_skinSubsurface 1`): softens and warms lighting on character skin and organic Strogg flesh with RGB wrapped diffuse and red-shifted shadow-edge scattering while leaving armor, glass and world architecture untouched. Works across classic, PBR and hybrid ray-traced lighting; waits on OpenGL ES.
 - **Lit Decal Highlights** (`r_decalLitHighlights 1`): modulates bright additive bullet-hole and cracked-glass decal highlight stages by the lit surface underneath so impacts do not glow uniformly in dark rooms.
+- **Reactive Decals** (`r_decalSurfaceResponse 1`): makes blood splatters and grime/scorch decals physically modify the surface underneath — wet blood gains shadow-gated Fresnel specular sheen, meniscus film-edge relief and glossy reflections, while matte scorch, soot and dirt dull specular glare, mask PBR metalness and break up screen-space reflections without affecting painted signs or glowing embers. Works across OpenGL and Vulkan; waits on OpenGL ES.
 - In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`, and `r_emissiveFillLights 1` synthesizes bounded projected fill lights from bright in-world GUI consoles, emissive panels and glowing view weapons without editing maps.
 
 ### Custom settings
@@ -658,6 +659,12 @@ All off (`0`) or neutral (`1.0`) by default; changes apply on the next frame (af
 | `r_skinSubsurfaceScatter` | `0.35` | Warm subsurface scattering intensity (`0.0` to `1.0`). |
 | `r_skinSubsurfaceShadowTint` | `0.45` | Warm red-shifted shadow-edge penumbra tint strength (`0.0` to `1.0`). |
 | `r_decalLitHighlights` | `0` | Modulates bright additive bullet-hole and cracked-glass decal highlights by the lit surface underneath (`1` on) so impacts stay dark in unlit areas. |
+| `r_decalSurfaceResponse` | `0` | Physically reactive surface-modifying decals (`1` on, OpenGL and Vulkan): wet blood gains shadow-gated Fresnel specular sheen, meniscus relief and glossy SSR response; matte scorch/grime/dirt roughen glossy surfaces, damp specular, mask PBR metalness and break up SSR. |
+| `r_decalBloodRoughness` | `0.12` | Dielectric clearcoat roughness (`0.04` to `0.50`) for reactive wet blood and slime decals. |
+| `r_decalBloodSheen` | `0.85` | Fresnel clearcoat specular sheen intensity (`0.0` to `2.0`) for reactive wet blood decals. |
+| `r_decalBloodRelief` | `0.35` | Film-edge meniscus normal relief strength (`0.0` to `1.0`) for reactive wet blood decals. |
+| `r_decalMatteRoughness` | `0.92` | Target surface roughness (`0.50` to `1.0`) applied over reactive matte grime, dirt and scorch decals. |
+| `r_decalMatteSpecDamp` | `0.85` | Underlying specular highlight suppression (`0.0` to `1.0`) over reactive matte grime, dirt and scorch decals. |
 | `r_emissiveFillLights` | `0` | Auto-synthesizes bounded dynamic projected fill lights from bright in-world GUI screens, emissive world/prop panels and glowing view weapons (`1` on, OpenGL and Vulkan; auto-bypassed when `r_rayTracing 2` path tracing is active). |
 | `r_emissiveFillMaxLights` | `8` | Maximum synthesized emissive fill lights per view (`1` to `32`), ranked by proximity, portal area and brightness. |
 | `r_emissiveFillRadius` | `128.0` | Forward reach soft cap in world units for console and surface fill lights (`24.0` to `384.0`; automatically clamped against facing walls). |

@@ -172,7 +172,7 @@ VkPipeline VK_Exec_InteractionPipeline( void );
 VkPipelineLayout VK_Exec_InteractionPipelineLayout( void );
 VkPipelineLayout VK_Exec_DirectInteractionPipelineLayout( void );
 VkPipelineLayout VK_Exec_DirectShadowInteractionPipelineLayout( void );
-VkDescriptorSet VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage );
+VkDescriptorSet VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage, idImage *decalSurfaceImage );
 VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent );
 VkPipelineLayout VK_Exec_ProbeEnvironmentPipelineLayout();
 VkPipeline VK_Exec_ShadowInteractionPipeline( void );
@@ -250,7 +250,7 @@ typedef struct vkInteractionBlock_s {
 	float			celParams[ 4 ];		// RB_SetCelInteractionUniform; zero = no banding
 } vkInteractionBlock_t;
 
-// std140 mirror of set-6 binding-1 InteractionEffectsBlock (8 vec4 = 128 bytes,
+// std140 mirror of set-6 binding-1 InteractionEffectsBlock (9 vec4 = 144 bytes,
 // allocated from the same 256B interaction uniform ring).
 typedef struct vkInteractionEffectsBlock_s {
 	float			csLightView[ 4 ];	// xyz: eye-space light pos (w=1) or dir (w=0)
@@ -261,6 +261,7 @@ typedef struct vkInteractionEffectsBlock_s {
 	float			csParams0[ 4 ];		// strength (0=off), length, thickness, steps
 	float			csParams1[ 4 ];		// softness, bias, invFadeDist, 0
 	float			sssParams[ 4 ];		// strength (0=off), wrap, scatter, shadowTint
+	float			decalParams[ 4 ];	// enabled (>0.5), matteRoughness, matteSpecDamp, bloodRoughness
 } vkInteractionEffectsBlock_t;
 
 // std140 mirror of the projected set-7 ShadowBlock (32 vec4, filling its
@@ -361,6 +362,7 @@ typedef struct vkInterPass_s {
 	int					zeroEffectsOffset;
 	bool				contactShadowsViewActive;
 	bool				contactShadowsLightActive;
+	bool				decalSurfaceViewActive;
 	float				contactShadowsLightView[ 4 ];
 	float				contactShadowsProj[ 4 ];
 	float				contactShadowsDepth[ 4 ];
@@ -3807,14 +3809,16 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 	push.d[ 3 ] = nativePBR ? pbr.normalScale
 		: enhanced ? idMath::ClampFloat( 0.5f, 2.0f, r_enhancedMaterialNormalScale.GetFloat() ) : 1.0f;
 
-	// Resolve per-draw REN-19 contact shadows & REN-22 analytical skin SSS slice.
-	// When neither effect applies to this draw, reuse the shared zeroed slice (0 bytes allocated).
+	// Resolve per-draw REN-19 contact shadows, REN-22 analytical skin SSS, and REN-26 decal surface slice.
+	// When no effect applies to this draw, reuse the shared zeroed slice (0 bytes allocated).
 	int fxOffset = interPass.zeroEffectsOffset;
 	const bool drawContactShadows = interPass.contactShadowsLightActive
 		&& !din->ambientLight && !vkPBRTransparentView.preparing;
 	const bool drawSkinSSS = !din->ambientLight && !vkPBRTransparentView.preparing
 		&& din->surf != NULL && R_SkinSubsurfaceActiveForMaterial( din->surf->material );
-	if ( drawContactShadows || drawSkinSSS ) {
+	const bool drawDecalSurface = interPass.decalSurfaceViewActive
+		&& !vkPBRTransparentView.preparing;
+	if ( drawContactShadows || drawSkinSSS || drawDecalSurface ) {
 		const int cacheIdx = ( interPass.weaponDepthRange ? 2 : 0 ) | ( drawSkinSSS ? 1 : 0 );
 		if ( interPass.lightEffectsOffsets[ cacheIdx ] >= 0 ) {
 			fxOffset = interPass.lightEffectsOffsets[ cacheIdx ];
@@ -3842,6 +3846,12 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 				fx.sssParams[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceWrap.GetFloat() );
 				fx.sssParams[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceScatter.GetFloat() );
 				fx.sssParams[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceShadowTint.GetFloat() );
+			}
+			if ( drawDecalSurface ) {
+				fx.decalParams[ 0 ] = 1.0f;
+				fx.decalParams[ 1 ] = idMath::ClampFloat( 0.50f, 1.0f, r_decalMatteRoughness.GetFloat() );
+				fx.decalParams[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, r_decalMatteSpecDamp.GetFloat() );
+				fx.decalParams[ 3 ] = idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() );
 			}
 			const int allocatedFx = VK_Exec_InteractionUniformAlloc( &fx, sizeof( fx ) );
 			if ( allocatedFx >= 0 ) {
@@ -5812,9 +5822,12 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 
 	// the specular table rides slot 0 for every draw (ARB2 binds it once
 	// on unit 6); without a device-resident table the pass cannot draw
+	idImage *decalMaskImg = VK_Exec_ActiveDecalSurfaceMask( viewDef );
+	interPass.decalSurfaceViewActive = ( decalMaskImg != NULL );
 	interPass.specTableSet = VK_Exec_ImageDescriptor( globalImages->specularTableImage->GetDeviceHandle(), true );
 	interPass.effectsSet = VK_Exec_InteractionEffectsSet(
-		interPass.contactShadowsViewActive ? globalImages->currentDepthImage : NULL );
+		interPass.contactShadowsViewActive ? globalImages->currentDepthImage : NULL,
+		decalMaskImg );
 	vkInteractionEffectsBlock_t zeroFxView;
 	memset( &zeroFxView, 0, sizeof( zeroFxView ) );
 	interPass.zeroEffectsOffset = VK_Exec_InteractionUniformAlloc( &zeroFxView, sizeof( zeroFxView ) );

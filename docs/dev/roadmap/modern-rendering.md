@@ -1922,7 +1922,7 @@ capping with cross-emitter batching, and IES photometric light profiles.
   on); and 2560×1440 A-B-A cost of `123–132 µs` front-end CPU and `+0.120 ms`
   (`+0.572 ms` `worldLights`, `6.133 ms` total) Vulkan / `+0.869 ms` (`6.230 ms`
   total) OpenGL for 8 active lights (`213` linked receivers).
-- [ ] **REN-26 — P2, implementation: physically reactive surface-modifying
+- [x] **REN-26 — P2, implementation: physically reactive surface-modifying
   decals.** Add opt-in decal surface-response modifiers on OpenGL and Vulkan so
   combat and environmental decals alter how underlying surfaces react to direct
   light and reflections: wet blood decals impart configurable low roughness,
@@ -1936,6 +1936,43 @@ capping with cross-emitter batching, and IES photometric light profiles.
   pixels); blood and scorch/grime decals visibly modulate specular and SSR
   response without z-fighting, sorting regressions, or darkening unlit decals;
   zero Vulkan validation errors and clean GLES fallback.
+  Completed 21 December 2026 on Windows x64 OpenGL and Vulkan. Added parse-time
+  material classification in `src/renderer/MaterialLightingHelpers.h`
+  (`ClassifyDecalSurfaceResponseSpec`, `DecalStageSurfaceCoverageModeSpec`,
+  neutral-centered RGBA8 encoding) cached via `MF_DECAL_WET` / `MF_DECAL_MATTE`
+  in `src/renderer/Material.{h,cpp}`, six default-off CVars
+  (`r_decalSurfaceResponse 0`, `r_decalBloodRoughness 0.12`,
+  `r_decalBloodSheen 0.85`, `r_decalBloodRelief 0.35`,
+  `r_decalMatteRoughness 0.92`, `r_decalMatteSpecDamp 0.85`; VR-profile scoped),
+  shared 4-light wet clearcoat selection in `RenderSystem_init.cpp`, and a live
+  **Reactive Decals** toggle (`#str_234365` / `#str_234366`, all 12 languages,
+  GLES-gated) under **Settings → Display → Effects**. Implemented lazy
+  screen-space decal surface-mask rasterization, direct classic/PBR specular and
+  roughness/metalness modulation, shadow-gated additive GGX wet clearcoat with
+  film-edge meniscus normal relief (`decal_surface.{vert,frag}`,
+  `decal_wet_clearcoat.frag`, `decal_surface_spv.h`, `interaction_effects.glsl`,
+  `pbr_direct.glsl`, `interaction*.frag`, `interaction_rt_shadow.glsl`,
+  `material_interaction.fs`, `shadow*_interaction.fs`, `draw_pbr.cpp`,
+  `draw_arb2.cpp`, `draw_common.cpp`, `vk_Interactions.cpp`,
+  `vk_GuiExecutor.cpp`), and SSR roughness/reflectivity modulation in both
+  Vulkan and OpenGL `temporal_resolve` passes (including MSAA hardware resolve
+  on Vulkan and clean zero-overhead early-out when off or when no reactive
+  decals exist in view). Verified via `openq4-material-lighting-helpers`,
+  `openq4-ui-system-presets`, `vk_shader_header_pin.py`,
+  `vk_temporal_resolve_shader_pin.py`, `repository_path_portability.py`,
+  `source_charset_integrity.py`, `roadmap_index_contract.py`, and Windows x64
+  RTX 4060 live captures on `game/airdefense1` (`r_vkValidation 1`,
+  `r_ignoreGLErrors 0`, `0` errors across Vulkan inline, Vulkan MSAA 4x +
+  `r_vkRenderThread 2`, Vulkan Hybrid RT `r_rayTracing 1`, OpenGL, and retained
+  UI): `0` changed pixels on all off rollbacks and painted `_marine/cautionarrow`
+  controls, `0` brighter pixels on wet blood in darkness (`+bright = 0`), near-
+  identical Vulkan/OpenGL response on wet blood walls (`171,638` px `max 97` VK
+  vs `171,683` px `max 96` GL), wet blood floor + SSR (`111,228` px `max 99` VK
+  vs `110,210` px `max 96` GL), matte blaster scorch direct + SSR (`169,470` /
+  `172,571` px `max 68 / 74` VK vs `169,058` / `170,067` px `max 67` GL), matte
+  bullet craters (`107,440` px `max 57` VK vs `107,360` px `max 56` GL), and
+  Hybrid RT (`626,562` px `max 72`). Physical Linux/macOS/GLES runtime checks
+  belong to platform qualification.
 - [x] **REN-27 — P2, implementation: selectable filmic tone mappers, scotopic
   eye adaptation and 3D color-grading LUTs.** Extend the OpenGL and Vulkan HDR
   tone-mapping and auto-exposure passes (`post_bloom_composite.frag`, `bloom.fs`,

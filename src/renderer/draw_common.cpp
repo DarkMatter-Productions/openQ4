@@ -1288,6 +1288,8 @@ enum rbTemporalResolveUniformIndex_t {
 	RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS0,
 	RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS1,
 	RB_TEMPORAL_UNIFORM_PRESERVE_FAR_DEPTH,
+	RB_TEMPORAL_UNIFORM_DECAL_SURFACE_MASK,
+	RB_TEMPORAL_UNIFORM_DECAL_SURFACE_ENABLED,
 	RB_TEMPORAL_UNIFORM_COUNT
 };
 static GLint rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_COUNT];
@@ -6134,6 +6136,8 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"uniform vec4 ScreenEffects0;\n"
 		"uniform vec4 ScreenEffects1;\n"
 		"uniform float PreserveFarDepth;\n"
+		"uniform sampler2D DecalSurfaceMask;\n"
+		"uniform float DecalSurfaceEnabled;\n"
 		"float ViewZFromDepth( float depth ) {\n"
 		"\tfloat denom = depth * 2.0 - 1.0 + DepthProjection.x;\n"
 		"\tif ( abs( denom ) < 0.00001 ) denom = denom < 0.0 ? -0.00001 : 0.00001;\n"
@@ -6282,11 +6286,29 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"}\n"
 		"vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 position, vec3 normal ) {\n"
 		"\tif ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;\n"
+		"\tvec3 ssrNormal = normal;\n"
+		"\tfloat decalWet = 0.0;\n"
+		"\tfloat decalMatte = 0.0;\n"
+		"\tif ( DecalSurfaceEnabled > 0.5 ) {\n"
+		"\t\tvec4 dm = texture2D( DecalSurfaceMask, uv );\n"
+		"\t\tif ( dm.a > 0.004 ) {\n"
+		"\t\t\tfloat signedClass = ( dm.r - ( 128.0 / 255.0 ) ) * ( 255.0 / 127.0 );\n"
+		"\t\t\tdecalWet = clamp( signedClass, 0.0, 1.0 );\n"
+		"\t\t\tdecalMatte = clamp( -signedClass, 0.0, 1.0 );\n"
+		"\t\t\tif ( decalWet > 0.001 ) {\n"
+		"\t\t\t\tvec2 relief = ( dm.gb - ( 128.0 / 255.0 ) ) * ( 255.0 / 127.0 );\n"
+		"\t\t\t\tvec3 refUp = abs( normal.y ) < 0.9 ? vec3( 0.0, 1.0, 0.0 ) : vec3( 1.0, 0.0, 0.0 );\n"
+		"\t\t\t\tvec3 tX = normalize( cross( refUp, normal ) );\n"
+		"\t\t\t\tvec3 tY = cross( normal, tX );\n"
+		"\t\t\t\tssrNormal = normalize( normal + ( tX * relief.x + tY * relief.y ) * ( 0.30 * decalWet ) );\n"
+		"\t\t\t}\n"
+		"\t\t}\n"
+		"\t}\n"
 		"\tvec3 incident = normalize( position );\n"
-		"\tvec3 rayDirection = normalize( reflect( incident, normal ) );\n"
+		"\tvec3 rayDirection = normalize( reflect( incident, ssrNormal ) );\n"
 		"\tfloat stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );\n"
 		"\tfloat stepLength = ScreenEffects1.y / stepCount;\n"
-		"\tvec3 rayPosition = position + normal * max( 1.0, abs( position.z ) * 0.002 );\n"
+		"\tvec3 rayPosition = position + ssrNormal * max( 1.0, abs( position.z ) * 0.002 );\n"
 		"\tvec3 hitColor = baseColor;\n"
 		"\tfloat hitWeight = 0.0;\n"
 		"\tfor ( int i = 0; i < 16; ++i ) {\n"
@@ -6308,9 +6330,18 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\t\t\tbreak;\n"
 		"\t\t}\n"
 		"\t}\n"
-		"\tfloat facing = clamp( dot( -incident, normal ), 0.0, 1.0 );\n"
+		"\tfloat facing = clamp( dot( -incident, ssrNormal ), 0.0, 1.0 );\n"
 		"\tfloat fresnel = 0.04 + 0.96 * pow( 1.0 - facing, 5.0 );\n"
-		"\treturn mix( baseColor, hitColor, hitWeight * fresnel * ScreenEffects1.x );\n"
+		"\tfloat reflMix = hitWeight * fresnel * ScreenEffects1.x;\n"
+		"\tif ( decalMatte > 0.001 ) {\n"
+		"\t\treflMix *= ( 1.0 - decalMatte * 0.92 );\n"
+		"\t}\n"
+		"\tif ( decalWet > 0.001 ) {\n"
+		"\t\tfloat wetFresnel = 0.06 + 0.94 * pow( 1.0 - facing, 4.0 );\n"
+		"\t\tfloat wetMix = clamp( hitWeight * ( wetFresnel * ScreenEffects1.x * 2.2 + wetFresnel * 0.24 ), 0.0, 0.85 );\n"
+		"\t\treflMix = mix( reflMix, max( reflMix, wetMix ), decalWet );\n"
+		"\t}\n"
+		"\treturn mix( baseColor, hitColor, reflMix );\n"
 		"}\n"
 		"void main() {\n"
 		"\tvec2 outputUV = gl_TexCoord[0].st;\n"
@@ -6490,7 +6521,7 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"PreviousViewOrigin", "PreviousViewAxis0", "PreviousViewAxis1", "PreviousViewAxis2",
 		"CurrentJitter", "TemporalParams", "MotionParams",
 		"ReactiveRegion0", "ReactiveRegion1", "ScreenEffects0",
-		"ScreenEffects1", "PreserveFarDepth"
+		"ScreenEffects1", "PreserveFarDepth", "DecalSurfaceMask", "DecalSurfaceEnabled"
 	};
 	for ( int i = 0; i < RB_TEMPORAL_UNIFORM_COUNT; i++ ) {
 		rbTemporalResolveUniforms[i] = glGetUniformLocationARB( programObject, uniformNames[i] );
@@ -7254,16 +7285,27 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	const bool depthValid = depthImage != NULL;
 	const bool cameraValid = useHistory && depthValid
 		&& viewDef->temporalPreviousProjectionValid;
+	idImage *decalMaskImage = ( glConfig.maxTextureImageUnits >= 5 )
+		? RB_ActiveDecalSurfaceMaskImage( viewDef ) : NULL;
+	const bool decalMaskValid = decalMaskImage != NULL;
 	RB_BeginFullscreenPostProcessPass( 0, 0, outputWidth, outputHeight );
 	GL_SelectTexture( 0 ); sceneImage->Bind();
 	GL_SelectTexture( 1 ); ( depthValid ? depthImage : globalImages->whiteImage )->Bind();
 	GL_SelectTexture( 2 ); ( useHistory && historyImage != NULL ? historyImage : globalImages->blackImage )->Bind();
 	GL_SelectTexture( 3 ); ( useVelocity && velocityImage != NULL ? velocityImage : globalImages->blackImage )->Bind();
+	if ( glConfig.maxTextureImageUnits >= 5 ) {
+		GL_SelectTexture( 4 );
+		( decalMaskValid ? decalMaskImage : globalImages->blackImage )->Bind();
+	}
 	GL_SelectTexture( 0 );
 	glUseProgramObjectARB( rbTemporalResolveProgram );
 	for ( int i = 0; i < 4; i++ ) {
 		glUniform1iARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_SCENE + i], i );
 	}
+	glUniform1iARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_DECAL_SURFACE_MASK],
+		glConfig.maxTextureImageUnits >= 5 ? 4 : 3 );
+	glUniform1fARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_DECAL_SURFACE_ENABLED],
+		decalMaskValid ? 1.0f : 0.0f );
 
 	const GLfloat invSceneSize[2] = {
 		1.0f / static_cast<GLfloat>( Max( 1, sceneWidth ) ),
@@ -7340,7 +7382,7 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	RB_DrawFullscreenPostProcessQuadUnitUV();
 	RB_SetFramebufferSRGBEnabled( false );
 	glUseProgramObjectARB( 0 );
-	for ( int unit = 3; unit >= 0; unit-- ) {
+	for ( int unit = ( glConfig.maxTextureImageUnits >= 5 ? 4 : 3 ); unit >= 0; unit-- ) {
 		GL_SelectTexture( unit );
 		globalImages->BindNull();
 	}
@@ -9704,6 +9746,9 @@ void R_ReloadGLSLPrograms_f( const idCmdArgs &args ) {
 void RB_ShutdownScenePostProcess( void ) {
 	RB_FreeTemporalResolveProgram();
 	RB_FreeSceneDepthAwarePresentProgram();
+	// REN-26: release reactive decal surface mask FBO and builtin GLSL programs.
+	extern void RB_FreeDecalSurfaceResources( void );
+	RB_FreeDecalSurfaceResources();
 	RB_ResetBackendTemporalHistory( true );
 	rbTemporalResolveHistoryWriteFrame = -1;
 	rbTemporalResolveHistoryWriteTarget = NULL;
@@ -18634,11 +18679,854 @@ bool RB_GLSLInteractionsOwnedByModernPath( void ) {
 		&& R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_ARB2_INTERACTION, backEnd.viewDef );
 }
 
+// ============================================================================
+// REN-26: Physically reactive surface-modifying decals (OpenGL)
+// ============================================================================
+static idImage *rbDecalSurfaceMaskImage = NULL;
+static idRenderTexture *rbDecalSurfaceMaskTarget = NULL;
+static int rbDecalSurfaceMaskWidth = 0;
+static int rbDecalSurfaceMaskHeight = 0;
+static int rbDecalSurfaceMaskContextGen = -1;
+static bool rbDecalSurfaceMaskValid = false;
+static const viewDef_t *rbDecalSurfaceMaskView = NULL;
+static int rbDecalSurfaceMaskFrame = -1;
+
+static GLhandleARB rbDecalMaskProg = 0;
+static GLhandleARB rbDecalMaskVS = 0;
+static GLhandleARB rbDecalMaskFS = 0;
+static int rbDecalMaskGen = -1;
+static GLint rbDecalMaskLocTex = -1;
+static GLint rbDecalMaskLocDepth = -1;
+static GLint rbDecalMaskLocStageColor = -1;
+static GLint rbDecalMaskLocFlags = -1;
+static GLint rbDecalMaskLocParams = -1;
+static GLint rbDecalMaskLocDepthProj = -1;
+static GLint rbDecalMaskLocDepthRect = -1;
+static GLint rbDecalMaskLocInvVpSize = -1;
+
+static GLhandleARB rbDecalCoatProg = 0;
+static GLhandleARB rbDecalCoatVS = 0;
+static GLhandleARB rbDecalCoatFS = 0;
+static int rbDecalCoatGen = -1;
+static GLint rbDecalCoatLocTex = -1;
+static GLint rbDecalCoatLocPreScene = -1;
+static GLint rbDecalCoatLocStageColor = -1;
+static GLint rbDecalCoatLocModelRow0 = -1;
+static GLint rbDecalCoatLocModelRow1 = -1;
+static GLint rbDecalCoatLocModelRow2 = -1;
+static GLint rbDecalCoatLocCamFlags = -1;
+static GLint rbDecalCoatLocCoatParams = -1;
+static GLint rbDecalCoatLocLightPos = -1;
+static GLint rbDecalCoatLocLightCol = -1;
+static GLint rbDecalCoatLocPreRect = -1;
+static GLint rbDecalCoatLocViewport = -1;
+
+void RB_FreeDecalSurfaceResources( void ) {
+	const bool canDelete = glConfig.isInitialized && rbDecalMaskGen == tr.glContextGeneration;
+	if ( rbDecalMaskProg != 0 && canDelete ) {
+		if ( rbDecalMaskVS != 0 ) glDetachObjectARB( rbDecalMaskProg, rbDecalMaskVS );
+		if ( rbDecalMaskFS != 0 ) glDetachObjectARB( rbDecalMaskProg, rbDecalMaskFS );
+		glDeleteObjectARB( rbDecalMaskProg );
+	}
+	if ( rbDecalMaskVS != 0 && canDelete ) glDeleteObjectARB( rbDecalMaskVS );
+	if ( rbDecalMaskFS != 0 && canDelete ) glDeleteObjectARB( rbDecalMaskFS );
+	rbDecalMaskProg = rbDecalMaskVS = rbDecalMaskFS = 0;
+	rbDecalMaskGen = -1;
+
+	const bool canDeleteCoat = glConfig.isInitialized && rbDecalCoatGen == tr.glContextGeneration;
+	if ( rbDecalCoatProg != 0 && canDeleteCoat ) {
+		if ( rbDecalCoatVS != 0 ) glDetachObjectARB( rbDecalCoatProg, rbDecalCoatVS );
+		if ( rbDecalCoatFS != 0 ) glDetachObjectARB( rbDecalCoatProg, rbDecalCoatFS );
+		glDeleteObjectARB( rbDecalCoatProg );
+	}
+	if ( rbDecalCoatVS != 0 && canDeleteCoat ) glDeleteObjectARB( rbDecalCoatVS );
+	if ( rbDecalCoatFS != 0 && canDeleteCoat ) glDeleteObjectARB( rbDecalCoatFS );
+	rbDecalCoatProg = rbDecalCoatVS = rbDecalCoatFS = 0;
+	rbDecalCoatGen = -1;
+
+	if ( rbDecalSurfaceMaskTarget != NULL ) {
+		tr.DestroyRenderTexture( rbDecalSurfaceMaskTarget );
+		rbDecalSurfaceMaskTarget = NULL;
+	}
+	rbDecalSurfaceMaskImage = NULL;
+	rbDecalSurfaceMaskWidth = 0;
+	rbDecalSurfaceMaskHeight = 0;
+	rbDecalSurfaceMaskContextGen = -1;
+	rbDecalSurfaceMaskValid = false;
+	rbDecalSurfaceMaskView = NULL;
+	rbDecalSurfaceMaskFrame = -1;
+}
+
+idImage *RB_ActiveDecalSurfaceMaskImage( const viewDef_t *viewDef ) {
+	if ( !rbDecalSurfaceMaskValid || rbDecalSurfaceMaskImage == NULL
+			|| rbDecalSurfaceMaskFrame != backEnd.frameCount
+			|| rbDecalSurfaceMaskContextGen != tr.glContextGeneration
+			|| ( viewDef != NULL && rbDecalSurfaceMaskView != viewDef ) ) {
+		return NULL;
+	}
+	return rbDecalSurfaceMaskImage;
+}
+
+static bool RB_DecalSurface_CompileProgram( const char *label, const char *vsSrc, const char *fsSrc,
+		GLhandleARB &outProg, GLhandleARB &outVS, GLhandleARB &outFS ) {
+	GLhandleARB vs = glCreateShaderObjectARB( GL_VERTEX_SHADER_ARB );
+	GLhandleARB fs = glCreateShaderObjectARB( GL_FRAGMENT_SHADER_ARB );
+	glShaderSourceARB( vs, 1, &vsSrc, NULL );
+	glShaderSourceARB( fs, 1, &fsSrc, NULL );
+	glCompileShaderARB( vs );
+	GLint ok = 0;
+	glGetObjectParameterivARB( vs, GL_OBJECT_COMPILE_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( vs, "vertex compile", label );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs );
+		return false;
+	}
+	glCompileShaderARB( fs );
+	glGetObjectParameterivARB( fs, GL_OBJECT_COMPILE_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( fs, "fragment compile", label );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs );
+		return false;
+	}
+	GLhandleARB prog = glCreateProgramObjectARB();
+	glAttachObjectARB( prog, vs );
+	glAttachObjectARB( prog, fs );
+	glLinkProgramARB( prog );
+	glGetObjectParameterivARB( prog, GL_OBJECT_LINK_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( prog, "program link", label );
+		glDetachObjectARB( prog, vs ); glDetachObjectARB( prog, fs );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs ); glDeleteObjectARB( prog );
+		return false;
+	}
+	outProg = prog; outVS = vs; outFS = fs;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureMaskProgram( void ) {
+	if ( !glConfig.GLSLProgramAvailable ) {
+		return false;
+	}
+	if ( rbDecalMaskProg != 0 && rbDecalMaskGen == tr.glContextGeneration ) {
+		return true;
+	}
+	static const char *vsSrc =
+		"#version 110\n"
+		"uniform vec4 uStageColor;\n"
+		"uniform float uFlags;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"void main() {\n"
+		"\tgl_Position = ftransform();\n"
+		"\tvTexCoord = ( gl_TextureMatrix[0] * gl_MultiTexCoord0 ).xy;\n"
+		"\tint flags = int( uFlags + 0.5 );\n"
+		"\tfloat vcMode = mod( floor( float( flags ) / 8.0 ), 4.0 );\n"
+		"\tif ( vcMode > 1.5 ) vColor = ( vec4( 1.0 ) - gl_Color ) * uStageColor;\n"
+		"\telse if ( vcMode > 0.5 ) vColor = gl_Color * uStageColor;\n"
+		"\telse vColor = uStageColor;\n"
+		"}\n";
+	static const char *fsSrc =
+		"#version 110\n"
+		"uniform sampler2D uDecalTex;\n"
+		"uniform sampler2D uSceneDepth;\n"
+		"uniform float uFlags;\n"
+		"uniform vec4 uParams;\n"       // x = classSign (+1/-1), y = relief
+		"uniform vec4 uDepthProj;\n"    // x = P[10], y = P[14], z = weaponScale (1 or 2)
+		"uniform vec4 uDepthRect;\n"    // xy = vpW/texW, vpH/texH; zw = clamp max
+		"uniform vec2 uInvVpSize;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"float DecalViewZ( float d ) {\n"
+		"\tfloat denom = d * 2.0 - 1.0 + uDepthProj.x;\n"
+		"\tif ( abs( denom ) < 1.0e-5 ) denom = denom < 0.0 ? -1.0e-5 : 1.0e-5;\n"
+		"\treturn -uDepthProj.y / denom;\n"
+		"}\n"
+		"float ExtractCov( vec4 tex, float mode, vec4 vc ) {\n"
+		"\tif ( mode < 0.5 ) return clamp( tex.a * vc.a, 0.0, 1.0 );\n"
+		"\tif ( mode < 1.5 ) {\n"
+		"\t\tvec3 c = tex.rgb * vc.rgb;\n"
+		"\t\treturn smoothstep( 0.08, 0.72, max( c.r, max( c.g, c.b ) ) );\n"
+		"\t}\n"
+		"\tif ( mode < 2.5 ) {\n"
+		"\t\tfloat raw = 1.0 - min( tex.r, min( tex.g, tex.b ) );\n"
+		"\t\tfloat fade = clamp( max( vc.r, max( vc.g, vc.b ) ) * vc.a, 0.0, 1.0 );\n"
+		"\t\treturn smoothstep( 0.08, 0.70, raw ) * fade;\n"
+		"\t}\n"
+		"\tvec3 dev = abs( tex.rgb - vec3( 128.0 / 255.0 ) ) * 2.0;\n"
+		"\tfloat raw = max( dev.r, max( dev.g, dev.b ) );\n"
+		"\tfloat fade = clamp( min( vc.a, max( vc.r, max( vc.g, vc.b ) ) ), 0.0, 1.0 );\n"
+		"\treturn smoothstep( 0.08, 0.65, raw ) * fade;\n"
+		"}\n"
+		"void main() {\n"
+		"\tvec2 dUdx = dFdx( vTexCoord );\n"
+		"\tvec2 dUdy = dFdy( vTexCoord );\n"
+		"\tfloat covMode = mod( floor( uFlags + 0.5 ), 8.0 );\n"
+		"\tvec2 depthUV = clamp( gl_FragCoord.xy * uInvVpSize * uDepthRect.xy, vec2( 0.0 ), uDepthRect.zw );\n"
+		"\tfloat sceneD = texture2D( uSceneDepth, depthUV ).r;\n"
+		"\tfloat ws = uDepthProj.z;\n"
+		"\tfloat decalDist = -DecalViewZ( clamp( gl_FragCoord.z * ws, 0.0, 0.999999 ) );\n"
+		"\tfloat sceneDist = -DecalViewZ( clamp( sceneD * ws, 0.0, 0.999999 ) );\n"
+		"\tif ( decalDist > sceneDist + 1.5 ) discard;\n"
+		"\tfloat cov = ExtractCov( texture2D( uDecalTex, vTexCoord ), covMode, vColor );\n"
+		"\tif ( cov <= 0.004 ) discard;\n"
+		"\tfloat classSign = uParams.x;\n"
+		"\tfloat relief = uParams.y;\n"
+		"\tvec2 screenRelief = vec2( 0.0 );\n"
+		"\tif ( classSign > 0.0 && relief > 0.001 ) {\n"
+		"\t\tvec2 uvStep = clamp( max( abs( dUdx ) + abs( dUdy ), vec2( 1.0 / 512.0 ) ) * 1.5, vec2( 1.0 / 512.0 ), vec2( 0.035 ) );\n"
+		"\t\tfloat hR = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hL = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hU = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tfloat hD = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tvec2 gradUV = vec2( hR - hL, hU - hD );\n"
+		"\t\tfloat sx = dot( gradUV, dUdx ) / max( length( dUdx ), 1.0e-5 );\n"
+		"\t\tfloat sy = dot( gradUV, dUdy ) / max( length( dUdy ), 1.0e-5 );\n"
+		"\t\tscreenRelief = clamp( vec2( -sx, -sy ) * ( relief * 1.35 ), vec2( -1.0 ), vec2( 1.0 ) );\n"
+		"\t}\n"
+		"\tfloat kN = 128.0 / 255.0;\n"
+		"\tfloat kS = 127.0 / 255.0;\n"
+		"\tgl_FragColor = vec4( kN + classSign * kS, kN + screenRelief.x * kS, kN + screenRelief.y * kS, cov );\n"
+		"}\n";
+	if ( !RB_DecalSurface_CompileProgram( "builtin/decal_surface_mask", vsSrc, fsSrc,
+			rbDecalMaskProg, rbDecalMaskVS, rbDecalMaskFS ) ) {
+		return false;
+	}
+	rbDecalMaskLocTex = glGetUniformLocationARB( rbDecalMaskProg, "uDecalTex" );
+	rbDecalMaskLocDepth = glGetUniformLocationARB( rbDecalMaskProg, "uSceneDepth" );
+	rbDecalMaskLocStageColor = glGetUniformLocationARB( rbDecalMaskProg, "uStageColor" );
+	rbDecalMaskLocFlags = glGetUniformLocationARB( rbDecalMaskProg, "uFlags" );
+	rbDecalMaskLocParams = glGetUniformLocationARB( rbDecalMaskProg, "uParams" );
+	rbDecalMaskLocDepthProj = glGetUniformLocationARB( rbDecalMaskProg, "uDepthProj" );
+	rbDecalMaskLocDepthRect = glGetUniformLocationARB( rbDecalMaskProg, "uDepthRect" );
+	rbDecalMaskLocInvVpSize = glGetUniformLocationARB( rbDecalMaskProg, "uInvVpSize" );
+	rbDecalMaskGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureWetClearcoatProgram( void ) {
+	if ( !glConfig.GLSLProgramAvailable ) {
+		return false;
+	}
+	if ( rbDecalCoatProg != 0 && rbDecalCoatGen == tr.glContextGeneration ) {
+		return true;
+	}
+	static const char *vsSrc =
+		"#version 110\n"
+		"uniform vec4 uStageColor;\n"
+		"uniform vec4 uModelRow0;\n"
+		"uniform vec4 uModelRow1;\n"
+		"uniform vec4 uModelRow2;\n"
+		"uniform vec4 uCameraOriginAndFlags;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"varying vec3 vWorldPos;\n"
+		"varying vec3 vWorldNormal;\n"
+		"varying vec3 vWorldTangent0;\n"
+		"varying vec3 vWorldTangent1;\n"
+		"void main() {\n"
+		"\tgl_Position = ftransform();\n"
+		"\tvTexCoord = ( gl_TextureMatrix[0] * gl_MultiTexCoord0 ).xy;\n"
+		"\tfloat vcMode = mod( floor( ( uCameraOriginAndFlags.w + 0.5 ) / 8.0 ), 4.0 );\n"
+		"\tif ( vcMode > 1.5 ) vColor = ( vec4( 1.0 ) - gl_Color ) * uStageColor;\n"
+		"\telse if ( vcMode > 0.5 ) vColor = gl_Color * uStageColor;\n"
+		"\telse vColor = uStageColor;\n"
+		"\tvec4 pos4 = vec4( gl_Vertex.xyz, 1.0 );\n"
+		"\tvWorldPos = vec3( dot( uModelRow0, pos4 ), dot( uModelRow1, pos4 ), dot( uModelRow2, pos4 ) );\n"
+		"\tvWorldNormal = vec3( dot( uModelRow0.xyz, gl_Normal ), dot( uModelRow1.xyz, gl_Normal ), dot( uModelRow2.xyz, gl_Normal ) );\n"
+		"\tvWorldTangent0 = vec3( dot( uModelRow0.xyz, gl_MultiTexCoord1.xyz ), dot( uModelRow1.xyz, gl_MultiTexCoord1.xyz ), dot( uModelRow2.xyz, gl_MultiTexCoord1.xyz ) );\n"
+		"\tvWorldTangent1 = vec3( dot( uModelRow0.xyz, gl_MultiTexCoord2.xyz ), dot( uModelRow1.xyz, gl_MultiTexCoord2.xyz ), dot( uModelRow2.xyz, gl_MultiTexCoord2.xyz ) );\n"
+		"}\n";
+	static const char *fsSrc =
+		"#version 110\n"
+		"uniform sampler2D uDecalTex;\n"
+		"uniform sampler2D uPreDecalScene;\n"
+		"uniform vec4 uCameraOriginAndFlags;\n"
+		"uniform vec4 uCoatParams;\n"       // x = roughness, y = sheen, z = relief, w = lightCount
+		"uniform vec4 uLightPosRadius[4];\n"
+		"uniform vec4 uLightColor[4];\n"
+		"uniform vec4 uPreDecalRect;\n"     // xy = vpW/texW, vpH/texH; zw = clamp max
+		"uniform vec4 uViewport;\n"         // xy = vpOrigin, zw = invVpSize
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"varying vec3 vWorldPos;\n"
+		"varying vec3 vWorldNormal;\n"
+		"varying vec3 vWorldTangent0;\n"
+		"varying vec3 vWorldTangent1;\n"
+		"vec3 SafeNorm( vec3 v, vec3 fb ) {\n"
+		"\tfloat l2 = dot( v, v );\n"
+		"\treturn l2 > 1.0e-8 ? v * inversesqrt( l2 ) : fb;\n"
+		"}\n"
+		"float ExtractCov( vec4 tex, float mode, vec4 vc ) {\n"
+		"\tif ( mode < 0.5 ) return clamp( tex.a * vc.a, 0.0, 1.0 );\n"
+		"\tif ( mode < 1.5 ) {\n"
+		"\t\tvec3 c = tex.rgb * vc.rgb;\n"
+		"\t\treturn smoothstep( 0.08, 0.72, max( c.r, max( c.g, c.b ) ) );\n"
+		"\t}\n"
+		"\tif ( mode < 2.5 ) {\n"
+		"\t\tfloat raw = 1.0 - min( tex.r, min( tex.g, tex.b ) );\n"
+		"\t\tfloat fade = clamp( max( vc.r, max( vc.g, vc.b ) ) * vc.a, 0.0, 1.0 );\n"
+		"\t\treturn smoothstep( 0.08, 0.70, raw ) * fade;\n"
+		"\t}\n"
+		"\tvec3 dev = abs( tex.rgb - vec3( 128.0 / 255.0 ) ) * 2.0;\n"
+		"\tfloat raw = max( dev.r, max( dev.g, dev.b ) );\n"
+		"\tfloat fade = clamp( min( vc.a, max( vc.r, max( vc.g, vc.b ) ) ), 0.0, 1.0 );\n"
+		"\treturn smoothstep( 0.08, 0.65, raw ) * fade;\n"
+		"}\n"
+		"void main() {\n"
+		"\tvec2 dUdx = dFdx( vTexCoord );\n"
+		"\tvec2 dUdy = dFdy( vTexCoord );\n"
+		"\tvec3 dPdx = dFdx( vWorldPos );\n"
+		"\tvec3 dPdy = dFdy( vWorldPos );\n"
+		"\tfloat covMode = mod( floor( uCameraOriginAndFlags.w + 0.5 ), 8.0 );\n"
+		"\tfloat cov = ExtractCov( texture2D( uDecalTex, vTexCoord ), covMode, vColor );\n"
+		"\tif ( cov <= 0.004 ) discard;\n"
+		"\tvec2 vpUV = clamp( ( gl_FragCoord.xy - uViewport.xy ) * uViewport.zw, vec2( 0.0 ), vec2( 1.0 ) );\n"
+		"\tvec2 sceneUV = clamp( vpUV * uPreDecalRect.xy, vec2( 0.0 ), uPreDecalRect.zw );\n"
+		"\tvec3 preLit = texture2D( uPreDecalScene, sceneUV ).rgb;\n"
+		"\tfloat preLuma = dot( preLit, vec3( 0.2126, 0.7152, 0.0722 ) );\n"
+		"\tfloat shadowGate = smoothstep( 0.015, 0.14, preLuma );\n"
+		"\tif ( shadowGate <= 0.001 ) discard;\n"
+		"\tvec3 V = SafeNorm( uCameraOriginAndFlags.xyz - vWorldPos, vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\tvec3 faceN = SafeNorm( cross( dPdx, dPdy ), vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\tif ( dot( faceN, V ) < 0.0 ) faceN = -faceN;\n"
+		"\tvec3 N = SafeNorm( vWorldNormal, faceN );\n"
+		"\tif ( dot( N, V ) < 0.0 ) N = -N;\n"
+		"\tvec3 fallbackT = SafeNorm( cross( abs( N.z ) < 0.9 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 1.0, 0.0, 0.0 ), N ), vec3( 1.0, 0.0, 0.0 ) );\n"
+		"\tvec3 T = SafeNorm( vWorldTangent0 - N * dot( vWorldTangent0, N ), fallbackT );\n"
+		"\tvec3 B = SafeNorm( vWorldTangent1 - N * dot( vWorldTangent1, N ), cross( N, T ) );\n"
+		"\tfloat relief = clamp( uCoatParams.z, 0.0, 1.0 );\n"
+		"\tvec3 coatN = N;\n"
+		"\tif ( relief > 0.001 ) {\n"
+		"\t\tvec2 uvStep = clamp( max( abs( dUdx ) + abs( dUdy ), vec2( 1.0 / 512.0 ) ) * 1.5, vec2( 1.0 / 512.0 ), vec2( 0.035 ) );\n"
+		"\t\tfloat hR = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hL = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hU = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tfloat hD = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tvec2 gradUV = vec2( hR - hL, hU - hD );\n"
+		"\t\tcoatN = SafeNorm( N - ( T * gradUV.x + B * gradUV.y ) * ( relief * 1.35 ), N );\n"
+		"\t}\n"
+		"\tfloat roughness = clamp( uCoatParams.x, 0.04, 0.50 );\n"
+		"\tfloat sheen = clamp( uCoatParams.y, 0.0, 2.0 );\n"
+		"\tfloat numLights = clamp( floor( uCoatParams.w + 0.5 ), 0.0, 4.0 );\n"
+		"\tfloat alpha = roughness * roughness;\n"
+		"\tfloat a2 = alpha * alpha;\n"
+		"\tfloat broadRough = clamp( roughness * 2.4, 0.16, 0.48 );\n"
+		"\tfloat ba = broadRough * broadRough;\n"
+		"\tfloat ba2 = ba * ba;\n"
+		"\tfloat k = ( roughness + 1.0 );\n"
+		"\tk = ( k * k ) * 0.125;\n"
+		"\tfloat F0 = 0.045;\n"
+		"\tfloat NdotV = max( dot( coatN, V ), 0.001 );\n"
+		"\tvec3 directSpec = vec3( 0.0 );\n"
+		"\tfor ( int i = 0; i < 4; ++i ) {\n"
+		"\t\tif ( float( i ) >= numLights ) break;\n"
+		"\t\tvec4 lp = uLightPosRadius[i];\n"
+		"\t\tvec3 L;\n"
+		"\t\tfloat atten;\n"
+		"\t\tif ( lp.w < 0.0 ) {\n"
+		"\t\t\tL = SafeNorm( lp.xyz, vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\t\t\tatten = 1.0;\n"
+		"\t\t} else {\n"
+		"\t\t\tvec3 toL = lp.xyz - vWorldPos;\n"
+		"\t\t\tfloat dist = length( toL );\n"
+		"\t\t\tL = toL / max( dist, 1.0e-4 );\n"
+		"\t\t\tfloat t = clamp( 1.0 - dist * lp.w, 0.0, 1.0 );\n"
+		"\t\t\tatten = t * t;\n"
+		"\t\t}\n"
+		"\t\tfloat NdotL = max( dot( coatN, L ), 0.0 );\n"
+		"\t\tif ( NdotL > 0.0001 && atten > 0.001 ) {\n"
+		"\t\t\tvec3 H = SafeNorm( L + V, coatN );\n"
+		"\t\t\tfloat NdotH = max( dot( coatN, H ), 0.0 );\n"
+		"\t\t\tfloat VdotH = max( dot( V, H ), 0.0 );\n"
+		"\t\t\tfloat denom = NdotH * NdotH * ( a2 - 1.0 ) + 1.0;\n"
+		"\t\t\tfloat D = a2 / max( 3.14159265 * denom * denom, 1.0e-5 );\n"
+		"\t\t\tfloat bDenom = NdotH * NdotH * ( ba2 - 1.0 ) + 1.0;\n"
+		"\t\t\tfloat Db = ba2 / max( 3.14159265 * bDenom * bDenom, 1.0e-5 );\n"
+		"\t\t\tfloat Gv = NdotV / ( NdotV * ( 1.0 - k ) + k );\n"
+		"\t\t\tfloat Gl = NdotL / ( NdotL * ( 1.0 - k ) + k );\n"
+		"\t\t\tfloat F = F0 + ( 1.0 - F0 ) * pow( 1.0 - VdotH, 5.0 );\n"
+		"\t\t\tfloat spec = min( ( ( D + Db * 0.28 ) * Gv * Gl * F ) / max( 4.0 * NdotV * NdotL, 0.001 ), 5.0 );\n"
+		"\t\t\tdirectSpec += uLightColor[i].rgb * ( spec * NdotL * atten );\n"
+		"\t\t}\n"
+		"\t}\n"
+		"\tfloat filmMask = smoothstep( 0.16, 0.68, cov );\n"
+		"\tfloat litScale = clamp( preLuma * 2.5, 0.0, 1.25 );\n"
+		"\tfloat fresnelV = F0 + ( 1.0 - F0 ) * pow( 1.0 - NdotV, 4.0 );\n"
+		"\tvec3 envSheen = preLit * ( fresnelV * 0.34 ) * sheen * shadowGate;\n"
+		"\tvec3 coat = ( directSpec * ( shadowGate * litScale * sheen * 0.72 ) + envSheen ) * filmMask;\n"
+		"\tcoat = coat / ( vec3( 1.0 ) + coat * 0.35 );\n"
+		"\tgl_FragColor = vec4( coat, 0.0 );\n"
+		"}\n";
+	if ( !RB_DecalSurface_CompileProgram( "builtin/decal_wet_clearcoat", vsSrc, fsSrc,
+			rbDecalCoatProg, rbDecalCoatVS, rbDecalCoatFS ) ) {
+		return false;
+	}
+	rbDecalCoatLocTex = glGetUniformLocationARB( rbDecalCoatProg, "uDecalTex" );
+	rbDecalCoatLocPreScene = glGetUniformLocationARB( rbDecalCoatProg, "uPreDecalScene" );
+	rbDecalCoatLocStageColor = glGetUniformLocationARB( rbDecalCoatProg, "uStageColor" );
+	rbDecalCoatLocModelRow0 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow0" );
+	rbDecalCoatLocModelRow1 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow1" );
+	rbDecalCoatLocModelRow2 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow2" );
+	rbDecalCoatLocCamFlags = glGetUniformLocationARB( rbDecalCoatProg, "uCameraOriginAndFlags" );
+	rbDecalCoatLocCoatParams = glGetUniformLocationARB( rbDecalCoatProg, "uCoatParams" );
+	rbDecalCoatLocLightPos = glGetUniformLocationARB( rbDecalCoatProg, "uLightPosRadius[0]" );
+	rbDecalCoatLocLightCol = glGetUniformLocationARB( rbDecalCoatProg, "uLightColor[0]" );
+	rbDecalCoatLocPreRect = glGetUniformLocationARB( rbDecalCoatProg, "uPreDecalRect" );
+	rbDecalCoatLocViewport = glGetUniformLocationARB( rbDecalCoatProg, "uViewport" );
+	rbDecalCoatGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureMaskTarget( int width, int height ) {
+	if ( globalImages == NULL || width <= 0 || height <= 0 ) {
+		return false;
+	}
+	if ( rbDecalSurfaceMaskTarget != NULL && rbDecalSurfaceMaskImage != NULL
+			&& rbDecalSurfaceMaskWidth == width && rbDecalSurfaceMaskHeight == height
+			&& rbDecalSurfaceMaskContextGen == tr.glContextGeneration ) {
+		return true;
+	}
+	idImageOpts opts;
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = width;
+	opts.height = height;
+	opts.numLevels = 1;
+	opts.numMSAASamples = 0;
+	opts.isPersistant = true;
+	if ( rbDecalSurfaceMaskImage == NULL || rbDecalSurfaceMaskContextGen != tr.glContextGeneration ) {
+		rbDecalSurfaceMaskImage = globalImages->ScratchImage( "_glDecalSurfaceMask", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	} else {
+		rbDecalSurfaceMaskImage->AllocImage( opts, TF_LINEAR, TR_CLAMP );
+	}
+	if ( rbDecalSurfaceMaskImage == NULL ) {
+		return false;
+	}
+	if ( rbDecalSurfaceMaskTarget == NULL || rbDecalSurfaceMaskContextGen != tr.glContextGeneration ) {
+		if ( rbDecalSurfaceMaskTarget != NULL ) {
+			tr.DestroyRenderTexture( rbDecalSurfaceMaskTarget );
+			rbDecalSurfaceMaskTarget = NULL;
+		}
+		rbDecalSurfaceMaskTarget = tr.CreateRenderTexture( rbDecalSurfaceMaskImage, NULL );
+		if ( rbDecalSurfaceMaskTarget != NULL ) {
+			rbDecalSurfaceMaskTarget->SetDebugLabel( "OpenGL decal surface mask" );
+		}
+	} else if ( rbDecalSurfaceMaskTarget->GetWidth() != width || rbDecalSurfaceMaskTarget->GetHeight() != height ) {
+		if ( !tr.ResizeRenderTexture( rbDecalSurfaceMaskTarget, width, height ) ) {
+			return false;
+		}
+	}
+	if ( rbDecalSurfaceMaskTarget == NULL || !rbDecalSurfaceMaskTarget->EnsureDeviceHandle() ) {
+		return false;
+	}
+	rbDecalSurfaceMaskWidth = width;
+	rbDecalSurfaceMaskHeight = height;
+	rbDecalSurfaceMaskContextGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_RenderMask( drawSurf_t **drawSurfs, int numDrawSurfs, int &outWetBloodCount ) {
+	outWetBloodCount = 0;
+	rbDecalSurfaceMaskValid = false;
+	rbDecalSurfaceMaskView = NULL;
+	const viewDef_t *viewDef = backEnd.viewDef;
+	if ( !glConfig.GLSLProgramAvailable || glConfig.maxTextureImageUnits <= 13
+			|| !R_DecalSurfaceResponseViewEligible( viewDef ) ) {
+		return false;
+	}
+	int reactiveCount = 0;
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const drawSurf_t *ds = drawSurfs[ i ];
+		if ( ds != NULL && ds->material != NULL && ds->material->HasReactiveDecalSurface()
+				&& ds->material->GetSort() < SS_POST_PROCESS && !ds->material->SuppressInSubview() ) {
+			reactiveCount++;
+			if ( ds->material->IsWetDecal() ) {
+				outWetBloodCount++;
+			}
+		}
+	}
+	if ( reactiveCount == 0 ) {
+		return false;
+	}
+	const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	if ( vpW <= 0 || vpH <= 0 ) {
+		return false;
+	}
+	if ( !backEnd.currentDepthCopied ) {
+		RB_CaptureCurrentDepthImage( vpW, vpH );
+	}
+	idImage *depthImg = globalImages != NULL ? globalImages->currentDepthImage : NULL;
+	if ( !backEnd.currentDepthCopied || depthImg == NULL
+			|| depthImg->GetUploadWidth() <= 0 || depthImg->GetUploadHeight() <= 0 ) {
+		return false;
+	}
+	if ( !RB_DecalSurface_EnsureMaskProgram() || !RB_DecalSurface_EnsureMaskTarget( vpW, vpH ) ) {
+		return false;
+	}
+
+	idRenderTexture *prevRT = backEnd.renderTexture;
+	if ( !rbDecalSurfaceMaskTarget->MakeCurrent() ) {
+		return false;
+	}
+	backEnd.renderTexture = rbDecalSurfaceMaskTarget;
+
+	glViewport( 0, 0, vpW, vpH );
+	glScissor( 0, 0, vpW, vpH );
+	glClearColor( 128.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+
+	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_ALPHA_COVERAGE );
+	glDisable( GL_DEPTH_TEST );
+
+	GL_SelectTexture( 1 );
+	depthImg->Bind();
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+	glTexParameteri( GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE );
+	GL_SelectTexture( 0 );
+
+	glUseProgramObjectARB( rbDecalMaskProg );
+	if ( rbDecalMaskLocTex >= 0 ) glUniform1iARB( rbDecalMaskLocTex, 0 );
+	if ( rbDecalMaskLocDepth >= 0 ) glUniform1iARB( rbDecalMaskLocDepth, 1 );
+	const int texW = depthImg->GetUploadWidth();
+	const int texH = depthImg->GetUploadHeight();
+	if ( rbDecalMaskLocDepthRect >= 0 ) {
+		glUniform4fARB( rbDecalMaskLocDepthRect,
+			(float)vpW / (float)texW, (float)vpH / (float)texH,
+			Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW ),
+			Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH ) );
+	}
+	if ( rbDecalMaskLocInvVpSize >= 0 ) {
+		glUniform2fARB( rbDecalMaskLocInvVpSize, 1.0f / (float)vpW, 1.0f / (float)vpH );
+	}
+
+	const float bloodRelief = idMath::ClampFloat( 0.0f, 1.0f, r_decalBloodRelief.GetFloat() );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glEnableClientState( GL_COLOR_ARRAY );
+	backEnd.currentSpace = NULL;
+
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = drawSurfs[ i ];
+		if ( surf == NULL || surf->material == NULL ) {
+			continue;
+		}
+		const idMaterial *shader = surf->material;
+		if ( !shader->HasReactiveDecalSurface() || shader->GetSort() >= SS_POST_PROCESS || shader->SuppressInSubview() ) {
+			continue;
+		}
+		const srfTriangles_t *tri = surf->geo;
+		if ( tri == NULL || tri->numIndexes <= 0 || tri->ambientCache == NULL ) {
+			continue;
+		}
+		if ( surf->space != backEnd.currentSpace ) {
+			glLoadMatrixf( surf->space->modelViewMatrix );
+			backEnd.currentSpace = surf->space;
+		}
+		const bool weaponHack = surf->space != NULL && surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f;
+		if ( weaponHack ) {
+			RB_EnterWeaponDepthHack();
+		} else if ( surf->space != NULL && surf->space->modelDepthHack != 0.0f ) {
+			RB_EnterModelDepthHack( surf->space->modelDepthHack );
+		}
+		if ( rbDecalMaskLocDepthProj >= 0 ) {
+			glUniform4fARB( rbDecalMaskLocDepthProj,
+				viewDef->projectionMatrix[ 10 ], viewDef->projectionMatrix[ 14 ],
+				weaponHack ? 2.0f : 1.0f, 0.0f );
+		}
+		GL_Cull( shader->GetCullType() );
+		const idDrawVert *ac = (const idDrawVert *)vertexCache.Position( tri->ambientCache );
+		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->xyz.ToFloatPtr() );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), ac->st.ToFloatPtr() );
+		glColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), ac->color );
+
+		const float *regs = surf->shaderRegisters;
+		const bool isWet = shader->IsWetDecal();
+		if ( rbDecalMaskLocParams >= 0 ) {
+			glUniform4fARB( rbDecalMaskLocParams, isWet ? 1.0f : -1.0f, isWet ? bloodRelief : 0.0f, 0.0f, 0.0f );
+		}
+
+		for ( int stageNum = 0; stageNum < shader->GetNumStages(); stageNum++ ) {
+			const shaderStage_t *pStage = shader->GetStage( stageNum );
+			if ( regs != NULL && regs[ pStage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const int covMode = R_DecalStageSurfaceCoverageMode( pStage );
+			if ( covMode < 0 || pStage->texture.image == NULL ) {
+				continue;
+			}
+			const bool bakedVertColor = surf->decalColorCache != NULL && stageNum == 0
+				&& pStage->vertexColor != SVC_IGNORE;
+			float sc[ 4 ] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( !bakedVertColor && regs != NULL ) {
+				sc[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 0 ] ] );
+				sc[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 1 ] ] );
+				sc[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 2 ] ] );
+				sc[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 3 ] ] );
+			}
+			int flags = covMode;
+			if ( pStage->vertexColor == SVC_MODULATE ) flags |= 8;
+			else if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) flags |= 16;
+
+			if ( rbDecalMaskLocStageColor >= 0 ) glUniform4fvARB( rbDecalMaskLocStageColor, 1, sc );
+			if ( rbDecalMaskLocFlags >= 0 ) glUniform1fARB( rbDecalMaskLocFlags, (float)flags );
+
+			GL_SelectTexture( 0 );
+			pStage->texture.image->Bind();
+			if ( pStage->texture.hasMatrix && regs != NULL ) {
+				RB_LoadShaderTextureMatrix( regs, &pStage->texture );
+			} else {
+				glMatrixMode( GL_TEXTURE );
+				glLoadIdentity();
+				glMatrixMode( GL_MODELVIEW );
+			}
+			RB_DrawElementsWithCounters( tri );
+		}
+		if ( surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) ) {
+			RB_LeaveDepthHack();
+		}
+	}
+
+	glMatrixMode( GL_TEXTURE );
+	glLoadIdentity();
+	glMatrixMode( GL_MODELVIEW );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 1 );
+	globalImages->BindNull();
+	GL_SelectTexture( 0 );
+	globalImages->BindNull();
+	glEnable( GL_DEPTH_TEST );
+	GL_State( GLS_DEFAULT );
+	GL_Cull( CT_FRONT_SIDED );
+
+	if ( prevRT != NULL ) {
+		prevRT->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+	backEnd.renderTexture = prevRT;
+	glViewport(
+		tr.viewportOffset[ 0 ] + viewDef->viewport.x1,
+		tr.viewportOffset[ 1 ] + viewDef->viewport.y1,
+		vpW, vpH );
+	glScissor(
+		tr.viewportOffset[ 0 ] + viewDef->viewport.x1 + viewDef->scissor.x1,
+		tr.viewportOffset[ 1 ] + viewDef->viewport.y1 + viewDef->scissor.y1,
+		viewDef->scissor.x2 - viewDef->scissor.x1 + 1,
+		viewDef->scissor.y2 - viewDef->scissor.y1 + 1 );
+	backEnd.currentScissor = viewDef->scissor;
+	backEnd.currentSpace = NULL;
+
+	rbDecalSurfaceMaskValid = true;
+	rbDecalSurfaceMaskView = viewDef;
+	rbDecalSurfaceMaskFrame = backEnd.frameCount;
+	return true;
+}
+
+static void RB_DecalSurface_DrawWetClearcoat( drawSurf_t **drawSurfs, int surfEnd ) {
+	const viewDef_t *viewDef = backEnd.viewDef;
+	if ( viewDef == NULL || drawSurfs == NULL || surfEnd <= 0
+			|| !backEnd.currentRenderCopied || globalImages == NULL
+			|| globalImages->currentRenderImage == NULL ) {
+		return;
+	}
+	idImage *preImg = globalImages->currentRenderImage;
+	const int preW = preImg->GetUploadWidth();
+	const int preH = preImg->GetUploadHeight();
+	const int vpX = tr.viewportOffset[ 0 ] + viewDef->viewport.x1;
+	const int vpY = tr.viewportOffset[ 1 ] + viewDef->viewport.y1;
+	const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	if ( preW <= 0 || preH <= 0 || vpW <= 0 || vpH <= 0 || !RB_DecalSurface_EnsureWetClearcoatProgram() ) {
+		return;
+	}
+
+	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_ALPHAMASK );
+	GL_SelectTexture( 1 );
+	preImg->Bind();
+	GL_SelectTexture( 0 );
+
+	glUseProgramObjectARB( rbDecalCoatProg );
+	if ( rbDecalCoatLocTex >= 0 ) glUniform1iARB( rbDecalCoatLocTex, 0 );
+	if ( rbDecalCoatLocPreScene >= 0 ) glUniform1iARB( rbDecalCoatLocPreScene, 1 );
+	if ( rbDecalCoatLocPreRect >= 0 ) {
+		glUniform4fARB( rbDecalCoatLocPreRect,
+			(float)vpW / (float)preW, (float)vpH / (float)preH,
+			Max( 0.0f, ( (float)vpW - 0.5f ) / (float)preW ),
+			Max( 0.0f, ( (float)vpH - 0.5f ) / (float)preH ) );
+	}
+	if ( rbDecalCoatLocViewport >= 0 ) {
+		glUniform4fARB( rbDecalCoatLocViewport,
+			(float)vpX, (float)vpY, 1.0f / (float)vpW, 1.0f / (float)vpH );
+	}
+
+	const float bloodRough = idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() );
+	const float bloodSheen = idMath::ClampFloat( 0.0f, 2.0f, r_decalBloodSheen.GetFloat() );
+	const float bloodRelief = idMath::ClampFloat( 0.0f, 1.0f, r_decalBloodRelief.GetFloat() );
+
+	glEnableClientState( GL_NORMAL_ARRAY );
+	glEnableClientState( GL_COLOR_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE1_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE2_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE0_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+
+	backEnd.currentSpace = NULL;
+	bool drewAny = false;
+
+	for ( int i = 0; i < surfEnd; i++ ) {
+		const drawSurf_t *surf = drawSurfs[ i ];
+		if ( surf == NULL || surf->material == NULL ) {
+			continue;
+		}
+		const idMaterial *shader = surf->material;
+		if ( !shader->IsWetDecal() || shader->GetSort() >= SS_POST_PROCESS || shader->SuppressInSubview() ) {
+			continue;
+		}
+		const srfTriangles_t *tri = surf->geo;
+		if ( tri == NULL || tri->numIndexes <= 0 || tri->ambientCache == NULL ) {
+			continue;
+		}
+		if ( surf->space != backEnd.currentSpace ) {
+			glLoadMatrixf( surf->space->modelViewMatrix );
+			backEnd.currentSpace = surf->space;
+		}
+		if ( surf->space != NULL && surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f ) {
+			RB_EnterWeaponDepthHack();
+		} else if ( surf->space != NULL && surf->space->modelDepthHack != 0.0f ) {
+			RB_EnterModelDepthHack( surf->space->modelDepthHack );
+		}
+		if ( !backEnd.currentScissor.Equals( surf->scissorRect ) && r_useScissor.GetBool() ) {
+			glScissor( vpX + surf->scissorRect.x1, vpY + surf->scissorRect.y1,
+				surf->scissorRect.x2 + 1 - surf->scissorRect.x1,
+				surf->scissorRect.y2 + 1 - surf->scissorRect.y1 );
+			backEnd.currentScissor = surf->scissorRect;
+		}
+		GL_Cull( shader->GetCullType() );
+		if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+		} else {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
+
+		const idDrawVert *ac = (const idDrawVert *)vertexCache.Position( tri->ambientCache );
+		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->xyz.ToFloatPtr() );
+		glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), ac->normal.ToFloatPtr() );
+		glColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), ac->color );
+		glClientActiveTextureARB( GL_TEXTURE0_ARB );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), ac->st.ToFloatPtr() );
+		glClientActiveTextureARB( GL_TEXTURE1_ARB );
+		glTexCoordPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->tangents[ 0 ].ToFloatPtr() );
+		glClientActiveTextureARB( GL_TEXTURE2_ARB );
+		glTexCoordPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->tangents[ 1 ].ToFloatPtr() );
+		glClientActiveTextureARB( GL_TEXTURE0_ARB );
+
+		const float *modelMatrix = surf->space != NULL ? surf->space->modelMatrix : viewDef->worldSpace.modelMatrix;
+		if ( rbDecalCoatLocModelRow0 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow0, modelMatrix[0], modelMatrix[4], modelMatrix[8], modelMatrix[12] );
+		if ( rbDecalCoatLocModelRow1 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow1, modelMatrix[1], modelMatrix[5], modelMatrix[9], modelMatrix[13] );
+		if ( rbDecalCoatLocModelRow2 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow2, modelMatrix[2], modelMatrix[6], modelMatrix[10], modelMatrix[14] );
+
+		idVec3 worldCenter;
+		R_LocalPointToGlobal( modelMatrix, tri->bounds.GetCenter(), worldCenter );
+		float lightPosRadius[ 4 ][ 4 ];
+		float lightColor[ 4 ][ 4 ];
+		const int numLights = R_DecalSurface_CollectWetClearcoatLights( viewDef, worldCenter, lightPosRadius, lightColor );
+		if ( rbDecalCoatLocCoatParams >= 0 ) {
+			glUniform4fARB( rbDecalCoatLocCoatParams, bloodRough, bloodSheen, bloodRelief, (float)numLights );
+		}
+		if ( rbDecalCoatLocLightPos >= 0 ) glUniform4fvARB( rbDecalCoatLocLightPos, 4, &lightPosRadius[ 0 ][ 0 ] );
+		if ( rbDecalCoatLocLightCol >= 0 ) glUniform4fvARB( rbDecalCoatLocLightCol, 4, &lightColor[ 0 ][ 0 ] );
+
+		const float *regs = surf->shaderRegisters;
+		for ( int stageNum = 0; stageNum < shader->GetNumStages(); stageNum++ ) {
+			const shaderStage_t *pStage = shader->GetStage( stageNum );
+			if ( regs != NULL && regs[ pStage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const int covMode = R_DecalStageSurfaceCoverageMode( pStage );
+			if ( covMode < 0 || pStage->texture.image == NULL ) {
+				continue;
+			}
+			const bool bakedVertColor = surf->decalColorCache != NULL && stageNum == 0
+				&& pStage->vertexColor != SVC_IGNORE;
+			float sc[ 4 ] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( !bakedVertColor && regs != NULL ) {
+				sc[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 0 ] ] );
+				sc[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 1 ] ] );
+				sc[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 2 ] ] );
+				sc[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 3 ] ] );
+			}
+			int flags = covMode;
+			if ( pStage->vertexColor == SVC_MODULATE ) flags |= 8;
+			else if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) flags |= 16;
+
+			if ( rbDecalCoatLocStageColor >= 0 ) glUniform4fvARB( rbDecalCoatLocStageColor, 1, sc );
+			if ( rbDecalCoatLocCamFlags >= 0 ) {
+				glUniform4fARB( rbDecalCoatLocCamFlags,
+					viewDef->renderView.vieworg.x, viewDef->renderView.vieworg.y, viewDef->renderView.vieworg.z,
+					(float)flags );
+			}
+			GL_SelectTexture( 0 );
+			pStage->texture.image->Bind();
+			if ( pStage->texture.hasMatrix && regs != NULL ) {
+				RB_LoadShaderTextureMatrix( regs, &pStage->texture );
+			} else {
+				glMatrixMode( GL_TEXTURE );
+				glLoadIdentity();
+				glMatrixMode( GL_MODELVIEW );
+			}
+			RB_DrawElementsWithCounters( tri );
+			drewAny = true;
+		}
+		if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
+		if ( surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) ) {
+			RB_LeaveDepthHack();
+		}
+	}
+
+	glMatrixMode( GL_TEXTURE );
+	glLoadIdentity();
+	glMatrixMode( GL_MODELVIEW );
+	glClientActiveTextureARB( GL_TEXTURE2_ARB );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE1_ARB );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE0_ARB );
+	glDisableClientState( GL_NORMAL_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 1 );
+	globalImages->BindNull();
+	GL_SelectTexture( 0 );
+	globalImages->BindNull();
+	GL_Cull( CT_FRONT_SIDED );
+	GL_State( GLS_DEFAULT );
+	glScissor( vpX + viewDef->scissor.x1, vpY + viewDef->scissor.y1,
+		viewDef->scissor.x2 - viewDef->scissor.x1 + 1,
+		viewDef->scissor.y2 - viewDef->scissor.y1 + 1 );
+	backEnd.currentScissor = viewDef->scissor;
+	backEnd.currentSpace = NULL;
+	if ( drewAny ) {
+		backEnd.currentRenderCopied = false;
+	}
+}
+
 void	RB_STD_DrawView( void ) {
 	drawSurf_t	 **drawSurfs;
 	int			numDrawSurfs;
 
 	RB_LogComment( "---------- RB_STD_DrawView ----------\n" );
+	if ( backEnd.viewDef != NULL && backEnd.viewDef->viewEntitys != NULL
+			&& !backEnd.viewDef->isSubview && !backEnd.viewDef->isXraySubview
+			&& ( backEnd.viewDef->renderFlags & RF_PORTAL_SKY ) == 0 ) {
+		rbDecalSurfaceMaskValid = false;
+		rbDecalSurfaceMaskView = NULL;
+	}
 
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 	RB_GLPBR_BeginView();
@@ -18778,6 +19666,10 @@ void	RB_STD_DrawView( void ) {
 		const int csViewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 		RB_CaptureCurrentDepthImage( csViewportWidth, csViewportHeight );
 	}
+	// REN-26: build screen-space reactive decal surface mask right after depth prepass
+	// when opt-in reactive decals are enabled and present in this view.
+	int wetBloodDecalCount = 0;
+	RB_DecalSurface_RenderMask( drawSurfs, numDrawSurfs, wetBloodDecalCount );
 	RB_DisplaySpecialEffects( backEnd.viewDef->viewEntitys, false );
 
 	// main light renderer
@@ -18836,6 +19728,17 @@ void	RB_STD_DrawView( void ) {
 	// surfaces are held until after fog so additive BSE layers are not painted
 	// over by fog volumes that only owned the opaque scene depth.
 	const int processed = RB_STD_FindPostProcessStart( drawSurfs, numDrawSurfs );
+	// REN-26: capture pre-decal lit scene luminance before pre-fog decals darken
+	// the framebuffer so wet-blood clearcoat highlights stay shadow-accurate.
+	bool wetClearcoatCaptureReady = false;
+	if ( wetBloodDecalCount > 0 && rbDecalSurfaceMaskValid && RB_AutomaticCurrentRenderCaptureAllowed() ) {
+		const int preVpW = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int preVpH = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+		if ( preVpW > 0 && preVpH > 0 ) {
+			RB_CaptureCurrentRenderImage( preVpW, preVpH );
+			wetClearcoatCaptureReady = backEnd.currentRenderCopied;
+		}
+	}
 	const bool ambientLegacySkipped = !sharedWorldAmbientOwned
 		&& R_ModernGLExecutor_LegacyPassCanSkipForView(
 			RENDER_PASS_AMBIENT, backEnd.viewDef );
@@ -18878,6 +19781,12 @@ void	RB_STD_DrawView( void ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_LIGHT_GRID );
 	} else {
 		RB_STD_LightGridIndirect();
+	}
+
+	// REN-26: shadow-gated wet-blood clearcoat specular + meniscus normal relief
+	// on top of pre-fog blood decals (before fog, volumetrics, bloom, and SSR).
+	if ( wetClearcoatCaptureReady ) {
+		RB_DecalSurface_DrawWetClearcoat( drawSurfs, processed );
 	}
 
 	RB_RecordARB2InteractionBypassFramePhase( RENDERER_STARTUP_PHASE_ARB2_INTERACTION_BYPASS_AMBIENT_RESCUE );

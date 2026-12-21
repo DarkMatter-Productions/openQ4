@@ -197,6 +197,7 @@ TOOLTIPS = {
     "settings_contact_shadows": "#str_234360",
     "settings_skin_subsurface": "#str_234362",
     "settings_decal_lit_highlights": "#str_234364",
+    "settings_decal_surface_response": "#str_234366",
     "settings_irradiance": "#str_233101",
     "settings_lightgrid_preload": "#str_233102",
     "settings_bloom": "#str_233103",

@@ -2845,4 +2845,6 @@
 	"#str_234362"	"Adoucit et réchauffe la lumière sur la peau des personnages et les chairs organiques avec une diffusion enveloppante et des bords d'ombre teintés. Prend effet immédiatement."
 	"#str_234363"	"Reflets de décals éclairés"
 	"#str_234364"	"Module les reflets vifs des impacts de balles et du verre fissuré selon l'éclairage de la surface afin qu'ils ne brillent plus dans le noir. Prend effet immédiatement."
+	"#str_234365"	"Décals réactifs"
+	"#str_234366"	"Donne au sang humide un éclat spéculaire et un relief de bord, tandis que les traces de brûlure et la saleté mates atténuent les reflets sous-jacents. Prend effet immédiatement."
 }

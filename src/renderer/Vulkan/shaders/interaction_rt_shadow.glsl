@@ -402,6 +402,7 @@ void main() {
     }
     specularTerm = CelSpecularTerm(specularTerm);
     vec3 specular = specularSample * inter.specularColor.rgb * specularTerm;
+    ApplyDecalSurfaceClassic(diffuse, specular);
 
     float directVis = shadowFactor * RetailParallaxShadow();
     if (sssOn) {

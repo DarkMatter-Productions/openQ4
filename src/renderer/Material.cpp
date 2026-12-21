@@ -4704,6 +4704,26 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		ClearMaterialFlag( MF_SKIN_SUBSURFACE );
 	}
 
+	// Cache reactive decal surface-response class once at parse time (REN-26)
+	// so per-view decal mask and wet clearcoat passes never run string work.
+	const bool isDecalCandidate = ( sort >= SS_DECAL && sort < SS_FAR )
+		|| ( TestMaterialFlag( MF_POLYGONOFFSET ) && coverage == MC_TRANSLUCENT );
+	const bool isOverlayOrSubview = sort == SS_SUBVIEW || sort == SS_PORTAL_SKY
+		|| sort >= SS_NEAREST || suppressInSubview;
+	const openq4::material_lighting::DecalSurfaceClass decalClass =
+		openq4::material_lighting::ClassifyDecalSurfaceResponseSpec(
+			GetName(),
+			isDecalCandidate,
+			( contentFlags & CONTENTS_BLOOD ) != 0,
+			numAmbientStages > 0,
+			isOverlayOrSubview );
+	ClearMaterialFlag( MF_DECAL_WET | MF_DECAL_MATTE );
+	if ( decalClass == openq4::material_lighting::DecalSurfaceClass::WetBlood ) {
+		SetMaterialFlag( MF_DECAL_WET );
+	} else if ( decalClass == openq4::material_lighting::DecalSurfaceClass::MatteGrime ) {
+		SetMaterialFlag( MF_DECAL_MATTE );
+	}
+
 	// add a tiny offset to the sort orders, so that different materials
 	// that have the same sort value will at least sort consistantly, instead
 	// of flickering back and forth

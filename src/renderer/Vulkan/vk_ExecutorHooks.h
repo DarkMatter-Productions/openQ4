@@ -120,7 +120,8 @@ VkDescriptorSetLayout VK_Exec_SingleImageSetLayout( void );
 VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionEffectsSetLayout( void );
-VkDescriptorSet		VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage );
+VkDescriptorSet		VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage, idImage *decalSurfaceImage = NULL );
+idImage *			VK_Exec_ActiveDecalSurfaceMask( const viewDef_t *viewDef );
 VkPipeline			VK_Exec_CreateRTShadowInteractionPipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkShaderModule hdrFragModule,
 							VkPipelineLayout layout, bool transparent, bool pbrBlend );

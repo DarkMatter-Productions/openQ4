@@ -22,9 +22,48 @@ layout(set = 6, binding = 1, std140) uniform InteractionEffectsBlock {
     vec4 csParams0;     // x = strength (0 = disabled), y = length, z = thickness, w = steps
     vec4 csParams1;     // x = softness, y = bias, z = invFadeDist, w = unused
     vec4 sssParams;     // x = strength (0 = disabled), y = wrap, z = scatter, w = shadowTint
+    vec4 decalParams;   // x = enabled (>0.5), y = matteRoughness, z = matteSpecDamp, w = bloodRoughness
 } fx;
 
 layout(set = 6, binding = 2) uniform sampler2D sceneDepthMap;
+layout(set = 6, binding = 3) uniform sampler2D decalSurfaceMap;
+
+bool DecalSurfaceActive() {
+    return fx.decalParams.x > 0.5;
+}
+
+// Returns vec2(wet, matte) in [0, 1] at the current framebuffer pixel;
+// exact vec2(0.0) when disabled or outside reactive decals.
+vec2 SampleDecalSurfaceClass() {
+    if (fx.decalParams.x <= 0.5) {
+        return vec2(0.0);
+    }
+    ivec2 sz = textureSize(decalSurfaceMap, 0);
+    if (sz.x <= 1 || sz.y <= 1) {
+        return vec2(0.0);
+    }
+    ivec2 coord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), sz - ivec2(1));
+    vec4 m = texelFetch(decalSurfaceMap, coord, 0);
+    if (m.a <= 0.004) {
+        return vec2(0.0);
+    }
+    float signedClass = (m.r - (128.0 / 255.0)) * (255.0 / 127.0);
+    return vec2(clamp(signedClass, 0.0, 1.0), clamp(-signedClass, 0.0, 1.0));
+}
+
+void ApplyDecalSurfaceClassic(inout vec3 diffuse, inout vec3 specular) {
+    if (fx.decalParams.x <= 0.5) {
+        return;
+    }
+    vec2 wm = SampleDecalSurfaceClass();
+    if (wm.y > 0.001) {
+        specular *= (1.0 - wm.y * clamp(fx.decalParams.z, 0.0, 1.0));
+    }
+    if (wm.x > 0.001) {
+        specular *= (1.0 - wm.x * 0.70);
+        diffuse *= mix(1.0, 0.92, wm.x);
+    }
+}
 
 bool SkinSubsurfaceActive() {
     return fx.sssParams.x > 0.001;
