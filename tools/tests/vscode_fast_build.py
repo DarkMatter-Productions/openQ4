@@ -103,11 +103,33 @@ def validate_wrapper() -> None:
         "cleanup_windows_stage_target(install_dir)",
         "fast-build Windows stale-runtime cleanup",
     )
+    require(
+        stager,
+        "stop_windows_runtime_processes(install_dir)",
+        "fast-build Windows scoped openQ4 shutdown",
+    )
+    require(
+        stager,
+        "OPENQ4_INSTALL_CLOSE_RUNNING",
+        "fast-build opt-out for closing running openQ4 processes",
+    )
+    require(
+        stager,
+        "format_windows_permission_error",
+        "fast-build actionable lock error reporting",
+    )
     require(stager, '"renderer-gl_*.dll"', "fast install renderer staging")
     require(stager, '"--temporary-runtime"', "isolated compatibility runtime staging")
     require(stager, 'source_root / ".tmp" / "stock-runtime"', "temporary runtime containment")
     require(stager, "*OPENQ4_PACK_NAMES,", "fast install stages every table pack")
     reject(stager, '"*.lib",\n    "pak0.pk4"', "fast install must not copy linker artifacts as runtime content")
+
+    pak_helper = read("tools/build/openq4_pak.py")
+    require(
+        pak_helper,
+        "replace_file_with_retry",
+        "shared Windows transient file-lock replace retry",
+    )
 
     windows_runtime = read("tools/build/windows_runtime.py")
     require(

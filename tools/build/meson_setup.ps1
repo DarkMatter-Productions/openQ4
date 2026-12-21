@@ -543,7 +543,10 @@ function Stop-openQ4RuntimeProcesses {
         "openQ4-client_arm64",
         "openQ4-ded_x64",
         "openQ4-ded_x86",
-        "openQ4-ded_arm64"
+        "openQ4-ded_arm64",
+        "openQ4-updater_x64",
+        "openQ4-updater_x86",
+        "openQ4-updater_arm64"
     )
 
     $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue | Where-Object {

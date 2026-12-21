@@ -287,6 +287,437 @@ def validate_identical_copy_takes_newer_source_timestamp() -> None:
         raise AssertionError("copy_file_if_changed moved an identical copy's timestamp backwards")
 
 
+def _make_win_permission_error(winerror: int, filename: Path | None = None, filename2: Path | None = None) -> PermissionError:
+    err = PermissionError(13, f"WinError {winerror}", str(filename) if filename else None)
+    err.winerror = winerror
+    if filename2 is not None:
+        err.filename2 = str(filename2)
+    return err
+
+
+def validate_windows_file_replace_retry_and_cleanup() -> None:
+    retry_root = WORK / "windows-retry"
+    src = retry_root / "new.tmp"
+    dst = retry_root / "target.exe"
+    write_file(src, b"updated\n")
+    write_file(dst, b"old\n")
+
+    # Recovers from transient WinError 5 (Access denied) and WinError 32 (Sharing violation).
+    sleeps: list[float] = []
+    attempts = {"count": 0}
+
+    def flaky_replace(from_path: Path, to_path: Path) -> None:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise _make_win_permission_error(5, from_path, to_path)
+        if attempts["count"] == 2:
+            raise _make_win_permission_error(32, from_path, to_path)
+        os.replace(from_path, to_path)
+
+    OPENQ4_PAK.replace_file_with_retry(
+        src,
+        dst,
+        retry_delays=(0.01, 0.02, 0.03),
+        sleep_fn=sleeps.append,
+        replace_fn=flaky_replace,
+        windows_host=True,
+    )
+    if attempts["count"] != 3 or sleeps != [0.01, 0.02] or dst.read_bytes() != b"updated\n":
+        raise AssertionError(
+            f"replace_file_with_retry did not recover cleanly: attempts={attempts['count']}, sleeps={sleeps}"
+        )
+
+    # Persistent locks still surface PermissionError after exhausting retries.
+    sleeps.clear()
+    persistent_attempts = {"count": 0}
+
+    def always_locked(from_path: Path, to_path: Path) -> None:
+        persistent_attempts["count"] += 1
+        raise _make_win_permission_error(5, from_path, to_path)
+
+    try:
+        OPENQ4_PAK.replace_file_with_retry(
+            src,
+            dst,
+            retry_delays=(0.01, 0.02),
+            sleep_fn=sleeps.append,
+            replace_fn=always_locked,
+            windows_host=True,
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("replace_file_with_retry suppressed a persistent lock")
+    if persistent_attempts["count"] != 3 or sleeps != [0.01, 0.02]:
+        raise AssertionError(
+            f"unexpected retry count on persistent lock: attempts={persistent_attempts['count']}, sleeps={sleeps}"
+        )
+
+    # POSIX hosts do not retry PermissionError.
+    sleeps.clear()
+    posix_attempts = {"count": 0}
+
+    def posix_denied(from_path: Path, to_path: Path) -> None:
+        posix_attempts["count"] += 1
+        raise PermissionError(13, "Permission denied", str(to_path))
+
+    try:
+        OPENQ4_PAK.replace_file_with_retry(
+            src,
+            dst,
+            retry_delays=(0.01, 0.02),
+            sleep_fn=sleeps.append,
+            replace_fn=posix_denied,
+            windows_host=False,
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("replace_file_with_retry suppressed a POSIX PermissionError")
+    if posix_attempts["count"] != 1 or sleeps:
+        raise AssertionError(f"replace_file_with_retry retried on non-Windows host: {posix_attempts['count']}")
+
+    # Non-transient Windows PermissionError codes are not retried.
+    sleeps.clear()
+    non_transient_attempts = {"count": 0}
+
+    def privilege_error(from_path: Path, to_path: Path) -> None:
+        non_transient_attempts["count"] += 1
+        raise _make_win_permission_error(1314, from_path, to_path)
+
+    try:
+        OPENQ4_PAK.replace_file_with_retry(
+            src,
+            dst,
+            retry_delays=(0.01, 0.02),
+            sleep_fn=sleeps.append,
+            replace_fn=privilege_error,
+            windows_host=True,
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("replace_file_with_retry suppressed WinError 1314")
+    if non_transient_attempts["count"] != 1 or sleeps:
+        raise AssertionError("replace_file_with_retry retried a non-transient WinError")
+
+    # unlink_file_with_retry recovers from transient sharing locks.
+    sleeps.clear()
+    victim = retry_root / "victim.tmp"
+    write_file(victim, b"temp\n")
+    unlink_attempts = {"count": 0}
+
+    def flaky_unlink(path: Path) -> None:
+        unlink_attempts["count"] += 1
+        if unlink_attempts["count"] == 1:
+            raise _make_win_permission_error(32, path)
+        os.unlink(path)
+
+    OPENQ4_PAK.unlink_file_with_retry(
+        victim,
+        retry_delays=(0.01, 0.02),
+        sleep_fn=sleeps.append,
+        unlink_fn=flaky_unlink,
+        windows_host=True,
+    )
+    if unlink_attempts["count"] != 2 or sleeps != [0.01] or victim.exists():
+        raise AssertionError("unlink_file_with_retry did not recover from transient lock")
+
+    # On Windows, copy_file_if_changed replaces a read-only destination cleanly.
+    if os.name == "nt":
+        ro_source = retry_root / "ro-source.bin"
+        ro_dest = retry_root / "ro-dest.bin"
+        write_file(ro_source, b"fresh-bytes\n")
+        write_file(ro_dest, b"stale-bytes\n")
+        os.chmod(ro_dest, stat.S_IREAD)
+        try:
+            copied = OPENQ4_PAK.copy_file_if_changed(ro_source, ro_dest)
+            if not copied or ro_dest.read_bytes() != b"fresh-bytes\n":
+                raise AssertionError("copy_file_if_changed failed to replace a read-only Windows destination")
+        finally:
+            if ro_dest.exists():
+                os.chmod(ro_dest, stat.S_IREAD | stat.S_IWRITE)
+
+
+def validate_fast_stage_windows_process_shutdown_and_lock_handling() -> None:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    class FakeProcess:
+        def __init__(
+            self,
+            pid: int,
+            name: str,
+            executable_path: str | None,
+            *,
+            exit_on_close: bool = False,
+            throw_on_close: bool = False,
+            throw_on_kill: bool = False,
+            exit_before_kill: bool = False,
+            unreadable_path: bool = False,
+            on_close=None,
+        ) -> None:
+            self.pid = pid
+            self.name = name
+            self._executable_path = executable_path
+            self._unreadable_path = unreadable_path
+            self._exit_on_close = exit_on_close
+            self._throw_on_close = throw_on_close
+            self._throw_on_kill = throw_on_kill
+            self._exit_before_kill = exit_before_kill
+            self._on_close = on_close
+            self.exited = False
+            self.closed_window = False
+            self.killed = False
+            self.handle_closed = False
+
+        @property
+        def executable_path(self) -> str | None:
+            if self._unreadable_path:
+                raise OSError("Cannot inspect process")
+            return self._executable_path
+
+        def request_close(self) -> None:
+            self.closed_window = True
+            if self._on_close is not None:
+                self._on_close()
+            if self._throw_on_close:
+                raise OSError("Window close refused")
+            if self._exit_on_close:
+                self.exited = True
+
+        def has_exited(self) -> bool:
+            return self.exited
+
+        def wait_for_exit(self, _timeout_ms: int) -> bool:
+            return self.exited
+
+        def terminate(self) -> None:
+            if self._exit_before_kill:
+                self.exited = True
+                raise OSError("Already exited")
+            if self._throw_on_kill:
+                raise PermissionError("Access denied")
+            self.killed = True
+            self.exited = True
+
+        def close(self) -> None:
+            self.handle_closed = True
+
+    root = WORK / "fast-stage-proc-isolation"
+    install = (root / ".install").resolve()
+    install.mkdir(parents=True, exist_ok=True)
+
+    # 1. Empty selection.
+    if WINDOWS_RUNTIME.stop_windows_runtime_processes(install, process_enumerator=lambda: []):
+        raise AssertionError("Empty selection should report no stopped processes")
+
+    # 2. Strict directory scoping + single enumeration + handle cleanup.
+    lookups = {"count": 0}
+    late = FakeProcess(207, "openQ4-client_x64", str(install / "openQ4-client_x64.exe"))
+    pool: list[FakeProcess] = []
+    own = FakeProcess(
+        201,
+        "openQ4-client_x64",
+        str(install / "openQ4-client_x64.exe"),
+        on_close=lambda: pool.append(late),
+    )
+    foreign = FakeProcess(202, "openQ4-client_x64", str(root / "other-worktree" / ".install" / "openQ4-client_x64.exe"))
+    prefix = FakeProcess(203, "openQ4-client_x64", str(root / ".install-other" / "openQ4-client_x64.exe"))
+    nested = FakeProcess(204, "openQ4-client_x64", str(install / "comparison" / "openQ4-client_x64.exe"))
+    empty = FakeProcess(205, "openQ4-client_x64", "")
+    unreadable = FakeProcess(206, "openQ4-client_x64", None, unreadable_path=True)
+    pool.extend([own, foreign, prefix, nested, empty, unreadable])
+
+    def enumerate_pool():
+        lookups["count"] += 1
+        return list(pool)
+
+    stopped = WINDOWS_RUNTIME.stop_windows_runtime_processes(
+        Path(str(install) + os.sep),
+        process_enumerator=enumerate_pool,
+        graceful_timeout_ms=0,
+    )
+    if stopped != ["openQ4-client_x64"]:
+        raise AssertionError(f"Unexpected stopped process list: {stopped}")
+    if lookups["count"] != 1 or not (own.closed_window and own.killed):
+        raise AssertionError("Scoped shutdown did not stop exact target in a single lookup")
+    for untouched in (foreign, prefix, nested, empty, unreadable, late):
+        if untouched.closed_window or untouched.killed:
+            raise AssertionError(f"Unselected process {untouched.pid} was touched")
+    for candidate in (own, foreign, prefix, nested, empty, unreadable):
+        if not candidate.handle_closed:
+            raise AssertionError(f"Process handle {candidate.pid} was leaked")
+
+    # 3. Case-insensitive path match + graceful exit skips force terminate.
+    graceful = FakeProcess(
+        301,
+        "openQ4-client_x64",
+        str(install / "openQ4-client_x64.exe").upper(),
+        exit_on_close=True,
+    )
+    stopped = WINDOWS_RUNTIME.stop_windows_runtime_processes(
+        install, process_enumerator=lambda: [graceful], graceful_timeout_ms=0
+    )
+    if stopped != ["openQ4-client_x64"] or not graceful.closed_window or graceful.killed:
+        raise AssertionError("Gracefully exited process should not be force-terminated")
+
+    # 4. Close refusal falls back to scoped terminate.
+    refuse_close = FakeProcess(
+        302,
+        "openQ4-ded_x64",
+        str(install / "openQ4-ded_x64.exe"),
+        throw_on_close=True,
+    )
+    WINDOWS_RUNTIME.stop_windows_runtime_processes(
+        install, process_enumerator=lambda: [refuse_close], graceful_timeout_ms=0
+    )
+    if not refuse_close.killed:
+        raise AssertionError("Close refusal did not fall back to terminate")
+
+    # 5. Concurrent exit right before terminate is harmless.
+    raced = FakeProcess(
+        303,
+        "openQ4-updater_x64",
+        str(install / "openQ4-updater_x64.exe"),
+        exit_before_kill=True,
+    )
+    WINDOWS_RUNTIME.stop_windows_runtime_processes(
+        install, process_enumerator=lambda: [raced], graceful_timeout_ms=0
+    )
+
+    # 6. Failure to stop a still-live process propagates RuntimeError.
+    unkillable = FakeProcess(
+        304,
+        "openQ4-client_x64",
+        str(install / "openQ4-client_x64.exe"),
+        throw_on_kill=True,
+    )
+    expect_runtime_error(
+        lambda: WINDOWS_RUNTIME.stop_windows_runtime_processes(
+            install, process_enumerator=lambda: [unkillable], graceful_timeout_ms=0
+        ),
+        "Failed to stop openQ4 in",
+        "unkillable openQ4 process propagation",
+    )
+
+    # 7. Permission error formatting includes locking holders when identified.
+    sample_err = _make_win_permission_error(5, install / "openQ4-client_x64.exe.tmp", install / "openQ4-client_x64.exe")
+    with_holder = WINDOWS_RUNTIME.format_windows_permission_error(
+        install / "openQ4-client_x64.exe",
+        sample_err,
+        locker_finder=lambda _path: [(4242, "openQ4-client_x64.exe")],
+    )
+    if "openQ4-client_x64.exe (PID 4242)" not in with_holder:
+        raise AssertionError(f"Lock diagnostic omitted locking process: {with_holder}")
+    without_holder = WINDOWS_RUNTIME.format_windows_permission_error(
+        install / "openQ4-client_x64.exe",
+        sample_err,
+        locker_finder=lambda _path: [],
+    )
+    if "cannot replace" not in without_holder or "antivirus" not in without_holder:
+        raise AssertionError(f"Fallback lock diagnostic missing guidance: {without_holder}")
+
+    # 8. stage_fast_install.main respects OPENQ4_INSTALL_CLOSE_RUNNING=0, formats locks cleanly,
+    #    and retries once when a newly-started openQ4 process is stopped.
+    stage_repo = root / "stage-repo"
+    stage_build = stage_repo / "builddir"
+    stage_install = stage_repo / ".install"
+    client_name = FAST_STAGE_HOST_FIXTURES[sys.platform][0]
+    write_file(stage_build / client_name, b"client-v2\n")
+    write_file(stage_install / client_name, b"client-v1\n")
+
+    saved_stop = FAST_STAGE.stop_windows_runtime_processes
+    saved_copy = FAST_STAGE.copy_if_changed
+    saved_is_win = FAST_STAGE.is_windows_host
+    saved_fmt = FAST_STAGE.format_windows_permission_error
+    saved_env_close = os.environ.get("OPENQ4_INSTALL_CLOSE_RUNNING")
+    saved_env_retry = os.environ.get("OPENQ4_INSTALL_RETRY_ON_FAILURE")
+    try:
+        stop_calls: list[Path] = []
+        FAST_STAGE.is_windows_host = lambda: True
+        FAST_STAGE.stop_windows_runtime_processes = lambda path: (stop_calls.append(path), [])[1]
+        FAST_STAGE.format_windows_permission_error = (
+            lambda dest, exc: f"cannot replace '{dest}' ({exc}); file is in use by stub (PID 999)."
+        )
+
+        def fail_copy(source: Path, destination: Path) -> bool:
+            raise _make_win_permission_error(5, destination.with_suffix(".tmp"), destination)
+
+        FAST_STAGE.copy_if_changed = fail_copy
+        os.environ["OPENQ4_INSTALL_CLOSE_RUNNING"] = "0"
+        os.environ.pop("OPENQ4_INSTALL_RETRY_ON_FAILURE", None)
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf):
+            rc = FAST_STAGE.main(
+                [
+                    "stage_fast_install.py",
+                    "--source-root",
+                    str(stage_repo),
+                    "--build-dir",
+                    str(stage_build),
+                    "--install-dir",
+                    str(stage_install),
+                ]
+            )
+        if rc != 1 or stop_calls:
+            raise AssertionError(
+                f"OPENQ4_INSTALL_CLOSE_RUNNING=0 failed contract: rc={rc}, stop_calls={stop_calls}"
+            )
+        err_text = stderr_buf.getvalue()
+        if "error: cannot replace" not in err_text or "Traceback" in err_text:
+            raise AssertionError(f"Expected clean lock error without traceback, got: {err_text!r}")
+
+        # With OPENQ4_INSTALL_CLOSE_RUNNING enabled, a lock triggers one retry if a process is stopped.
+        os.environ["OPENQ4_INSTALL_CLOSE_RUNNING"] = "1"
+        stop_calls.clear()
+        copy_calls = {"count": 0}
+
+        def stop_on_second(path: Path) -> list[str]:
+            stop_calls.append(path)
+            return ["openQ4-client_x64"] if len(stop_calls) == 2 else []
+
+        def fail_then_succeed(source: Path, destination: Path) -> bool:
+            copy_calls["count"] += 1
+            if copy_calls["count"] == 1:
+                raise _make_win_permission_error(5, destination.with_suffix(".tmp"), destination)
+            return saved_copy(source, destination)
+
+        FAST_STAGE.stop_windows_runtime_processes = stop_on_second
+        FAST_STAGE.copy_if_changed = fail_then_succeed
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            rc = FAST_STAGE.main(
+                [
+                    "stage_fast_install.py",
+                    "--source-root",
+                    str(stage_repo),
+                    "--build-dir",
+                    str(stage_build),
+                    "--install-dir",
+                    str(stage_install),
+                ]
+            )
+        if rc != 0 or len(stop_calls) != 2 or (stage_install / client_name).read_bytes() != b"client-v2\n":
+            raise AssertionError(
+                f"Fast staging retry after late openQ4 process failed: rc={rc}, stop_calls={len(stop_calls)}, err={stderr_buf.getvalue()}"
+            )
+    finally:
+        FAST_STAGE.stop_windows_runtime_processes = saved_stop
+        FAST_STAGE.copy_if_changed = saved_copy
+        FAST_STAGE.is_windows_host = saved_is_win
+        FAST_STAGE.format_windows_permission_error = saved_fmt
+        if saved_env_close is None:
+            os.environ.pop("OPENQ4_INSTALL_CLOSE_RUNNING", None)
+        else:
+            os.environ["OPENQ4_INSTALL_CLOSE_RUNNING"] = saved_env_close
+        if saved_env_retry is None:
+            os.environ.pop("OPENQ4_INSTALL_RETRY_ON_FAILURE", None)
+        else:
+            os.environ["OPENQ4_INSTALL_RETRY_ON_FAILURE"] = saved_env_retry
+
+
 def validate_pk4_replace_helper_does_not_preserve_destination_symlink() -> None:
     source = WORK / "replace" / "source.pk4.tmp"
     destination = WORK / "replace" / "pak0.pk4"
@@ -1641,6 +2072,7 @@ def main() -> None:
         validate_pk4_archive_member_guards()
         validate_copy_helpers_do_not_follow_destination_symlinks()
         validate_identical_copy_takes_newer_source_timestamp()
+        validate_windows_file_replace_retry_and_cleanup()
         validate_pk4_replace_helper_does_not_preserve_destination_symlink()
         validate_generated_text_writers_do_not_follow_symlinks()
         validate_legacy_build_pak0_copy_does_not_follow_symlink()
@@ -1648,6 +2080,7 @@ def main() -> None:
         validate_list_sources_guards()
         validate_fast_stage_guards_and_copy()
         validate_fast_stage_cross_platform_policy()
+        validate_fast_stage_windows_process_shutdown_and_lock_handling()
         validate_stale_content_prune_symlink_handling()
         validate_package_name_and_copy_guards()
         validate_game_layer_packaging()

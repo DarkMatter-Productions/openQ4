@@ -3,18 +3,27 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import stat
 import struct
+import time
 from pathlib import Path
 
 from game_layer import GAME_MODULE_STEM, PACKAGED_LAYER_GAME_DIRS, RETIRED_GAME_MODULE_STEMS
-from openq4_pak import OPENQ4_PACK_NAMES, copy_file_if_changed
+from openq4_pak import OPENQ4_PACK_NAMES, copy_file_if_changed, unlink_file_with_retry
 
 
 PRODUCT_NAME = "openQ4"
 GAME_DIR_NAME = "baseoq4"
+WINDOWS_RUNTIME_PROCESS_NAMES = frozenset(
+    {
+        f"{PRODUCT_NAME.lower()}-{role}_{arch}.exe"
+        for role in ("client", "ded", "updater")
+        for arch in ("x64", "x86", "arm64")
+    }
+)
 OPENAL_RUNTIME_OVERRIDES = {
     "x64": [Path("src/external/openal-soft/bin/win64/OpenAL32.dll")],
     "x86": [Path("src/external/openal-soft/bin/win32/OpenAL32.dll")],
@@ -106,6 +115,382 @@ class RuntimeFlavor:
 
 def is_windows_host() -> bool:
     return os.name == "nt"
+
+
+def _normalize_windows_directory(path: str | Path) -> str:
+    raw = str(path)
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    normalized = os.path.normpath(os.path.abspath(raw))
+    return os.path.normcase(normalized).lower().rstrip("\\/")
+
+
+class _Win32RuntimeProcess:
+    """Scoped handle to a Windows process inspected before shutdown."""
+
+    def __init__(self, pid: int, name: str, executable_path: str | None, handle: int, can_terminate: bool):
+        self.pid = pid
+        self.name = name
+        self.executable_path = executable_path
+        self._handle = handle
+        self._can_terminate = can_terminate
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    def request_close(self) -> None:
+        from ctypes import wintypes
+
+        wm_close = 0x0010
+        gw_owner = 4
+        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        self._user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+        self._user32.EnumWindows.restype = wintypes.BOOL
+        self._user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self._user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self._user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        self._user32.GetWindow.restype = wintypes.HWND
+        self._user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        self._user32.PostMessageW.restype = wintypes.BOOL
+
+        target_pid = self.pid
+
+        def _enum_callback(hwnd: int, _lparam: int) -> bool:
+            window_pid = wintypes.DWORD(0)
+            self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
+            if window_pid.value == target_pid and not self._user32.GetWindow(hwnd, gw_owner):
+                self._user32.PostMessageW(hwnd, wm_close, 0, 0)
+            return True
+
+        self._user32.EnumWindows(enum_proc_type(_enum_callback), 0)
+
+    def has_exited(self) -> bool:
+        return self.wait_for_exit(0)
+
+    def wait_for_exit(self, timeout_ms: int) -> bool:
+        from ctypes import wintypes
+
+        wait_object_0 = 0x00000000
+        self._kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self._kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        return self._kernel32.WaitForSingleObject(self._handle, max(0, int(timeout_ms))) == wait_object_0
+
+    def terminate(self) -> None:
+        from ctypes import wintypes
+
+        if not self._can_terminate:
+            raise PermissionError("Access denied")
+        self._kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self._kernel32.TerminateProcess.restype = wintypes.BOOL
+        if not self._kernel32.TerminateProcess(self._handle, 1):
+            err = ctypes.get_last_error()
+            raise ctypes.WinError(err)
+
+    def close(self) -> None:
+        from ctypes import wintypes
+
+        if self._handle:
+            self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self._kernel32.CloseHandle.restype = wintypes.BOOL
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = 0
+
+
+def _query_process_image_path(kernel32: object, handle: int) -> str | None:
+    from ctypes import wintypes
+
+    error_insufficient_buffer = 122
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+    buffer_chars = 1024
+    while buffer_chars <= 32768:
+        buf = ctypes.create_unicode_buffer(buffer_chars)
+        size = wintypes.DWORD(buffer_chars)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value or None
+        if ctypes.get_last_error() != error_insufficient_buffer:
+            return None
+        buffer_chars *= 2
+    return None
+
+
+def _enumerate_windows_runtime_processes() -> list[_Win32RuntimeProcess]:
+    from ctypes import wintypes
+
+    th32cs_snapprocess = 0x00000002
+    invalid_handle_value = ctypes.c_void_p(-1).value
+    process_terminate = 0x0001
+    process_query_limited_information = 0x1000
+    synchronize = 0x00100000
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+    if not snapshot or snapshot == invalid_handle_value:
+        return []
+
+    current_pid = os.getpid()
+    records: list[_Win32RuntimeProcess] = []
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        has_entry = bool(kernel32.Process32FirstW(snapshot, ctypes.byref(entry)))
+        while has_entry:
+            exe_name = entry.szExeFile
+            pid = int(entry.th32ProcessID)
+            if pid not in (0, current_pid) and exe_name.lower() in WINDOWS_RUNTIME_PROCESS_NAMES:
+                can_terminate = True
+                handle = kernel32.OpenProcess(
+                    process_query_limited_information | process_terminate | synchronize,
+                    False,
+                    pid,
+                )
+                if not handle:
+                    can_terminate = False
+                    handle = kernel32.OpenProcess(
+                        process_query_limited_information | synchronize,
+                        False,
+                        pid,
+                    )
+                if handle:
+                    exe_path = _query_process_image_path(kernel32, handle)
+                    if exe_path:
+                        records.append(
+                            _Win32RuntimeProcess(
+                                pid=pid,
+                                name=Path(exe_name).stem,
+                                executable_path=exe_path,
+                                handle=handle,
+                                can_terminate=can_terminate,
+                            )
+                        )
+                    else:
+                        kernel32.CloseHandle(handle)
+            has_entry = bool(kernel32.Process32NextW(snapshot, ctypes.byref(entry)))
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+    return records
+
+
+def stop_windows_runtime_processes(
+    install_root: Path,
+    *,
+    process_enumerator=None,
+    graceful_timeout_ms: int = 500,
+    kill_timeout_ms: int = 5000,
+) -> list[str]:
+    """Stop openQ4 processes running directly from install_root.
+
+    Matches meson_setup.ps1's isolation contract: only openQ4 executables whose
+    full image path resolves directly inside install_root are touched, unreadable
+    paths are skipped, and the selected process handles are retained rather than
+    re-queried by name.
+    """
+    if process_enumerator is None and not is_windows_host():
+        return []
+
+    target_directory = str(Path(install_root).resolve()).rstrip("\\/")
+    target_norm = _normalize_windows_directory(target_directory)
+    enumerator = process_enumerator if process_enumerator is not None else _enumerate_windows_runtime_processes
+    candidates = list(enumerator())
+    selected = []
+
+    try:
+        for proc in candidates:
+            try:
+                exe_path = proc.executable_path
+            except Exception:
+                proc.close()
+                continue
+            if not isinstance(exe_path, str) or not exe_path.strip():
+                proc.close()
+                continue
+            # Require an exact parent-directory match so other checkouts,
+            # prefix-similar directories, and nested runtimes stay untouched.
+            if _normalize_windows_directory(os.path.dirname(exe_path)) != target_norm:
+                proc.close()
+                continue
+            selected.append(proc)
+
+        if not selected:
+            return []
+
+        for proc in selected:
+            try:
+                proc.request_close()
+            except Exception:
+                # Ignore close-window failures and fall back to force stop below.
+                pass
+
+        deadline = time.monotonic() + (max(0, graceful_timeout_ms) / 1000.0)
+        for proc in selected:
+            if not proc.has_exited():
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                proc.wait_for_exit(remaining_ms)
+
+        for proc in selected:
+            try:
+                if not proc.has_exited():
+                    proc.terminate()
+                    if not proc.wait_for_exit(kill_timeout_ms):
+                        raise OSError(f"Process {proc.pid} did not exit.")
+            except Exception as exc:
+                if not proc.has_exited():
+                    raise RuntimeError(
+                        f"Failed to stop openQ4 in '{target_directory}'. "
+                        f"Close it manually and retry staging. Details: {exc}"
+                    ) from exc
+
+        return [proc.name for proc in selected]
+    finally:
+        for proc in candidates:
+            try:
+                proc.close()
+            except Exception:
+                pass
+
+
+def find_windows_locking_processes(path: Path) -> list[tuple[int, str]]:
+    """Query Windows Restart Manager for processes holding a lock on path."""
+    if not is_windows_host():
+        return []
+    try:
+        from ctypes import wintypes
+
+        error_more_data = 234
+        rstrtmgr = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+
+        class _RM_UNIQUE_PROCESS(ctypes.Structure):
+            _fields_ = [
+                ("dwProcessId", wintypes.DWORD),
+                ("ProcessStartTime", wintypes.FILETIME),
+            ]
+
+        class _RM_PROCESS_INFO(ctypes.Structure):
+            _fields_ = [
+                ("Process", _RM_UNIQUE_PROCESS),
+                ("strAppName", wintypes.WCHAR * 256),
+                ("strServiceShortName", wintypes.WCHAR * 64),
+                ("ApplicationType", wintypes.DWORD),
+                ("AppStatus", wintypes.ULONG),
+                ("TSSessionId", wintypes.DWORD),
+                ("bRestartable", wintypes.BOOL),
+            ]
+
+        rstrtmgr.RmStartSession.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, wintypes.LPWSTR]
+        rstrtmgr.RmStartSession.restype = wintypes.DWORD
+        rstrtmgr.RmRegisterResources.argtypes = [
+            wintypes.DWORD,
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.LPCWSTR),
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+            ctypes.c_void_p,
+        ]
+        rstrtmgr.RmRegisterResources.restype = wintypes.DWORD
+        rstrtmgr.RmGetList.argtypes = [
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(_RM_PROCESS_INFO),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        rstrtmgr.RmGetList.restype = wintypes.DWORD
+        rstrtmgr.RmEndSession.argtypes = [wintypes.DWORD]
+        rstrtmgr.RmEndSession.restype = wintypes.DWORD
+
+        session = wintypes.DWORD(0)
+        session_key = ctypes.create_unicode_buffer(64)
+        if rstrtmgr.RmStartSession(ctypes.byref(session), 0, session_key) != 0:
+            return []
+        try:
+            resources = (wintypes.LPCWSTR * 1)(str(path))
+            if rstrtmgr.RmRegisterResources(session, 1, resources, 0, None, 0, None) != 0:
+                return []
+            needed = wintypes.UINT(0)
+            count = wintypes.UINT(0)
+            reasons = wintypes.DWORD(0)
+            rc = rstrtmgr.RmGetList(session, ctypes.byref(needed), ctypes.byref(count), None, ctypes.byref(reasons))
+            for _ in range(4):
+                if rc == 0 and needed.value == 0:
+                    return []
+                if rc != error_more_data or needed.value == 0:
+                    return []
+                entries = (_RM_PROCESS_INFO * needed.value)()
+                count = wintypes.UINT(needed.value)
+                rc = rstrtmgr.RmGetList(
+                    session, ctypes.byref(needed), ctypes.byref(count), entries, ctypes.byref(reasons)
+                )
+                if rc == 0:
+                    holders: dict[int, str] = {}
+                    for index in range(count.value):
+                        pid = int(entries[index].Process.dwProcessId)
+                        label = (
+                            entries[index].strAppName.strip()
+                            or entries[index].strServiceShortName.strip()
+                            or "unknown process"
+                        )
+                        holders[pid] = label
+                    return sorted(holders.items())
+            return []
+        finally:
+            rstrtmgr.RmEndSession(session)
+    except Exception:
+        return []
+
+
+def format_windows_permission_error(
+    destination: Path,
+    exc: PermissionError,
+    *,
+    locker_finder=None,
+) -> str:
+    finder = locker_finder if locker_finder is not None else find_windows_locking_processes
+    holders = finder(destination)
+    if holders:
+        holder_text = ", ".join(f"{name} (PID {pid})" for pid, name in holders)
+        return (
+            f"cannot replace '{destination}' ({exc}); "
+            f"file is in use by {holder_text}. Close the locking process and retry."
+        )
+    return (
+        f"cannot replace '{destination}' ({exc}). "
+        "Close any running openQ4 process, debugger, or antivirus scan locking this file and retry."
+    )
 
 
 
@@ -295,7 +680,7 @@ def list_staged_runtime_files(root_dir: Path) -> list[Path]:
 
 def clear_staged_runtime_files(root_dir: Path) -> None:
     for path in list_staged_runtime_files(root_dir):
-        path.unlink()
+        unlink_file_with_retry(path)
 
 
 def _manifest_path(root_dir: Path, relative_name: str) -> Path:
@@ -347,14 +732,14 @@ def cleanup_windows_stage_target(root_dir: Path) -> dict[str, list[str]]:
             # traversed or removed.
             if candidate.is_dir():
                 raise RuntimeError(f"stale Windows runtime file is a directory link or junction: {candidate}")
-            candidate.unlink()
+            candidate.unlink() if _is_link_or_junction(candidate) else unlink_file_with_retry(candidate)
             removed_files.append(relative_name)
             continue
         if not candidate.exists():
             continue
         if not candidate.is_file():
             raise RuntimeError(f"stale Windows runtime file path is not a regular file: {candidate}")
-        candidate.unlink()
+        unlink_file_with_retry(candidate)
         removed_files.append(relative_name)
 
     for relative_name in WINDOWS_EMPTY_STAGE_DIRECTORY_MANIFEST:
@@ -554,7 +939,7 @@ def stage_runtime_payloads(
         expected_runtime_names = {openal_runtime.name.lower()} if openal_runtime is not None else set()
         for staged_runtime in list_staged_runtime_files(target):
             if staged_runtime.name.lower() not in expected_runtime_names:
-                staged_runtime.unlink()
+                unlink_file_with_retry(staged_runtime)
 
         if openal_runtime is not None:
             copied_file = _copy_file_if_changed(openal_runtime, target)

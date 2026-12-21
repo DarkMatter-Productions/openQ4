@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 import stat
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from openq4_pak import OPENQ4_PACK_NAMES, copy_file_if_changed, is_relative_to
+from openq4_pak import OPENQ4_PACK_NAMES, copy_file_if_changed, is_relative_to, unlink_file_with_retry
 from windows_runtime import cleanup_windows_stage_target, is_windows_host
+from windows_runtime import format_windows_permission_error, stop_windows_runtime_processes
 
 
 ROOT_RUNTIME_PATTERNS = (
@@ -213,7 +215,7 @@ def remove_matches(root: Path, patterns: tuple[str, ...]) -> list[Path]:
     for pattern in patterns:
         for path in sorted(root.glob(pattern)):
             if path.is_file():
-                path.unlink()
+                unlink_file_with_retry(path)
                 removed.append(path)
     return removed
 
@@ -252,6 +254,36 @@ def copy_matches(
     return copied
 
 
+def _locked_destination_from_error(exc: PermissionError, install_dir: Path) -> Path:
+    candidate = getattr(exc, "filename2", None) or getattr(exc, "filename", None)
+    return Path(candidate) if candidate else install_dir
+
+
+def _run_stage_pass(
+    build_dir: Path,
+    build_game_dir: Path,
+    install_dir: Path,
+    install_game_dir: Path,
+    policy: RuntimeStagePolicy,
+) -> tuple[dict[str, list[str]], list[Path], list[Path]]:
+    stage_cleanup = (
+        cleanup_windows_stage_target(install_dir)
+        if is_windows_host()
+        else {"removed_stale_files": [], "removed_empty_directories": []}
+    )
+    removed = remove_non_runtime_files(install_dir, install_game_dir, policy)
+    copied = copy_matches(
+        build_dir,
+        install_dir,
+        policy.root_copy_patterns,
+        policy.root_copy_exclude_patterns,
+    )
+    copied += copy_matches(
+        build_game_dir, install_game_dir, policy.game_copy_patterns
+    )
+    return stage_cleanup, removed, copied
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     source_root = Path(args.source_root)
@@ -270,22 +302,47 @@ def main(argv: list[str]) -> int:
         install_dir.mkdir(parents=True, exist_ok=True)
         install_game_dir.mkdir(parents=True, exist_ok=True)
 
-        stage_cleanup = (
-            cleanup_windows_stage_target(install_dir)
-            if is_windows_host()
-            else {"removed_stale_files": [], "removed_empty_directories": []}
+        can_close_running = (
+            is_windows_host()
+            and not args.temporary_runtime
+            and os.environ.get("OPENQ4_INSTALL_CLOSE_RUNNING") != "0"
         )
+        can_retry = (
+            is_windows_host()
+            and not args.temporary_runtime
+            and os.environ.get("OPENQ4_INSTALL_RETRY_ON_FAILURE") != "0"
+        )
+        if can_close_running:
+            stopped = stop_windows_runtime_processes(install_dir)
+            if stopped:
+                print(f"Stopping openQ4 processes in '{install_dir}' before staging: {', '.join(stopped)}")
+
         policy = runtime_stage_policy(sys.platform)
-        removed = remove_non_runtime_files(install_dir, install_game_dir, policy)
-        copied = copy_matches(
-            build_dir,
-            install_dir,
-            policy.root_copy_patterns,
-            policy.root_copy_exclude_patterns,
-        )
-        copied += copy_matches(
-            build_game_dir, install_game_dir, policy.game_copy_patterns
-        )
+        try:
+            stage_cleanup, removed, copied = _run_stage_pass(
+                build_dir, build_game_dir, install_dir, install_game_dir, policy
+            )
+        except PermissionError as exc:
+            if can_retry and can_close_running:
+                stopped_retry = stop_windows_runtime_processes(install_dir)
+                if stopped_retry:
+                    print(
+                        f"Fast staging hit a file lock; stopped openQ4 processes in '{install_dir}' "
+                        f"({', '.join(stopped_retry)}) and retrying once..."
+                    )
+                    try:
+                        stage_cleanup, removed, copied = _run_stage_pass(
+                            build_dir, build_game_dir, install_dir, install_game_dir, policy
+                        )
+                    except PermissionError as retry_exc:
+                        locked = _locked_destination_from_error(retry_exc, install_dir)
+                        raise RuntimeError(format_windows_permission_error(locked, retry_exc)) from retry_exc
+                else:
+                    locked = _locked_destination_from_error(exc, install_dir)
+                    raise RuntimeError(format_windows_permission_error(locked, exc)) from exc
+            else:
+                locked = _locked_destination_from_error(exc, install_dir)
+                raise RuntimeError(format_windows_permission_error(locked, exc)) from exc
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

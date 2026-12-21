@@ -10,7 +10,10 @@ import json
 import os
 import re
 import shutil
+import stat
+import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -286,14 +289,158 @@ def write_text_if_changed(path: Path, contents: str) -> None:
     path.write_text(contents, encoding="utf-8", newline="\n")
 
 
+_WINDOWS_TRANSIENT_FILE_WINERRORS = frozenset({
+    5,   # ERROR_ACCESS_DENIED (running image teardown, AV scanner, read-only target)
+    32,  # ERROR_SHARING_VIOLATION (another handle open without delete/rename sharing)
+    33,  # ERROR_LOCK_VIOLATION (byte-range lock held)
+})
+_WINDOWS_FILE_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.25, 0.4, 0.5, 0.5, 0.5, 0.5)
+_WINDOWS_TEMP_UNLINK_RETRY_DELAYS = (0.05, 0.1, 0.25)
+
+
+def _is_transient_windows_file_error(exc: OSError, *, windows_host: bool | None = None) -> bool:
+    is_win = (os.name == "nt") if windows_host is None else windows_host
+    if not is_win or not isinstance(exc, PermissionError):
+        return False
+    winerror = getattr(exc, "winerror", None)
+    return winerror is None or winerror in _WINDOWS_TRANSIENT_FILE_WINERRORS
+
+
+def _clear_readonly_if_needed(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        mode = path.stat().st_mode
+        if mode & stat.S_IWRITE:
+            return False
+        os.chmod(path, mode | stat.S_IWRITE)
+        return True
+    except OSError:
+        return False
+
+
+def replace_file_with_retry(
+    source: Path,
+    destination: Path,
+    *,
+    retry_delays: Sequence[float] = _WINDOWS_FILE_RETRY_DELAYS,
+    sleep_fn=time.sleep,
+    replace_fn=os.replace,
+    windows_host: bool | None = None,
+) -> None:
+    """Replace destination with source, retrying transient Windows file locks.
+
+    On Windows, real-time antivirus scanners, indexers, or a just-exited
+    process's image-section teardown can briefly refuse MoveFileExW with
+    WinError 5/32/33 right after a newly built binary or pack is written.
+    """
+    is_win = (os.name == "nt") if windows_host is None else windows_host
+    cleared_readonly = False
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            replace_fn(source, destination)
+            return
+        except PermissionError as exc:
+            if not _is_transient_windows_file_error(exc, windows_host=is_win):
+                raise
+            if is_win and not cleared_readonly and getattr(exc, "winerror", None) in (None, 5):
+                cleared_readonly = True
+                if _clear_readonly_if_needed(destination):
+                    try:
+                        replace_fn(source, destination)
+                        return
+                    except PermissionError as retry_exc:
+                        exc = retry_exc
+                        if not _is_transient_windows_file_error(exc, windows_host=is_win):
+                            raise
+            if attempt >= len(retry_delays):
+                raise
+            sleep_fn(retry_delays[attempt])
+
+
+def unlink_file_with_retry(
+    path: Path,
+    *,
+    missing_ok: bool = True,
+    retry_delays: Sequence[float] = _WINDOWS_FILE_RETRY_DELAYS,
+    sleep_fn=time.sleep,
+    unlink_fn=os.unlink,
+    windows_host: bool | None = None,
+) -> None:
+    """Remove a file, retrying transient Windows sharing/access locks."""
+    is_win = (os.name == "nt") if windows_host is None else windows_host
+    cleared_readonly = False
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            unlink_fn(path)
+            return
+        except FileNotFoundError:
+            if missing_ok:
+                return
+            raise
+        except PermissionError as exc:
+            if not _is_transient_windows_file_error(exc, windows_host=is_win):
+                raise
+            if is_win and not cleared_readonly and getattr(exc, "winerror", None) in (None, 5):
+                cleared_readonly = True
+                if _clear_readonly_if_needed(path):
+                    try:
+                        unlink_fn(path)
+                        return
+                    except FileNotFoundError:
+                        if missing_ok:
+                            return
+                        raise
+                    except PermissionError as retry_exc:
+                        exc = retry_exc
+                        if not _is_transient_windows_file_error(exc, windows_host=is_win):
+                            raise
+            if attempt >= len(retry_delays):
+                raise
+            sleep_fn(retry_delays[attempt])
+
+
+def _cleanup_temp_file(path: Path) -> None:
+    suppress = sys.exc_info()[0] is not None
+    try:
+        if path.exists():
+            unlink_file_with_retry(
+                path,
+                missing_ok=True,
+                retry_delays=_WINDOWS_TEMP_UNLINK_RETRY_DELAYS,
+            )
+    except OSError:
+        if not suppress:
+            raise
+
+
+def _files_equal_with_retry(
+    source: Path,
+    destination: Path,
+    *,
+    retry_delays: Sequence[float] = _WINDOWS_FILE_RETRY_DELAYS,
+    sleep_fn=time.sleep,
+    windows_host: bool | None = None,
+) -> bool:
+    is_win = (os.name == "nt") if windows_host is None else windows_host
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            return filecmp.cmp(source, destination, shallow=False)
+        except PermissionError as exc:
+            if not _is_transient_windows_file_error(exc, windows_host=is_win) or attempt >= len(retry_delays):
+                raise
+            sleep_fn(retry_delays[attempt])
+    return False
+
+
 def _replace_file_if_changed(source: Path, destination: Path) -> None:
     if destination.is_symlink():
-        destination.unlink()
-    if destination.is_file() and filecmp.cmp(source, destination, shallow=False):
-        source.unlink()
+        unlink_file_with_retry(destination)
+    if destination.is_file() and _files_equal_with_retry(source, destination):
+        unlink_file_with_retry(source)
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(source, destination)
+    replace_file_with_retry(source, destination)
 
 
 def is_relative_to(path: Path, parent: Path) -> bool:
@@ -347,7 +494,27 @@ def advance_mtime_ns(path: Path, mtime_ns: int) -> bool:
     current = path.stat()
     if current.st_mtime_ns >= mtime_ns:
         return False
-    os.utime(path, ns=(current.st_atime_ns, mtime_ns))
+    cleared_readonly = False
+    for attempt in range(len(_WINDOWS_FILE_RETRY_DELAYS) + 1):
+        try:
+            os.utime(path, ns=(current.st_atime_ns, mtime_ns))
+            return True
+        except PermissionError as exc:
+            if not _is_transient_windows_file_error(exc):
+                raise
+            if not cleared_readonly and getattr(exc, "winerror", None) in (None, 5):
+                cleared_readonly = True
+                if _clear_readonly_if_needed(path):
+                    try:
+                        os.utime(path, ns=(current.st_atime_ns, mtime_ns))
+                        return True
+                    except PermissionError as retry_exc:
+                        exc = retry_exc
+                        if not _is_transient_windows_file_error(exc):
+                            raise
+            if attempt >= len(_WINDOWS_FILE_RETRY_DELAYS):
+                raise
+            time.sleep(_WINDOWS_FILE_RETRY_DELAYS[attempt])
     return True
 
 
@@ -358,8 +525,8 @@ def copy_file_if_changed(source: Path, destination: Path) -> bool:
     if not source.is_file():
         raise RuntimeError(f"refusing to copy non-regular source file: {source}")
     if destination.is_symlink():
-        destination.unlink()
-    if destination.is_file() and filecmp.cmp(source, destination, shallow=False):
+        unlink_file_with_retry(destination)
+    if destination.is_file() and _files_equal_with_retry(source, destination):
         # Identical bytes still take a newer source timestamp, as a fresh copy2
         # would, so a restamped pack never leaves its staged copies looking
         # older than the build they came from.
@@ -377,10 +544,9 @@ def copy_file_if_changed(source: Path, destination: Path) -> bool:
 
     try:
         shutil.copy2(source, tmp_path)
-        os.replace(tmp_path, destination)
+        replace_file_with_retry(tmp_path, destination)
     finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        _cleanup_temp_file(tmp_path)
     return True
 
 
@@ -671,8 +837,7 @@ def _write_deterministic_zip(
 
         _replace_file_if_changed(tmp_path, destination_pk4)
     finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        _cleanup_temp_file(tmp_path)
 
     return len(entries), skipped_samples, missing_required
 
@@ -707,8 +872,7 @@ def write_pk4_from_entries(
                     target.write(read())
         _replace_file_if_changed(tmp_path, destination_pk4)
     finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        _cleanup_temp_file(tmp_path)
     missing = sorted(path for path in required_files if path.lower() not in seen)
     return Pk4BuildResult(
         added_files=len(ordered),
