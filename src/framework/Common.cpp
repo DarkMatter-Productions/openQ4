@@ -67,6 +67,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "LoadingPresentation.h"
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -8430,14 +8431,16 @@ void idCommonLocal::Async( void ) {
 =================
 openQ4_GetAsyncThreadSleepMsec
 
-The Linux async thread used to poll every millisecond so Async() could hit the
-60 Hz grid. Almost all of those wakes found nothing due. Sleep until just
-before the next tic instead. The last millisecond stays a short poll so the
-tic is not a whole scheduler quantum late, and com_preciseTic 0 keeps the
-historical 1 ms poll (one tic per wake).
+The POSIX (Linux/macOS) async thread used to poll every millisecond so Async()
+could hit the 60 Hz grid. Almost all of those wakes found nothing due. Sleep
+until just before the next tic instead. The last millisecond stays a short poll
+so the tic is not a whole scheduler quantum late, and com_preciseTic 0 keeps
+the historical 1 ms poll (one tic per wake).
 =================
 */
 int openQ4_GetAsyncThreadSleepMsec( void ) {
+	static const int MAX_ASYNC_THREAD_SLEEP_MSEC = 50;
+
 	if ( common == NULL || !lastTicMsecValid || !com_preciseTic.GetBool() ) {
 		return 1;
 	}
@@ -8446,27 +8449,37 @@ int openQ4_GetAsyncThreadSleepMsec( void ) {
 	double ticMsec = common->GetUserCmdMsecFloat();
 	const float timescale = com_timescale.GetFloat() * openQ4_gameTimeScale.load( std::memory_order_acquire );
 	if ( !openQ4_ShouldUseSmoothSingleplayerSlowTime( timescale ) && timescale != 1.0f ) {
-		ticMsec /= timescale;
+		if ( timescale > 0.0f && std::isfinite( timescale ) ) {
+			ticMsec /= static_cast<double>( timescale );
+		}
 		if ( ticMsec < 1.0 ) {
 			ticMsec = 1.0;
 		}
 	}
 
-	const double remaining = ( lastTicMsec + ticMsec ) - static_cast<double>( Sys_Milliseconds() );
-	if ( remaining <= 2.0 ) {
+	const double now = static_cast<double>( Sys_Milliseconds() );
+	// Sys_Milliseconds() is a signed 32-bit int and wraps to INT_MIN after
+	// 24.86 days. Wake in 1 ms so Async() pulls lastTicMsec forward instead of
+	// parking for the cap or overflowing an int conversion.
+	if ( now < lastTicMsec ) {
 		return 1;
 	}
 
-	// Cap the wait so a wrapped Sys_Milliseconds() cannot park the thread
-	// until Async() notices and pulls lastTicMsec forward.
-	int sleepMsec = static_cast<int>( remaining ) - 1;
-	if ( sleepMsec > 50 ) {
-		sleepMsec = 50;
+	const double remaining = ( lastTicMsec + ticMsec ) - now;
+	if ( !( remaining > 2.0 ) ) {
+		return 1;
 	}
-	if ( sleepMsec < 1 ) {
-		sleepMsec = 1;
+
+	// Cap in floating point before converting to int so extreme timescales or
+	// non-finite values can never trigger float-cast-overflow.
+	const double maxSleepMsec = static_cast<double>( MAX_ASYNC_THREAD_SLEEP_MSEC );
+	const double sleepMsecFloat = remaining - 1.0;
+	if ( !( sleepMsecFloat < maxSleepMsec ) ) {
+		return MAX_ASYNC_THREAD_SLEEP_MSEC;
 	}
-	return sleepMsec;
+
+	const int sleepMsec = static_cast<int>( sleepMsecFloat );
+	return sleepMsec < 1 ? 1 : sleepMsec;
 }
 
 // Mirror of the multiplayer rows in the GameLibs descriptor table

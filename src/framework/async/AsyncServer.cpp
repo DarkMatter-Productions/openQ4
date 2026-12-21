@@ -4203,6 +4203,38 @@ int idAsyncServer::UpdateTime( int clamp ) {
 
 /*
 ==================
+idAsyncServer::ShouldPauseEmptyDedicated
+==================
+*/
+bool idAsyncServer::ShouldPauseEmptyDedicated( void ) const {
+	if ( idAsyncNetwork::serverDedicated.GetInteger() == 0 ) {
+		return false;
+	}
+	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		if ( clients[ i ].clientState >= SCS_PUREWAIT ) {
+			return false;
+		}
+	}
+	if ( idAsyncNetwork::multiViewDemo.IsRecording() ) {
+		return false;
+	}
+	if ( cvarSystem != NULL ) {
+		if ( cvarSystem->GetCVarBool( "bot_enable" ) && cvarSystem->GetCVarInteger( "bot_minPlayers" ) > 0 ) {
+			return false;
+		}
+		const char *autoExec = cvarSystem->GetCVarString( "g_autoExecAfterMapLoad" );
+		if ( autoExec != NULL && autoExec[ 0 ] != '\0' ) {
+			return false;
+		}
+		if ( cvarSystem->GetCVarBool( "g_serverShutdownPending" ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+==================
 idAsyncServer::RunFrame
 ==================
 */
@@ -4225,20 +4257,35 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 		ProcessConnectionLessMessages();
 		return;
 	}
-	
-	gameTimeResidual += msec;
+
+	if ( ShouldPauseEmptyDedicated() ) {
+		gameTimeResidual = 0;
+	} else {
+		gameTimeResidual += msec;
+	}
+
+	const int idlePassStartTime = serverTime;
 
 	// spin in place processing incoming packets until enough time lapsed to run a new game frame
 	do {
 
 		do {
+			const bool pauseEmpty = ShouldPauseEmptyDedicated();
 			const int nextGameFrameMsec = AsyncServer_NextGameFrameMsec( gameFrame );
-			// Nobody is connected: wait on the socket instead of waking every
-			// game tic to simulate an empty map. A query or a join wakes this
-			// immediately. Occupied servers keep the tic-rate timeout.
-			const bool emptyDedicated = idAsyncNetwork::serverDedicated.GetInteger() != 0 && GetNumClients() == 0;
-			const int packetTimeout = !allowBlocking ? -1
-				: ( emptyDedicated ? DEDICATED_IDLE_PACKET_MSEC : ( nextGameFrameMsec - gameTimeResidual - 1 ) );
+			int packetTimeout = -1;
+			if ( allowBlocking ) {
+				if ( pauseEmpty ) {
+					// Nobody is connected: wait on the socket instead of waking every
+					// game tic to simulate an empty map, but bound the total wait for
+					// this pass so steady queries cannot starve housekeeping below.
+					const std::uint32_t idleElapsed = AsyncServer_Elapsed( serverTime, idlePassStartTime );
+					if ( idleElapsed < static_cast<std::uint32_t>( DEDICATED_IDLE_PACKET_MSEC ) ) {
+						packetTimeout = DEDICATED_IDLE_PACKET_MSEC - static_cast<int>( idleElapsed );
+					}
+				} else {
+					packetTimeout = nextGameFrameMsec - gameTimeResidual - 1;
+				}
+			}
 
 			// Foreground listen-server play polls instead of blocking so the render loop can
 			// present repeated-state frames between authoritative server game ticks.
@@ -4249,7 +4296,13 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 			// from before the wait: a ping reply read up to a frame short, which also
 			// lowers what lag compensation allows that client.
 			msec = UpdateTime( 100 );
-			gameTimeResidual += msec;
+			// Discard elapsed time from intervals that started empty before the packet
+			// can connect a client or run rcon, while keeping serverTime advancing.
+			if ( pauseEmpty ) {
+				gameTimeResidual = 0;
+			} else {
+				gameTimeResidual += msec;
+			}
 
 			if ( newPacket ) {
 				msg.Init( msgBuf, sizeof( msgBuf ) );
@@ -4260,13 +4313,26 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 				}
 			}
 
+			const bool stillPauseEmpty = ShouldPauseEmptyDedicated();
+			if ( stillPauseEmpty ) {
+				if ( !pauseEmpty ) {
+					// The last client left during this pass; let housekeeping and
+					// final disconnect sends run before entering an idle wait.
+					gameTimeResidual = 0;
+					break;
+				}
+				if ( AsyncServer_Elapsed( serverTime, idlePassStartTime ) >= static_cast<std::uint32_t>( DEDICATED_IDLE_PACKET_MSEC ) ) {
+					break;
+				}
+			}
+
 		} while( newPacket );
 
 		if ( !allowBlocking ) {
 			break;
 		}
 
-	} while( !( idAsyncNetwork::serverDedicated.GetInteger() != 0 && GetNumClients() == 0 )
+	} while( !ShouldPauseEmptyDedicated()
 		&& gameTimeResidual < AsyncServer_NextGameFrameMsec( gameFrame ) );
 
 	// send heart beat to master servers
@@ -4309,9 +4375,10 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 
 	// An empty dedicated server keeps the loaded map but does not simulate it.
 	// serverTime still advances for heartbeats and timeouts. Game time does not,
-	// and the residual piled up while polling is dropped so the next player does
-	// not fast-forward every thinker that sat idle. Bots count as clients.
-	if ( idAsyncNetwork::serverDedicated.GetInteger() != 0 && GetNumClients() == 0 ) {
+	// and any residual is cleared so the next player does not fast-forward every
+	// thinker that sat idle. Bots count as clients, and automatic bot filling
+	// keeps the simulation ticking.
+	if ( ShouldPauseEmptyDedicated() ) {
 		gameTimeResidual = 0;
 	}
 
