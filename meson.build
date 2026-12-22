@@ -2041,32 +2041,37 @@ if build_engine or get_option('build_native_tests')
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/multiplayer.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/createserver.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/joingame.rui']
-    # The two full page matrices cost 43-57 s on the fastest hosted runner and
-    # 100-175 s on the slowest (macOS Intel, Windows) and under ASan+UBSan, at
-    # an unchanged case count, so their bound is a hang guard for every host.
+    # Start Server, Join Game and the multiplayer text scale matrix together
+    # exceeded 300 s on Linux and Windows ARM64. Run them independently so
+    # each has its own hang guard, including under ASan+UBSan.
     # 'menus' grew to 48-58 s on the fast runners with November's menu work and
     # overran 120 s on macOS Intel, so it shares the page matrices' bound.
     # 'pointer-reach' walks every control of every menu. The persisted Start
     # Server page (0f7fdf523) roughly tripled it: 33 s to 93 s on Linux and
     # 94 s to 161-240 s on Windows x64. Windows ARM64 and the macOS arm64
-    # lanes run it with no timeout multiplier and overran 120 s, so it has
-    # the longest bound.
+    # lanes run it with no timeout multiplier and overran 120 s.
+    # Join Game drives the same server browser through the whole session.
+    # Its stateful interaction sequence takes over four times as long as its
+    # safe-area probe, which nearly consumed the old 120 s on Windows ARM64.
     retained_screens_groups = {'menus': 300, 'pause': 120, 'strogg-pause': 120, 'loading-hud': 120, 'pages': 300, 'strogg-pages': 120, 'mp-pages': 300, 'mp-card': 120,
+      'mp-create': 300, 'mp-join': 900, 'mp-text': 300,
       'mp-vote-match': 120, 'mp-admin': 120, 'mp-settings-welcome': 120, 'pointer-reach': 420, 'optics': 240}
     foreach group, timeout : retained_screens_groups
       test('openq4-ui-retained-screens-' + group, openq4_ui_retained_screens_test,
         args: retained_screens_documents + [group], timeout: timeout)
     endforeach
     # The menus inside the window's safe area (ui-visual-design.md 13.3), in
-    # two groups that run side by side.
+    # independent groups. Join Game alone includes the full server list.
     test('openq4-ui-retained-safe-area-menus', openq4_ui_retained_screens_test,
       args: ['--safe-area', retained_screens_documents[0], retained_screens_documents[1], retained_screens_documents[2],
         retained_screens_documents[4], retained_screens_documents[12], retained_screens_documents[7],
         meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings.rui'], timeout: 120)
     test('openq4-ui-retained-safe-area-pages', openq4_ui_retained_screens_test,
       args: ['--safe-area', retained_screens_documents[18], retained_screens_documents[21], retained_screens_documents[23],
-        retained_screens_documents[24], retained_screens_documents[27],
+        retained_screens_documents[24],
         meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings/game.rui'], timeout: 120)
+    test('openq4-ui-retained-safe-area-join', openq4_ui_retained_screens_test,
+      args: ['--safe-area', retained_screens_documents[27]], timeout: 300)
     # Dedicated mobile/touch menus (AND-04.3, AND-04.4) across portrait phone,
     # landscape phone, tablet, and Awakening/Strogg families.
     test('openq4-ui-retained-touch', openq4_ui_retained_screens_test,

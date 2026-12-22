@@ -7749,8 +7749,8 @@ int main(int argc, char** argv) {
 	if (runs("strogg-pages")) CheckPagePrompts(host,StroggPage(argv[21]).c_str(),"guis/menu/restartlevel_strogg.rui","restart_back","back",nullptr,true);
 	if (runs("pages")) CheckPagePrompts(host,argv[22],"guis/menu/demos.rui","demo_back","back",nullptr,true);
 	if (runs("pages")) CheckPagePrompts(host,argv[24],"guis/menu/credits.rui","credits_back","back",nullptr,false);
-	if (runs("mp-pages")) CheckPagePrompts(host,argv[27],"guis/menu/createserver.rui","create_back","back",nullptr,true);
-	if (runs("mp-pages")) CheckPagePrompts(host,argv[28],"guis/menu/joingame.rui","join_back","back",nullptr,true);
+	if (runs("mp-create")) CheckPagePrompts(host,argv[27],"guis/menu/createserver.rui","create_back","back",nullptr,true);
+	if (runs("mp-join")) CheckPagePrompts(host,argv[28],"guis/menu/joingame.rui","join_back","back",nullptr,true);
 	if (runs("pause")) CheckPagePrompts(host,argv[2],"guis/menu/pause.rui","objectives_back",nullptr,"objectivesHide",false,"objectivesShow","objectives-prompts");
 	if (runs("strogg-pause")) CheckPagePrompts(host,argv[4],"guis/menu/pause_strogg.rui","objectives_back",nullptr,"objectivesHide",false,"objectivesShow",
 		"objectives-prompts");
@@ -9159,7 +9159,7 @@ int main(int argc, char** argv) {
 		CheckTextScaleCase(host,RestartTextScale(path.c_str(),"guis/menu/restartlevel_strogg.rui"));
 	}
 	if (runs("menus")) CheckMenusTextScale(host,argv);
-	if (runs("mp-pages")) CheckMultiplayerTextScale(host,argv);
+	if (runs("mp-text")) CheckMultiplayerTextScale(host,argv);
 	if (runs("menus")) CheckModsDialog(host,argv[1]);
 	if (runs("pages")) CheckRestartMenu(host,argv[23]);
 	if (runs("pages")) CheckCreditsPage(host,argv[24]);
@@ -9168,9 +9168,9 @@ int main(int argc, char** argv) {
 	if (runs("mp-pages")) CheckMpPreferencesPage(host,Sibling(argv[1],"mp_preferences.rui").c_str());
 	if (runs("mp-pages")) CheckColumnPageTextScale(host,argv[26],"guis/menu/multiplayer.rui",{},{},
 		{"description","summary-join","summary-create","summary-demos","summary-setup","summary-preferences"});
-	if (runs("mp-pages")) CheckCreateServerPage(host,argv[27]);
-	if (runs("mp-pages")) CheckCreateServerBanList(host,argv[27]);
-	if (runs("mp-pages")) CheckJoinGamePage(host,argv[28]);
+	if (runs("mp-create")) CheckCreateServerPage(host,argv[27]);
+	if (runs("mp-create")) CheckCreateServerBanList(host,argv[27]);
+	if (runs("mp-join")) CheckJoinGamePage(host,argv[28]);
 	if (runs("pointer-reach")) CheckMenusPointerReach(host,argv);
 	Check(known,"a group the test knows");
 	Check(host.errors == 0,"no retained diagnostics");
