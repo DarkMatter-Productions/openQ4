@@ -161,6 +161,16 @@ proximity test deliberately omits the per-view visibility checks the backend
 uses, so it is conservative in the safe direction: a surface it clears never
 blends in any view.
 
+The OpenGL PBR environment pass already owns the surface's baked diffuse.
+It uses the visible, connected portal in the current view instead of the
+packet admission test. It keeps the local grid when the neighbor is absent
+and weights two additive draws when both grids are available. Their weights
+sum to one so the reflection appears once. To regression-test this path,
+open a door between two baked areas with a large PBR floor spanning the
+portal bounds. Points beyond the blend radius must retain their illumination
+with the door open and closed. Repeat with portal blending disabled and
+check that the local grid alone produces the same result at those points.
+
 The front end declares the light-grid pass unconditionally and filters eligible
 surfaces into it afterwards, so a pass with zero draws carries no work and is
 vacuously ownable rather than blocking. On stock Quake 4 content that is the
