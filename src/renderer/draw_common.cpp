@@ -13989,6 +13989,9 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, rbShaderP
 	// surfaces won't draw any ambient passes
 	backEnd.currentSpace = NULL;
 	RB_SetSurfaceWinding( backEnd.currentSpace );
+	// Earlier passes may set hardware scissor without updating this cache.
+	// Let the first actual material receiver restore its own rectangle.
+	backEnd.currentScissor.Clear( );
 	for (i = 0  ; i < numDrawSurfs ; i++ ) {
 		if ( filter != NULL && !filter( drawSurfs[i] ) ) {
 			continue;

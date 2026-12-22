@@ -2,6 +2,20 @@
 
 openQ4 now has the first GL-only foundation for the high-performance renderer redesign. This milestone does not replace the ARB2 renderer yet; it adds the capability, selection, telemetry, compatibility bridge, and opt-in modern-executor preparation path that later GL 3.3/4.x draw execution will use.
 
+## Checking the first legacy material scissor
+
+For a diagnostic build, immediately before the cache clear in
+`RB_STD_DrawShaderPasses`, set the cached scissor to match the first eligible
+full-screen receiver and set the hardware scissor to a 32 × 32 rectangle.
+Use an opaque GUI surface with visible pixels well outside that rectangle.
+Compare the same frame with the injection disabled, with only the cache
+clear bypassed, and with both the injection and the clear enabled.
+
+On an Intel Arc B580 the bypass confined the picture to the small rectangle.
+Restoring the clear restored full coverage, as in the uninjected control.
+The check exercises the first receiver after filtering. Later receivers
+can still reuse a matching rectangle.
+
 ## Runtime Tiers
 
 `r_glTier` selects the requested OpenGL tier:
