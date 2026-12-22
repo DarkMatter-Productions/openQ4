@@ -132,7 +132,7 @@ These guides describe 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**
 - [Demo Library and Multi-View Demos](docs/user/multiview-demos.md): browse, play back and record full matches
 
 **Look and feel**
-- [Widescreen startup movies](docs/user/startup-movies.md) from your own Quake 4 installation, with the original stereo sound
+- **Development builds** play [widescreen startup movies](docs/user/startup-movies.md) in 1080p from your Quake 4 files, with the original stereo sound
 - [Shadow Mapping](docs/user/shadow-mapping.md) · [Light Grids](docs/user/light-grids.md) · [Classic Dynamic Lights](docs/user/classic-dynamic-lights.md) · [Cel Shading](docs/user/cel-shading.md)
 - [Temporal AA and Dynamic Resolution](docs/user/temporal-presentation.md) · [Advanced Screen-Space Lighting](docs/user/advanced-screen-space-lighting.md) (both experimental)
 - [DDS Texture Replacements](docs/user/texture-replacements.md) · [Level-Load Cache](docs/user/level-load-cache.md)

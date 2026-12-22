@@ -6,7 +6,7 @@ void idSessionLocal::DrawStartupLogo() {}
 void idSessionLocal::StopStartupLogo() {}
 #else
 
-#include "StartupMovie.h"
+#include "StartupLogo.h"
 #include "../sound/snd_local.h"
 #include <csetjmp>
 
@@ -19,22 +19,25 @@ static idCVar com_originalPublisherLogo( "com_originalPublisherLogo", "0", CVAR_
 
 namespace {
 using Movie = openq4::StartupMovie;
+using Remaster = openq4::StartupLogo;
 const char *const imageName = "_startupMovie";
 const int musicChannel = 2;
 
 // A retail logo material loops and has no end notification. Bound its one
 // pass by the number of 30 Hz pictures in the original RoQ.
 struct Logo {
+	Remaster::Clip clip;
 	const char *stem;
 	const char *shader;
 	int frames;
+	int playbackFrames;
 	float aspect;
 	const char *next;
 };
 const Logo playlist[] = {
-	{ "idlogo", "cine_id_logo", 376, 4.f/3, "IntroStartRavenLogo" },
-	{ "raven_logo", "cine_raven_logo", 505, 4.f/3, "IntroStartBethsoftLogo" },
-	{ "bethsoft_logo", "cine_bethsoft_logo", 150, 16.f/9, "IntroFinishVideos" }
+	{ Remaster::Id, "idlogo", "cine_id_logo", 376, 376, 4.f/3, "IntroStartRavenLogo" },
+	{ Remaster::Raven, "raven_logo", "cine_raven_logo", 505, 568, 4.f/3, "IntroStartBethsoftLogo" },
+	{ Remaster::Bethesda, "bethsoft_logo", "cine_bethsoft_logo", 150, 152, 16.f/9, "IntroFinishVideos" }
 };
 
 bool CreateMovieImage( int width, int height ) {
@@ -103,6 +106,10 @@ struct startupLogo_t {
 	Movie movie;
 	std::vector<byte> jpeg, pixels;
 	const idMaterial *material = nullptr;
+	idCinematic *roq = nullptr; // owned by the retail material
+	Remaster remaster;
+	bool haveWide = false;
+	int frameCount = 0;
 
 	startupLogo_t( int number, const char *path ) : number( number ), file( fileSystem->OpenFileRead( path ) ) {}
 
@@ -110,15 +117,42 @@ struct startupLogo_t {
 		return file->Seek( pos, FS_SEEK_SET ) == 0 && file->Read( dest, bytes ) == bytes;
 	}
 
-	bool Upload( int frame ) {
-		const int current = renderSystem->GetVideoRestartCount();
-		if ( lastFrame == frame && restart == current ) return true;
+	bool DecodeAVI( int frame ) {
 		const auto chunk = movie.video[frame];
 		jpeg.resize( chunk.size );
 		if ( !Read( chunk.offset, jpeg.data(), chunk.size ) ) return false;
 		pixels.resize( Movie::Width * Movie::Height * 4 );
 		jpeg_decompress_struct info = {};
-		if ( !DecodeFrame( info, jpeg.data(), chunk.size, pixels.data() ) ) return false;
+		return DecodeFrame( info, jpeg.data(), chunk.size, pixels.data() );
+	}
+
+	cinData_t RetailFrame( int frame ) {
+		// ImageForTime counts decoded pictures from one. Round up so the
+		// decoder stops on exactly the requested frame at 30 Hz.
+		return roq->ImageForTime( ( ( frame + 1 ) * 1000 + Movie::FPS - 1 ) / Movie::FPS );
+	}
+
+	bool DecodeRetail( int frame ) {
+		const Logo &entry = playlist[number - 1];
+		// Even if a slow frame crossed the wide shot, save it before the
+		// forward-only decoder advances to the close-up.
+		if ( entry.clip == Remaster::Id && !haveWide && frame >= Remaster::WideFrame ) {
+			const cinData_t wide = RetailFrame( Remaster::WideFrame );
+			if ( !wide.image || wide.imageWidth != Remaster::Size || wide.imageHeight != Remaster::Size ) return false;
+			remaster.KeepWideFrame( wide.image );
+			haveWide = true;
+		}
+		const cinData_t data = RetailFrame( frame );
+		return remaster.Render( entry.clip, frame, data.image, data.imageWidth, data.imageHeight, pixels );
+	}
+
+	bool Upload( int frame ) {
+		const int current = renderSystem->GetVideoRestartCount();
+		if ( lastFrame == frame && restart == current ) return true;
+		if ( lastFrame != frame ) {
+			const bool decoded = roq ? DecodeRetail( frame ) : DecodeAVI( frame );
+			if ( !decoded ) return false;
+		}
 		if ( current != restart ) {
 			if ( !CreateMovieImage( Movie::Width, Movie::Height ) ) return false;
 			restart = current;
@@ -139,6 +173,7 @@ struct startupLogo_t {
 		if ( file ) {
 			if ( movie.Parse( file->Length(), [this]( int pos, void *dest, int size ) { return Read( pos, dest, size ); } ) && Upload( 0 ) ) {
 				material = declManager->FindMaterial( "_retained/_startupMovie" );
+				frameCount = int( movie.video.size() );
 				sound = path;
 			} else {
 				common->Warning( "Invalid startup movie %s, using the retail logo", path );
@@ -150,15 +185,25 @@ struct startupLogo_t {
 				material = nullptr;
 				return;
 			}
+			frameCount = entry.frames;
+			material->ResetCinematicTime( 0 );
+			roq = material->GetStage( 0 )->texture.cinematic;
+			if ( roq && Upload( 0 ) ) {
+				material = declManager->FindMaterial( "_retained/_startupMovie" );
+				frameCount = entry.playbackFrames;
+			} else {
+				// A mod may have replaced the movie with a different size.
+				roq = nullptr;
+				material->ResetCinematicTime( eventLoop->Milliseconds() );
+			}
 		}
-		// Resolve the embedded PCM before starting either clock. The normal
+		// Resolve the soundtrack before starting either clock. The normal
 		// menu channel owns volume, mute, device recovery and interruption.
 		declManager->FindSound( sound );
-		if ( lastFrame < 0 ) material->ResetCinematicTime( eventLoop->Milliseconds() );
 		start = soundSystemLocal.RefreshSoundTime();
 		const int duration = world->PlayShaderDirectly( sound, musicChannel );
-		common->Printf( "Startup logo: %s (%d frames, audio %d ms)\n", lastFrame >= 0 ? path : entry.stem,
-			lastFrame >= 0 ? int( movie.video.size() ) : entry.frames, duration );
+		common->Printf( "Startup logo: %s (%d frames, audio %d ms)%s\n", lastFrame >= 0 && !roq ? path : entry.stem,
+			frameCount, duration, roq ? " remastered from retail at 1920x1080" : "" );
 	}
 };
 
@@ -199,17 +244,25 @@ void idSessionLocal::DrawStartupLogo() {
 	renderSystem->SetColor( colorWhite );
 
 	// Pick the frame at the sound clock, including after a stall. With audio
-	// off the same clock still advances. Never decode the skipped frames.
+	// off the same clock still advances. Only upload the visible picture.
 	const bool hd = startupLogo->lastFrame >= 0;
 	const int elapsed = Max( 0, soundSystemLocal.RefreshSoundTime() - startupLogo->start );
 	const int frame = int( int64( elapsed ) * Movie::FPS / 1000 );
-	const int count = hd ? int( startupLogo->movie.video.size() ) : entry.frames;
-	if ( startupLogo->material && frame < count && ( !hd || startupLogo->Upload( frame ) ) ) {
+	const int count = startupLogo->frameCount;
+	// The last RoQ packet can loop to the first picture. Hold the previous
+	// one through the remaining sound instead, fading out Raven's wordmark.
+	const int picture = startupLogo->roq ? Min( frame, entry.frames - 2 ) : frame;
+	if ( startupLogo->material && frame < count && ( !hd || startupLogo->Upload( picture ) ) ) {
+		if ( startupLogo->roq && entry.clip == Remaster::Raven && frame >= entry.frames ) {
+			const float fade = 1 - Remaster::Ease( frame, entry.frames, count - 4 );
+			renderSystem->SetColor4( fade, fade, fade, 1 );
+		}
 		const float aspect = hd ? 16.f/9 : entry.aspect;
 		const float screen = float( renderSystem->GetScreenWidth() ) / Max( 1, renderSystem->GetScreenHeight() );
 		const float w = 640 * Min( 1.f, aspect / screen );
 		const float h = 480 * Min( 1.f, screen / aspect );
 		renderSystem->DrawStretchPic( ( 640 - w ) / 2, ( 480 - h ) / 2, w, h, 0, 0, 1, 1, startupLogo->material );
+		renderSystem->SetColor( colorWhite );
 	} else {
 		if ( frame < count ) common->Warning( "Unable to play %s frame %d", entry.stem, frame );
 		StopStartupLogo();

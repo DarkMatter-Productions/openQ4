@@ -774,13 +774,14 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Change Log
 
-- **Widescreen startup movies.** [Build 1080p versions](../../user/startup-movies.md)
-  of the id, Raven and Bethesda movies from your Quake 4 installation,
-  complete with their stereo soundtracks. You can choose the original
-  Activision ending, too. The movies now play by default. Press **Esc**
-  to skip one or turn on **Settings → Game Options → General → Skip
-  Startup Logos** to skip them all. If an older profile already skips
-  them, turn that setting off to watch them.
+- **[Widescreen startup movies](../../user/startup-movies.md).** The id,
+  Raven and Bethesda movies now play in 1080p straight from your Quake 4
+  files, with their original stereo soundtracks. The metal around the
+  glowing id logo fills the frame until it fades to black. Press **Esc**
+  to skip one movie or turn on **Settings → Game Options → General →
+  Skip Startup Logos** to skip them all. Older profiles keep your
+  preference. If you made an earlier `idlogo.avi`, rebuild it or move
+  it aside to see the new framing.
 - **JPEG screenshots and compact savegame thumbnails.** **Settings → Game
   Options → General → Screenshot Format** now offers **JPG**
   (`r_screenshotFormat 2`) alongside **TGA** (`0`) and **PNG** (`1`, default),

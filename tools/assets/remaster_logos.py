@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import math
 from pathlib import Path
 import shutil
@@ -37,7 +38,7 @@ def framing(name, frame):
     """Visible source height and optical centre in the 512-line, 4:3 masters."""
     if name == "idlogo":
         # Follow the stamp down the sphere, then pull back through the flare.
-        reveal = ease(frame, 283, 309)
+        reveal = ease(frame, 292, 306)
         return 384 + 128 * reveal, 256 + 51 * ease(frame, 225, 279) * (1 - reveal)
     if name == "raven_logo":
         # Follow the pupil. Widen on white before the badge comes to rest,
@@ -49,32 +50,53 @@ def framing(name, frame):
     return 384, 256
 
 
-def reframe(image, name, frame):
+@lru_cache(maxsize=1)
+def stamp_track():
+    """Read the same camera track the client uses for retail playback."""
+    path = ROOT / "src/framework/StartupLogoTrack.inc"
+    rows = [np.fromstring(line.strip("{ },\t"), sep=",") for line in path.read_text().splitlines()
+            if line.startswith("{")]
+    return np.column_stack((np.stack(rows), np.ones(len(rows)))).reshape(-1, 3, 3)
+
+
+def extend_stamp(image, wide, frame):
+    # Borrow the curved metal from an earlier view of the same shot. Only
+    # the overlap is feathered. Preserve the hot stamp as it crosses the edge.
+    track = stamp_track()
+    transform = track[min(frame - 293, len(track) - 1)].copy()
+    pad = 88
+    transform[:, 2] -= pad * transform[:, 0]
+    plate = cv.warpPerspective(wide, transform, (512 + 2 * pad, 512),
+                               flags=cv.INTER_CUBIC | cv.WARP_INVERSE_MAP)
+    plate = cv.convertScaleAbs(plate, alpha=np.clip((341 - frame) / 24, 0, 1))
+    for src, dest in ((image, plate), (image[:, ::-1], plate[:, ::-1])):
+        strip = src[:, :55]
+        hot = np.clip((strip[:, :, 2].astype(np.float32) - strip[:, :, 0] - 50) / 95, 0, 1)
+        u = np.minimum(1, np.arange(55, dtype=np.float32) / (55 - 45 * hot))
+        weight = (u * u * (3 - 2 * u))[:, :, None]
+        overlap = dest[:, pad:pad + 55]
+        overlap[:] = np.rint(strip * weight + overlap * (1 - weight))
+    plate[:, pad + 55:-pad - 55] = image[:, 55:-55]
+    return plate
+
+
+def reframe(image, name, frame, wide=None):
     if name == "bethsoft_logo":
         # This master is already 16:9. Repair the grey top and left scanlines.
         image[0] = image[1]
         image[:, 0] = image[:, 1]
         return cv.resize(image, (WIDTH, HEIGHT), interpolation=cv.INTER_CUBIC)
     height, centre = framing(name, frame)
+    if name == "idlogo" and frame >= 293:
+        image = extend_stamp(image, wide, frame)
     # 512 square samples originally filled a 4:3 screen. One source pixel
     # is 4/3 as wide as it is tall. Retain fractional motion through each zoom.
     scale = HEIGHT / height
     sx = scale * 4 / 3
-    transform = np.array([[sx, 0, (WIDTH - 1) / 2 - 255.5 * sx],
+    transform = np.array([[sx, 0, (WIDTH - 1) / 2 - (image.shape[1] - 1) * .5 * sx],
                           [0, scale, (HEIGHT - 1) / 2 - (centre - .5) * scale]])
-    result = cv.warpAffine(image, transform, (WIDTH, HEIGHT), flags=cv.INTER_CUBIC,
-                           borderMode=cv.BORDER_REPLICATE)
-    margin = round((WIDTH - 512 * sx) / 2)
-    if name == "idlogo" and margin > 0:
-        # Extend only the light falloff outside the close-up. Diffuse the
-        # boundary progressively so the nearby machinery never repeats.
-        u = np.arange(margin, dtype=np.float32)[None, :, None] / 240
-        blend = 1 - np.exp(-20 * u)
-        for side in (result, result[:, ::-1]):
-            edge = side[:, margin:margin + 1]
-            glow = cv.GaussianBlur(edge, (1, 301), 50)
-            side[:, :margin][:, ::-1] = (edge * (1 - blend) + glow * blend) * np.exp(-5 * u * u)
-    return result
+    return cv.warpAffine(image, transform, (WIDTH, HEIGHT), flags=cv.INTER_CUBIC,
+                         borderMode=cv.BORDER_REPLICATE)
 
 
 def ink_edges(grey, strength, white=255):
@@ -117,7 +139,7 @@ def smooth_contours(y):
     return cv.convertScaleAbs(y * (1 - weight) + along * weight)
 
 
-def restore(image, name, frame):
+def restore(image, name, frame, wide=None):
     # RoQ groups colour in small blocks. Filter colour more than brightness,
     # keeping the etched metal and fine feather detail out of the smoothing pass.
     y, cr, cb = cv.split(cv.cvtColor(image, cv.COLOR_BGR2YCrCb))
@@ -144,7 +166,7 @@ def restore(image, name, frame):
         # Remove the last chroma fringe after the blue streaks die away.
         grey = ink_edges(reframe(y, name, frame), ease(frame, 208, 227), int(np.percentile(y, 97)))
         return cv.cvtColor(grey, cv.COLOR_GRAY2BGR)
-    return reframe(cv.cvtColor(cv.merge((y, cr, cb)), cv.COLOR_YCrCb2BGR), name, frame)
+    return reframe(cv.cvtColor(cv.merge((y, cr, cb)), cv.COLOR_YCrCb2BGR), name, frame, wide)
 
 
 def bethesda_detail(original, reference, index):
@@ -200,6 +222,7 @@ def build(ffmpeg, base, output, movie, work, bfg):
     pcm.tofile(sound)
     print(f"{name}   {total} frames   {total / FPS:.2f} s", flush=True)
     capture = cv.VideoCapture(str(roq), cv.CAP_FFMPEG)
+    wide = None
     reference = cv.VideoCapture(str(bfg), cv.CAP_FFMPEG) if bfg and name == "bethsoft_logo" else None
     # Replace an earlier build only when both decoding and muxing succeeded.
     with tempfile.TemporaryDirectory(dir=output) as staging:
@@ -218,7 +241,9 @@ def build(ffmpeg, base, output, movie, work, bfg):
                             raise ValueError(f"Could not decode {roq.name} frame {index}")
                         if reference is not None:
                             image = bethesda_detail(image, reference, index)
-                        picture = restore(image, name, index)
+                        if name == "idlogo" and index == 288:
+                            wide = image
+                        picture = restore(image, name, index, wide)
                     frame = picture
                     if name == "raven_logo" and index >= count:
                         # The last two seconds of room tone outlive the RoQ.

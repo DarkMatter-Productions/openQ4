@@ -14,18 +14,24 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
 ## Widescreen startup movies, 22 December 2026
 
-- [Build 1080p startup movies](../user/startup-movies.md) from your own
-  Quake 4 files. Each clip carries its stereo soundtrack. Bethesda follows
-  id and Raven by default, with Activision available as the original ending.
-  Startup movies play by default. **Settings → Game Options → General →
+- [Widescreen startup movies](../user/startup-movies.md) play by default
+  in 1080p with the original stereo sound. The client reframes id, Raven
+  and Bethesda directly from the player's Quake 4 files. Optional AVIs
+  include the original Activision ending. **Settings → Game Options → General →
   Skip Startup Logos** saves your preference separately from campaign
   cinematics. Older profiles keep their saved value of `com_skipLogoVideos`.
   Press Esc, Space, Enter, the left mouse button or a controller's confirm
   or back button to advance one clip.
-- The session advances the sequence even with sound disabled. Missing
-  movies and invalid AVI headers fall back to the corresponding retail clip.
-  The native reader test covers stream formats, chunk boundaries, padding,
-  truncation and audio length.
+- The client and AVI exporter project a wider view of the curved metal
+  into the id close-up. The native test checks that both sides retain
+  detail during the pullback and fade to black. It also covers stream
+  formats, chunk boundaries, padding, truncation and audio length.
+- Both Windows x64 archives (full and update) contained the tested client
+  and startup sequence. The core pack requires the menu files for playback
+  and skipping. With only retail movies, OpenGL played all three soundtracks
+  and reached `game/airdefense1`. Vulkan reached active play on `mp/q4dm1`
+  after skipping each clip. With sound disabled, a damaged id AVI fell
+  back to widescreen playback from the retail files.
 - On Windows x64, OpenGL reached `game/airdefense1` after the Bethesda
   sequence. Vulkan confirmed an active player on `mp/q4dm1` after the
   Activision sequence. All 1,408 frames decoded and the embedded PCM

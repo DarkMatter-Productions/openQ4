@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "src/framework/StartupMovie.h"
+#include "src/framework/StartupLogo.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -78,7 +78,35 @@ static bool Parse( Movie &movie, const Bytes &data ) {
 	} );
 }
 
+static void CheckRetailPlayback() {
+	using Logo = openq4::StartupLogo;
+	Logo logo;
+	Bytes source( 512 * 512 * 4, 0 ), output;
+	CHECK( !logo.Render( Logo::Id, 300, nullptr, 512, 512, output ) );
+	CHECK( !logo.Render( Logo::Raven, 0, source.data(), 320, 240, output ) );
+	CHECK( !logo.Render( Logo::Id, 300, source.data(), 512, 512, output ) );
+	// The wide shot has a horizontal ramp. The close-up contains none of
+	// that pattern. Both sides must retain detail, then fade with the shot.
+	for ( int i = 0; i < 512 * 512; ++i ) source[4*i] = static_cast<unsigned char>( i % 512 / 2 );
+	logo.KeepWideFrame( source.data() );
+	std::fill( source.begin(), source.end(), 0 );
+	auto red = [&]( int x ) { return output[4 * ( 540 * Movie::Width + x )]; };
+	for ( int frame : { 300, 307, 310, 317 } ) {
+		CHECK( logo.Render( Logo::Id, frame, source.data(), 512, 512, output ) );
+		CHECK( output.size() == 1920 * 1080 * 4 && red( 960 ) == 0 );
+		CHECK( red( 0 ) > 0 && red( 0 ) < red( 100 ) && red( 1819 ) < red( 1919 ) );
+	}
+	CHECK( logo.Render( Logo::Id, 341, source.data(), 512, 512, output ) );
+	CHECK( red( 0 ) == 0 && red( 1919 ) == 0 );
+	std::fill( source.begin(), source.end(), 255 );
+	for ( auto clip : { Logo::Raven, Logo::Bethesda } ) {
+		CHECK( logo.Render( clip, 290, source.data(), 512, clip == Logo::Bethesda ? 288 : 512, output ) );
+		CHECK( std::all_of( output.begin(), output.end(), []( unsigned char x ) { return x == 255; } ) );
+	}
+}
+
 int main( int argc, char **argv ) {
+	CheckRetailPlayback();
 	Movie movie;
 	const Bytes original = Fixture();
 	CHECK( Parse( movie, original ) );
