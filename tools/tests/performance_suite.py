@@ -46,10 +46,9 @@ Beyond the plain matrix: `--toggle LABEL=cmd;cmd` turns a launch into a feature 
 base windows), `--attribution` adds renderer metrics, GPU timers and the benchmark capture
 to each pass, `--cpu-sample N` records N seconds of main-thread stacks with the runtime's
 own directories as the symbol path, and settings profiles pin a build to its own preset or
-to another release's cvars (`eq-0132-ultra`). A launch whose GPU stays idle while frames are
-logged did not hold the foreground fullscreen window and rendered nothing; the run waits
-before every launch, repeats such a launch (`--max-retries`) and the report flags or drops
-(`--drop-suspect`) any that remain.
+to another release's cvars (`eq-0132-ultra`). Losing the foreground can leave the GPU
+idle or cap a single pass in an uncapped run. The suite retries affected launches
+(`--max-retries`). The report flags or drops (`--drop-suspect`) any that remain.
 
 Runs are visible fullscreen windows at the requested size; use --windowed/--hidden only
 for smoke tests of the scripts (hidden windows are capped at 60 Hz by design).
@@ -166,8 +165,7 @@ def _effects_motion(tag: str) -> tuple[str, ...]:
 
 def _remove_names(spawn_lines: tuple[str, ...]) -> tuple[str, ...]:
     """`remove <name>` for every entity a spawn list creates (console remove acts immediately)."""
-    names = [m.group(1) for line in spawn_lines for m in [re.search(r"name (\S+)", line)] if m]
-    return tuple(f"remove {name}" for name in names)
+    return tuple(f"remove {match[1]}" for line in spawn_lines if (match := re.search(r"\bname (\S+)", line)))
 
 
 SCENARIOS: dict[str, Scenario] = {}
@@ -531,7 +529,7 @@ def ensure_config(cfg: RunConfig, basepath: str, width: int, height: int, fullsc
 
 
 KEY_CVARS = (
-    "com_performancePreset", "com_machineSpec", "com_videoRam", "com_maxfps", "r_swapInterval", "r_renderApi", "r_multiSamples", "r_postAA",
+    "com_performancePreset", "com_machineSpec", "com_videoRam", "com_maxfps", "r_swapInterval", "r_vrr", "r_renderApi", "r_multiSamples", "r_postAA",
     "r_temporalAA", "r_screenFraction", "image_anisotropy", "r_useShadowMap", "r_shadowMapSize", "r_shadowMapPointSize",
     "r_shadowMapFilterMode", "r_shadowMapFilterTaps", "r_shadowMapCSM", "r_shadowMapAtlasSize", "r_bloom", "r_bloomMipCount",
     "r_ssao", "r_ssaoSamples", "r_ssaoResolution", "r_ssaoMethod", "r_hdrToneMap", "r_hdrSceneTarget", "r_motionBlur", "r_motionBlurSamples",
@@ -760,6 +758,9 @@ def run_measurement(cfg: RunConfig, scenario: Scenario, round_index: int, passes
     record = {
         "label": cfg.label, "runtime": str(cfg.runtime), "exe_sha256": cfg.exe_sha256, "api": cfg.api,
         "key_cvars": {k: cvars.get(k) for k in KEY_CVARS if k in cvars},
+        # A ladder can restore the uncapped value before the final listCvars.
+        "pacing_toggles": [f"{scenario.id}_{label}" for label, commands in toggles or []
+                           if any(re.search(r"\b(?:com_maxfps|r_vrr)\b", cmd, re.I) for cmd in commands)],
         "settings": cfg.settings.name, "scenario": scenario.id, "map": scenario.map, "round": round_index,
         "version": text.splitlines()[0].strip() if text else "", "launch": result,
         "parsed": parse_log(text, scenario),
@@ -774,7 +775,8 @@ def run_measurement(cfg: RunConfig, scenario: Scenario, round_index: int, passes
 SNAPSHOT_RE = re.compile(
     r"Frame pacing snapshot(?:\s+(?P<label>[^(]*?))?\s*\((?P<mode>\w+)\): bound=(?P<bound>[^,]+), samples=(?P<samples>\d+), "
     r"present=(?P<present>[\d.]+) ms \((?P<hz>[\d.]+) Hz\), p50=(?P<p50>[\d.]+) ms, p95=(?P<p95>[\d.]+) ms, "
-    r"p99=(?P<p99>[\d.]+) ms, max=(?P<max>[\d.]+) ms")
+    r"p99=(?P<p99>[\d.]+) ms, max=(?P<max>[\d.]+) ms"
+    r"(?:[^\r\n]*?\bcap=(?P<cap>\d+)\b)?")
 LOAD_RE = re.compile(r"(\d+) msec to load ([^\s]+)")
 MODE_RE = re.compile(r"MODE:\s*([^,\r\n]+),\s*(\d+)\s+x\s+(\d+)\s+(windowed|borderless|fullscreen)", re.IGNORECASE)
 SWEEP_RE = re.compile(r"benchmarkViewSweep: complete, ([\d.]+) degrees over (\d+) ms")
@@ -819,6 +821,8 @@ def parse_log(text: str, scenario: Scenario) -> dict[str, Any]:
     for m in SNAPSHOT_RE.finditer(text):
         entry = {k: (float(v) if k in ("present", "hz", "p50", "p95", "p99", "max") else v) for k, v in m.groupdict().items() if v is not None}
         entry["samples"] = int(m.group("samples"))
+        if "cap" in entry:
+            entry["cap"] = int(entry["cap"])
         snapshots.append(entry)
     loads = [{"msec": int(a), "what": b} for a, b in LOAD_RE.findall(text)]
     mode = MODE_RE.search(text)
@@ -1046,7 +1050,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                                          args.cpu_sample, toggles)
                 retries = 0
                 while launch_suspect(record) and retries < args.max_retries:
-                    # The launch did not render (see launch_suspect): keep its files aside and launch it again.
+                    # Keep the suspect launch for diagnosis before repeating it.
                     retries += 1
                     launch_dir = out_dir / cfg.label / scenario.id / f"round{round_index}"
                     quarantine = launch_dir.with_name(f"round{round_index}_suspect{retries}")
@@ -1274,13 +1278,20 @@ IDLE_GPU_PERCENT = 20.0
 
 
 def launch_suspect(rec: dict[str, Any]) -> str:
-    """Why a launch's figures should not be trusted, or an empty string. A measured launch whose GPU stayed idle
-    (mean utilization below IDLE_GPU_PERCENT over at least 30 samples) was not the foreground fullscreen window:
-    the engine then draws nothing and the present paces the frame at roughly 45 Hz, whatever the settings."""
+    """Report an unexpected presentation cap or an idle GPU during a measured launch."""
     ld = rec.get("load", {})
     gpu = ld.get("gpu_mean")
     if "r_hiddenWindow" in rec.get("launch", {}).get("command", []):
         return ""  # a hidden window presents at 60 Hz with little GPU load by design
+    # A late loss of focus can cap just the warm pass. The launch-wide GPU
+    # average includes loading and the first pass, so it can still look busy.
+    cvars = rec.get("key_cvars", {})
+    if cvars.get("com_maxfps") == "0" and cvars.get("r_vrr", "0") == "0":
+        for snapshot in rec.get("parsed", {}).get("snapshots", []):
+            if snapshot.get("label") in rec.get("pacing_toggles", []):
+                continue
+            if snapshot.get("cap", 0) > 0 or snapshot.get("bound") == "presentation-cap":
+                return f"{snapshot.get('label', 'pass')} hit a presentation cap with com_maxfps 0"
     if isinstance(gpu, (int, float)) and ld.get("gpu_samples", 0) >= 30 and gpu < IDLE_GPU_PERCENT and rec.get("csv"):
         return f"GPU idle ({gpu:.0f}% mean): the client was not the foreground fullscreen window; frames are present pacing, not rendering"
     return ""
@@ -1640,7 +1651,7 @@ def cmd_budgets(args: argparse.Namespace) -> int:
     if suspects and not args.drop_suspect:
         for rec in suspects:
             print(f"suspect launch: {rec['label']} {rec['api']} {rec['scenario']} round {rec['round']}: {launch_suspect(rec)}")
-        raise SystemExit("refusing to declare budgets from launches that did not render; re-run them or pass --drop-suspect")
+        raise SystemExit("refusing to declare budgets from suspect launches. Re-run them or pass --drop-suspect")
     records = [rec for rec in records if not launch_suspect(rec)]
     measured = budget_measurements(analyse(records))
     if not measured:
@@ -1717,7 +1728,7 @@ def load_budgets(budget_path: Path) -> dict[str, Any]:
 
 def evaluate_budgets(doc: dict[str, Any], run_dirs: list[Path], labels: list[str]) -> dict[str, Any]:
     """A candidate's runs against a budget file: one verdict row per budget entry, the notes about a machine or
-    display that differs from the reference, and the launches used and left out (a launch that did not render)."""
+    display that differs from the reference, and the launches used and left out as suspect."""
     selected = select_labels(load_records(run_dirs), labels)
     records = [rec for rec in selected if not launch_suspect(rec)]
     results = check_budgets(doc, budget_measurements(analyse(records)))
@@ -1983,7 +1994,7 @@ def gate_markdown(record: dict[str, Any]) -> list[str]:
         f"- **Machine:** {machine.get('name') or '-'}{'' if machine.get('reference') else ' (not the reference machine)'}"
         f"{'; ' + machine['gpu'] if machine.get('gpu') else ''}{'; ' + machine['cpu'] if machine.get('cpu') else ''}.",
         f"- **Build:** {'; '.join(build['version']) or '-'}; client SHA-256 {', '.join(f'`{sha}`' for sha in build['exe_sha256']) or '-'}.",
-        f"- **Launches:** {record['launches']['used']} used, {record['launches']['not_rendered']} left out because they did not render.",
+        f"- **Launches:** {record['launches']['used']} used, {record['launches']['not_rendered']} excluded as suspect.",
         f"- **Runs:** {', '.join(f'`{run}`' for run in record['runs'])}; report `{record['report']}`.",
     ]
     lines += [f"- **Note:** {note}" for note in record.get("notes", [])]
@@ -2237,6 +2248,32 @@ def cmd_self_test(_: argparse.Namespace) -> int:
     def no_launch(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise AssertionError("the self-test reached a client launch")
 
+    # A foreground loss in the second pass escaped the launch-wide GPU check.
+    pacing = ("Frame pacing snapshot combat_airdefense1_p{} (SP): bound={}, samples=831, "
+              "present=16.83 ms (59.4 Hz), p50=16.55 ms, p95=17.25 ms, p99=17.70 ms, max=77.46 ms")
+    capped = {"key_cvars": {"com_maxfps": "0"}, "load": {"gpu_mean": 60.7, "gpu_samples": 35},
+              "parsed": parse_log(pacing.format(1, "frame-work") + "\n" + pacing.format(2, "simulation") + ", cap=60, refresh=240.0 Hz",
+                                  SCENARIOS["combat_airdefense1"])}
+    expect("combat_airdefense1_p2" in launch_suspect(capped), "retry an unexpectedly capped warm pass")
+    expect(not launch_suspect(dict(capped, key_cvars={"com_maxfps": "60"})), "allow a requested cap")
+    expect(not launch_suspect(dict(capped, key_cvars={"com_maxfps": "0", "r_vrr": "1"})), "allow the VRR cap")
+    expect(not launch_suspect(dict(capped, pacing_toggles=["combat_airdefense1_p2"])), "allow a cap in a toggle window")
+    expect(not launch_suspect(dict(capped, launch={"command": ["+set", "r_hiddenWindow", "1"]})), "allow hidden runs")
+    capped["parsed"] = parse_log(pacing.format(1, "frame-work") + ", cap=0\n" + pacing.format(2, "presentation-cap"),
+                                 SCENARIOS["combat_airdefense1"])
+    expect("combat_airdefense1_p2" in launch_suspect(capped), "recognise older snapshots without a cap field")
+    capped["parsed"]["snapshots"].pop()
+    expect(not launch_suspect(capped), "an uncapped 60 FPS result alone is valid")
+
+    for scene, count in (("combat_airdefense1", 16), ("effects_airdefense1", 22)):
+        script = build_scenario_cfg(SCENARIOS[scene], 2, 30000, False, "gl", False, True)
+        for index in (1, 2):
+            setup = script.index(f"echo PERF_PASS_SETUP {scene} {index}")
+            end = script.index(f"echo PERF_PASS_END {scene} {index}")
+            names = {line.split()[3] for line in script[setup:end] if line.startswith("spawn ")}
+            expect(len(names) == count and set(script[end + 1:end + 1 + count]) == {f"remove {n}" for n in names},
+                   f"{scene} pass {index} must remove its own wave before the next pass")
+
     global launch, host_identity, git_checkout_state
     saved = launch, host_identity, git_checkout_state
     launch, host_identity = no_launch, lambda: dict(SELF_TEST_HOST)
@@ -2453,7 +2490,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--reconfigure", action="store_true", help="redo the preset/config launch even if the save path already has one")
     run.add_argument("--dry-run", action="store_true", help="print the generated scenario scripts and exit")
     run.add_argument("--max-retries", type=int, default=1,
-                     help="launch a measurement again when its GPU stayed idle (the client missed the foreground), at most this often")
+                     help="retry a launch with an idle GPU or an unexpected presentation cap at most this often")
     run.set_defaults(func=cmd_run)
     report = sub.add_parser("report", help="aggregate frame-time traces into tables and plots")
     report.add_argument("--runs", nargs="+", required=True, help="run output directories")
@@ -2462,7 +2499,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--target-avg", type=float, default=220.0, help="average fps target for the headroom column")
     report.add_argument("--target-low", type=float, default=180.0, help="1%% low fps target for the headroom column")
     report.add_argument("--drop-suspect", action="store_true",
-                        help="leave launches whose GPU stayed idle out of the tables (they are listed under Warnings)")
+                        help="omit suspect launches from the tables and list them under Warnings")
     report.set_defaults(func=cmd_report)
     budgets = sub.add_parser("budgets", help="declare per-scenario budgets (warm mean and p99 per backend and tier) from reference runs")
     budgets.add_argument("--runs", nargs="+", required=True, help="accepted reference run directories (one machine, one display mode)")
@@ -2471,7 +2508,7 @@ def build_parser() -> argparse.ArgumentParser:
     budgets.add_argument("--machine", required=True, help="name of the reference machine the budgets apply to")
     budgets.add_argument("--tolerance-mean", type=float, default=BUDGET_TOLERANCE_MEAN, help="allowed growth of the warm mean frame time (fraction)")
     budgets.add_argument("--tolerance-p99", type=float, default=BUDGET_TOLERANCE_P99, help="allowed growth of the p99 frame time (fraction)")
-    budgets.add_argument("--drop-suspect", action="store_true", help="leave launches whose GPU stayed idle out instead of refusing")
+    budgets.add_argument("--drop-suspect", action="store_true", help="skip suspect launches when calculating budgets")
     budgets.add_argument("--labels", nargs="+", default=[], help="only the launches of these build labels")
     budgets.set_defaults(func=cmd_budgets)
     check = sub.add_parser("check", help="gate a candidate run against declared budgets (exit 1 on a regression)")
@@ -2507,7 +2544,7 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--width", type=int, default=2560)
     gate.add_argument("--height", type=int, default=1440)
     gate.add_argument("--basepath", default=None, help="Quake 4 install path (default: Steam discovery)")
-    gate.add_argument("--max-retries", type=int, default=1, help="repeat a launch whose GPU stayed idle at most this often")
+    gate.add_argument("--max-retries", type=int, default=1, help="retry a suspect launch at most this often")
     gate.add_argument("--machine", default="", help="name of the machine in the record (default: the budgets' reference name when the host matches it)")
     gate.add_argument("--labels", nargs="+", default=[], help="only the launches of these build labels (runs that hold other builds too)")
     gate.add_argument("--check-only", action="store_true", help="measure nothing: gate the existing runs given with --runs")

@@ -987,6 +987,12 @@ equal work), FPS-07 (one unexplained event-pump stall, not the build's) and FPS-
   `g_stopTime 1`. The staged Vulkan builds (SHA-256 prefixes `E383BFA93D3D`
   and `07B2DFCA8928`) averaged 1,045 and 997 copies per frame respectively.
   That workload difference limits the comparison. Neither test measures FPS.
+  **22 December 2026, gameplay follow-up.** In [the paired gameplay
+  comparison](../performance-report.md#46-air-defense-1-gameplay-before-and-after-74b21678f-22-december-2026),
+  140 valid passes covered Air Defense 1 combat, the Hub 2 processing hall
+  and the optional Vulkan render thread. No slowdown over budget held up
+  on repeat. The suite now removes each spawned wave and retries launches
+  that unexpectedly pick up a frame cap, even if the GPU was busy earlier.
 - [x] **FPS-09 — P1, qualification: regression gate.** Put the suite in the release
   checklist (`docs/dev/release-completion.md`, the manual release workflow): the core
   scenarios on the reference machine before every release and on every renderer,

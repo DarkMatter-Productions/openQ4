@@ -5531,3 +5531,127 @@ All three scopes verified `direct_masks_mean: 1.0`, `backdrop_fallbacks: 0`, and
 - **Game, BSE, physics, HUD & bots (`BSE*.cpp`, `Player.cpp`, `PlayerView.cpp`, `Subtitles.inl`, `Weapon{Railgun,Nailgun}.cpp`, `VehicleParts.cpp`, `Clip.cpp`, `Entity.cpp`, `Bot*.cpp`, `AAS_tactical.cpp`):** added dirty-state gating across player HUD, input overlay, zoom GUI, railgun/nailgun scopes, vehicle cursor GUIs, and subtitle layout (`SubtitleState.h`/`Subtitles.inl`); cached liquid-overlay materials and bot control-zone triggers; optimized BSE emitter/owner updates and `rvElectricityParticle`; streamlined `idClip::Contents` and `idEntity::TouchTriggers`.
 - **Framework, collision, sound, allocator & UI state (`CollisionModel_*.cpp`, `snd_emitter.cpp`, `Heap.cpp`, `Dict.cpp`, `Parser.cpp`, `PrivateCommand.h`, `CVarSystem.cpp`, `DeclManager.cpp`, `ParallelJobSystem.cpp`, `UserInterface.cpp`, `retained/State.cpp`):** switched CM `checkcount` to `uint32_t` with wraparound reset (`AdvanceCheckCount`), deferred `CM_ResolveMaterialType` to the winning hit polygon, and split `ContentsTrmVolume` out of line from point-contents checks; cached per-emitter liquid-submersion queries in `idSoundEmitterLocal::Update`; added unchanged-value fast path in `idDict::Set` and incremental state diffing in `retained/State.cpp`; guarded `idParser::ReadDefineParms` against recursive macro blowups (`TOKEN_FL_RECURSIVE_DEFINE` + `MAX_MACRO_EXPANSIONS`); reduced private-CVar scan passes; hashed `FindLoadedDeclFile`; reduced job-system wakeups to match promoted work; and aligned per-module memory-stat counters.
 - **Verification:** all 15 targeted Meson suites (`openq4-ui-scope-paint-{machinegun,railgun,nailgun}`, `openq4-ui-retained-screens-{optics,loading-hud,menus}`, `openq4-retained-ui`, `openq4-ui-state`, `openq4-material-compiler`, `openq4-vulkan-material-{sources,cache}`, `openq4-dict-identity`, `openq4-job-system`, `openq4-aas-tactical-game`, `openq4-ui-presentation`), 13 Python contract suites (`ui_retained_{gate,scopes,layer_pool}.py`, `renderer_{hardening,render_thread,vulkan_material_resources,vulkan_shadow_compatibility}.py`, `material_constant_registers_contract.py`, `performance_cvar_defaults.py`, `parallel_job_system.py`, `crosshair_cvar_refresh_contract.py`, `roadmap_index_contract.py`, `repository_path_portability.py`), `source_charset_integrity.py`, `build_retained_scopes.py --check`, and live staged `game/airdefense1` validation probes under `r_ignoreGLErrors 0` and `r_vkValidation 1` passed with `0` errors.
+
+## 46. Air Defense 1 gameplay before and after 74b21678f, 22 December 2026
+
+The comparison used the binaries staged before and after the engine changes
+in `74b21678f` (parent `e4f222585`). Both builds predate the commit, so the
+version strings both contain `ge4f22258.dirty`. The baseline is the dev build
+from `builddir-perf` and the candidate is the nightly build from `builddir`.
+Both used MSVC `/O2` with assertions off. All 2,070 shared compile commands
+matched apart from output paths. Both runtimes used the same PK4s and OpenAL.
+
+| SHA-256 prefix | Client | Game | OpenGL | Vulkan |
+| --- | --- | --- | --- | --- |
+| Before | `6c163e6a692b` | `6e3368cd1d9c` | `9d8e6d831fca` | `e383bfa93d3d` |
+| After | `1e9340b6ea7f` | `94c532320203` | `6d0c996fe09c` | `07b2dfca8928` |
+
+The Windows x64 machine had an i7-13700H and RTX 4060 Laptop GPU with driver
+591.74. `tools/tests/performance_suite.py` ran `combat_airdefense1` at
+2560×1440 fullscreen, Ultra, 4× MSAA, VSync off, uncapped. Each pass spawned
+16 combatants and turned the camera through 720 degrees in ten seconds while
+the fight ran. The trace includes one more second after the sweep command.
+The first pass warmed the scene and the second measured it again. The Vulkan
+comparison includes both the default and `r_vkRenderThread 2`, which uses
+the changed snapshot code. Ray tracing was off throughout.
+
+Two issues affected measurement. A stray backspace in the scenario generator
+prevented it from emitting explicit cleanup commands after the combat and
+effects waves. Both builds used the repaired script throughout. Also, a
+fullscreen launch could pick up a 60 FPS cap after loading. The GPU could
+still look busy on average, even when a pass had stopped rendering normally.
+The suite now checks each pacing snapshot and retries unexpectedly capped
+launches. The self-test covers both problems.
+
+The initial three rounds were noisy. OpenGL's median warm result fell from
+117.3 to 106.7 FPS. Even with openQ4 closed, another workload was using
+4.5 GB of video memory and up to 96% of the GPU. Two Vulkan baseline
+launches picked up a 60 FPS cap. We excluded those launches and repeated
+the entire comparison once the GPU was idle.
+
+For the repeat we reversed the order within every pair, checked GPU and
+CPU load before each launch and recorded background CPU use during play.
+The new check caught and repeated two capped launches. The table shows
+medians across three launches per build, using every frame interval in
+each warm pass from `profileFrameWork`. Lower p99 times mean fewer long
+frames at the slow end of the distribution.
+
+| Air Defense 1 | FPS before | FPS after | Mean ms before → after | p99 ms before → after |
+| --- | ---: | ---: | ---: | ---: |
+| OpenGL | 126.0 | 131.0 | 7.93 → 7.63 | 10.96 → 12.09 |
+| Vulkan | 138.6 | 149.3 | 7.21 → 6.70 | 12.60 → 10.52 |
+| Vulkan, render thread 2 | 155.1 | 148.2 | 6.45 → 6.75 | 8.59 → 9.41 |
+
+Average background CPU use during the last 11 seconds of each default
+Vulkan launch ranged from 30% to 57% on the baseline and 14% to 22% on
+the candidate.
+That imbalance makes the apparent Vulkan gain unreliable. OpenGL's p99
+increase of 10.3% crossed the 10% investigation threshold. With the Vulkan
+render thread enabled, mean and p99 times rose by 4.7% and 9.5%, close to
+the 5% and 10% limits. The first pass of those same threaded runs went
+the other way, from 145.0 to 149.9 FPS.
+
+### Consecutive sweeps and indoor control
+
+To check the slower frames, we reversed the order again and ran three
+warm passes after one warm-up in each launch. The indoor control uses
+`indoor_hub2`, the processing hall with dense local lighting, without a
+spawned wave. The camera movement and settings stayed the same.
+
+| Scene and renderer | FPS before → after | Mean ms before → after | p99 ms before → after |
+| --- | ---: | ---: | ---: |
+| Air Defense 1, OpenGL | 119.5 → 112.8 | 8.37 → 8.87 | 14.42 → 14.45 |
+| Air Defense 1, Vulkan render thread 2 | 140.1 → 152.2 | 7.14 → 6.57 | 20.11 → 10.24 |
+| Hub 2, OpenGL | 151.9 → 141.3 | 6.58 → 7.08 | 10.71 → 13.98 |
+| Hub 2, Vulkan | 189.8 → 194.8 | 5.27 → 5.13 | 6.74 → 6.87 |
+
+The OpenGL combat p99 gap disappeared, but the mean frame time rose. On Hub 2
+the first OpenGL pass was nearly even at 155.2 vs 154.7 FPS. The three
+warm passes varied more. Background CPU use on those passes ranged from
+11% to 32% before and 26% to 36% after. Threaded Vulkan also varied
+widely. Its last candidate pass had a 48.30 ms p99 while other processes
+were using about 47% of the CPU. The other two were 10.24 and 9.79 ms.
+
+### Checking the effect of scheduling
+
+For the final comparison we launched both clients at Windows Above Normal
+priority during measurement. That setting lasted only for the benchmark
+process. No engine defaults or system settings changed. We kept the same
+four passes per launch, including one warm-up, and reversed the indoor
+launch order within each pair. These figures are separate from the runs
+at normal priority.
+
+| Scene and renderer | FPS before → after | Mean ms before → after | p99 ms before → after |
+| --- | ---: | ---: | ---: |
+| Air Defense 1, OpenGL | 122.4 → 118.7 | 8.17 → 8.42 | 14.80 → 14.70 |
+| Air Defense 1, Vulkan | 140.4 → 151.5 | 7.12 → 6.60 | 11.57 → 12.56 |
+| Hub 2, OpenGL | 160.1 → 160.0 | 6.24 → 6.25 | 9.00 → 9.20 |
+| Hub 2, Vulkan | 179.6 → 176.5 | 5.57 → 5.66 | 7.79 → 9.71 |
+
+Hub 2's OpenGL result held steady across all six warm passes, from
+159.5 to 160.3 FPS. Mean game-session time changed from 0.278 to 0.276 ms
+and draw time from 5.919 to 5.930 ms. On Vulkan the candidate's three
+Hub 2 passes had p99 times of 11.09, 9.71 and 7.16 ms as background CPU
+use fell from 27% to 22% to 14%. We repeated that pair in reverse order
+to check the 24.6% difference in median p99.
+
+The repeat returned 190.6 → 193.5 FPS and 7.98 → 7.21 ms p99. Pooling
+both launch orders at Above Normal priority gives **189.9 → 192.5 FPS**
+and **7.89 → 7.31 ms p99** across six warm passes per build on Hub 2.
+
+### Conclusion
+
+No slowdown above the project's limits repeated consistently. That includes
+the optional Vulkan render thread. Across its six warm combat passes per
+build at normal priority, median FPS went from 144.8 to 150.2 and median
+p99 from 12.04 to 10.01 ms. The large variation between passes makes a
+general speedup claim premature. We kept the engine changes and fixed
+the two benchmark problems.
+
+In total, 52 launches produced 140 valid passes (88 warm) and 222,566
+frame intervals. Five capped launches were excluded, including three
+automatically retried after the check was added. Every accepted pass
+completed the sweep. We checked the renderer, resolution, preset, cap,
+spawn counts, render-thread setting, exit status and errors in the logs.
+This was a targeted check on one Windows laptop. The full release gate
+covers more maps, quality settings and longer sweeps.
