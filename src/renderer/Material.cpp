@@ -2337,9 +2337,9 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 				common->Warning( "missing parameter for 'videoMap' keyword in material '%s'", GetName() );
 				continue;
 			}
-			bool loop = false;
-			if ( !token.Icmp( "loop" ) ) {
-				loop = true;
+			const bool hold = !token.Icmp( "hold" );
+			const bool loop = !token.Icmp( "loop" );
+			if ( hold || loop ) {
 				if ( !src.ReadToken( &token ) ) {
 					common->Warning( "missing parameter for 'videoMap' keyword in material '%s'", GetName() );
 					continue;
@@ -2351,6 +2351,7 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			}
 			ts->cinematic = idCinematic::Alloc();
 			ts->cinematic->InitFromFile( token.c_str(), loop );
+			ts->cinematic->SetHoldAtEnd( hold );
 			continue;
 		}
 

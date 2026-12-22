@@ -88,6 +88,10 @@ public:
 
 	// closes the file and frees all allocated memory
 	virtual void		ResetTime(int time);
+
+	// Keep the final decoded video frame visible until reset or close.
+	virtual void SetHoldAtEnd( bool ) {
+	}
 };
 
 /*
