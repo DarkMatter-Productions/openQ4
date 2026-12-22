@@ -623,7 +623,8 @@ static int GetControllerMenuNavigationKey( bool &fromAnalog ) {
 }
 
 static void PumpControllerMenuNavigation( idSessionLocal *session ) {
-	if ( session == NULL ) {
+	// Holding a button through a cut must not skip the next movie.
+	if ( session == NULL || session->IsMainMenuIntroPlaying() ) {
 		ClearMenuControllerRepeatState();
 		return;
 	}
@@ -6433,11 +6434,35 @@ static void SyncMainMenuSettingsScrollPages( idUserInterface *gui ) {
 	ScrollMainMenuSettingsFocusIntoView( gui );
 }
 
+static void Session_StartupLogoEvent( idUserInterface *menu, const sysEvent_t *event ) {
+	if ( event->evType != SE_KEY || event->evValue2 != 1 ) return;
+	switch ( event->evValue ) {
+		case K_ESCAPE:
+		case K_SPACE:
+		case K_ENTER:
+		case K_KP_ENTER:
+		case K_MOUSE1:
+		case K_JOY1:
+		case K_JOY2:
+		case K_JOY7:
+		case K_JOY8:
+			menu->HandleNamedEvent( "IntroSkipVideo" );
+			break;
+	}
+}
+
 void idSessionLocal::MenuEvent( const sysEvent_t *event ) {
     if (!NativeInput_SessionCurrent()) return;
 	const char	*menuCommand;
 
 	if ( guiActive == NULL ) {
+		return;
+	}
+
+	// The movie owns input. Keep pointer clicks and controller presses out
+	// of the hidden menu and advance one clip per press, never on release.
+	if ( IsMainMenuIntroPlaying() ) {
+		Session_StartupLogoEvent( guiMainMenu, event );
 		return;
 	}
 

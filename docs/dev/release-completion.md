@@ -17,7 +17,11 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 - [Build 1080p startup movies](../user/startup-movies.md) from your own
   Quake 4 files. Each clip carries its stereo soundtrack. Bethesda follows
   id and Raven by default, with Activision available as the original ending.
-  The movies remain optional. Use `+set com_skipLogoVideos 0` to see them.
+  Startup movies play by default. **Settings → Game Options → General →
+  Skip Startup Logos** saves your preference separately from campaign
+  cinematics. Older profiles keep their saved value of `com_skipLogoVideos`.
+  Press Esc, Space, Enter, the left mouse button or a controller's confirm
+  or back button to advance one clip.
 - The session advances the sequence even with sound disabled. Missing
   movies and invalid AVI headers fall back to the corresponding retail clip.
   The native reader test covers stream formats, chunk boundaries, padding,

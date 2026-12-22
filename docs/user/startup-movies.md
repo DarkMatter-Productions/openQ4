@@ -4,12 +4,21 @@ Development builds after 0.15.0 can play the id Software, Raven Software
 and Bethesda movies in 1080p with their Quake 4 soundtracks. You can also
 choose the original Activision ending.
 
-## Turn on the movies
+## Watch or skip the movies
 
-Launch openQ4 with `+set com_skipLogoVideos 0`. Press **Esc** to skip the
-current movie. To go straight to the menu again, use `+set com_skipLogoVideos 1`.
+The movies play by default. openQ4 uses the 1080p version of each clip
+when it's installed and the retail version otherwise.
 
-openQ4 plays the retail version of any clip you haven't remastered yet.
+Press **Esc**, **Space** or **Enter**, click the left mouse button, or
+press the controller's confirm or back button to skip the current movie.
+Each press advances one clip.
+
+To go straight to the main menu on future launches, turn on **Settings →
+Game Options → General → Skip Startup Logos** (`com_skipLogoVideos 1`).
+If you upgraded and the game still goes straight to the menu, turn that
+setting off (`com_skipLogoVideos 0`). Your choice is saved separately from
+**Auto Skip Cinematics**, which controls campaign scenes.
+
 If you join a pure multiplayer server after watching the widescreen movies,
 the game may restart to load the server's approved files.
 

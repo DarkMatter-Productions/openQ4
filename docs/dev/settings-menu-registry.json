@@ -3843,6 +3843,29 @@
       "accessibility": "Standard focusable choiceDef row."
     },
     {
+      "id": "game.skip_startup_logos",
+      "pane": "Game Options",
+      "section": "Gameplay And View",
+      "path": "Settings > Game Options > Gameplay And View > Skip Startup Logos",
+      "source": "game",
+      "container": "set_game_skiplogos",
+      "widgets": [
+        "set_game_skiplogos_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_234367",
+      "choices_key": "#str_200059",
+      "values": [
+        "0",
+        "1"
+      ],
+      "target_type": "cvar",
+      "target": "com_skipLogoVideos",
+      "default": "0",
+      "restart_required": false,
+      "accessibility": "Standard focusable choiceDef row."
+    },
+    {
       "id": "game.cinematic_shake",
       "pane": "Game Options",
       "section": "Gameplay And View",

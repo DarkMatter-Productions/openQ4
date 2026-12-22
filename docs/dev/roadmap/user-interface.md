@@ -391,6 +391,8 @@ Completion must advance through the existing dependencies:
   The GUI controls the sequence, skip events and transition to menu music.
   Windows OpenGL and Vulkan captures cover the opening sequence at 16:9 and
   4:3, including the alternate publisher and retail fallback.
+  The Game Options page saves Skip Startup Logos separately from campaign
+  cinematics. Keyboard, mouse and controller presses advance the current clip.
   Progress, 24 October: the Medical Labs implant overlay has
   [engine captures](../ui/remastered-hud.md#medical-labs-implant-captures-24-october-2026)
   through the level's own script at 4:3, 16:9, 21:9, 32:9 and 9:16 (`FLOW-062`).

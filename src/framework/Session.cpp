@@ -123,7 +123,7 @@ static idCVar com_loadingWarmFirstFrame( "com_loadingWarmFirstFrame", "1", CVAR_
 	"single player: draw a level's first view once, unseen, before the loading screen hands over, so the first frame of play does no one-time work" );
 static idCVar com_saveGameAutosaveOnWorker( "com_saveGameAutosaveOnWorker", "1", CVAR_SYSTEM | CVAR_BOOL,
 	"write a level's start autosave on the checkpoint storage worker and finish it on a later frame, so the hand-off from the loading screen does not wait for the disk" );
-idCVar	com_skipLogoVideos( "com_skipLogoVideos", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "skip startup logo videos and go straight to the main menu" );
+idCVar	com_skipLogoVideos( "com_skipLogoVideos", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "skip startup logo videos and go straight to the main menu" );
 idCVar	com_showLevelshotBounds( "com_showLevelshotBounds", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "draw a centered 4:3 frame guide for levelshot composition" );
 idCVar	s_muteUnfocused( "s_muteUnfocused", "1", CVAR_ARCHIVE | CVAR_BOOL, "mute all audio when the application is out of focus" );
 

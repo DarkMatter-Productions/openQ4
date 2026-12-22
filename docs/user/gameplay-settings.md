@@ -279,7 +279,9 @@ In the new interface, every option on the **Settings** pages (Game Options, Disp
 
 ### Cinematics
 
-**Settings → Game Options → General → Auto Skip Cinematics** (`g_autoSkipCinematics 1`) skips every cinematic as soon as it starts, which is handy for replays and speed runs. It is off by default and affects the next cinematic, not one already playing. **Cinematic Shake** (**Settings → Game Options → Accessibility**; **General** in 0.14.1) scales the extra camera movement added to cinematics (`ui_cinematicShake`, `0` none to `1` full); VR always turns it off.
+**Settings → Game Options → General → Skip Startup Logos** takes you straight to the main menu on future launches. The [startup movies](startup-movies.md) play by default. Press **Esc** to skip just the current one.
+
+**Auto Skip Cinematics** on the same page (`g_autoSkipCinematics 1`) skips campaign cinematics as they start. It's off by default and takes effect at the next scene. **Settings → Game Options → Accessibility → Cinematic Shake** scales the extra camera movement in cinematics (`ui_cinematicShake`, `0` for none to `1` for full). VR always turns it off.
 
 Press **Esc** (or the controller's **Menu** button) to skip the cinematic that is playing. The picture softens and dims at once and a small spinner turns in the bottom-right corner while the game plays out the rest of the scene silently behind it, then you take control. A long scene takes a moment: the three-minute opening of Air Defense 1 takes about a second and a half on a fast PC. With reduced motion (`ui_retainedReducedMotion 1`) the picture softens without easing and the spinner holds still. In VR the last picture holds instead.
 
@@ -377,7 +379,8 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `g_turboMode` | `0` | Turbo Mode (single-player). |
 | `ui_autoSwitch` | `2` | Weapon pickups: `0` never switch, `1` always switch (Quake 4), `2` smart. **New in 0.15.0:** Quake 4's switch was `0` or `1`, default `1`. |
 | `g_fov` | `90` | Field of view, measured on a 4:3 screen. |
-| `g_autoSkipCinematics` | `0` | `1` skips cinematics as they start. |
+| `com_skipLogoVideos` | `0` | `1` skips the logo movies at launch. |
+| `g_autoSkipCinematics` | `0` | `1` skips campaign cinematics as they start. |
 | `g_cinematicSkipFrameMsec` | `33` | While a skipped cinematic catches up behind its softened picture, how many milliseconds of it run between two frames; `0` catches up in one frame with the last picture frozen, as Quake 4 did. |
 | `ui_cinematicShake` | `1` | Extra cinematic camera movement, `0` to `1`. |
 | `g_viewKick` | `1` | Camera kick and shake when you fire, `0` to `1`; aim is unchanged. |

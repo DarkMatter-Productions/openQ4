@@ -269,6 +269,7 @@ The Game Options pane is `p_settings_game` and is included from `content/baseoq4
 | View Kick | `choiceDef` | `set_game_viewkick_value` | `g_viewKick` | `Off;Low;Full` (`0;0.5;1`) | Archived SP/MP cvar. Scales the camera kick and shake when you fire; weapons still fire along the view, so shots go where the crosshair points. The retained page's slider takes `0..1` in steps of `0.1`. |
 | Screen Shake | `choiceDef` | `set_game_screenshake_value` | `g_screenShake` | `Off;Low;Full` (`0;0.5;1`) | Archived SP/MP cvar. Scales single-player screen shake from explosions, machinery, sounds and vehicles; multiplayer has none. The retained page's slider takes `0..1` in steps of `0.1`. |
 | Auto Skip Cinematics | `choiceDef` | `set_game_autoskipcinematics_value` | `g_autoSkipCinematics` | `No;Yes` | Archived SP/MP gameplay cvar. Affects future cinematics. |
+| Skip Startup Logos | `choiceDef` | `set_game_skiplogos_value` | `com_skipLogoVideos` | `No;Yes` | Off by default. Takes effect at the next launch. |
 | Cinematic Shake | `choiceDef` | `set_game_cinematicshake_value` | `ui_cinematicShake` | `Off;Low;Full` (`0;0.5;1`) | Scales scripted cinematic camera shake. |
 | Enhanced Physics | `choiceDef` | `set_game_enhancedphysics_value` | `g_enhancedPhysics` | `0 No`, `1 Yes` | Yes uses the enhanced rigid-body and ragdoll solver from the next map load; No keeps the legacy simulation. Multiplayer peers follow the server. |
 
