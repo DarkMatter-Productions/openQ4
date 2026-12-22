@@ -3068,8 +3068,9 @@ static bool R_RoQTestCount( const char *text, int maximum, int &value ) {
 }
 
 static void R_RoQHoldSelfTest_f( const idCmdArgs &args ) {
-	if ( args.Argc( ) != 5 ) {
-		common->Printf( "rendererRoQHoldSelfTest <material> <video> <end-ms> <frames>\n" );
+	const bool truncated = args.Argc( ) == 6 && !idStr::Icmp( args.Argv( 5 ), "truncated" );
+	if ( args.Argc( ) != 5 && !truncated ) {
+		common->Printf( "rendererRoQHoldSelfTest <material> <video> <end-ms> <frames> [truncated]\n" );
 		return;
 	}
 	int endTime;
@@ -3085,10 +3086,19 @@ static void R_RoQHoldSelfTest_f( const idCmdArgs &args ) {
 		common->Warning( "RoQ hold self-test material has no cinematic" );
 		return;
 	}
+	R_RenderThread_Sync( "RoQ hold self-test" );
 	held->ResetTime( 0 );
 	const cinData_t first	 = held->ImageForTime( 0 );
 	const cinData_t last	 = held->ImageForTime( endTime );
 	const cinData_t repeated = held->ImageForTime( endTime + 1000 );
+	if ( truncated ) {
+		if ( first.image == NULL || last.frameSerial - first.frameSerial != frames - 1 || repeated.image != NULL ) {
+			common->Warning( "RoQ short-read self-test failed" );
+		} else {
+			common->Printf( "RoQ short-read self-test passed (%d decoded frames, no retained image)\n", frames );
+		}
+		return;
+	}
 	held->ResetTime( 0 );
 	const cinData_t restarted	= held->ImageForTime( 0 );
 	idCinematic	   *ordinary	= idCinematic::Alloc( );
