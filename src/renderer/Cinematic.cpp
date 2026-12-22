@@ -1595,11 +1595,8 @@ void idCinematicLocal::RoQInterrupt(void) {
 		status = FMV_EOF;
 		return;
 	}
-	if (bytesRead < static_cast<int>(RoQFrameSize)) {
-		status = FMV_EOF;
-		return;
-	}
-	const byte* const readEnd = file + bytesRead;
+	const byte *const readEnd	 = file + bytesRead;
+	const byte *const payloadEnd = file + RoQFrameSize;
 
 	framedata = file;
 	//
@@ -1679,7 +1676,9 @@ redump:
 	//
 	// read in next frame data
 	//
-	if ( RoQPlayed == ROQSize ) {
+	// A packet at the end of the file still owns an embedded chunk.
+	// Dispatch it before committing the last decoded image.
+	if ( !inMemory && RoQPlayed == ROQSize ) {
 		reachedStreamEnd = status != FMV_EOF;
 		if ( looping && reachedStreamEnd ) {
 			RoQReset( );
@@ -1689,7 +1688,7 @@ redump:
 		return;
 	}
 
-	if (framedata + RoQFrameSize + 8 > readEnd) {
+	if ( readEnd - framedata < int( RoQFrameSize ) + 8 ) {
 		if (looping) {
 			RoQReset();
 		}
@@ -1721,7 +1720,7 @@ redump:
 	if (inMemory && (status != FMV_EOF)) {
 		inMemory = false;
 		framedata += 8;
-		if (RoQFrameSize > static_cast<unsigned int>(readEnd - framedata)) {
+		if ( framedata > payloadEnd || int( RoQFrameSize ) > payloadEnd - framedata ) {
 			status = FMV_EOF;
 			return;
 		}
