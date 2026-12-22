@@ -34,6 +34,7 @@ IMAGE = r'''
  void AllocImage(const idImageOpts&,textureFilter_t,textureRepeat_t);
  void SetTexParameters(){++metadataNative;}void SetSamplerState(textureFilter_t,textureRepeat_t);
  void MakeDefault();void ResizeGL(int,int);void ResizeVK(int,int);void UploadScratch(const byte*,int,int);
+ void UpdateEmissiveSummaryFromRgba8(const byte*,int,int){}
  void RespecifyColorCopyTarget(int,int);void RespecifyVK(int,int);
  bool NeedsColorCopyRespecification(int,int)const;
  int internalFormat=10,dataFormat=0,dataType=0;bool CopyFramebuffer(int,int,int,int,int);bool CopyDepthbuffer(int,int,int,int,int);

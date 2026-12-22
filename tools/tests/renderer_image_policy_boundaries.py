@@ -75,7 +75,7 @@ struct VmaAllocation_T{};using VmaAllocation=VmaAllocation_T*;
 struct VmaAllocationCreateInfo{int usage=0,flags=0;};
 struct VmaAllocationInfo{void* pMappedData=nullptr;};
 enum{VMA_MEMORY_USAGE_AUTO=1,VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT=1,VMA_ALLOCATION_CREATE_MAPPED_BIT=2};
-struct {bool initialized=true,presentationBlocked=false,debugUtilsEnabled=false;VkPhysicalDevice physicalDevice{};VkDevice device{};int allocator=0;VkSampleCountFlags sampleLocationCounts=0;struct{struct{float maxSamplerAnisotropy=16,maxSamplerLodBias=15;}limits;}deviceProperties;int driverID=0;
+struct {bool initialized=true,presentationBlocked=false,debugUtilsEnabled=false;VkPhysicalDevice physicalDevice{};VkDevice device{};int allocator=0;VkSampleCountFlags sampleLocationCounts=0;struct{struct{float maxSamplerAnisotropy=16,maxSamplerLodBias=15;VkDeviceSize optimalBufferCopyOffsetAlignment=4;}limits;}deviceProperties;int driverID=0;
  // a native driver: anisotropy supported, not a portability (MoltenVK) device
  bool samplerAnisotropySupported=true,portabilitySubset=false,portabilitySamplerMipLodBias=true;}vkCtx;
 struct{int GetInteger()const{return 1;}}image_anisotropy;
@@ -115,6 +115,12 @@ VK_AFTER_ENTRY = r'''
 static vkImageEntry_t vkImages[4]{};static unsigned vkImageGenerationCounter=1;
 vkImageEntry_t* VK_Image_GetEntry(unsigned i){++native;return i<4&&vkImages[i].inUse?&vkImages[i]:nullptr;}
 void VK_Image_RecordUpload(VkCommandBuffer,void*){}
+static bool useRing=false;
+bool VK_Device_AllocUploadStaging(VkDeviceSize bytes,VkDeviceSize,VkBuffer& buffer,VkDeviceSize& offset,void*& data){
+ if(!useRing || bytes>sizeof(mapped))return false;
+ buffer=(VkBuffer)(uintptr_t)2;offset=0;data=mapped;return true;
+}
+bool VK_Device_RecordUpload(void(*)(VkCommandBuffer,void*),void*,uint64_t* batch){++native;if(batchOK&&batch)*batch=1;return batchOK;}
 bool VK_Device_BatchedUpload(void(*)(VkCommandBuffer,void*),void*,VkBuffer,VmaAllocation,VkDeviceSize,uint64_t* batch){++native;if(batchOK&&batch)*batch=1;return batchOK;}
 '''
 
@@ -146,6 +152,11 @@ int main(){try{
   if(refusal==8)TEST(deferred==0&&destroyed==1);
  }
  Reset();{idImage i;i.AllocImage();started=succeeded=refused=0;i.SubImageUpload(0,0,0,0,8,8,mapped,0);TEST(succeeded==1&&refused==0&&vkImages[0].everUploaded);}
+ for(bool accept:{false,true}){Reset();idImage i;i.AllocImage();started=succeeded=refused=0;
+  unsigned char pixels[8*8*4]={};useRing=true;batchOK=accept;i.SubImageUpload(0,0,0,0,8,8,pixels,0);useRing=false;
+  TEST(succeeded==accept&&refused==!accept&&vkImages[0].everUploaded==accept);
+  TEST(destroyed==0&&deferred==0); // the upload ring owns the buffer
+ }
  Reset();allowed=false;{idImage i;i.SubImageUpload(0,0,0,0,8,8,mapped,0);TEST(native==0);}
  // A device awaiting its restart takes no new images or staging buffers.
  Reset();{idImage i;i.AllocImage();vkCtx.presentationBlocked=true;started=succeeded=refused=native=0;
@@ -400,7 +411,7 @@ def main():
         changes = [
             ('sampler-refusal', 'R_ImagePolicyObserveError( "Vulkan sampler creation failed", samplerResult );', '(void)samplerResult;'),
             ('sampler-capacity', 'R_ImagePolicyObserveError( "Vulkan sampler cache exhausted" );', '(void)0;'),
-            ('batch-refusal', 'vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );\n\t\treturn;\n\t}\n\n\timageOperation.Succeeded(consumedBatch);', 'vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );\n\t}\n\n\timageOperation.Succeeded(consumedBatch);'),
+            ('batch-refusal', 'vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );\n\t\t}\n\t\treturn;\n\t}\n\n\timageOperation.Succeeded(consumedBatch);', 'vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );\n\t\t}\n\t}\n\n\timageOperation.Succeeded(consumedBatch);'),
             ('blocked-upload', '\tif ( vkCtx.presentationBlocked ) return;\n\t// Levels', '\t// Levels'),
             ('blocked-alloc', 'if ( vkCtx.presentationBlocked && IsFileBacked() ) {\n\t\treturn;', 'if ( false ) {\n\t\treturn;'),
             ('dropped-level-shift', 'mipLevel -= entry->droppedLevels;', '(void)0;'),

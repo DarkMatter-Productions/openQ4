@@ -49,7 +49,8 @@ def main() -> int:
         contents = clip[clip.index("int idClip::Contents( const idVec3 &start"):]
         check("GetTraceClipModels( traceBounds, g_clipFastQueries.GetBool() ? contentMask : -1," in contents[:2500],
               f"{tree}: Contents must gather by its content mask")
-        check("if ( ( touch->contents & contentMask ) == 0 ) {" in contents[:3500],
+        check("const int maskedTouchContents = touch->contents & contentMask;" in contents[:3500]
+              and "if ( maskedTouchContents == 0 ) {" in contents[:3500],
               f"{tree}: Contents keeps its own mask filter (the gather only removes models it rejects)")
 
     if failures:

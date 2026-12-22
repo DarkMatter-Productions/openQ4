@@ -206,7 +206,7 @@ def validate_user_documentation() -> None:
     for relative, tokens in {
         "README.md": ("AppImage", "x86_64", "aarch64"),
         "BUILDING.md": ("AppImage", "package_linux_appimage.py", "APPIMAGE_EXTRACT_AND_RUN=1"),
-        "docs/user/getting-started.md": (".AppImage", "chmod +x", "Quake 4 assets"),
+        "docs/user/getting-started.md": (".AppImage", "chmod +x", "Your own copy of Quake 4", "`q4base`"),
         "assets/release/README.html": ("AppImage", "chmod +x", "Quake 4 assets"),
         "docs/dev/release-completion.md": ("AppImage", "Wayland", "X11"),
     }.items():

@@ -204,6 +204,7 @@ struct idMath {
     static int ClampInt(int low,int high,int value) { return std::clamp(value,low,high); }
 };
 static bool SDL3_UseAbsoluteWindowPlacement() { return !wayland; }
+static void SDL3_UpdateCursorVisibility() {}
 static bool SDL3_IsNativeWaylandVideoDriver() { return wayland; }
 static bool Sys_WindowPlacementLeaseActive() { return false; }
 static unsigned SDL3_ResolveViewportDisplay() { return viewportDisplay; }

@@ -57,6 +57,7 @@ static uint64_t serial=0;static bool exhausted=false,driftWait=false,driftReset=
 #define TEST(x)do{++checks;if(!(x))throw std::runtime_error(#x);}while(0)
 uint64_t R_ImagePolicyNewResourceIdentity()noexcept{return exhausted?0:++serial;}
 static void R_RenderThread_Sync(const char*){} // no render thread in this harness
+static void VK_Checkpoint_Set(VkCommandBuffer,const char*,bool,int=-1,bool=false){}
 void VK_Device_BlockPresentation(int,VkResult,const char*){vkCtx.presentationBlocked=true;}
 VkResult vmaFlushAllocation(void*,VmaAllocation,VkDeviceSize,VkDeviceSize){++native;return VK_SUCCESS;}
 VkResult vkWaitForFences(VkDevice,uint32_t,const VkFence*,VkBool32,uint64_t){++native;++waits;if(driftWait)++vkCtx.uploadSlots[0].serial;return failure==1?VK_ERROR_DEVICE_LOST:VK_SUCCESS;}

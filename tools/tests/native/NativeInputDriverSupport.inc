@@ -37,6 +37,7 @@ static unsigned retainedFrames=0;
 static void RetainedUI_FrameInput(){++retainedFrames;}
 class idUserInterface {public:const char* HandleEvent(const sysEvent_t*,int);};
 static idUserInterface guiEndpoint;
+static void Session_StartupLogoEvent(idUserInterface*,const sysEvent_t*){effects.push_back("startup-logo");}
 enum escReply_t {ESC_IGNORE,ESC_GUI,ESC_MAIN};
 struct GameEndpoint {
     unsigned calls=0;escReply_t reply=ESC_IGNORE;std::function<void()> callback;
@@ -54,6 +55,7 @@ public:
     // ui_retained home screens present only in RetainedHomeFunctionKeys; elsewhere MenuEvent keeps its legacy route.
     idUserInterface* guiRetainedHome=nullptr;idUserInterface* guiMainMenu=nullptr;
     bool RetainedHomeInputBlocked() const{return false;}
+    bool IsMainMenuIntroPlaying() const{return false;}
     // The Single Player sub-page change is covered by the retained screens suite.
     bool RetainedSubpageEvent(const sysEvent_t*){return false;}
     // So is the CONTROLS page's wait for a key.

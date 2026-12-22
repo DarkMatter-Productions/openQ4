@@ -789,7 +789,10 @@ def validate_private_cvar_handling() -> None:
     require(cvars, "expandedArgs.Argv( argIndex )", "expanded private-target token scan")
     require(cvars, "expandedArgs.ClearSensitive()", "expanded command scratch wipe")
     # "9net_serverAdminPassword secret" has no '$', yet tokenizes to "9" and the private name.
-    require(cvars, "idStr::FindText( commandText, cvar->GetName(), false )", "unbounded private-name token scan")
+    classifier = function_body(cvars, "bool idCVarSystemLocal::CommandContainsPrivateCVar(", "private command scan")
+    require(classifier, "idPrivateCommand::MatchCaseInsensitiveToken(", "private-name token matcher")
+    require(classifier, "commandText, commandBytes, cvar->GetName(), scanTokens ? NULL : &scanTokens",
+            "unbounded private-name matches trigger tokenization")
     require(cvars, "if ( !scanTokens ) {", "token scan without '$'")
     require(cvars, "( flags & CVAR_CASE_SENSITIVE ) ?", "case-sensitive CVar update selection")
     require(cvars, "valueString.Cmp( newValue ) == 0", "case-only private password update")
@@ -798,7 +801,9 @@ def validate_private_cvar_handling() -> None:
     require(cvars, "resetString.SecureClear()", "private CVar reset-value wipe")
     require(cvars, "toggle is unavailable for private CVar", "private toggle rejection")
     require(matcher, "nameBytes > commandBytes", "short-command matcher bound")
-    require(matcher, "offset <= commandBytes - nameBytes", "bounded private-token scan")
+    require_before(matcher, "lastOffset = commandBytes - nameBytes", "offset <= lastOffset", "bounded private-token scan")
+    require_before(matcher, "*foundSubstring = true", "if ( leftBounded && rightBounded )",
+                   "signal substring matches before testing token boundaries")
     require(matcher, "rightOffset == commandBytes", "safe right-boundary check")
     require(args, 'token = "<redacted>"', "$ private-CVar expansion redaction")
     require(args, "cmd_args.SecureClear()", "Args shared-scratch wipe")
@@ -1204,8 +1209,13 @@ def validate_session_lifecycle_and_flood_bounds() -> None:
     frame = function_body(server, "void idAsyncServer::RunFrame(", "server frame")
     if frame.count("AsyncServer_SendFragmentBurst( client.channel, serverPort, serverTime );") != 2:
         raise AssertionError("the rest of a fragmented message follows within the rate, before and after a new message")
-    require_before(frame, "msec = UpdateTime( 100 );\n\t\t\tgameTimeResidual += msec;\n\n\t\t\tif ( newPacket ) {",
-                   "// send heart beat to master servers", "the clock is read before a packet is handled")
+    packet = frame[frame.index("newPacket = serverPort.GetPacketBlocking("):]
+    require_before(packet, "msec = UpdateTime( 100 );", "if ( newPacket ) {",
+                   "refresh the clock after the wait and before handling a packet")
+    require_before(packet, "gameTimeResidual += msec;", "ProcessMessage( from, msg )",
+                   "account for elapsed game time before handling a packet")
+    require_before(packet, "ProcessMessage( from, msg )", "// send heart beat to master servers",
+                   "handle packets before sending heartbeats")
     require(frame, "realTime - client.lastPingTime >= 2 * PING_RESEND_TIME", "an overdue ping takes the pass")
 
     require(function_body(channel, "bool idMsgChannel::ReadMessageData(", "channel read"),

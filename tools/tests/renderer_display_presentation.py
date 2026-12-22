@@ -85,6 +85,9 @@ static bool VK_PostProcess_HDRSceneRequested(){return hdrSceneRequested;}
 static bool VK_HDRScene_PreviewRequested(const viewDef_t*){return hdrPreviewRequested;}
 struct vkDebugLabelScope { vkDebugLabelScope(VkCommandBuffer,const char*,float,float,float,float){} };
 static void VK_Debug_CloseOpenLabels(VkCommandBuffer){}
+static void VK_Checkpoint_Set(VkCommandBuffer,const char*,bool,int=-1,bool=false){}
+static void VK_Checkpoint_DumpQueues(const char*){}
+static void VK_Exec_InteractionEffectsBeginFrame(int){}
 constexpr int VK_FRAMES_IN_FLIGHT=2;
 constexpr int VK_UPLOAD_RING_SLOTS=2;
 struct vkUploadSlot_t {

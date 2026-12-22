@@ -259,7 +259,7 @@ def check_cosmetics() -> None:
     forced = function_body(player, "static const char *Player_ForcedModelCVarString( const idCVar &cvar )")
     require('gameLocal.serverInfo.GetBool( "si_forcedModels", "1" )' in forced, "si_forcedModels 0 turns forced models off")
     names = player[player.index("// openQ4 (MP-15): hud_crosshairNames"):]
-    require("hud_crosshairNames.GetInteger() == 2 && gameLocal.IsTeamGame() && aimed->team == team" in names[:800],
+    require("hud_crosshairNames.GetInteger() == 2 && gameLocal.PlayersShareSide() && aimed->team == team" in names[:800],
             "hud_crosshairNames 2 names team mates only")
 
 

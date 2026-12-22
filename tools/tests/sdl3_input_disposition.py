@@ -66,6 +66,7 @@ def projection(source):
 #include "src/sys/sdl3/InputDisposition.h"
 #include "src/sys/EventQueueContinuity.h"
 static unsigned checks=0;
+static void SDL3_UpdateLoadingContinueClickthrough(){} // no loading screen
 static void Check(bool value,const char* message) {
     ++checks;
     if(!value){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}

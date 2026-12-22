@@ -458,11 +458,13 @@ jobs:
             tools/tests/mp_instagib_contract.py \
             tools/tests/mp_modifiers_contract.py \
             tools/tests/mp_map_database_contract.py \
+            tools/tests/mp_map_cycle_contract.py \
             tools/tests/mp_bot_team_balance.py \
             tools/tests/mp_bot_team_orders.py \
             tools/tests/mp_bot_hazards.py \
             tools/tests/mp_client_combat_effects.py \
             tools/tests/bse_retail_parity.py \
+            tools/tests/terrain_effects_contract.py \
             tools/tests/renderer_low_tier_costs.py \
             tools/tests/mp_lag_compensation_contract.py \
             tools/tests/mp_lag_compensation_state.py \
@@ -534,6 +536,7 @@ jobs:
             tools/tests/material_constant_registers_contract.py \
             tools/tests/material_quality_reparse_contract.py \
             tools/tests/renderer_gl_window_view_contract.py \
+            tools/tests/renderer_gl_shadow_caster_contract.py \
             tools/tests/renderer_classic_gui_domain.py \
             tools/tests/renderer_classic_cinematic_post_domain.py \
             tools/tests/renderer_milestone_d_acceptance.py \
@@ -1121,11 +1124,13 @@ jobs:
           python tools/tests/mp_instagib_contract.py
           python tools/tests/mp_modifiers_contract.py
           python tools/tests/mp_map_database_contract.py
+          python tools/tests/mp_map_cycle_contract.py
           python tools/tests/mp_bot_team_balance.py
           python tools/tests/mp_bot_team_orders.py
           python tools/tests/mp_bot_hazards.py
           python tools/tests/mp_client_combat_effects.py
           python tools/tests/bse_retail_parity.py
+          python tools/tests/terrain_effects_contract.py
           python tools/tests/renderer_low_tier_costs.py
           python tools/tests/mp_lag_compensation_contract.py
           python tools/tests/mp_lag_compensation_state.py
@@ -1184,6 +1189,7 @@ jobs:
           python tools/tests/material_constant_registers_contract.py
           python tools/tests/material_quality_reparse_contract.py
           python tools/tests/renderer_gl_window_view_contract.py
+          python tools/tests/renderer_gl_shadow_caster_contract.py
           python tools/tests/renderer_classic_gui_domain.py
           python tools/tests/renderer_classic_cinematic_post_domain.py
           python tools/tests/renderer_classic_special_frame_domain.py

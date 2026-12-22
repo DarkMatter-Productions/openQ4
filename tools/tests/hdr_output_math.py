@@ -129,7 +129,8 @@ GAIN_PATH_GLSL = """
         vec3 high = max(composition, scene) + MATCH_FLOOR;
         vec3 ratio = low / high;
         float match = clamp(min(ratio.r, min(ratio.g, ratio.b)) / MATCH_TOLERANCE, 0.0, 1.0);
-        float knee = DecodeSDR(vec3(KNEE_ENCODED)).r;
+        float kneeEncoded = block.options.y > 0.001 ? block.options.y : KNEE_ENCODED;
+        float knee = DecodeSDR(vec3(kneeEncoded)).r;
         float luminance = DecodeSDR(vec3(max(toneMapped.r, max(toneMapped.g, toneMapped.b)))).r;
         if (luminance > knee) {
             linear *= pow(ExpandHighlight(luminance, peak / paperWhite, knee) / luminance, match);
@@ -144,11 +145,11 @@ def match(composition, scene) -> float:
     return min(max(min(ratios) / MATCH_TOLERANCE, 0.0), 1.0)
 
 
-def present(composition, scene, paper_white: float, peak: float):
+def present(composition, scene, paper_white: float, peak: float, knee_encoded: float = 0.0):
     """One pixel through the pass, neutral r_brightness and r_gamma: nits per channel."""
     linear = [decode_sdr(c) for c in composition]
     if scene is not None:
-        knee = decode_sdr(KNEE_ENCODED)
+        knee = decode_sdr(knee_encoded if knee_encoded > 0.001 else KNEE_ENCODED)
         luminance = decode_sdr(max(scene))
         if luminance > knee:
             gain = expand_highlight(luminance, peak / paper_white, knee) / luminance
@@ -185,8 +186,13 @@ def test_present_follows_main():
 
 def test_knee_is_the_stock_tone_curve_knee():
     # The pass expands what the stock curve compressed: both knees are one value.
-    assert re.search(r"float shoulderStart = 0\.5;", TONE_MAP)
+    assert "float safeKnee = clamp( hdrHighlightKnee > 0.01 ? hdrHighlightKnee : 0.5, 0.1, 0.95 );" in TONE_MAP
+    assert "float shoulderStart = safeKnee;" in TONE_MAP
     assert KNEE_ENCODED == 0.5
+    pixel = (0.6,) * 3
+    neutral = decode_sdr(0.6) * 200.0
+    assert present(pixel, pixel, 200, 1000, 0.7)[0] == neutral
+    assert present(pixel, pixel, 200, 1000, 0.4)[0] > present(pixel, pixel, 200, 1000)[0] > neutral
 
 
 def test_expansion_is_identity_below_the_knee_and_reaches_the_range():

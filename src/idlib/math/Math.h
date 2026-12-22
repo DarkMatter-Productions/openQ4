@@ -9,6 +9,10 @@
 // reaches <cmath> after this header would fail to compile. Pulling it in first
 // means the macro is still defined while that header is processed.
 #include <cmath>
+#if defined( _LIBCPP_VERSION )
+// libc++ also uses INFINITY in its complex arithmetic implementations.
+#include <complex>
+#endif
 
 /*
 ===============================================================================

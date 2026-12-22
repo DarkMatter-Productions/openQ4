@@ -262,8 +262,12 @@ def test_every_interaction_shader_carries_the_same_ladder():
             "return CelLadder( clamp( term, 0.0, 1.0 ) );" in source,
             f"{name} must place the specular plateau on the same ladder",
         )
+        shadow = "contactShadow" if name == "material_interaction.fs" else "shadowVis"
+        transmission = "" if shadow == "contactShadow" else " * translucentVis"
         assert_true(
-            "CelQuantizeLight( light )" in source,
+            f"CelQuantizeLight( light * {shadow}{transmission} )" in source
+            and f"CelQuantizeLight( lightAtten * diffuseNdotL * EvaluateSkinSubsurfaceShadow( {shadow} ){transmission} )" in source
+            and f"CelQuantizeLight( lightAtten * ( ndotl * {shadow} ){transmission} )" in source,
             f"{name} must apply banding to the full light term, shadows included",
         )
         assert_true("CelSpecularTerm(" in source, f"{name} must route its specular term through the cel gate")

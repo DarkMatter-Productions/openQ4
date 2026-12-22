@@ -268,7 +268,7 @@ def validate_gl_consumer() -> None:
     )
     if not re.search(
         r"\{\s*ScopedCounterGuard emissionDepthGuard\( tr\.inWorldGuiEmissionDepth \);"
-        r"[^{}]*emitted->EmitToCurrentView\([^{}]*\}\s*tr\.guiModel->Clear\(\);",
+        r"[^{}]*emitted->EmitToCurrentView\([^{};]*\);\s*\}",
         render_gui_surf,
     ):
         raise AssertionError(

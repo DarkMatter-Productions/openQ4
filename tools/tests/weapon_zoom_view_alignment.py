@@ -31,14 +31,20 @@ def validate_mode(directory: str) -> None:
     label = f"{directory} zoom presentation"
 
     require(player_h, "void\t\t\t\t\tUpdateZoomGuiViewState( void );", label)
+    zoom = function_body(player_cpp, "void idPlayer::UpdateZoomGuiViewState(")
     for token in (
-        "void idPlayer::UpdateZoomGuiViewState( void )",
-        "weapon == NULL || weapon->GetZoomGui() == NULL",
+        "vehicleController.IsDriving()",
+        "activeZoomGui = vehicleWeapon ? vehicleWeapon->GetZoomGui() : NULL;",
+        "else if ( weapon != NULL )",
+        "activeZoomGui = weapon->GetZoomGui();",
+        "if ( activeZoomGui == NULL )",
         "renderView != NULL ? renderView->viewaxis : firstPersonViewAxis",
-        'weapon->GetZoomGui()->SetStateFloat( "playerYaw", presentedViewAxis.ToAngles().yaw );',
-        "Redraw( gameLocal.time );",
+        "presentedYaw = presentedViewAxis.ToAngles().yaw;",
+        'activeZoomGui->SetStateFloat( "playerYaw", presentedYaw );',
+        "activeZoomGui->StateChanged( gameLocal.time );",
     ):
-        require(player_cpp, token, label)
+        require(zoom, token, label)
+    require(player_cpp, "weapon->GetZoomGui()->Redraw( gameLocal.time );", label)
 
     # The scope GUI is an in-world surface drawn with the 3D scene, so its yaw has
     # to be set during presentation setup. Updating it from DrawHUD ran during the
@@ -58,7 +64,6 @@ def validate_mode(directory: str) -> None:
 
 
 def main() -> None:
-    validate_mode("game")
     validate_mode("game")
     validation = (ROOT / "tools" / "validation" / "openq4_validate.py").read_text(encoding="utf-8")
     require(validation, "weapon_zoom_view_alignment.py", "zoom presentation regression wiring")

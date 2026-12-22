@@ -722,6 +722,10 @@ def validate_validation_wiring() -> None:
     smoke_wiring_allowlist = {
         # Runtime probes require staged binaries/assets; generators feed Meson native tests.
         "airdefense_performance.py",
+        "awakening_prison_shutters_runtime.py",
+        "renderer_emissive_fill_lights.py",
+        "renderer_filmic_tonemap_dither.py",
+        "renderer_raster_smoke.py",
         # Regenerates the reference digests in native/Bc7CodecTest.cpp; needs pip packages.
         "bc7_reference.py",
         "checkpoint_performance.py",
@@ -1072,6 +1076,11 @@ def validate_validation_wiring() -> None:
     game_suite = load_module("openq4_registered_game_suite", ROOT / "tools/tests/game_regression_suite.py")
     native_game_checks = {Path(path).name for path in game_suite.discover()}
     meson = (ROOT / "meson.build").read_text(encoding="utf-8")
+    # Meson builds the animation fixture and runs the GUI demo in the native suite.
+    for script in ("generate_anim_frame_test.py", "renderer_gui_demo.py"):
+        if f"files('tools/tests/{script}')" not in meson:
+            raise AssertionError(f"{script} is disconnected from the native suite")
+        native_game_checks.add(script)
     for token in ("test('openq4-imported-game-regressions', py",
                   "files('tools/tests/game_regression_suite.py')"):
         if token not in meson:

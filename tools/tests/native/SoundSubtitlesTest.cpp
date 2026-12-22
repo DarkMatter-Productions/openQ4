@@ -9,11 +9,13 @@
 #include <string>
 #include <vector>
 #include "src/sound/SoundDialogue.h"
+#include "src/sound/SoundRadioFilter.h"
 template<class T> T Min(T a,T b){return std::min(a,b);}
 template<class T> T Max(T a,T b){return std::max(a,b);}
 struct idMath {static int FtoiFast(float v){return static_cast<int>(v);}};
 struct idStr:std::string {
 	using std::string::string;
+	void Append(const char*s,int n){append(s,n);}
 	void StripFileExtension(){auto at=find_last_of('.');if(at!=npos)resize(at);}
 	static int Icmpn(const char*a,const char*b,int n){return strncmp(a,b,n);}
 	static int Icmp(const char*a,const char*b){return strcmp(a,b);}
@@ -79,6 +81,9 @@ int main(){
 	manager.decls["dialogue"].text="#str_missing";assert(world.GetSubtitles(cues,4)==0);manager.decls["dialogue"]={};
 	shader.entries=2;assert(world.GetSubtitles(cues,4)==0);
 	manager.decls["sound/vo/test"]={"literal","specific variant"};assert(world.GetSubtitles(cues,4)==1&&std::string(cues[0].text)=="specific variant");
+	sample.name="sound/vo/test.wav|radio";
+	assert(world.GetSubtitles(cues,4)==1&&std::string(cues[0].text)=="specific variant");
+	sample.name="sound/vo/test.wav";
 	shader.entries=1;idSoundSample loop;loop.name="sound/vo/loop.wav";loop.length=400;channel.loopingSample=&loop;channel.cursor=1570;
 	assert(world.GetSubtitles(cues,4)==0);manager.decls["sound/vo/loop"]={};assert(world.GetSubtitles(cues,4)==1&&cues[0].timeMsec==170);
 	channel.cursor=100;channel.loopingSample=nullptr;

@@ -64,6 +64,8 @@ struct Game {
     int localClientNum=0;
     usercmd_t usercmds[1];
     bool IsTeamGame()const{return teamGame;}
+    bool horde=false;
+    bool PlayersShareSide()const{return IsTeamGame() || horde;}
     // the module's load mode; every network-play case here has a map loaded
     bool IsMultiplayerMode()const{return isMultiplayer;}
     void* GetCamera()const{return nullptr;}
@@ -185,6 +187,7 @@ int main() {
         Stick(0,0);p.UpdateQuickChat();CHECK(p.quickChatSelected==2 && p.quickChatCursor.Length()==0);
         p.usercmd.buttons=0;p.UpdateQuickChat();CHECK(commands.sent.empty());
     }
+    Reset(true);gameLocal.horde=true;{idPlayer p;p.usercmd.buttons=BUTTON_QUICKCHAT;p.UpdateQuickChat();CHECK(p.quickChatTeam);}
     // A zoom held during opening must not flip Team to All. A fresh zoom
     // press changes the channel once, regardless of subsequent held frames.
     Reset(true);gameLocal.teamGame=true;{idPlayer p;gameLocal.usercmds[0].buttons=BUTTON_ZOOM;p.usercmd.buttons=BUTTON_QUICKCHAT;p.UpdateQuickChat();CHECK(p.quickChatTeam);

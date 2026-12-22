@@ -274,7 +274,7 @@ def validate_latch_and_rules() -> None:
     # Vampiric Damage
     vampiric = body(game, "void idMultiplayerGame::ApplyVampiricDamage(")
     for token in ("gameLocal.isClient || !HasModifier( MPMOD_VAMPIRIC )", "attacker == victim",
-                  "gameLocal.IsTeamGame() && attacker->team == victim->team", "Min( damage, healthBefore )",
+                  "gameLocal.PlayersShareSide() && attacker->team == victim->team", "Min( damage, healthBefore )",
                   "MP_VAMPIRIC_HEALTH_FACTOR"):
         require(vampiric, token, "idMultiplayerGame::ApplyVampiricDamage")
 

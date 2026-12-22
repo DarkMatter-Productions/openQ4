@@ -183,6 +183,7 @@ typedef void *VkDevice;
 typedef void *VkPhysicalDevice;
 typedef void *VkSurfaceKHR;
 typedef void *VkSwapchainKHR;
+struct vkSwapchainUseLock_t {{}}; // single-threaded fake device
 #define VK_NULL_HANDLE nullptr
 
 enum VkResult {{ VK_SUCCESS = 0, VK_INCOMPLETE = 5, VK_ERROR_UNKNOWN = -13 }};
