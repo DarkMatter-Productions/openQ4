@@ -1502,7 +1502,7 @@ private:
 	bool						com_renderableGameFrame;
 	bool						com_refreshOnPrint;		// update the screen every print for dmap
 	int							com_errorEntered;		// 0, ERP_DROP, etc
-	bool						com_shuttingDown;
+	std::atomic<bool>			com_shuttingDown;
 
 	idFile *					logFile;
 

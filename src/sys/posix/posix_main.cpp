@@ -877,6 +877,11 @@ Posix_Shutdown
 =================
 */
 void Posix_Shutdown( void ) {
+	// The timer still reads CVars to calculate its next sleep, even when
+	// Async() has stopped advancing tics. Join before Common frees the CVars.
+	if ( Posix_IsMainThread() && asyncThread.threadHandle != 0 ) {
+		Sys_DestroyThread( asyncThread );
+	}
 	Posix_ShutdownConsole();
 	Posix_ReleaseInstanceLock();
 	for ( int i = 0; i < COMMAND_HISTORY; i++ ) {

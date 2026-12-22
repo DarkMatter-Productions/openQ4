@@ -721,6 +721,17 @@ def verify_static_wiring() -> None:
     common_h = (ROOT / "src/framework/Common.h").read_text(encoding="utf-8")
     require("int openQ4_GetAsyncThreadSleepMsec( void );" in common_h, "Common.h must declare openQ4_GetAsyncThreadSleepMsec")
 
+    # The worker reads com_preciseTic before entering Async(), even during shutdown.
+    common = (ROOT / "src/framework/Common.cpp").read_text(encoding="utf-8")
+    shutdown = function_body(common, "void idCommonLocal::Shutdown(")
+    require(shutdown.index("Sys_Shutdown();") < shutdown.index("cvarSystem->Shutdown();"),
+            "join the async worker before releasing the CVars used for sleep pacing")
+    posix = (ROOT / "src/sys/posix/posix_main.cpp").read_text(encoding="utf-8")
+    stop = function_body(posix, "void Posix_Shutdown(")
+    require("Posix_IsMainThread() && asyncThread.threadHandle != 0" in stop
+            and "Sys_DestroyThread( asyncThread );" in stop,
+            "normal POSIX shutdown must join the timer on the main thread before process exit")
+
     for rel in ("src/sys/linux/main.cpp", "src/sys/macos/macos_compat.mm"):
         body = function_body((ROOT / rel).read_text(encoding="utf-8"), "void Sys_AsyncThread(")
         require("usleep( openQ4_GetAsyncThreadSleepMsec() * 1000 );" in body, f"{rel} Sys_AsyncThread must use openQ4_GetAsyncThreadSleepMsec()")
