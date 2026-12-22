@@ -2833,4 +2833,5 @@
 	"#str_234364"	"A lövésnyomok és repedt üveg világos csillanásait az alatta lévő felület megvilágításához igazítja, így a nyomok nem világítanak sötét helyiségekben. Azonnal érvénybe lép."
 	"#str_234365"	"Reaktív matricák"
 	"#str_234366"	"A nedves vérnyomok fényes csillanást és peremdomborulatot kapnak, míg a matt perzselések és szennyeződések tompítják az alatta lévő csillogást és tükröződéseket. Azonnal érvénybe lép."
+	"#str_234367"	"fények: %d"
 }

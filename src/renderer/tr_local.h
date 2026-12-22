@@ -2073,6 +2073,7 @@ extern idCVar r_showLights;				// 1 = print light info, 2 = also draw volumes
 extern idCVar r_showViewLights;			// print detailed light info for lights affecting the current view origin
 extern idCVar r_showViewLightsInterval;	// frames between repeated view-origin light reports
 extern idCVar r_showViewLightsVisuals;	// draw persistent debug overlays for the last reported view-origin lights
+extern idCVar r_showLightOrigins;		// current main-view light origins: dots, optionally IDs and surface counts
 extern idCVar r_showLightGrid;			// show loaded irradiance-volume probe positions
 extern idCVar r_showLightCount;			// colors surfaces based on light count
 extern idCVar r_showShadows;			// visualize the stencil shadow volumes
@@ -2086,6 +2087,7 @@ extern idCVar r_showCull;				// report sphere and box culling stats
 extern idCVar r_showInteractions;		// report interaction generation activity
 extern idCVar r_showSurfaces;			// report surface/light/shadow counts
 extern idCVar r_showViewBuildTimes;		// print CPU timings for render-view construction
+extern idCVar r_viewLightCount;			// read-only main-camera light count
 extern idCVar r_showViewBuildTimesInterval; // frames between render-view timing reports
 extern idCVar r_showPrimitives;			// report vertex/index/draw counts
 extern idCVar r_showPortals;			// draw portal outlines in color based on passed / not passed
