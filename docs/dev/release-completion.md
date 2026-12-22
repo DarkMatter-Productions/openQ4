@@ -12,6 +12,18 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Fighter gunfire in The Awakening, 22 December 2026
+
+- In the first speeder race, the fighters use Quake 4's convoy gunfire
+  for either shot missing from The Awakening. If you have the original
+  sounds, the game keeps them.
+- Two Windows x64 OpenGL runs reached the first lockdown objective in
+  [M07](awakening-m07.md) with OpenAL mixing to a WAV file. With the
+  installed assets, the fighters fired ten shots using both convoy clips.
+  With a test WAV supplied for the first shot, the fighters used that WAV
+  and substituted only the second shot. Neither run logged turret sound
+  warnings.
+
 ## Packed assets, character animation and rendering, 22 December 2026
 
 - Small reads from a cached PK4 header no longer decompress more of the

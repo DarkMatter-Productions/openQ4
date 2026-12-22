@@ -96,6 +96,28 @@ static bool SND_IsMusicSamplePath( const idToken &token ) {
 		token.IcmpPrefixPath( "sound/music/" ) == 0;
 }
 
+// The recovered fighter muzzle flashes and turret shaders share two missing
+// network shots. Keep their attenuation and shake data and prefer any original
+// samples the installation provides over the corresponding convoy shots.
+static void SND_AwakeningTurretShot( idToken &token ) {
+	const int shot = !token.Icmp( "sound/strogg/turrets/network_turretfire01" ) ? 1 :
+		!token.Icmp( "sound/strogg/turrets/network_turretfire02" ) ? 2 : 0;
+	if ( !shot || !FS_AwakeningActive() || FS_MultiplayerAwakeningAllowed() ) {
+		return;
+	}
+	if ( fileSystem->ReadFile( va( "%s.ogg", token.c_str() ), NULL ) > 0 ||
+		fileSystem->ReadFile( va( "%s.wav", token.c_str() ), NULL ) > 0 ||
+		fileSystem->ReadFile( va( "generated/%s.idwav", token.c_str() ), NULL ) > 0 ||
+		fileSystem->ReadFile( va( "%s.roq", token.c_str() ), NULL ) > 0 ) {
+		return;
+	}
+	const char *fallback = shot == 1 ? "sound/strogg/turrets/convoy_turretfire01.ogg" :
+		"sound/strogg/turrets/convoy_turretfire02.ogg";
+	if ( fileSystem->ReadFile( fallback, NULL ) > 0 ) {
+		token = fallback;
+	}
+}
+
 //typedef enum
 //{
 //	SPEAKER_LEFT = 0,
@@ -709,8 +731,9 @@ bool idSoundShader::ParseShader( idLexer& src )
 				leadins.Append( soundSystemLocal.LoadSample( token.c_str() ) );
 			}
 		}
-		else 
+		else
 		{
+			SND_AwakeningTurretShot( token );
 			idStr sampleExtension;
 			token.ExtractFileExtension( sampleExtension );
 			if( sampleExtension.Length() == 0 )
