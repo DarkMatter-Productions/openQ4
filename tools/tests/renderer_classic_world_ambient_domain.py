@@ -287,6 +287,36 @@ def validate_gl_consumer() -> None:
         "OpenGL world-domain frame preparation",
     )
 
+    legacy_materials = braced_body(
+        draw,
+        "int RB_STD_DrawShaderPasses(",
+        "legacy OpenGL material walk",
+    )
+    require_order(
+        legacy_materials,
+        (
+            "backEnd.currentSpace = NULL;",
+            "backEnd.currentScissor.Clear( );",
+            "for (i = 0  ; i < numDrawSurfs ; i++ )",
+            "RB_STD_T_RenderShaderPasses( drawSurfs[i] );",
+        ),
+        "first legacy material receiver restores scissor",
+    )
+    legacy_receiver = braced_body(
+        draw,
+        "void RB_STD_T_RenderShaderPasses(",
+        "legacy OpenGL material receiver",
+    )
+    require_order(
+        legacy_receiver,
+        (
+            "r_useScissor.GetBool() && !backEnd.currentScissor.Equals( surf->scissorRect )",
+            "backEnd.currentScissor = surf->scissorRect;",
+            "glScissor(",
+        ),
+        "legacy material receiver updates its hardware scissor",
+    )
+
     preflight = braced_body(
         draw,
         "static bool RB_SharedWorldAmbientGLPreflight(",
