@@ -15,7 +15,7 @@ of such a material is then handed that one block
 (`idMaterial::ConstantRegisters()`) and skips its own allocation and
 evaluation.
 
-openQ4 never set the mark. The parse data is zeroed before each parse, so the
+Early openQ4 builds never set the mark. Clearing the parse data meant the
 flag started false, `CheckForConstantRegisters()` returned early for every
 material, and every draw surface and light interaction allocated and evaluated
 its registers in every view, on OpenGL and on Vulkan. The upstream base this
@@ -24,7 +24,7 @@ shadow-mapping audit, which had to ask about registers one at a time
 (`idMaterial::GetConstantRegisterValue`) because the whole-material answer was
 always "no".
 
-The repair is one line in `idMaterial::ParseMaterial`
+The original repair was one line in `idMaterial::ParseMaterial`
 (`pd->registersAreConstant = true;`). The rest of this page is the audit that
 made the line safe, what it saves and how it is tested.
 
@@ -66,8 +66,8 @@ clearing the flag for these terms would not alter it.
 
 `R_SetupDrawSurfShaderRegisters` (`tr_light.cpp`) is the one place draw
 surfaces get their registers: ambient surfaces, light interactions, GUI
-surfaces and decals. Lights evaluate their own material every view and never
-use a constant block.
+surfaces and decals. Lights can reuse a constant block too. A light that
+needs to snap small additive values to zero gets a writable copy first.
 
 A constant block holds zeros in the predefined registers. Both back ends read
 registers through the indices a stage stores, and a constant material has no
@@ -181,6 +181,58 @@ The log of each run prints the value of `r_useConstantMaterials` after every
 change, and the same binary passes the self-test below, which requires a block
 when the switch is on and none when it is off.
 
+## Material loading and decals, 22 December 2026
+
+The parser now initialises registers, operations and stages as it allocates
+them. Only stages with program tokens need the program parameter arrays.
+Literal-only materials share the parsed register block with the constant
+path. A constant expression that still needs evaluation, such as a table
+lookup, keeps a separate result block.
+
+A backwards pass starts from the stage's condition, colour, alpha test,
+texture coordinates and program parameters. It discards unused operations
+without changing register numbers. A table's first operand is a declaration
+index. Only the second operand names a register. The renderer checks the
+condition itself because both `if 0` and `if parm0` require a check even
+when the stage has no operations.
+
+Decal colours that read `DecalLife` or `DecalSpawn` still follow each
+impact. Other colours need one evaluation per stage and a depth fade per
+vertex. A material reparse invalidates cached colours, even at the same
+frame time. Surface and decal expressions share one interpreter. Decals
+still start with zero view parameters.
+
+For each map, we started a fresh Windows x64 process with
+`com_levelLoadModernization 0`. Temporary counters in the optimised build
+tracked the work from launch to the first sample in gameplay, before
+the material self-tests.
+
+| Stock map | Material parses | Stages without program tokens | Duplicate blocks avoided | Bytes in those blocks | Operations removed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `game/airdefense1` | 1,453 | 2,507 | 767 | 73,416 | 0 |
+| `game/medlabs` | 1,552 | 2,725 | 787 | 75,340 | 0 |
+| `game/hub2` | 1,275 | 2,075 | 603 | 57,704 | 30 |
+
+The old full-array clears covered 122,888 bytes per parse and another
+3,504 bytes per ordinary stage. Together those clears accounted for
+156 to 191 MiB of cumulative writes per run. The same scratch memory is
+reused, and the parser still initialises the entries it uses.
+
+A standalone Clang 20 build compared the previous and current inline
+lookup functions with contraction disabled. All 3,407,872 finite samples
+matched bit for bit across 13 table sizes and all four clamp and snap
+combinations. We timed a 256-entry interpolated wrapping table twice.
+Each run alternated the two functions over 15 trials of 6,291,456 lookups
+per function. Median time per lookup fell by 15.5–17.6% in the first cycle
+and 4.6–6.4% over the range [−16, 16).
+
+Air Defense 1 ran at 60 Hz on OpenGL at 1280×720, with a 16.70 ms p95
+frame time before and after the change. This cap rules out estimating
+a frame rate gain. The battle's lighting varies between live captures.
+With game time paused, switching `r_useConstantMaterials` on, off and
+back on produced identical world pixels. Only the animated health
+display changed between the three frames.
+
 ## Tests
 
 - `tools/tests/material_constant_registers_contract.py` pins the
@@ -193,4 +245,8 @@ when the switch is on and none when it is off.
   one material per varying term and requires no block; parses one per folded
   term and per literal-only expression and requires a block equal to a fresh
   evaluation under a non-zero time, entity and view; and checks that
-  `r_useConstantMaterials 0` withholds the block.
+  `r_useConstantMaterials 0` withholds the block. It also exercises invalid
+  signed numbers, non-finite table indices, stage-local evaluation, parameter
+  dependencies, folded and overwritten expressions, and reparsing.
+- `rendererMaterialResourceTableSelfTest` checks direct, folded and computed
+  conditions alongside an animated stage that is always visible.

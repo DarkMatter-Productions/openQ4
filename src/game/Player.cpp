@@ -21961,6 +21961,20 @@ void idPlayer::PrecacheMultiplayerSpawn( void ) {
 	// in which case finding it again caches nothing.
 	gameLocal.CacheDictionaryMedia( &playerDef->dict );
 
+	// Award sounds bypass the announcer queue. The player def references
+	// only the stock versions, so also touch their optional replacements
+	// now, even if the player switches announcers during the match.
+	for ( const idKeyValue *award = playerDef->dict.MatchPrefix( "snd_award_" ); award != NULL;
+			award = playerDef->dict.MatchPrefix( "snd_award_", award ) ) {
+		if ( award->GetValue().Length() == 0 ) {
+			continue;
+		}
+		const idSoundShader *stock = declManager->FindSound( award->GetValue().c_str(), false );
+		if ( stock != NULL ) {
+			declManager->FindSound( va( "oq4_%s", stock->GetName() ), false );
+		}
+	}
+
 	// The def_default_model keys name playerModel decls, which the def_ media
 	// rule looks up as entityDefs and so misses. Cache the models this game
 	// type can fall back to or force, plus the local player's own choice, the

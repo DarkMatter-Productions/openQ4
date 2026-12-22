@@ -154,6 +154,7 @@ idRenderModelDecal::idRenderModelDecal( void ) {
 	cachedColorTime = 0;
 	cachedColorShaderTime = 0.0f;
 	cachedColorStages = 0;
+	cachedColorRevision = 0;
 }
 
 /*
@@ -695,6 +696,15 @@ idRenderModelDecal *idRenderModelDecal::RemoveFadedDecals( idRenderModelDecal *d
 	return head;
 }
 
+// Clamp before conversion. A shader calculation can overflow or produce
+// NaN, and converting that to an integer first is undefined.
+static inline byte R_DecalColorByte( float value ) {
+	if ( !( value > 0.0f ) ) {
+		return 0;
+	}
+	return value >= 255.0f ? 255 : (byte)idMath::FtoiFast( value );
+}
+
 /*
 =====================
 idRenderModelDecal::AddDecalDrawSurf
@@ -743,8 +753,10 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 	tr.pc.c_numDecalIndexes += tri.numIndexes;
 
 	if ( numStages > 0 && tri.numVerts > 0 ) {
-		const bool cacheHit = r_decalColorCache.GetBool()
-			&& cachedColorsValid
+		const uint64_t revision = material->GetExpressionRevision();
+		const bool cacheable = r_decalColorCache.GetBool() && numStages <= MAX_CACHED_COLOR_STAGES && revision != 0;
+		const bool cacheHit = cacheable && cachedColorsValid
+			&& cachedColorRevision == revision
 			&& cachedColorTime == tr.viewDef->renderView.time
 			&& cachedColorShaderTime == tr.frameShaderTime
 			&& cachedColorStages == numStages;
@@ -766,8 +778,9 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 				vertLifeSpan[tri.indexes[indexBase + 2]] = life;
 			}
 
-			const int numRegisters = ( material->GetNumRegisters() > EXP_REG_NUM_PREDEFINED ) ? material->GetNumRegisters() : EXP_REG_NUM_PREDEFINED;
-			float *regs = (float *)_alloca16( numRegisters * sizeof( regs[0] ) );
+			const float *constants = material->ConstantRegisters();
+			const int numRegisters = material->GetNumRegisters();
+			float *regs = constants ? NULL : (float *)_alloca16( numRegisters * sizeof( float ) );
 			float shaderParms[MAX_ENTITY_SHADER_PARMS];
 
 			memset( stageColors, 0, totalColorBytes );
@@ -776,6 +789,24 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 			for ( int stage = 0; stage < numStages; stage++ ) {
 				const shaderStage_t *pStage = material->GetStage( stage );
 				byte *stageColor = stageColors + stage * decalColorStride;
+
+				// A stage can animate with time and still have the same color
+				// at every impact. Bake each shared vertex just once in that case.
+				if ( constants || !pStage->decalColorUsesImpactParms ) {
+					const float *colors = constants;
+					if ( !colors ) {
+						shaderParms[4] = shaderParms[5] = 0.0f;
+						material->EvaluateStageRegisters( stage, regs, shaderParms, tr.frameShaderTime );
+						colors = regs;
+					}
+					for ( int v = 0; v < tri.numVerts; ++v ) {
+						const float scale = vertDepthFade[v] * 255.0f;
+						for ( int k = 0; k < 4; ++k ) {
+							stageColor[v * 4 + k] = R_DecalColorByte( colors[pStage->color.registers[k]] * scale );
+						}
+					}
+					continue;
+				}
 
 				// consecutive triangles of one impact share identical
 				// (life, spawn time) pairs and the register interpreter is
@@ -805,19 +836,20 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 					const float colorScale2 = vertDepthFade[triVertIndex2] * 255.0f;
 					for ( int k = 0; k < 4; k++ ) {
 						const float regValue = regs[pStage->color.registers[k]];
-						stageColor[triVertIndex0 * 4 + k] = (byte)idMath::ClampInt( 0, 255, idMath::FtoiFast( regValue * colorScale0 ) );
-						stageColor[triVertIndex1 * 4 + k] = (byte)idMath::ClampInt( 0, 255, idMath::FtoiFast( regValue * colorScale1 ) );
-						stageColor[triVertIndex2 * 4 + k] = (byte)idMath::ClampInt( 0, 255, idMath::FtoiFast( regValue * colorScale2 ) );
+						stageColor[triVertIndex0 * 4 + k] = R_DecalColorByte( regValue * colorScale0 );
+						stageColor[triVertIndex1 * 4 + k] = R_DecalColorByte( regValue * colorScale1 );
+						stageColor[triVertIndex2 * 4 + k] = R_DecalColorByte( regValue * colorScale2 );
 					}
 				}
 			}
 
-			if ( numStages <= MAX_CACHED_COLOR_STAGES ) {
+			cachedColorsValid = cacheable;
+			if ( cacheable ) {
 				memcpy( cachedStageColors, stageColors, totalColorBytes );
 				cachedColorTime = tr.viewDef->renderView.time;
 				cachedColorShaderTime = tr.frameShaderTime;
 				cachedColorStages = numStages;
-				cachedColorsValid = true;
+				cachedColorRevision = revision;
 			}
 		}
 

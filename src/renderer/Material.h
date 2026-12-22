@@ -444,6 +444,7 @@ typedef struct {
 	stageVertexColor_t	vertexColor;
 	bool				ignoreAlphaTest;	// this stage should act as translucent, even
 											// if the surface is alpha tested
+	bool				decalColorUsesImpactParms;	// color depends on DecalLife or DecalSpawn
 	float				privatePolygonOffset;	// a per-stage polygon offset
 
 	newShaderStage_t* newStage;			// vertex / fragment program based stage
@@ -940,6 +941,7 @@ public:
 
 						// returns number of registers this material contains
 	const int			GetNumRegisters() const { return numRegisters; }
+	uint64_t			GetExpressionRevision() const { return expressionRevision; }
 
 	// regs should point to a float array large enough to hold GetNumRegisters() floats
 	void				EvaluateRegisters(float* regs, const float entityParms[MAX_ENTITY_SHADER_PARMS],
@@ -1005,6 +1007,7 @@ private:
 	void				SortInteractionStages();
 	void				AddImplicitStages(const textureRepeat_t trpDefault = TR_REPEAT);
 	void				CheckForConstantRegisters();
+	void				FinishStageExpressions( shaderStage_t &stage );
 
 private:
 	idStr				desc;				// description
@@ -1072,6 +1075,7 @@ private:
 
 	int					numRegisters;																			//
 	float* expressionRegisters;
+	uint64_t			expressionRevision = 0;	// invalidate baked decal colors after a reparse
 
 	float* constantRegisters;	// NULL if ops ever reference globalParms or entityParms
 

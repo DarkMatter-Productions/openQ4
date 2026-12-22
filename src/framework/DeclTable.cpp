@@ -26,8 +26,7 @@ If you have questions concerning this license or the applicable additional terms
 ===========================================================================
 */
 
-
-
+#include <cmath>
 
 idDeclTable::idDeclTable() {
 	FreeData();
@@ -96,15 +95,13 @@ bool idDeclTable::Parse( const char *text, const int textLength, bool noCaching 
 	src.SetFlags( DECL_LEXER_FLAGS );
 	src.SkipUntilString( "{" );
 
-	snap = false;
-	clamp = false;
-	minValue = idMath::INFINITY;
-	maxValue = -idMath::INFINITY;
-	values.Clear();
+	FreeData();
 
 	while ( 1 ) {
 		if ( !src.ReadToken( &token ) ) {
-			break;
+			src.Warning( "unterminated table '%s'", GetName() );
+			MakeDefault();
+			return false;
 		}
 
 		if ( token == "}" ) {
@@ -122,7 +119,11 @@ bool idDeclTable::Parse( const char *text, const int textLength, bool noCaching 
 
 				v = src.ParseFloat( &errorFlag );
 				if ( errorFlag ) {
-					// we got something non-numeric
+					MakeDefault();
+					return false;
+				}
+				if ( !std::isfinite( v ) ) {
+					src.Warning( "expected a finite value in table '%s'", GetName() );
 					MakeDefault();
 					return false;
 				}
@@ -135,7 +136,11 @@ bool idDeclTable::Parse( const char *text, const int textLength, bool noCaching 
 					maxValue = v;
 				}
 
-				src.ReadToken( &token );
+				if ( !src.ReadToken( &token ) ) {
+					src.Warning( "unterminated value list in table '%s'", GetName() );
+					MakeDefault();
+					return false;
+				}
 				if ( token == "}" ) {
 					break;
 				}

@@ -68,7 +68,7 @@ ID_INLINE float idDeclTable::TableLookupInline( float index ) const {
 	int iIndex;
 	float iFrac;
 
-	int domain = values.Num() - 1;
+	const int domain = values.Num() - 1;
 
 	// A single-value table (Parse appends a wrap copy, so two entries) evaluates
 	// to 1, as in Quake 4. That includes the "{ { 0 } }" default for a missing
@@ -90,18 +90,21 @@ ID_INLINE float idDeclTable::TableLookupInline( float index ) const {
 		iIndex = idMath::Ftoi( index );
 		iFrac = index - iIndex;
 	} else {
-		index *= domain;
-
-		if ( index < 0 ) {
-			index += domain * idMath::Ceil( -index / domain );
+		float scaled = index * domain;
+		if ( scaled < 0.0f ) {
+			scaled += domain * idMath::Ceil( -scaled / domain );
 		}
 
-		iIndex = idMath::FtoiFast( idMath::Floor( index ) );
-		iFrac = index - iIndex;
-		iIndex = iIndex % domain;
-		if ( iIndex < 0 || iFrac < 0.0f ) {
-			iIndex = 0;
-			iFrac = 0.0f;
+		// Envelopes usually stay in the first cycle. Truncation is floor
+		// here and only later cycles need an integer remainder. Keep NaN,
+		// overflow and negative roundoff away from the float-to-int cast.
+		if ( !( scaled >= 0.0f && scaled < 2147483648.0f ) ) {
+			return values[0];
+		}
+		iIndex = idMath::Ftoi( scaled );
+		iFrac = scaled - iIndex;
+		if ( iIndex >= domain ) {
+			iIndex %= domain;
 		}
 	}
 

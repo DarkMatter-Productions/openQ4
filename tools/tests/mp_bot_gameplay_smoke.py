@@ -42,7 +42,11 @@ def main() -> int:
     map_name = args.map_name or ("mp/q4ctf1" if args.gametype == "CTF" else "mp/q4dm1")
     # Public matches require one active human. The local client supplies that
     # participant without taking keyboard/mouse input or distracting the bots.
-    script = ["notarget", "god", *[f"addbot {name} 4 exact" for name in NAMES[:args.bots]],
+    # printSoundShader reports the existing parse/reference state without
+    # loading the shader. Check the award before anyone can earn it.
+    script = ["notarget", "god", "echo MP_AWARD_CHECK_BEGIN",
+              "printSoundShader oq4_mp_announce_award_humiliation", "echo MP_AWARD_CHECK_END",
+              *[f"addbot {name} 4 exact" for name in NAMES[:args.bots]],
               "waitMsec 3000", "botlist", "echo MP_BOT_SAMPLE_BEGIN"]
     for _ in range(args.seconds // 2):
         script += ["waitMsec 2000", "openq4_reportMPState"]
@@ -57,7 +61,7 @@ def main() -> int:
         "r_swapInterval": "0", "com_maxfps": "60",
         "fs_basepath": str(args.basepath.resolve()), "fs_savepath": str(save), "fs_devpath": str(save),
         "fs_game": "baseoq4", "com_gameMode": "MP", "logFile": "2", "logFileName": "logs/openq4.log",
-        "developer": "1", "ui_autoJoin": "1", "ui_spectate": "Play", "ui_name": "BotAuditObserver",
+        "developer": "1", "ui_retained": "1", "ui_autoJoin": "1", "ui_spectate": "Play", "ui_name": "BotAuditObserver",
         "net_serverDedicated": "0", "net_LANServer": "1",
         "net_allowCheats": "1", "sv_cheats": "1",
         "net_port": str(args.port), "si_pure": "0", "si_gameType": args.gametype,
@@ -96,6 +100,11 @@ def main() -> int:
         failures.append("missing fresh engine log")
     errors = re.findall(r"^.*(?:ERROR:|FATAL:|Unknown command|Assertion failed|not valid in multiplayer mode).*$", log, re.M)
     failures.extend(errors)
+    award = log.partition("\nMP_AWARD_CHECK_BEGIN")[2].partition("\nMP_AWARD_CHECK_END")[0]
+    if not re.search(r"^Parsed\.\nCurrently referenced this level\.$", award, re.M):
+        failures.append("Humiliation announcer sound was not cached before play")
+    if re.search(r"Loading non pre-cached sound decl (?:oq4_)?mp_announce_award_", log, re.I):
+        failures.append("an award sound loaded during gameplay")
     if "unreliable batch full" in sample:
         failures.append("unreliable message batches are accumulating for bots")
     live = set(re.findall(r"MP_PLAYER slot=(\d+) bot=1 .*spectating=0 wantSpectate=0 ingame=1", sample))

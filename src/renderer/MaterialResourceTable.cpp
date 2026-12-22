@@ -908,6 +908,16 @@ static void R_MaterialResourceTable_SeedTextureArrayFallbacks( void ) {
 	R_MaterialResourceTable_AddTextureArrayFallbackImage( globalImages->flatNormalMap );
 }
 
+// A direct "if parm0" and a folded "if 0" both have zero operations.
+// A pass that skips condition checks needs proof the stage is always on.
+static bool R_MaterialResourceTable_NeedsCondition( const idMaterial *material, const shaderStage_t *stage ) {
+	if ( stage == NULL ) {
+		return false;
+	}
+	float value;
+	return material == NULL || !material->GetConstantRegisterValue( stage->conditionRegister, value ) || value == 0.0f;
+}
+
 static int R_MaterialResourceTable_FindTextureBindingIndex( const materialResourceTableRecord_t &record, materialResourceTextureSemantic_t semantic ) {
 	if ( semantic <= MATERIAL_RESOURCE_TEXTURE_NONE || semantic >= MATERIAL_RESOURCE_TEXTURE_COUNT ) {
 		return -1;
@@ -981,7 +991,7 @@ static int R_MaterialResourceTable_AddTextureBinding(
 	binding.stageRegisterCount = stage != NULL ? stage->mNumStageRegisters : 0;
 	binding.drawStateBits = stage != NULL ? stage->drawStateBits : 0;
 	binding.conditionRegister = stage != NULL ? stage->conditionRegister : 0;
-	binding.hasConditionRegister = stage != NULL && stage->mNumStageOps > 0;
+	binding.hasConditionRegister = R_MaterialResourceTable_NeedsCondition( record.material, stage );
 	binding.hasAlphaTest = stage != NULL && stage->hasAlphaTest;
 	binding.alphaTestMode = stage != NULL ? stage->alphaTestMode : 0;
 	binding.alphaTestRegister = stage != NULL ? stage->alphaTestRegister : 0;
@@ -1728,7 +1738,7 @@ static void R_MaterialResourceTable_ScanMaterialStages( materialResourceTableRec
 			continue;
 		}
 		record.evaluatedStageCount++;
-		if ( stage->mNumStageOps > 0 ) {
+		if ( R_MaterialResourceTable_NeedsCondition( material, stage ) ) {
 			record.hasConditionRegisters = true;
 			R_MaterialResourceTable_AddFallback( record, MATERIAL_RESOURCE_FALLBACK_STAGE_CONDITION, MATERIAL_RESOURCE_FALLBACK_FLAG_STAGE_CONDITION );
 			rg_materialResourceTable.stats.unsupportedFeatures++;
@@ -3358,6 +3368,7 @@ static bool R_MaterialResourceTable_RunGuiPassContractSelfTest( void ) {
 		&& passes[0].textureResourceId != passes[1].textureResourceId
 		&& firstBinding == &record->textures[0]
 		&& secondBinding == &record->textures[1]
+		&& firstBinding->hasConditionRegister && !secondBinding->hasConditionRegister
 		&& firstBinding->stageIndex == 0 && secondBinding->stageIndex == 1
 		&& !firstBinding->depthWrite;
 	const bool registerContract = orderedResourceContract
@@ -4139,7 +4150,32 @@ static bool R_MaterialResourceTable_RunSyntheticRecordSelfTest( void ) {
 	return true;
 }
 
+static bool R_MaterialResourceTable_RunConditionSelfTest() {
+	const char source[] =
+		"{\n"
+		" { map _white if 0 }\n"
+		" { map _white if parm0 }\n"
+		" { map _white if time > 2 }\n"
+		" { map _white rgb time * 2 }\n"
+		"}\n";
+	idMaterial *material = static_cast<idMaterial *>( declManager->AllocateDecl( DECL_MATERIAL ) );
+	if ( !material ) {
+		return false;
+	}
+	const bool ok = material->Parse( source, sizeof( source ) - 1 ) && material->GetNumStages() == 4
+		&& R_MaterialResourceTable_NeedsCondition( material, material->GetStage( 0 ) )
+		&& R_MaterialResourceTable_NeedsCondition( material, material->GetStage( 1 ) )
+		&& R_MaterialResourceTable_NeedsCondition( material, material->GetStage( 2 ) )
+		&& !R_MaterialResourceTable_NeedsCondition( material, material->GetStage( 3 ) );
+	DeclManager_FreeAllocatedDecl( material );
+	return ok;
+}
+
 bool RendererMaterialResourceTable_RunSelfTest( void ) {
+	if ( globalImages && globalImages->whiteImage && !R_MaterialResourceTable_RunConditionSelfTest() ) {
+		common->Printf( "RendererMaterialResourceTable self-test failed: condition detection\n" );
+		return false;
+	}
 	if ( !R_MaterialResourceTable_RunPBRContractSelfTest() ) {
 		return false;
 	}

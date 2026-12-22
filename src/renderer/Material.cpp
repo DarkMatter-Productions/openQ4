@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <atomic>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,12 +51,8 @@ but otherwise let things continue.
 Each material may have a set of calculations that must be evaluated before
 drawing with it.
 
-Every expression that a material uses can be evaluated at one time, which
-will allow for perfect common subexpression removal when I get around to
-writing it.
-
-Without this, scrolling an entire surface could result in evaluating the
-same texture matrix calculations a half dozen times.
+Stage expressions are finalized separately. Projected decals evaluate a
+single stage with their own parameters, independent of the current view.
 
   Open question: should I allow arbitrary per-vertex color, texCoord, and vertex
   calculations to be specified in the material code?
@@ -75,9 +72,9 @@ typedef struct mtrParsingData_s {
 	shaderStage_t	parseStages[MAX_SHADER_STAGES];
 
 	bool			registersAreConstant;
-	bool			forceOverlays;
+	bool			forceOverlays = false;
 	materialQualityInputs_t qualityInputs;
-	bool			readsHighQualityHint;	// a stage asked for "highquality" or "uncompressed"
+	bool			readsHighQualityHint = false;	// a stage asked for "highquality" or "uncompressed"
 } mtrParsingData_t;
 
 static void R_ResetSpecularProbeMaterialInfo( specularProbeMaterialInfo_t &info ) {
@@ -300,6 +297,7 @@ void idMaterial::CommonInit() {
 	opTables = NULL;
 	numRegisters = 0;
 	expressionRegisters = NULL;
+	expressionRevision = 0;
 	constantRegisters = NULL;
 	numStages = 0;
 	numAmbientStages = 0;
@@ -323,6 +321,7 @@ void idMaterial::CommonInit() {
 	unsmoothedTangents = false;
 	gui = NULL;
 	memset( deformRegisters, 0, sizeof( deformRegisters ) );
+	memset( texGenRegisters, 0, sizeof( texGenRegisters ) );
 	deformDecl = NULL;
 	editorAlpha = 1.0;
 	spectrum = 0;
@@ -481,14 +480,16 @@ void idMaterial::FreeData() {
 		R_StaticFree( stages );
 		stages = NULL;
 	}
+	// A literal-only material shares its register allocation.
+	if ( constantRegisters != NULL && constantRegisters != expressionRegisters ) {
+		R_StaticFree( constantRegisters );
+	}
+	constantRegisters = NULL;
 	if ( expressionRegisters != NULL ) {
 		R_StaticFree( expressionRegisters );
 		expressionRegisters = NULL;
 	}
-	if ( constantRegisters != NULL ) {
-		R_StaticFree( constantRegisters );
-		constantRegisters = NULL;
-	}
+	expressionRevision = 0;
 	if ( ops != NULL ) {
 		R_StaticFree( ops );
 		ops = NULL;
@@ -807,6 +808,7 @@ int idMaterial::GetExpressionTemporary( void ) {
 		return 0;
 	}
 	pd->registerIsTemporary[numRegisters] = true;
+	pd->shaderRegisters[numRegisters] = 0.0f;
 	numRegisters++;
 	return numRegisters - 1;
 }
@@ -820,10 +822,21 @@ expOp_t	*idMaterial::GetExpressionOp( void ) {
 	if ( numOps == MAX_EXPRESSION_OPS ) {
 		common->Warning( "GetExpressionOp: material '%s' hit MAX_EXPRESSION_OPS", GetName() );
 		SetMaterialFlag( MF_DEFAULTED );
-		return &pd->shaderOps[0];
+		return NULL;
 	}
 
 	return &pd->shaderOps[numOps++];
+}
+
+// The parser, surface interpreter and decal interpreter must agree on
+// fractional operands, zero divisors and values outside the integer range.
+static inline float R_MaterialRemainder( float a, float b ) {
+	if ( !( a >= -2147483520.0f && a <= 2147483520.0f &&
+			b >= -2147483520.0f && b <= 2147483520.0f ) ) {
+		return 0.0f;
+	}
+	const int divisor = (int)b;
+	return divisor == 0 || divisor == -1 ? 0.0f : (float)( (int)a % divisor );
 }
 
 /*
@@ -834,8 +847,9 @@ idMaterial::EmitOp
 int idMaterial::EmitOp( int a, int b, expOpType_t opType ) {
 	expOp_t	*op;
 
-	// optimize away identity and constant-only operations
-	const bool constA = !pd->registerIsTemporary[a];
+	// A table's first operand is a declaration index, potentially much
+	// larger than the register file. Only its second operand is a register.
+	const bool constA = opType != OP_TYPE_TABLE && !pd->registerIsTemporary[a];
 	const bool constB = !pd->registerIsTemporary[b];
 	if ( opType == OP_TYPE_ADD ) {
 		if ( constA && pd->shaderRegisters[a] == 0 ) {
@@ -880,18 +894,7 @@ int idMaterial::EmitOp( int a, int b, expOpType_t opType ) {
 		}
 	} else if ( opType == OP_TYPE_MOD ) {
 		if ( constA && constB ) {
-			const float fa = pd->shaderRegisters[a];
-			const float fb = pd->shaderRegisters[b];
-			if ( !std::isfinite( fa ) || !std::isfinite( fb ) ||
-				 fa < -2147483520.0f || fa > 2147483520.0f ||
-				 fb < -2147483520.0f || fb > 2147483520.0f ) {
-				return GetExpressionConstant( 0.0f );
-			}
-			const int ib = (int)fb;
-			if ( ib == 0 || ib == -1 ) {
-				return GetExpressionConstant( 0.0f );
-			}
-			return GetExpressionConstant( (float)( (int)fa % ib ) );
+			return GetExpressionConstant( R_MaterialRemainder( pd->shaderRegisters[a], pd->shaderRegisters[b] ) );
 		}
 	} else if ( constA && constB ) {
 		const float fa = pd->shaderRegisters[a];
@@ -918,6 +921,9 @@ int idMaterial::EmitOp( int a, int b, expOpType_t opType ) {
 	}
 
 	op = GetExpressionOp();
+	if ( op == NULL ) {
+		return 0;
+	}
 	op->opType = opType;
 	op->a = a;
 	op->b = b;
@@ -1250,6 +1256,80 @@ void idMaterial::ClearStage( shaderStage_t *ss ) {
 	ss->color.registers[1] =
 	ss->color.registers[2] =
 	ss->color.registers[3] = GetExpressionConstant( 1 );
+}
+
+// Each op writes a fresh temporary. Walk back from the final outputs before
+// starting the next stage, so folded-away terms and overwritten expressions
+// cost nothing at draw time. Keep register numbers stable for every consumer.
+void idMaterial::FinishStageExpressions( shaderStage_t &stage ) {
+	const int first = stage.mStageOpsStart;
+	if ( numOps == first ) {
+		for ( int reg : stage.color.registers ) {
+			if ( reg == EXP_REG_PARM4 || reg == EXP_REG_PARM5 ) {
+				stage.decalColorUsesImpactParms = true;
+			}
+		}
+		return;
+	}
+
+	// Track the color subset as well. A DecalLife in a texture transform
+	// alone does not require baking different colors for each impact.
+	const byte used = 1, color = 2;
+	byte live[MAX_EXPRESSION_REGISTERS];
+	memset( live, 0, numRegisters * sizeof( live[0] ) );
+	live[stage.conditionRegister] = used;
+	live[stage.alphaTestRegister] = used;
+	for ( int reg : stage.color.registers ) {
+		live[reg] |= color;
+	}
+	if ( stage.texture.hasMatrix ) {
+		for ( const auto &row : stage.texture.matrix ) {
+			for ( int reg : row ) {
+				live[reg] |= used;
+			}
+		}
+	}
+	for ( int reg : texGenRegisters ) {
+		live[reg] |= used;
+	}
+	if ( const newShaderStage_t *program = stage.newStage ) {
+		auto markParms = [&]( const int parms[][4], int count ) {
+			for ( int i = 0; i < count; ++i ) {
+				for ( int reg : parms[i] ) {
+					live[reg] |= used;
+				}
+			}
+		};
+		markParms( program->vertexParms, program->numVertexParms );
+		markParms( program->fragmentParms, program->numFragmentParms );
+		markParms( program->shaderParmRegisters, program->numShaderParms );
+	}
+
+	int firstDead = numOps;
+	for ( int i = numOps - 1; i >= first; --i ) {
+		const expOp_t &op = pd->shaderOps[i];
+		const byte consumers = live[op.c];
+		if ( !consumers ) {
+			firstDead = i;
+			continue;
+		}
+		if ( op.opType != OP_TYPE_SOUND && op.opType != OP_TYPE_GLSL_ENABLED ) {
+			if ( op.opType != OP_TYPE_TABLE ) {
+				live[op.a] |= consumers;
+			}
+			live[op.b] |= consumers;
+		}
+	}
+	stage.decalColorUsesImpactParms = ( ( live[EXP_REG_PARM4] | live[EXP_REG_PARM5] ) & color ) != 0;
+	int out = firstDead;
+	for ( int i = firstDead + 1; i < numOps; ++i ) {
+		const expOp_t &op = pd->shaderOps[i];
+		if ( live[op.c] ) {
+			pd->shaderOps[out++] = op;
+		}
+	}
+	numOps = out;
+	stage.mNumStageOps = out - first;
 }
 
 /*
@@ -2111,6 +2191,7 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	int					a, b;
 	int					matrix[2][3];
 	newShaderStage_t	newStage;
+	bool				programInitialized = false;
 	bool				stageHasShaderTokens;
 
 	if ( numStages >= MAX_SHADER_STAGES ) {
@@ -2131,8 +2212,6 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 
 	imageName[0] = 0;
 	stageHasShaderTokens = false;
-
-	memset( &newStage, 0, sizeof( newStage ) );
 
 	ss = &pd->parseStages[numStages];
 	ts = &ss->texture;
@@ -2594,6 +2673,12 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			continue;
 		}
 
+		// Only program tokens remain. Ordinary stages never need the large
+		// parameter and texture arrays in newStage.
+		if ( !programInitialized ) {
+			memset( &newStage, 0, sizeof( newStage ) );
+			programInitialized = true;
+		}
 		if ( !token.Icmp( "program" ) ) {
 			if ( src.ReadTokenOnLine( &token ) ) {
 				newStage.vertexProgram = R_FindARBProgram( GL_VERTEX_PROGRAM_ARB, token.c_str() );
@@ -2698,13 +2783,13 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 
 
 	// if we are using newStage, allocate a copy of it
-	if ( newStage.fragmentProgram || newStage.vertexProgram || newStage.glslProgram ) {
+	if ( programInitialized && ( newStage.fragmentProgram || newStage.vertexProgram || newStage.glslProgram ) ) {
 		ss->newStage = (newShaderStage_t *)Mem_Alloc( sizeof( newStage ) );
 		*(ss->newStage) = newStage;
 	}
 
 	ss->mNumStageRegisters = numRegisters - ss->mStageRegisterStart;
-	ss->mNumStageOps = numOps - ss->mStageOpsStart;
+	FinishStageExpressions( *ss );
 
 	// successfully parsed a stage
 	if (idStr::Icmpn(GetName(),"_retained/",10) == 0 &&
@@ -4020,11 +4105,10 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 	numRegisters = EXP_REG_NUM_PREDEFINED;	// leave space for the parms to be copied in
 	for ( i = 0 ; i < numRegisters ; i++ ) {
 		pd->registerIsTemporary[i] = true;		// they aren't constants that can be folded
+		pd->shaderRegisters[i] = 0.0f;
 	}
 	numStages = 0;
-	// The parse data is zeroed before every parse, so without this line no
-	// material was ever constant and every surface evaluated its registers
-	// every view. Each term that can vary at run time clears it: time, the
+	// Each term that can vary at run time clears the flag: time, the
 	// entity and global parms, their decal and vertex aliases, "sound",
 	// "glslPrograms", and the "colored" stage shorthand.
 	pd->registersAreConstant = true;	// until shown otherwise
@@ -4521,8 +4605,8 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	// reset to the unparsed state
 	CommonInit();
 
-	memset( &parsingData, 0, sizeof( parsingData ) );
-
+	// Initialize each register, op and stage when allocated. Clearing the
+	// full scratch arrays here touched 4096 ops and 256 stages per material.
 	pd = &parsingData;	// this is only valid during parse
 	pd->qualityInputs = qualityInputs;
 
@@ -4837,6 +4921,7 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
         if (observedThread) consumedPolicy = {}; // A recursive default parse is not this source's success.
 		return false;
 	}
+	expressionRevision = parseRevision;
     if (observedThread && parseRevision && consumedParseRevision == parseRevision && observationEpoch == R_ConsumedPolicyObservationEpoch()) {
         consumedPolicy = {imagePolicyIdentity, parseRevision, observationEpoch, qualityInputs, true};
         parseObservation.published = true;
@@ -5035,52 +5120,12 @@ void idMaterial::ResolveUse() {
 	}
 }
 
-/*
-===============
-idMaterial::EvaluateRegisters
-
-Parameters are taken from the localSpace and the renderView,
-then all expressions are evaluated, leaving the material registers
-set to their apropriate values.
-===============
-*/
-void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MAX_ENTITY_SHADER_PARMS],
-									const viewDef_t *view, idSoundEmitter *soundEmitter ) const {
-	int		i, b;
-	expOp_t	*op;
-
-	// copy the material constants
-	if ( numRegisters > EXP_REG_NUM_PREDEFINED ) {
-		memcpy( registers + EXP_REG_NUM_PREDEFINED, expressionRegisters + EXP_REG_NUM_PREDEFINED,
-				( numRegisters - EXP_REG_NUM_PREDEFINED ) * sizeof( float ) );
-	}
-
-	// copy the local and global parameters
-	registers[EXP_REG_TIME] = view->floatTime;
-	registers[EXP_REG_PARM0] = shaderParms[0];
-	registers[EXP_REG_PARM1] = shaderParms[1];
-	registers[EXP_REG_PARM2] = shaderParms[2];
-	registers[EXP_REG_PARM3] = shaderParms[3];
-	registers[EXP_REG_PARM4] = shaderParms[4];
-	registers[EXP_REG_PARM5] = shaderParms[5];
-	registers[EXP_REG_PARM6] = shaderParms[6];
-	registers[EXP_REG_PARM7] = shaderParms[7];
-	registers[EXP_REG_PARM8] = shaderParms[8];
-	registers[EXP_REG_PARM9] = shaderParms[9];
-	registers[EXP_REG_PARM10] = shaderParms[10];
-	registers[EXP_REG_PARM11] = shaderParms[11];
-	registers[EXP_REG_GLOBAL0] = view->renderView.shaderParms[0];
-	registers[EXP_REG_GLOBAL1] = view->renderView.shaderParms[1];
-	registers[EXP_REG_GLOBAL2] = view->renderView.shaderParms[2];
-	registers[EXP_REG_GLOBAL3] = view->renderView.shaderParms[3];
-	registers[EXP_REG_GLOBAL4] = view->renderView.shaderParms[4];
-	registers[EXP_REG_GLOBAL5] = view->renderView.shaderParms[5];
-	registers[EXP_REG_GLOBAL6] = view->renderView.shaderParms[6];
-	registers[EXP_REG_GLOBAL7] = view->renderView.shaderParms[7];
-	registers[EXP_REG_VERTEX_RANDOM] = shaderParms[SHADERPARM_DIVERSITY];
-
-	op = ops;
-	for ( i = 0 ; i < numOps ; i++, op++ ) {
+// Use absolute op indices for the parallel table cache. An empty stage
+// may have no op array at all, so only take a pointer inside the loop.
+static void R_EvaluateMaterialOps( float *registers, const expOp_t *ops,
+		const idDeclTable *const *opTables, int first, int count, idSoundEmitter *soundEmitter ) {
+	for ( int i = first; i < first + count; ++i ) {
+		const expOp_t *op = &ops[i];
 		switch( op->opType ) {
 		case OP_TYPE_ADD:
 			registers[op->c] = registers[op->a] + registers[op->b];
@@ -5098,28 +5143,13 @@ void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MA
 			}
 			break;
 		case OP_TYPE_MOD:
-			{
-				const float fa = registers[op->a];
-				const float fb = registers[op->b];
-				if ( !std::isfinite( fa ) || !std::isfinite( fb ) ||
-					 fa < -2147483520.0f || fa > 2147483520.0f ||
-					 fb < -2147483520.0f || fb > 2147483520.0f ) {
-					registers[op->c] = 0.0f;
-				} else {
-					b = (int)fb;
-					if ( b == 0 || b == -1 ) {
-						registers[op->c] = 0.0f;
-					} else {
-						registers[op->c] = (float)( (int)fa % b );
-					}
-				}
-			}
+			registers[op->c] = R_MaterialRemainder( registers[op->a], registers[op->b] );
 			break;
 		case OP_TYPE_TABLE:
 			{
-				const idDeclTable *table = ( opTables != NULL ) ? opTables[op - ops]
+				const idDeclTable *table = ( opTables != NULL ) ? opTables[i]
 					: static_cast<const idDeclTable *>( declManager->DeclByIndex( DECL_TABLE, op->a ) );
-				registers[op->c] = ( table != NULL ) ? table->TableLookup( registers[op->b] ) : 0.0f;
+				registers[op->c] = ( table != NULL ) ? table->TableLookupInline( registers[op->b] ) : 0.0f;
 			}
 			break;
 		case OP_TYPE_SOUND:
@@ -5161,7 +5191,50 @@ void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MA
 			common->FatalError( "R_EvaluateExpression: bad opcode" );
 		}
 	}
+}
 
+/*
+===============
+idMaterial::EvaluateRegisters
+
+Parameters are taken from the localSpace and the renderView,
+then all expressions are evaluated, leaving the material registers
+set to their apropriate values.
+===============
+*/
+void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MAX_ENTITY_SHADER_PARMS],
+									const viewDef_t *view, idSoundEmitter *soundEmitter ) const {
+	// copy the material constants
+	if ( numRegisters > EXP_REG_NUM_PREDEFINED ) {
+		memcpy( registers + EXP_REG_NUM_PREDEFINED, expressionRegisters + EXP_REG_NUM_PREDEFINED,
+				( numRegisters - EXP_REG_NUM_PREDEFINED ) * sizeof( float ) );
+	}
+
+	// copy the local and global parameters
+	registers[EXP_REG_TIME] = view->floatTime;
+	registers[EXP_REG_PARM0] = shaderParms[0];
+	registers[EXP_REG_PARM1] = shaderParms[1];
+	registers[EXP_REG_PARM2] = shaderParms[2];
+	registers[EXP_REG_PARM3] = shaderParms[3];
+	registers[EXP_REG_PARM4] = shaderParms[4];
+	registers[EXP_REG_PARM5] = shaderParms[5];
+	registers[EXP_REG_PARM6] = shaderParms[6];
+	registers[EXP_REG_PARM7] = shaderParms[7];
+	registers[EXP_REG_PARM8] = shaderParms[8];
+	registers[EXP_REG_PARM9] = shaderParms[9];
+	registers[EXP_REG_PARM10] = shaderParms[10];
+	registers[EXP_REG_PARM11] = shaderParms[11];
+	registers[EXP_REG_GLOBAL0] = view->renderView.shaderParms[0];
+	registers[EXP_REG_GLOBAL1] = view->renderView.shaderParms[1];
+	registers[EXP_REG_GLOBAL2] = view->renderView.shaderParms[2];
+	registers[EXP_REG_GLOBAL3] = view->renderView.shaderParms[3];
+	registers[EXP_REG_GLOBAL4] = view->renderView.shaderParms[4];
+	registers[EXP_REG_GLOBAL5] = view->renderView.shaderParms[5];
+	registers[EXP_REG_GLOBAL6] = view->renderView.shaderParms[6];
+	registers[EXP_REG_GLOBAL7] = view->renderView.shaderParms[7];
+	registers[EXP_REG_VERTEX_RANDOM] = shaderParms[SHADERPARM_DIVERSITY];
+
+	R_EvaluateMaterialOps( registers, ops, opTables, 0, numOps, soundEmitter );
 }
 
 /*
@@ -5174,9 +5247,6 @@ current stage, with explicit parm inputs and no view-global shader parms.
 */
 void idMaterial::EvaluateStageRegisters( int stageIndex, float *registers,
 										const float shaderParms[MAX_ENTITY_SHADER_PARMS], float floatTime ) const {
-	int		i, b;
-	expOp_t	*op;
-
 	if ( stages == NULL || stageIndex < 0 || stageIndex >= numStages ) {
 		return;
 	}
@@ -5214,84 +5284,7 @@ void idMaterial::EvaluateStageRegisters( int stageIndex, float *registers,
 	registers[EXP_REG_GLOBAL7] = 0.0f;
 	registers[EXP_REG_VERTEX_RANDOM] = shaderParms[SHADERPARM_DIVERSITY];
 
-	op = ops + stage->mStageOpsStart;
-	for ( i = 0 ; i < stage->mNumStageOps ; i++, op++ ) {
-		switch( op->opType ) {
-		case OP_TYPE_ADD:
-			registers[op->c] = registers[op->a] + registers[op->b];
-			break;
-		case OP_TYPE_SUBTRACT:
-			registers[op->c] = registers[op->a] - registers[op->b];
-			break;
-		case OP_TYPE_MULTIPLY:
-			registers[op->c] = registers[op->a] * registers[op->b];
-			break;
-		case OP_TYPE_DIVIDE:
-			{
-				const float divisor = registers[op->b];
-				registers[op->c] = ( divisor != 0.0f ) ? ( registers[op->a] / divisor ) : 0.0f;
-			}
-			break;
-		case OP_TYPE_MOD:
-			{
-				const float fa = registers[op->a];
-				const float fb = registers[op->b];
-				if ( !std::isfinite( fa ) || !std::isfinite( fb ) ||
-					 fa < -2147483520.0f || fa > 2147483520.0f ||
-					 fb < -2147483520.0f || fb > 2147483520.0f ) {
-					registers[op->c] = 0.0f;
-				} else {
-					b = (int)fb;
-					if ( b == 0 || b == -1 ) {
-						registers[op->c] = 0.0f;
-					} else {
-						registers[op->c] = (float)( (int)fa % b );
-					}
-				}
-			}
-			break;
-		case OP_TYPE_TABLE:
-			{
-				const idDeclTable *table = ( opTables != NULL ) ? opTables[op - ops]
-					: static_cast<const idDeclTable *>( declManager->DeclByIndex( DECL_TABLE, op->a ) );
-				registers[op->c] = ( table != NULL ) ? table->TableLookup( registers[op->b] ) : 0.0f;
-			}
-			break;
-		case OP_TYPE_SOUND:
-			registers[op->c] = 0.0f;
-			break;
-		case OP_TYPE_GLSL_ENABLED:
-			registers[op->c] =
-					R_MaterialGLSLProgramsAvailable() ? 1.0f : 0.0f;
-			break;
-		case OP_TYPE_GT:
-			registers[op->c] = registers[ op->a ] > registers[op->b];
-			break;
-		case OP_TYPE_GE:
-			registers[op->c] = registers[ op->a ] >= registers[op->b];
-			break;
-		case OP_TYPE_LT:
-			registers[op->c] = registers[ op->a ] < registers[op->b];
-			break;
-		case OP_TYPE_LE:
-			registers[op->c] = registers[ op->a ] <= registers[op->b];
-			break;
-		case OP_TYPE_EQ:
-			registers[op->c] = registers[ op->a ] == registers[op->b];
-			break;
-		case OP_TYPE_NE:
-			registers[op->c] = registers[ op->a ] != registers[op->b];
-			break;
-		case OP_TYPE_AND:
-			registers[op->c] = registers[ op->a ] && registers[op->b];
-			break;
-		case OP_TYPE_OR:
-			registers[op->c] = registers[ op->a ] || registers[op->b];
-			break;
-		default:
-			common->FatalError( "R_EvaluateExpression: bad opcode" );
-		}
-	}
+	R_EvaluateMaterialOps( registers, ops, opTables, stage->mStageOpsStart, stage->mNumStageOps, NULL );
 }
 
 /*
@@ -5431,19 +5424,21 @@ bool idMaterial::GetConstantRegisterValue( int registerIndex, float &value ) con
 /*
 ==================
 idMaterial::CheckForConstantRegisters
-
-As of 5/2/03, about half of the unique materials loaded on typical
-maps are constant, but 2/3 of the surface references are.
-This is probably an optimization of dubious value.
 ==================
 */
-static int	c_constant, c_variable;
 void idMaterial::CheckForConstantRegisters() {
 	if ( !pd->registersAreConstant ) {
 		return;
 	}
 
-	// evaluate the registers once, and save them 
+	// With no ops, the literals and zeroed predefined slots are already
+	// exactly what evaluation would produce. Keep a single allocation.
+	if ( numOps == 0 ) {
+		constantRegisters = expressionRegisters;
+		return;
+	}
+
+	// Evaluate constant table expressions once, keeping the input literals.
 	constantRegisters = (float *)R_ClearedStaticAlloc( GetNumRegisters() * sizeof( float ) );
 
 	float shaderParms[MAX_ENTITY_SHADER_PARMS];
@@ -5495,7 +5490,26 @@ idMaterial::Size
 =================
 */
 size_t idMaterial::Size( void ) const {
-	return sizeof( idMaterial );
+	// Count the storage owned by the parsed material. Images and linked
+	// programs have their own accounting and may be shared by many stages.
+	size_t bytes = sizeof( idMaterial );
+	bytes += numRegisters * sizeof( float );
+	if ( constantRegisters && constantRegisters != expressionRegisters ) {
+		bytes += numRegisters * sizeof( float );
+	}
+	bytes += numOps * sizeof( expOp_t );
+	if ( opTables ) {
+		bytes += numOps * sizeof( opTables[0] );
+	}
+	if ( stages ) {
+		bytes += numStages * sizeof( shaderStage_t );
+		for ( int i = 0; i < numStages; ++i ) {
+			if ( stages[i].newStage ) {
+				bytes += sizeof( newShaderStage_t );
+			}
+		}
+	}
+	return bytes;
 }
 
 /*
@@ -6147,6 +6161,103 @@ static bool R_MaterialConstantRegistersSelfTest( void ) {
 	return true;
 }
 
+static bool R_MaterialTableSelfTest() {
+	// A malformed signed value must fail the table parse instead of
+	// silently appending a zero or raising a fatal lexer error.
+	const char numbers[] = "-1.25 - bad -";
+	idLexer lexer;
+	lexer.LoadMemory( numbers, sizeof( numbers ) - 1, "_table_numbers" );
+	lexer.SetFlags( LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS | LEXFL_NOERRORS );
+	bool error = true;
+	if ( lexer.ParseFloat( &error ) != -1.25f || error
+			|| lexer.ParseFloat( &error ) != 0.0f || !error
+			|| lexer.ParseFloat( &error ) != 0.0f || !error ) {
+		return false;
+	}
+	idDeclTable *table = static_cast<idDeclTable *>( declManager->AllocateDecl( DECL_TABLE ) );
+	if ( !table ) {
+		return false;
+	}
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	const char wrap[] = "{ { 0, 4, 8, 12 } }";
+	const char snap[] = "{ snap { 1, 2, 3 } }";
+	const char clamp[] = "{ clamp { -1, 0, 1 } }";
+	const char single[] = "{ { 0 } }";
+	// A stage can start after unrelated ops. The table ID is intentionally
+	// beyond the register array and must never be used to index it.
+	const expOp_t ops[] = { { OP_TYPE_ADD, 0, 0, 0 }, { OP_TYPE_TABLE, 5000, 0, 1 } };
+	const idDeclTable *tables[] = { NULL, table };
+	float regs[] = { -0.125f, 0.0f };
+	bool ok = table->Parse( wrap, sizeof( wrap ) - 1 );
+	R_EvaluateMaterialOps( regs, ops, tables, 1, 1, NULL );
+	ok = ok && regs[1] == 6.0f && table->TableLookup( 1.25f ) == 4.0f
+		&& table->TableLookup( nan ) == 0.0f && table->TableLookup( inf ) == 0.0f
+		&& table->TableLookup( -inf ) == 0.0f && table->TableLookup( 536870912.0f ) == 0.0f
+		&& table->Parse( snap, sizeof( snap ) - 1 ) && table->TableLookup( -0.125f ) == 3.0f
+		&& table->TableLookup( 1.0f ) == 1.0f && table->TableLookup( 0.5f ) == 2.0f
+		&& table->Parse( clamp, sizeof( clamp ) - 1 ) && table->TableLookup( nan ) == -1.0f
+		&& table->TableLookup( inf ) == 1.0f && table->TableLookup( 0.75f ) == 0.5f
+		&& table->Parse( single, sizeof( single ) - 1 ) && table->TableLookup( 0.5f ) == 1.0f
+		&& R_MaterialRemainder( nan, 2.0f ) == 0.0f && R_MaterialRemainder( 2.0f, inf ) == 0.0f
+		&& R_MaterialRemainder( 1.0f, 0.5f ) == 0.0f;
+	DeclManager_FreeAllocatedDecl( table );
+	return ok;
+}
+
+static bool R_MaterialStageExpressionsSelfTest() {
+	const char source[] =
+		"material _stage_expressions {\n"
+		" { blend add map _white\n rgb time + 7\n rgb time * 2\n"
+		"   alpha ( DecalLife + time ) * 0\n scroll DecalSpawn + 1, 0\n }\n"
+		" { blend add map _white\n if parm0\n"
+		"   color ( DecalLife + 1 ) * 2, DecalSpawn, global0 + 2, parm2 % parm3\n }\n"
+		" { blend add map _white\n rgb DecalLife\n }\n"
+		" { blend add map _white\n if ( time + 1 ) > 2\n alphaTest parm1 + 0.125\n"
+		"   glslProgram glsl/retained_linear_mask.glsl\n shaderParm maskConfig time + 5\n }\n"
+		"}\n";
+	idMaterial *material = static_cast<idMaterial *>( declManager->AllocateDecl( DECL_MATERIAL ) );
+	if ( !material ) {
+		return false;
+	}
+	bool ok = material->Parse( source, sizeof( source ) - 1 ) && material->GetNumStages() == 4;
+	if ( ok ) {
+		const shaderStage_t &a = *material->GetStage( 0 );
+		const shaderStage_t &b = *material->GetStage( 1 );
+		const shaderStage_t &c = *material->GetStage( 2 );
+		const shaderStage_t &d = *material->GetStage( 3 );
+		float regs[MAX_EXPRESSION_REGISTERS];
+		float parms[MAX_ENTITY_SHADER_PARMS] = { 1.0f, 0.25f, 7.5f, 3.5f, 0.25f, 0.75f };
+		viewDef_t view = {};
+		view.floatTime = 2.0f;
+		view.renderView.shaderParms[0] = 6.0f;
+		material->EvaluateRegisters( regs, parms, &view );
+		ok = a.mNumStageOps == 2 && !a.decalColorUsesImpactParms
+			&& regs[a.color.registers[0]] == 4.0f && regs[a.color.registers[3]] == 0.0f
+			&& regs[a.texture.matrix[0][2]] == 1.75f
+			&& b.mStageOpsStart == 2 && b.mNumStageOps == 4 && b.decalColorUsesImpactParms
+			&& regs[b.color.registers[2]] == 8.0f
+			&& c.mNumStageOps == 0 && c.decalColorUsesImpactParms
+			&& d.newStage && regs[d.newStage->shaderParmRegisters[0][0]] == 7.0f
+			&& regs[d.conditionRegister] == 1.0f && regs[d.alphaTestRegister] == 0.375f;
+		material->EvaluateStageRegisters( 1, regs, parms, view.floatTime );
+		ok = ok && regs[a.color.registers[0]] == 0.0f && regs[b.color.registers[0]] == 2.5f
+			&& regs[b.color.registers[1]] == 0.75f && regs[b.color.registers[2]] == 2.0f
+			&& regs[b.color.registers[3]] == 1.0f;
+		const uint64_t revision = material->GetExpressionRevision();
+		material->FreeData();
+		const char simple[] = "{ { map _white } }";
+		ok = ok && material->Parse( simple, sizeof( simple ) - 1 )
+			&& material->GetExpressionRevision() != revision && material->GetNumStages() == 1;
+		if ( ok ) {
+			material->EvaluateStageRegisters( 0, regs, parms, 0.0f );
+			ok = regs[material->GetStage( 0 )->color.registers[0]] == 1.0f;
+		}
+	}
+	DeclManager_FreeAllocatedDecl( material );
+	return ok;
+}
+
 /*
 ===================
 R_PBRMaterialParserSelfTest
@@ -6282,6 +6393,10 @@ bool R_PBRMaterialParserSelfTest( void ) {
 		return false;
 	}
 	if ( !R_MaterialConstantRegistersSelfTest() ) {
+		return false;
+	}
+	if ( !R_MaterialTableSelfTest() || !R_MaterialStageExpressionsSelfTest() ) {
+		common->Printf( "RendererPBRMaterial parser self-test: table or stage expressions failed\n" );
 		return false;
 	}
 

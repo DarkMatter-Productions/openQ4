@@ -79,6 +79,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "PresentationPacing.h"
 #include "../sys/DisplayModeRule.h"
 #include "FrameWorkProfile.h"
+#include "WarningSummary.h"
 
 #if defined( USE_SDL3 )
 #include <SDL3/SDL_locale.h>
@@ -94,7 +95,6 @@ void Sys_SDL_KeepWindowResponsive( void );
 #endif
 
 #define	MAX_PRINT_MSG_SIZE	4096
-#define MAX_WARNING_LIST	256
 
 void openQ4_PrintFramePacingSnapshot( const char *reason );
 void openQ4_RecordMultiplayerFramePacing( void );
@@ -1421,6 +1421,7 @@ public:
 	virtual void				Warning( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				DWarning( const char *fmt, ...) id_attribute((format(printf,2,3)));
 	virtual void				PrintWarnings( void );
+	void						WriteWarningSummary( idFile *file, const char *filter );
 	virtual void				ClearWarnings( const char *reason );
 	virtual void				Error( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				FatalError( const char *fmt, ... ) id_attribute((format(printf,2,3)));
@@ -1512,7 +1513,7 @@ private:
 	void						(*rd_flush)( const char *buffer );
 
 	idStr						warningCaption;
-	idStrList					warningList;
+	openq4::WarningSummary		warnings;
 	idStrList					errorList;
 
 	intptr_t					gameDLL;
@@ -2272,9 +2273,7 @@ void idCommonLocal::Warning( const char *fmt, ... ) {
 
 	Printf( S_COLOR_YELLOW "WARNING: " S_COLOR_RED "%s\n", msg );
 
-	if ( warningList.Num() < MAX_WARNING_LIST ) {
-		warningList.AddUnique( msg );
-	}
+	warnings.Record( msg );
 }
 
 /*
@@ -2283,26 +2282,51 @@ idCommonLocal::PrintWarnings
 ==================
 */
 void idCommonLocal::PrintWarnings( void ) {
-	int i;
-
-	if ( !warningList.Num() ) {
-		return;
+	if ( !warnings.Empty() ) {
+		WriteWarningSummary( NULL, "" );
 	}
+}
 
-	warningList.Sort();
-
-	Printf( "------------- Warnings ---------------\n" );
-	Printf( "during %s...\n", warningCaption.c_str() );
-
-	for ( i = 0; i < warningList.Num(); i++ ) {
-		Printf( S_COLOR_YELLOW "WARNING: " S_COLOR_RED "%s\n", warningList[i].c_str() );
-	}
-	if ( warningList.Num() ) {
-		if ( warningList.Num() >= MAX_WARNING_LIST ) {
-			Printf( "more than %d warnings\n", MAX_WARNING_LIST );
+void idCommonLocal::WriteWarningSummary( idFile *file, const char *filter ) {
+	using Entry = openq4::WarningSummary::Entry;
+	const auto entries = warnings.Sorted( []( const Entry &a, const Entry &b ) {
+		const int order = idStr::Icmp( a.message.c_str(), b.message.c_str() );
+		return order == 0 ? a.message < b.message : order < 0;
+	} );
+	const uint64_t omitted = warnings.Omitted();
+	auto print = [&]( const char *text ) {
+		if ( file ) {
+			file->Printf( "%s", text );
 		} else {
-			Printf( "%d warnings\n", warningList.Num() );
+			Printf( "%s", text );
 		}
+	};
+
+	print( "------------- Warnings ---------------\n" );
+	print( va( "during %s...\n", warningCaption.c_str() ) );
+
+	int matched = 0;
+	uint64_t total = 0;
+	for ( const Entry &entry : entries ) {
+		if ( *filter && idStr::FindText( entry.message.c_str(), filter, false ) < 0 ) {
+			continue;
+		}
+		++matched;
+		total += entry.count;
+		std::string line = file ? "WARNING: " : S_COLOR_YELLOW "WARNING: " S_COLOR_RED;
+		line += entry.message;
+		if ( entry.count > 1 ) {
+			line += va( " (%llu occurrences)", (unsigned long long)entry.count );
+		}
+		line += '\n';
+		print( line.c_str() );
+	}
+	const char *noun = matched == 1 ? "warning" : "warnings";
+	const char *suffix = total > (uint64_t)matched ? va( " (%llu occurrences)", (unsigned long long)total ) : "";
+	print( va( "%d %s%s%s\n", matched, *filter ? "matching " : "", noun, suffix ) );
+	if ( omitted ) {
+		print( va( "Omitted %llu more after the first %d distinct messages\n",
+			(unsigned long long)omitted, (int)openq4::WarningSummary::Capacity ) );
 	}
 }
 
@@ -2313,7 +2337,7 @@ idCommonLocal::ClearWarnings
 */
 void idCommonLocal::ClearWarnings( const char *reason ) {
 	warningCaption = reason;
-	warningList.Clear();
+	warnings.Clear();
 }
 
 /*
@@ -2325,25 +2349,14 @@ void idCommonLocal::DumpWarnings( void ) {
 	int			i;
 	idFile		*warningFile;
 
-	if ( !warningList.Num() ) {
+	if ( warnings.Empty() && !errorList.Num() ) {
 		return;
 	}
 
 	warningFile = fileSystem->OpenFileWrite( "warnings.txt", "fs_savepath" );
 	if ( warningFile ) {
 
-		warningFile->Printf( "------------- Warnings ---------------\n\n" );
-		warningFile->Printf( "during %s...\n", warningCaption.c_str() );
-		warningList.Sort();
-		for ( i = 0; i < warningList.Num(); i++ ) {
-		//	warningList[i].RemoveColors();
-			warningFile->Printf( "WARNING: %s\n", warningList[i].c_str() );
-		}
-		if ( warningList.Num() >= MAX_WARNING_LIST ) {
-			warningFile->Printf( "\nmore than %d warnings!\n", MAX_WARNING_LIST );
-		} else {
-			warningFile->Printf( "\n%d warnings.\n", warningList.Num() );
-		}
+		WriteWarningSummary( warningFile, "" );
 
 		warningFile->Printf( "\n\n-------------- Errors ---------------\n\n" );
 		errorList.Sort();
@@ -7569,6 +7582,10 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "performancePresetSelfTest", Com_PerformancePresetSelfTest_f, CMD_FL_SYSTEM, "validates openQ4 performance preset commands and cvar mappings" );
 	cmdSystem->AddCommand( "jobsStats", Com_JobsStats_f, CMD_FL_SYSTEM, "prints bounded job-service scheduling and timing counters" );
 	cmdSystem->AddCommand( "jobsSelfTest", Com_JobsSelfTest_f, CMD_FL_SYSTEM, "validates job execution, dependencies, deterministic fallback, and metrics" );
+	cmdSystem->AddCommand( "listWarnings", []( const idCmdArgs &args ) {
+		const idStr filter = args.Args( 1 );
+		commonLocal.WriteWarningSummary( NULL, filter.c_str() );
+	}, CMD_FL_SYSTEM, "show warning counts for the current load, optionally matching text" );
 	cmdSystem->AddCommand( "verifyFastMapParse", Com_VerifyFastMapParse_f, CMD_FL_SYSTEM, "verifies entity-only streaming-CRC .map parsing against full parsing across maps" );
 	cmdSystem->AddCommand( "netIPv4SelfTest", Com_NetIPv4SelfTest_f, CMD_FL_SYSTEM, "validates IPv4 parsing and UDP loopback transport" );
 	cmdSystem->AddCommand( "netIPv6SelfTest", Com_NetIPv6SelfTest_f, CMD_FL_SYSTEM, "validates IPv6 parsing and UDP loopback transport" );

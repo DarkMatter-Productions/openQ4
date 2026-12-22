@@ -120,6 +120,7 @@ private:
 	int							cachedColorTime;
 	float						cachedColorShaderTime;
 	int							cachedColorStages;
+	uint64_t					cachedColorRevision;
 	byte						cachedStageColors[MAX_CACHED_COLOR_STAGES * MAX_DECAL_VERTS * 4];
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )

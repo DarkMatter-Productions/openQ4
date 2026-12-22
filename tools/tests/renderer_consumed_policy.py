@@ -79,7 +79,7 @@ class idBinaryImage {public:
  const imageFileContent_t& GetFileContent()const{return file;}
 };
 class idMaterial {public:
- uint64_t imagePolicyIdentity=R_ImagePolicyNewResourceIdentity(),consumedParseRevision=0;uint32_t consumedParseDepth=0;materialConsumedPolicy_t consumedPolicy{};
+ uint64_t imagePolicyIdentity=R_ImagePolicyNewResourceIdentity(),consumedParseRevision=0,expressionRevision=0;uint32_t consumedParseDepth=0;materialConsumedPolicy_t consumedPolicy{};
  bool defaulted=false;void* pd=nullptr;int state=DS_PARSED;
  struct Stage{void* newStage=nullptr;}stage;
  int GetNumStages()const{return 1;}const Stage* GetStage(int)const{return &stage;}

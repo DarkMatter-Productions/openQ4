@@ -12,6 +12,30 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Material loading, decals and multiplayer awards, 22 December 2026
+
+- Literal materials reuse their register storage. The parser skips unused
+  calculations and initialises only the entries it uses. Decals retain
+  per-impact timing and refresh cached colours when materials reload.
+  [Measurements on three stock maps](material-constant-registers.md)
+  cover allocation counts and lookup costs.
+- Table lookups guard invalid indices and keep declaration IDs separate
+  from registers. The material resource table checks stage conditions
+  even when the stage has no arithmetic. Both renderer self-tests passed
+  in Air Defense 1 on Windows x64. Vulkan validation reported no errors.
+  All 83 image comparisons between OpenGL and Vulkan passed in the
+  material lab, covering shader programs, reloads, lighting and other
+  rendering paths. Two Vulkan stress runs drew 261 and 181 shader
+  versions while respecting the 256-version and 32 MiB cache limits.
+- Multiplayer loads both announcers' available award lines with the map.
+  On The Fragging Yard, the smoke test found the Humiliation line ready
+  before the four bots joined. No award sounds loaded during play. In a
+  separate map rotation test the client received all three awards that
+  the dedicated server announced at intermission.
+- `listWarnings` shows counts for the current load. Add text to filter
+  the list, for example `listWarnings PBR`. The summary keeps counting
+  known messages after reaching 256 distinct entries.
+
 ## Intel OpenGL shadow-map caster crash fix, 21 December 2026
 
 - **Fixed an OpenGL shadow-map caster crash on Intel Arc (Battlemage `igxe2hpgicd64.dll`) and Windows OpenGL-on-Vulkan drivers (`src/renderer/draw_arb2.cpp`, `src/renderer/draw_common.cpp`, `src/renderer/RendererCaps.{h,cpp}`, `src/renderer/ModernGLShaderLibrary.cpp`).**

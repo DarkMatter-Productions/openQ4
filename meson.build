@@ -295,6 +295,10 @@ if not build_engine and not build_games
 endif
 
 if get_option('build_native_tests')
+  warning_summary_test = executable('openq4-warning-summary-test',
+    files('tools/tests/native/WarningSummaryTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-warning-summary', warning_summary_test, timeout: 30)
   frame_work_profile_test = executable('openq4-frame-work-profile-test',
     files('tools/tests/native/FrameWorkProfileTest.cpp'),
     include_directories: root_include_dir, install: false)

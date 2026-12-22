@@ -50,7 +50,7 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
 | CORE-14 — Not started | None yet. | Clean-room/permissive `.gltf`/`.glb` static and skeletal model/animation loader in `idRenderModelManager` and `idAnimManager` with PBR material binding, collision/bounds extraction, top-4 normalized joint weights, explicit local-space `R/S/T` scale blending, and binary caching via `CORE-10`/`CORE-15`. |
 | CORE-15 — Not started | None yet. | SIMD NLERP `BlendJoints` (`Simd_SSE2` and NEON), flat POD command-buffer pose evaluation and CPU skinning on `idJobSystem` workers, two-phase gather/prefix-sum jobified BSE particle vertex emission (`src/bse/`), and 48-bit smallest-three quaternion + sparse-keyframe binary animation cache packing (`CORE-10`/`CORE-14`) with exact `jobs_enable 0` parity. |
 | CORE-16 — Not started | None yet. | Stateless worker-local collision trace state (`idCollisionModelManagerLocal`) with 3-frame deferred trace-model recycling, opt-in normal-clustered max-area contact manifold reduction and omni-directional contacts, and a quantized frame-throttled LRU deferred AI/bot LOS visibility cache + 8×8 visibility grid (`MP-26`). |
-| CORE-17 — Not started | None yet. | Core `idLib` and engine hygiene: union-backed `idBlockAlloc` with `FreeEmptyBlocks()`, 2D Morton/interleaved bitmask atlas allocator, fixed-storage 6×6 spatial math for AFs, thread-safe interned strings / `idBoundsShort` / explicit strong handles, hashed warning deduplication with counts and regex filtering, and evaluation of a packed 32-byte GPU vertex upload stream preserving `color2[4]`. |
+| CORE-17 — Partial | Warning summaries count repeats by exact message and support text filtering with `listWarnings`. | Core `idLib` and engine hygiene: union-backed `idBlockAlloc` with `FreeEmptyBlocks()`, 2D Morton/interleaved bitmask atlas allocator, fixed-storage 6×6 spatial math for AFs, thread-safe interned strings / `idBoundsShort` / explicit strong handles, regex warning filtering, and evaluation of a packed 32-byte GPU vertex upload stream preserving `color2[4]`. |
 
 ## CORE task evidence and acceptance
 
@@ -603,6 +603,16 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   Windows and Linux, leaves retail saves, network protocols and `g_enhancedPhysics 0`
   replays byte-identical, and demonstrates measurable memory, allocation-churn
   or warning-diagnostic improvement before promoting hot-path changes.
+
+  **22 December 2026.** Warning collection now uses a hash table. The first
+  256 distinct messages keep their counts even after the table fills. Further
+  occurrences of untracked messages go into one overflow count. `listWarnings`
+  accepts a case-insensitive substring. The console and `warnings.txt` share
+  the same sorted summary. The Windows x64 native test and a Clang sanitizer
+  run covered long messages, case distinctions, saturation, reset and snapshot
+  lifetime. On Air Defense 1 the parser tests generated 23 warnings across
+  19 messages. `listWarnings PBR` matched 14 warnings across 10 messages.
+  Regex filtering remains open.
 
 ## TOOL completion checkpoints
 

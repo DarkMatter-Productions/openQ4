@@ -1760,7 +1760,10 @@ def main() -> None:
         "prepared.pointInteractionPipeline",
         "prepared.mappedInteractionLayout",
         "const int totalSets = plan.mappedShadowMode != 0 ? 8 : 7;",
-        "plan.mappedShadowMode != 0 ? 2u : 1u",
+        "dynamicOffsets[ 0 ] = static_cast<uint32_t>( plan.uniformOffset );",
+        "dynamicOffsets[ 1 ] = static_cast<uint32_t>( prepared.zeroEffectsOffset );",
+        "Max( 0, plan.shadowUniformOffset )",
+        "plan.mappedShadowMode != 0 ? 3u : 2u",
         "VK_Exec_CmdBindDescriptorSetsStaticPrefix( prepared.cmd, layout, true,",
         "plan.sets, 6, totalSets, dynamicOffsetCount, dynamicOffsets );",
     ):

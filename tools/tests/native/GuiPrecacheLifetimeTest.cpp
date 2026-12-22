@@ -71,6 +71,9 @@ static bool RememberMapMediaPrecache(const char*,const std::string&) { return fa
 static double OpenQ4_BeginMapMediaPrecacheCall() { return 0; }
 static constexpr int MAP_MEDIA_GUI=0;
 static void OpenQ4_EndMapMediaPrecacheCall(int,double) {}
+static const char* OpenQ4_ResolveScopePrecachePath(const char* stock) {
+    return !std::strcmp(stock,"scope.gui") ? "scope.rui" : stock;
+}
 static void PrecacheDictionary(const KeyValue* kv) {
     for (int once=0;once<1;++once)
     // @DICTIONARY@
@@ -98,6 +101,10 @@ int main() {
         const KeyValue kv{flag,"ignored.gui"}; PrecacheDictionary(&kv);
         check(live==4,"GUI flags are not media paths");
     }
+    const KeyValue scope{"gui_zoom","scope.gui"};
+    for (int map=0;map<32;++map) PrecacheDictionary(&scope);
+    check(live==5 && manager.guis[4]->path=="scope.rui" && manager.guis[4]->refs==32,
+          "scope precache reuses the resolved template");
     auto* first=manager.FindGui("terminal.gui",true,true);
     auto* second=manager.FindGui("terminal.gui",true,true);
     check(first!=second && first!=manager.guis[3],"gameplay unique instances remain isolated");

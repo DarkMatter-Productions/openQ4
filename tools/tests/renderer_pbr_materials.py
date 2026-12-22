@@ -1095,7 +1095,7 @@ def test_vulkan_pbr_support_stays_narrow_and_fail_closed() -> None:
                 require(source, f"layout({layout}) {qualifier} vec3 {name};", "packed native shading basis")
     for token in (
         "PBRDistributionGGX(ndoth, roughness)",
-        "PBRVisibilitySmithGGX(ndotv, ndotl, roughness)",
+        "PBRVisibilitySmithGGX(ndotv, max(ndotl, 1.0e-4), roughness)",
         "vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic)",
         "vec3 orm = PBRDataTexture(specularMap, dataTexCoord).rgb",
         "materialData = orm.bg",
@@ -1277,10 +1277,12 @@ def test_pbr_display_calibration_contract() -> None:
     reject(body, "IsAmbientLight()", "ambient light stages are separate draws, as in classic")
     direct = read(ROOT / "src/renderer/Vulkan/shaders/pbr_direct.glsl")
     for token in ("vec3 PBRDisplayOutput(vec3 radiance) {", "if (pc.b.w < 0.5) {",
-                  "vec3 radiance = PBRClassicLightIrradianceColor("):
+                  "vec3 baseRadiance = PBRClassicLightIrradianceColor(",
+                  "vec3 radiance = baseRadiance * shadowFactor;"):
         require(direct, token, "Vulkan direct calibration and output transfer")
-    if direct.count("return PBRDisplayOutput(") != 2:
-        raise AssertionError("both Vulkan direct PBR returns must take the display transfer")
+    for term in ("PBRUniformEnvironmentLight(radiance", "(diffuse * sssDiff + specular * (ndotl * directVis))",
+                 "(diffuse + specular) * radiance"):
+        require(direct, "return PBRDisplayOutput(" + term, "Vulkan direct PBR display transfer")
     environment = read(ROOT / "src/renderer/Vulkan/shaders/pbr_environment.glsl")
     if environment.count("return PBRDisplayOutput(") != 2:
         raise AssertionError("both Vulkan environment PBR returns must take the display transfer")

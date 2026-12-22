@@ -6,8 +6,7 @@ sound level or the live GLSL capability hands every draw surface the one
 register block evaluated when it was parsed (idMaterial::ConstantRegisters),
 so the surface does not allocate and evaluate its own every view.
 
-The path was dead: the parse data is zeroed before each parse, and nothing set
-its registersAreConstant flag, so no material was ever constant. This pins the
+The path used to be dead because nothing set registersAreConstant. This pins the
 initialisation, the exact list of terms that clear the flag, the terms that are
 folded to literals while parsing, and the consumers that must not read entity
 parms out of a shared block. A new expression term, operation or predefined
@@ -130,7 +129,7 @@ def validate_initialisation(material: str) -> None:
     require_order(
         parse,
         (
-            "memset( &parsingData, 0, sizeof( parsingData ) );",
+            "mtrParsingData_t parsingData;",
             "pd = &parsingData;",
             "ParseMaterial( src );",
             "memcpy( expressionRegisters, pd->shaderRegisters,",
@@ -139,12 +138,22 @@ def validate_initialisation(material: str) -> None:
         ),
         "the block is evaluated once the literals are stored and while the parse data is live",
     )
+    if "memset( &parsingData" in parse:
+        raise AssertionError("material parse should initialize only the scratch entries it allocates")
+    require_order(body, ("pd->registerIsTemporary[i] = true;", "pd->shaderRegisters[i] = 0.0f;"),
+                  "predefined register initialization")
+    require_order(function_body(material, "int idMaterial::GetExpressionTemporary(", "Material.cpp"),
+                  ("pd->registerIsTemporary[numRegisters] = true;", "pd->shaderRegisters[numRegisters] = 0.0f;",
+                   "numRegisters++;"), "temporary register initialization")
 
     check = function_body(material, "void idMaterial::CheckForConstantRegisters()", "Material.cpp")
     require_order(
         check,
         (
             "if ( !pd->registersAreConstant ) {",
+            "return;",
+            "if ( numOps == 0 ) {",
+            "constantRegisters = expressionRegisters;",
             "return;",
             "constantRegisters = (float *)R_ClearedStaticAlloc( GetNumRegisters() * sizeof( float ) );",
             "memset( shaderParms, 0, sizeof( shaderParms ) );",
@@ -161,8 +170,9 @@ def validate_initialisation(material: str) -> None:
     )
     require_order(
         function_body(material, "void idMaterial::FreeData()", "Material.cpp"),
-        ("R_StaticFree( constantRegisters );", "constantRegisters = NULL;"),
-        "the block is freed with the stages it describes",
+        ("if ( constantRegisters != NULL && constantRegisters != expressionRegisters ) {",
+         "R_StaticFree( constantRegisters );", "constantRegisters = NULL;", "R_StaticFree( expressionRegisters );"),
+        "only separate blocks get a second free",
     )
 
 
@@ -230,6 +240,7 @@ def validate_terms(material: str, header: str) -> None:
     remainder = material
     for signature in (
         "int idMaterial::ParseTerm( idLexer &src )",
+        "void idMaterial::FinishStageExpressions(",
         "void idMaterial::EvaluateRegisters(",
         "void idMaterial::EvaluateStageRegisters(",
         "bool idMaterial::GetConstantRegisterValue(",
@@ -256,8 +267,24 @@ def validate_operations(material: str, header: str) -> None:
         if len(emitted) != 1:
             raise AssertionError(f"{op} must be emitted by exactly one term")
 
+    # A large declaration ID can exceed the register limit before the
+    # interpreter ever runs. Check both passes that inspect operands.
+    emit = function_body(material, "int idMaterial::EmitOp(", "Material.cpp")
+    if "opType != OP_TYPE_TABLE && !pd->registerIsTemporary[a]" not in emit:
+        raise AssertionError("constant folding must exclude table IDs before indexing register flags")
+    finish = function_body(material, "void idMaterial::FinishStageExpressions(", "Material.cpp")
+    require_order(finish, ("if ( op.opType != OP_TYPE_TABLE ) {", "live[op.a] |= consumers;",
+                           "}", "live[op.b] |= consumers;"),
+                  "a table lookup consumes only its index register")
+
     evaluate = function_body(material, "void idMaterial::EvaluateRegisters(", "Material.cpp")
-    cases = re.split(r"\n\t\tcase ", evaluate)
+    stage = function_body(material, "void idMaterial::EvaluateStageRegisters(", "Material.cpp")
+    require_order(evaluate, ("R_EvaluateMaterialOps( registers, ops, opTables, 0, numOps, soundEmitter );",),
+                  "all material operations")
+    require_order(stage, ("R_EvaluateMaterialOps( registers, ops, opTables, stage->mStageOpsStart, stage->mNumStageOps, NULL );",),
+                  "decal operations with no sound emitter")
+    interpreter = function_body(material, "static void R_EvaluateMaterialOps(", "Material.cpp")
+    cases = re.split(r"\n\t\tcase ", interpreter)
     if sorted(case.split(":", 1)[0] for case in cases[1:]) != sorted(expected):
         raise AssertionError("EvaluateRegisters must handle each expression operation exactly once")
     for case in cases[1:]:
@@ -273,7 +300,7 @@ def validate_operations(material: str, header: str) -> None:
         else:
             raise AssertionError(f"unclassified operation {op} in EvaluateRegisters")
     # the view and the entity reach the registers only through the predefined ones
-    for line in cases[0].splitlines():
+    for line in evaluate.splitlines():
         if ("view->" in line or "shaderParms[" in line) and not re.match(r"\s*registers\[EXP_REG_\w+\] = ", line):
             raise AssertionError(f"EvaluateRegisters reads the view or the entity outside a predefined register: {line.strip()}")
     if evaluate.count("view->") != 9 or len(re.findall(r"= shaderParms\[", evaluate)) != 13:

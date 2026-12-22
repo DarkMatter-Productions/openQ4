@@ -1702,6 +1702,14 @@ float idLexer::ParseFloat( bool *errorFlag ) {
 		return 0;
 	}
 	if ( token.type == TT_PUNCTUATION && token == "-" ) {
+		if ( errorFlag ) {
+			if ( !idLexer::ReadToken( &token ) || token.type != TT_NUMBER ) {
+				idLexer::Warning( "expected a number after '-'" );
+				*errorFlag = true;
+				return 0.0f;
+			}
+			return -token.GetFloatValue();
+		}
 		idLexer::ExpectTokenType( TT_NUMBER, 0, &token );
 		return -token.GetFloatValue();
 	}
@@ -1709,6 +1717,7 @@ float idLexer::ParseFloat( bool *errorFlag ) {
 		if ( errorFlag ) {
 			idLexer::Warning( "expected float value, found '%s'", token.c_str() );
 			*errorFlag = true;
+			return 0.0f;
 		} else {
 			idLexer::Error( "expected float value, found '%s'", token.c_str() );
 		}
@@ -3255,28 +3264,26 @@ float Lexer::ParseFloat(bool *errorFlag)
 	{
 		return mDelegate->ParseFloat(errorFlag);
 	}
-	else
-	{
-		idToken token;
-
-		if(EndOfFile())
-		{
-			return 0;
-		}
-
-		if ( !ReadToken( &token ) ) {
-			Warning( "couldn't read expected floating point number" );
-			return 0;
-		}
-		if ( token.type == TT_PUNCTUATION && token == "-" ) {
-			ExpectTokenType( TT_NUMBER, 0, &token );
-			return -token.GetFloatValue();
-		}
-		else if ( token.type != TT_NUMBER ) {
-			Warning( "expected float value, found '%s'", token.c_str() );
-			}
-		return token.GetFloatValue();
+	if ( errorFlag ) {
+		*errorFlag = true;
 	}
+	idToken token;
+	if ( EndOfFile() || !ReadToken( &token ) ) {
+		return 0.0f;
+	}
+	const bool negative = token.type == TT_PUNCTUATION && token == "-";
+	if ( negative && !ReadToken( &token ) ) {
+		Warning( "expected a number after '-'" );
+		return 0.0f;
+	}
+	if ( token.type != TT_NUMBER ) {
+		Warning( "expected float value, found '%s'", token.c_str() );
+		return 0.0f;
+	}
+	if ( errorFlag ) {
+		*errorFlag = false;
+	}
+	return negative ? -token.GetFloatValue() : token.GetFloatValue();
 }
 
 bool Lexer::ParseBool()

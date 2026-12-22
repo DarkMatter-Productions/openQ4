@@ -183,8 +183,10 @@ def vulkan() -> None:
     pbr_trans_pos = ambient.find("VK_PBR_DrawTransparentStage(")
     check(pbr_trans_pos >= 0 and "bindCache->Reset( vkExec.mainScopeGeneration );" in ambient[pbr_trans_pos:pbr_trans_pos + 260],
           "VK_PBR_DrawTransparentStage must reset the ambient bind cache")
-    soft_depth_pos = ambient.find("if ( softParticle && !backEnd.currentDepthCopied )")
-    check(soft_depth_pos >= 0 and "VK_Exec_RestoreSurfaceState( cmd, viewDef, drawSurf, shader, worldDepthState, bindCache );" in ambient[soft_depth_pos:soft_depth_pos + 360],
+    soft_depth = function_body(ambient, "if ( softDepthReady && !backEnd.currentDepthCopied )")
+    restored = function_body(soft_depth, "if ( vkExec.mainScopeGeneration != scopeBeforeSoftDepth )")
+    check(0 <= soft_depth.find("VK_Exec_CaptureCurrentDepth( viewDef )") < soft_depth.find("if ( vkExec.mainScopeGeneration")
+          and "VK_Exec_RestoreSurfaceState( cmd, viewDef, drawSurf, shader, worldDepthState, bindCache );" in restored,
           "soft-particle depth capture must restore surface state and reset the ambient bind cache")
     vol_comp_pos = executor.find("if ( VK_PostProcess_CompositeVolumetrics( viewDef ) )")
     check(vol_comp_pos >= 0 and "backEnd.currentDepthCopied = false;" not in executor[vol_comp_pos:vol_comp_pos + 400],
@@ -263,8 +265,12 @@ def opengl() -> None:
     check("rbSoftParticleStage.glslProgramShareable = true;" in function_body(common, "static void RB_InitSoftParticleStage( void )"),
           "the soft-particle program must carry the uniform record")
     soft = function_body(common, "static bool RB_TryDrawSoftParticleStage(")
-    check("glUniform" not in soft and soft.count("RB_GLSLStageUniform( &rbSoftParticleStage") == 7
-          and soft.count("RB_GLSLStageSampler( &rbSoftParticleStage") == 2,
+    uniform_enum = function_body(common, "enum rbSoftParticleUniformIndex_t")
+    expected = set(re.findall(r"\bRB_SOFT_PARTICLE_UNIFORM_\w+", uniform_enum)) - {"RB_SOFT_PARTICLE_UNIFORM_COUNT"}
+    writes = re.findall(r"RB_GLSLStageUniform\( &rbSoftParticleStage, locations\[(\w+)\]", soft)
+    samplers = re.findall(r"RB_GLSLStageSampler\( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations\[(\d+)\], (\d+) \)", soft)
+    check("glUniform" not in soft and expected and sorted(writes) == sorted(expected)
+          and sorted(samplers) == [("0", "0"), ("1", "1"), ("2", "2")],
           "every soft-particle uniform must be written through the record")
 
     fog = function_body(common, "static void RB_FogPass(") if "static void RB_FogPass(" in common else common
