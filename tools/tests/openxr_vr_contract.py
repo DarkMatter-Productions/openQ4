@@ -131,7 +131,8 @@ def check_abi() -> None:
             or slots[4:] != ["PresentScaledScene", "BeginGuiRoot", "BeginSavePreview", "PollSavePreview", "CancelSavePreview",
                              "ReloadGeneratedCacheImages", "UploadImageRegion",
                              "RequestVideoFrame", "PollVideoFrame", "ReleaseVideoFrame", "EndVideoCapture",
-                             "SetViewDepthOfField", "BeginLowLatencyFrame"]:
+                             "SetViewDepthOfField", "BeginLowLatencyFrame",
+                             "SetDebugHudTimings", "GetDebugHudStats"]:
         raise AssertionError(f"the VR slots must retain their order before scaled presentation, GUI roots, checkpoint previews, the pure image-cache reload, region uploads, video capture and the depth-of-field request, found {slots}")
 
     # game modules call through idVRSystem too: its slots only ever grow at the end

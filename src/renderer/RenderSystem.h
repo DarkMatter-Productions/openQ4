@@ -9,6 +9,8 @@ class idImage;
 class idRenderTexture;
 
 struct renderDebugHudStats_t {
+	int	  gameMsec		  = 0;
+	int	  waitingMsec	  = 0;
 	int	  frame			  = 0;
 	int	  totalMsec		  = 0;
 	int	  frontendMsec	  = 0;
@@ -956,6 +958,10 @@ public:
 	// sleep + simulation/input markers or VK_AMD_anti_lag input updates; other
 	// backends and test doubles keep the no-op default.
 	virtual void BeginLowLatencyFrame( void ) {}
+
+	// Submit game timing before EndFrame. Read only the last retired sample.
+	virtual void SetDebugHudTimings( int gameMsec, int waitingMsec ) {
+	}
 	virtual void GetDebugHudStats( renderDebugHudStats_t &stats ) const { stats = {}; }
 };
 

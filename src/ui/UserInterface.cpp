@@ -62,13 +62,9 @@ If you have questions concerning this license or the applicable additional terms
 extern idCVar r_skipGuiShaders;		// 1 = don't render any gui elements on surfaces
 extern idCVar gui_debugScript;
 static renderDebugHudStats_t debugHudFrame;
-static int					 debugHudGameMsec	 = 0;
-static int					 debugHudWaitingMsec = 0;
 
-void UI_RecordDebugHudFrame( int gameMsec, int waitingMsec ) {
+void UI_RecordDebugHudFrame( ) {
 	renderSystem->GetDebugHudStats( debugHudFrame );
-	debugHudGameMsec	= Max( 0, gameMsec );
-	debugHudWaitingMsec = Max( 0, waitingMsec );
 }
 
 idCVar ui_aspectCorrection( "ui_aspectCorrection", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL,
@@ -1660,10 +1656,10 @@ void idUserInterfaceLocal::HandleNamedEvent ( const char* eventName ) {
 void idUserInterfaceLocal::Redraw( int _time, bool useAspectCorrection ) {
 	if ( source.Icmpn( "guis/debug/", 11 ) == 0 && State( ).GetInt( "debugHudFrame", "-1" ) != debugHudFrame.frame ) {
 		SetStateInt( "time_totalFrame", debugHudFrame.totalMsec );
-		SetStateInt( "time_gameFrame", debugHudGameMsec );
+		SetStateInt( "time_gameFrame", debugHudFrame.gameMsec );
 		SetStateInt( "time_frontend", debugHudFrame.frontendMsec );
 		SetStateInt( "time_backend", debugHudFrame.backendMsec );
-		SetStateInt( "time_waiting", debugHudWaitingMsec );
+		SetStateInt( "time_waiting", debugHudFrame.waitingMsec );
 		SetStateInt( "r_views", debugHudFrame.views );
 		SetStateInt( "r_draws", debugHudFrame.draws );
 		SetStateInt( "r_verts", debugHudFrame.vertices );
