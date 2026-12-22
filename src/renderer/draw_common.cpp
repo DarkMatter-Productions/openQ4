@@ -16285,9 +16285,14 @@ bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef
 		   RB_PrepareLightGridImages( grid, viewDef->renderWorld );
 }
 
+static bool RB_SurfaceHasViewWeaponLightGrid( const drawSurf_t *surf, const LightGrid *&lightGrid );
+
 const LightGrid *RB_PrepareEnvironmentLightGrid( const drawSurf_t *surf, rbLightGridPortalBlend_t &blend ) {
 	const LightGrid *grid = NULL;
-	if ( !backEnd.viewDef || !backEnd.viewDef->renderWorld || !RB_SurfaceHasLightGrid( surf, grid ) ||
+	// A first-person weapon follows the camera's grid even when the muzzle
+	// crosses into another area. Its PBR pass already owns the depth hack.
+	if ( !backEnd.viewDef || !backEnd.viewDef->renderWorld ||
+		 ( !RB_SurfaceHasLightGrid( surf, grid ) && !RB_SurfaceHasViewWeaponLightGrid( surf, grid ) ) ||
 		 !RB_PrepareLightGridImages( grid, backEnd.viewDef->renderWorld ) ) {
 		return NULL;
 	}

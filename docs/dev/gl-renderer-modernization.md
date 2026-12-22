@@ -171,6 +171,12 @@ portal bounds. Points beyond the blend radius must retain their illumination
 with the door open and closed. Repeat with portal blending disabled and
 check that the local grid alone produces the same result at those points.
 
+First-person PBR weapons use the camera area's grid through the same
+receiver checks as classic weapons. The environment pass already runs
+with the weapon depth adjustment. Check a blaster in indirect light with
+PBR on and off. Both should retain surface detail without drawing the
+classic indirect pass on top of PBR. Scope masks remain excluded.
+
 The front end declares the light-grid pass unconditionally and filters eligible
 surfaces into it afterwards, so a pass with zero draws carries no work and is
 vacuously ownable rather than blocking. On stock Quake 4 content that is the
