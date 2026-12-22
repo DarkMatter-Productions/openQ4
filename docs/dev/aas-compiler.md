@@ -4,6 +4,10 @@ openQ4 compiles Quake 4 AAS (Area Awareness System) navigation in the engine.
 Recompiling a map's geometry no longer leaves its navigation stale, and map
 authors no longer need the Quake 4 SDK tools to rebuild AI pathing.
 
+Regenerate existing AAS files with `runAAS <map>` to pick up the corrected
+walk links on overlapping slopes. The runtime reads the links stored in the
+map’s navigation files, so updating the engine alone leaves old routes intact.
+
 This document owns the acceptance evidence for that capability.
 
 ## What runs, and when
