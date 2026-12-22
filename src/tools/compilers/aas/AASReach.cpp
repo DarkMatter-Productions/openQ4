@@ -384,7 +384,8 @@ bool idAASReach::Reachability_Step_Barrier_WaterJump_WalkOffLedge( int area1num,
 			edgeVec = v2 - v1;
 			normal = edgeVec.Cross( file->settings.invGravityDir );
 			normal.Normalize();
-			dist = normal * v1;
+			// Keep the edge plane fixed while ranking the overlapping steps by height.
+			const float edgePlaneDist = normal * v1;
 
 			// check the faces from the second area
 			for ( j = 0; j < area2->numFaces; j++ ) {
@@ -395,17 +396,18 @@ bool idAASReach::Reachability_Step_Barrier_WaterJump_WalkOffLedge( int area1num,
 				}
 				// check the edges of this ground face
 				for ( l = 0; l < floorFace2->numEdges; l++ ) {
-					edge2Num = abs(file->edgeIndex[floorFace2->firstEdge + l]);
+					const int signedEdge2 = file->edgeIndex[ floorFace2->firstEdge + l ];
+					edge2Num			  = abs( signedEdge2 );
 					edge2 = &file->edges[edge2Num];
 					// vertices of the edge
 					v3 = file->vertices[edge2->vertexNum[0]];
 					v4 = file->vertices[edge2->vertexNum[1]];
 					// check the distance between the two points and the vertical plane through the edge of area1
-					diff = normal * v3 - dist;
+					diff = normal * v3 - edgePlaneDist;
 					if ( diff < -0.2f || diff > 0.2f ) {
 						continue;
 					}
-					diff = normal * v4 - dist;
+					diff = normal * v4 - edgePlaneDist;
 					if ( diff < -0.2f || diff > 0.2f ) {
 						continue;
 					}
@@ -431,6 +433,13 @@ bool idAASReach::Reachability_Step_Barrier_WaterJump_WalkOffLedge( int area1num,
 					x2 = (v2 * orthogonal) / orthogonalDot;
 					x3 = (v3 * orthogonal) / orthogonalDot;
 					x4 = (v4 * orthogonal) / orthogonalDot;
+
+					// Overlapping slopes can both end against the same wall. Their floor
+					// edges must wind in opposite directions to cross into the second
+					// floor. The projection axis already reverses the first winding.
+					if ( ( floorFace1->flags & FACE_FLOOR ) && ( signedEdge2 < 0 ? x3 <= x4 : x4 <= x3 ) ) {
+						continue;
+					}
 
 					if ( x1 > x2 ) {
 						tmp = x1; x1 = x2; x2 = tmp;
