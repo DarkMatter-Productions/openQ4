@@ -950,7 +950,7 @@ static void RB_AppendViewLightDebugVisual( const viewLight_t *vLight, bool affec
 // The origin can be occluded while the light still affects visible receivers.
 static void RB_ShowLightOrigins( void ) {
 	const int mode = r_showLightOrigins.GetInteger( );
-	if ( mode <= 0 || backEnd.viewDef == NULL || backEnd.viewDef != tr.primaryView ||
+	if ( mode <= 0 || backEnd.viewDef == NULL || backEnd.viewDef != R_SubmittedPrimaryView( ) ||
 		 backEnd.viewDef->viewEntitys == NULL || tr.tiledViewport[ 0 ] != 0 ) {
 		return;
 	}
