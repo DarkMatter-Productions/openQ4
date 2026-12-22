@@ -122,8 +122,10 @@ int main() {
  // A later view observes rebuilt contents, while the submitted reader remains
  // unchanged even when its producer uses exactly the same source address.
  source.fill(0xa5);
- idFrameSnapshotCopies second;
- auto later=second.Copy(source.data(),source.size(),allocate);
+ const auto capacity=first.Capacity();
+ first.Begin();
+ assert(first.Capacity()==capacity && capacity>0 && !first.Find(source.data(),source.size()));
+ auto later=first.Copy(source.data(),source.size(),allocate);
  assert(later.data!=full.data && !later.reused);
  assert(static_cast<unsigned char*>(full.data)[2048]==0x5a);
  assert(static_cast<unsigned char*>(later.data)[2048]==0xa5);
@@ -151,13 +153,33 @@ int main() {
  unsigned char range[32]={},owned[32]={1},other[16]={2};
  assert(remembered.Find(range,32)==nullptr);
  const auto beforeRemember=blocks.size();
- remembered.Remember(range,32,owned,allocate);
+ remembered.Remember(range,32,owned);
  assert(remembered.Find(range,32)==owned && remembered.Find(range,16)==nullptr);
  const auto known=remembered.Copy(range,32,allocate);
- assert(known.reused && known.data==owned && blocks.size()==beforeRemember+1);
+ assert(known.reused && known.data==owned && blocks.size()==beforeRemember);
  const auto ownCopy=remembered.Copy(range,16,allocate);
- remembered.Remember(range,16,other,allocate);
+ remembered.Remember(range,16,other);
  assert(!ownCopy.reused && remembered.Find(range,16)==ownCopy.data);
+ remembered.Begin();
+ assert(!remembered.Find(range,32) && !remembered.Find(range,16));
+ // Also exercised with an 8-bit generation so this loop spans a wrap.
+ for(int view=0;view<255;++view){
+  remembered.Begin();
+  assert(!remembered.Find(range,32) && !remembered.Find(range,16));
+ }
+ remembered.Remember(range,16,other);
+ assert(remembered.Find(range,16)==other);
+ remembered.Release();
+ assert(!remembered.Find(range,16) && remembered.Capacity()==0);
+ // Growth after a view boundary must rehash only this view's ranges.
+ for(std::size_t i=0;i<30;++i)remembered.Remember(many[i].data(),64,retained[i]);
+ remembered.Begin();
+ for(std::size_t i=30;i<500;++i)remembered.Remember(many[i].data(),64,retained[i]);
+ for(std::size_t i=0;i<500;++i)assert(remembered.Find(many[i].data(),64)==(i<30?nullptr:retained[i]));
+ growing.Begin();
+ assert(growing.Capacity()==65536 && !growing.Find(many[0].data(),64));
+ growing.Remember(many.back().data(),64,other);
+ assert(growing.Find(many.back().data(),64)==other);
 
  // Retained static vertex streams. Unchanged ranges share one owned version.
  {
@@ -314,15 +336,21 @@ def main():
             assert old in text, old
             return text.replace(old, new)
 
+        identities, separator, copies = header.partition("class idFrameSnapshotCopies {")
+        assert separator
+        advance = "if ( ++generation == 0 ) {"
+        stale = "if ( generation == 0 ) {"
         for name, code, passed in (("production", header, True),
+                                   ("generation-wrap", mutate(header, "std::uint32_t generation", "std::uint8_t generation"), True),
                                    ("borrowed-source", header.replace("return { copy, false };", "return { const_cast<void *>(source), false };"), False),
                                    ("size-blind", header.replace(" && entries[slot].bytes == bytes", "").replace(" ^ bytes;", ";"), False),
-                                   ("remember-overwrites", mutate(header, " || Find( source, bytes ) != nullptr", ""), False),
+                                   ("remember-overwrites", mutate(header, " && entry->generation != generation", ""), False),
+                                   ("stream-stale-view", identities + separator + mutate(copies, advance, stale), False),
                                    ("late-preparation", header, False), ("stale-retention", header, False),
                                    ("whole-clear", header, False), ("stale-stream", header, False),
                                    ("stream-whole-clear", header, False), ("stream-eager-retry", header, False),
                                    ("lease-unheld", header, False), ("lease-epoch-blind", header, False),
-                                   ("identity-stale-view", mutate(header, "if ( ++generation == 0 ) {", "if ( generation == 0 ) {"), False)):
+                                   ("identity-stale-view", mutate(identities, advance, stale) + separator + copies, False)):
             index_code, stream_code = indexes, streams
             if name == "stale-retention":
                 index_code = mutate(indexes, "std::memcmp( old->data(), source, bytes ) == 0", "true")
@@ -350,7 +378,7 @@ def main():
     print("Snapshot copies: complete-view preparation, alias reuse, distinct ranges, later-view isolation, "
           "least-recently-used index retention, retained static vertex streams (replacement, lifetime, "
           "eviction, refusal of rewritten ranges), one lease per version per frame, per-view identity "
-          "tables and twelve negative controls passed")
+          "and stream tables and thirteen negative controls passed")
 
 
 if __name__ == "__main__":

@@ -276,6 +276,7 @@ private:
 
 	bool					LoadGeneratedAnim( const char *filename );
 	void					WriteGeneratedAnim( const char *filename ) const;
+	void					ApplyFrameComponents( int framenum, idJointQuat *joints, const int *index, int numIndexes ) const;
 
 public:
 							idMD5Anim();
@@ -310,6 +311,7 @@ public:
 	int						Length( void ) const;
 	int						NumFrames( void ) const;
 	int						NumJoints( void ) const;
+	bool					HasSameFrameTimes( const idMD5Anim &other ) const { return numFrames == other.numFrames && frameRate == other.frameRate; }
 	const idVec3			&TotalMovementDelta( void ) const;
 	const char				*Name( void ) const;
 

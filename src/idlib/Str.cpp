@@ -893,61 +893,65 @@ idStr::Replace
 //	converting (eg) 3 blank lines to 2, then 2 to 1, depending on how many times you straight-line the Replace() call.
 //
 int idStr::Replace( const char *old, const char *nw ) {
-	int		iReplaced = 0;
-	int		oldLen, newLen, i, j, count;
-	idStr	oldString( data );
-
-	oldLen = idLib::SizeToInt( strlen( old ), "idStr::Replace" );
-	newLen = idLib::SizeToInt( strlen( nw ), "idStr::Replace" );
+	if ( !old || !nw ) {
+		return 0;
+	}
+	const int oldLen = idLib::SizeToInt( strlen( old ), "idStr::Replace" );
 	if ( oldLen == 0 ) {
 		return 0;
 	}
 
-	// Work out how big the new string will be
-	count = 0;
-	for( i = 0; i < oldString.Length(); i++ ) {
-		if( !idStr::Cmpn( &oldString[i], old, oldLen ) ) {
-			count++;
-			i += oldLen - 1;
-		}
+	// Missing patterns are common during path and text normalization. Avoid
+	// copying the entire string until a replacement is actually needed.
+	const char *first = strstr( data, old );
+	if ( !first ) {
+		return 0;
+	}
+	const int newLen = idLib::SizeToInt( strlen( nw ), "idStr::Replace" );
+	int count = 0;
+	for ( const char *match = first; match; match = strstr( match + oldLen, old ) ) {
+		++count;
 	}
 
-	if( count ) {
-		const size_t originalLength = static_cast<size_t>( oldString.Length() );
-		const size_t removedLength = idStrAllocationDetail::SaturatingMultiply(
-			static_cast<size_t>( oldLen ), static_cast<size_t>( count )
-		);
-		const size_t replacementLength = idStrAllocationDetail::SaturatingMultiply(
-			static_cast<size_t>( newLen ), static_cast<size_t>( count )
-		);
-		if ( removedLength > originalLength ) {
-			idLib::Error( "idStr::Replace: matched text exceeds the source length" );
-			return 0;
-		}
-
-		const size_t resultLength = idStrAllocationDetail::SaturatingAdd(
-			originalLength - removedLength, replacementLength
-		);
-		EnsureAlloced( idStrAllocationDetail::SaturatingAdd( resultLength, 2 ), false );
-		const int checkedResultLength = idLib::SizeToInt( resultLength, "idStr::Replace" );
-
-		// Replace the old data with the new data
-		for( i = 0, j = 0; i < oldString.Length(); i++ ) {
-			if( !idStr::Cmpn( &oldString[i], old, oldLen ) ) {
-				memcpy( data + j, nw, newLen );
-				i += oldLen - 1;
-				j += newLen;
-				iReplaced++;
-			} else {
-				data[j] = oldString[i];
-				j++;
-			}
-		}
-		data[j] = 0;
-		assert( j == checkedResultLength );
-		len = checkedResultLength;
+	const idStr original( data );
+	const size_t originalLength = static_cast<size_t>( original.Length() );
+	const size_t removedLength = idStrAllocationDetail::SaturatingMultiply( oldLen, count );
+	const size_t replacementLength = idStrAllocationDetail::SaturatingMultiply( newLen, count );
+	if ( removedLength > originalLength ) {
+		idLib::Error( "idStr::Replace: matched text exceeds the source length" );
+		return 0;
 	}
-	return iReplaced;
+	const size_t resultLength = idStrAllocationDetail::SaturatingAdd(
+		originalLength - removedLength, replacementLength
+	);
+
+	// Either argument may be a suffix of this string. Redirect it to the
+	// snapshot before growing or overwriting the destination buffer.
+	if ( old == data + ( original.Length() - oldLen ) ) {
+		old = original.c_str() + ( original.Length() - oldLen );
+	}
+	if ( newLen <= original.Length() && nw == data + ( original.Length() - newLen ) ) {
+		nw = original.c_str() + ( original.Length() - newLen );
+	}
+
+	const char *read = original.c_str();
+	const char *match = read + ( first - data );
+	EnsureAlloced( idStrAllocationDetail::SaturatingAdd( resultLength, 1 ), false );
+	char *write = data;
+	while ( match ) {
+		const size_t span = match - read;
+		memcpy( write, read, span );
+		write += span;
+		memcpy( write, nw, newLen );
+		write += newLen;
+		read = match + oldLen;
+		match = strstr( read, old );
+	}
+	const size_t tail = original.c_str() + original.Length() - read;
+	memcpy( write, read, tail + 1 );
+	assert( static_cast<size_t>( write - data ) + tail == resultLength );
+	len = idLib::SizeToInt( resultLength, "idStr::Replace" );
+	return count;
 }
 // RAVEN END
 

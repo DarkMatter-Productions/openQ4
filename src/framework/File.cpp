@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "Unzip.h"
+#include "FileSeek.h"
 
 #if defined( _WIN32 )
 #include <io.h>
@@ -976,41 +977,14 @@ idFile_Memory::Seek
 =================
 */
 int idFile_Memory::Seek( long offset, fsOrigin_t origin ) {
-	// Validate using bounded integers before forming a pointer. In particular,
-	// do not add LONG_MAX or negate LONG_MIN on platforms with 64-bit long.
-	long lower, upper;
-	int baseOffset;
-	switch( origin ) {
-		case FS_SEEK_CUR: {
-			baseOffset = filePtr != NULL ? static_cast<int>( curPtr - filePtr ) : 0;
-			lower = -static_cast<long>( baseOffset );
-			upper = fileSize - baseOffset;
-			break;
-		}
-		case FS_SEEK_END: {
-			baseOffset = fileSize;
-			lower = 0;
-			upper = fileSize;
-			break;
-		}
-		case FS_SEEK_SET: {
-			baseOffset = 0;
-			lower = 0;
-			upper = fileSize;
-			break;
-		}
-		default: {
-			common->FatalError( "idFile_Memory::Seek: bad origin for %s\n", name.c_str() );
-			return -1;
-		}
+	if ( origin != FS_SEEK_CUR && origin != FS_SEEK_SET && origin != FS_SEEK_END ) {
+		common->FatalError( "idFile_Memory::Seek: bad origin for %s\n", name.c_str() );
+		return -1;
 	}
-	const bool outOfRange = offset < lower || offset > upper;
-	const long clampedOffset = Max( lower, Min( upper, offset ) );
-	// Preserve the memory-file convention: positive END offsets seek backward.
-	const int target = origin == FS_SEEK_END ? baseOffset - static_cast<int>( clampedOffset ) :
-		baseOffset + static_cast<int>( clampedOffset );
+	int target = Tell();
+	const int result = FS_SeekBounded( target, fileSize, offset, origin );
 	curPtr = filePtr != NULL ? filePtr + target : NULL;
-	return outOfRange ? -1 : 0;
+	return result;
 }
 
 /*
@@ -1673,6 +1647,11 @@ bool idFile_InZip::IsMemoryMapped( void ) const {
 #define ZIP_SEEK_CACHE_MAX_BYTES	( 32 << 20 )
 #define ZIP_SEEK_CACHE_STEP_BYTES	( 64 << 10 )
 
+static bool FS_ReopenZipMember( void *z, uint64_t zipFilePos ) {
+	return unzSetCurrentFileInfoPosition( z, zipFilePos ) == UNZ_OK &&
+		unzOpenCurrentFile( z ) == UNZ_OK;
+}
+
 /*
 =================
 idFile_InZip::BeginSeekCache
@@ -1695,8 +1674,7 @@ bool idFile_InZip::BeginSeekCache( void ) {
 	if ( cache == NULL ) {
 		return false;
 	}
-	if ( unzSetCurrentFileInfoPosition( z, zipFilePos ) != UNZ_OK ||
-		unzOpenCurrentFile( z ) != UNZ_OK ) {
+	if ( unztell64( z ) != 0 && !FS_ReopenZipMember( z, zipFilePos ) ) {
 		Mem_Free( cache );
 		return false;
 	}
@@ -1715,7 +1693,12 @@ a step so a chunk reader does not call into the inflater for every field.
 =================
 */
 bool idFile_InZip::FillSeekCache( int end ) {
-	end = Min( fileSize, Max( end, Min( seekCacheFilled + ZIP_SEEK_CACHE_STEP_BYTES, fileSize ) ) );
+	// Read ahead only on a miss. Otherwise each field read from a cached
+	// header could inflate another 64 KiB of the member's body.
+	if ( end <= seekCacheFilled ) {
+		return true;
+	}
+	end = Min( fileSize, Max( end, seekCacheFilled + ZIP_SEEK_CACHE_STEP_BYTES ) );
 	while ( seekCacheFilled < end ) {
 		const int block = Min( end - seekCacheFilled, ZIP_SEEK_CACHE_STEP_BYTES );
 		const int l = unzReadCurrentFile( z, seekCache + seekCacheFilled, block );
@@ -1738,82 +1721,37 @@ idFile_InZip::Seek
 =================
 */
 int idFile_InZip::Seek( long offset, fsOrigin_t origin ) {
-	int res, i;
-	char *buf;
-
-	long target;
-	switch( origin ) {
-		case FS_SEEK_CUR: {
-			const int cur = Tell();
-			target = cur >= 0 ? static_cast<long>( cur ) + offset : -1;
-			break;
-		}
-		case FS_SEEK_SET: target = offset; break;
-		case FS_SEEK_END: target = fileSize - offset; break;
-		default: target = -1; break;
+	int current = Tell();
+	int target = current;
+	if ( current < 0 || current > fileSize || FS_SeekBounded( target, fileSize, offset, origin ) != 0 ) {
+		return -1;
 	}
-	if ( seekCache != NULL ) {
-		if ( target < 0 || target > fileSize ) {
-			return -1;
-		}
-		seekCachePos = static_cast<int>( target );
+	if ( target == current ) {
 		return 0;
 	}
-	if ( target >= 0 && target <= fileSize ) {
-		if ( target == static_cast<long>( unztell64( z ) ) ) {
-			return 0;
-		}
-		if ( BeginSeekCache() ) {
-			seekCachePos = static_cast<int>( target );
-			return 0;
-		}
+	if ( BeginSeekCache() ) {
+		seekCachePos = target;
+		return 0;
 	}
 
-	switch( origin ) {
-		case FS_SEEK_END: {
-			offset = fileSize - offset;
-			if ( offset < 0 ) {
-				return -1;
-			}
+	// Oversized members stay streaming. Keep the inflater for forward
+	// absolute and end-relative seeks, and rewind only to move backwards.
+	if ( target < current ) {
+		if ( !FS_ReopenZipMember( z, zipFilePos ) ) {
+			return -1;
 		}
-		case FS_SEEK_SET: {
-			// set the file position in the zip file (also sets the current file info)
-			if ( unzSetCurrentFileInfoPosition( z, zipFilePos ) != UNZ_OK ||
-				unzOpenCurrentFile( z ) != UNZ_OK ) {
-				return -1;
-			}
-			if ( offset < 0 ) {
-				return -1;
-			}
-			if ( offset <= 0 ) {
-				return 0;
-			}
+		current = 0;
+	}
+	char *buf = (char *) _alloca16( ZIP_SEEK_BUF_SIZE );
+	while ( current < target ) {
+		const int block = Min( target - current, ZIP_SEEK_BUF_SIZE );
+		if ( unzReadCurrentFile( z, buf, block ) != block ) {
+			return -1;
 		}
-		case FS_SEEK_CUR: {
-			if ( offset < 0 || offset > fileSize ) {
-				return -1;
-			}
-			buf = (char *) _alloca16( ZIP_SEEK_BUF_SIZE );
-			for ( i = 0; i < ( offset - ZIP_SEEK_BUF_SIZE ); i += ZIP_SEEK_BUF_SIZE ) {
-				res = unzReadCurrentFile( z, buf, ZIP_SEEK_BUF_SIZE );
-				if ( res < ZIP_SEEK_BUF_SIZE ) {
-					return -1;
-				}
-				// A seek inflates everything before the target again, which
-				// for a model's later chunks is most of a large file.
-				common->LoadingCheckpoint();
-			}
-			const int tailRead = unzReadCurrentFile( z, buf, static_cast<unsigned>( offset - i ) );
-			if ( tailRead < 0 ) {
-				return -1;
-			}
-			res = i + tailRead;
-			return ( res == offset ) ? 0 : -1;
-		}
-		default: {
-			common->FatalError( "idFile_InZip::Seek: bad origin for %s\n", name.c_str() );
-			break;
+		current += block;
+		if ( current < target ) {
+			common->LoadingCheckpoint();
 		}
 	}
-	return -1;
+	return 0;
 }

@@ -12,6 +12,28 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Packed assets, character animation and rendering, 22 December 2026
+
+- Small reads from a cached PK4 header no longer decompress more of the
+  file on every hit. Large files can skip forward without restarting the
+  inflater. [CORE-09 and CORE-17](roadmap/engine-and-tools.md) cover the
+  seek tests and the cost of growing lists.
+- Character animation samples each synchronised clip at its own frame
+  rate. Exact keyframes skip interpolation, and a full-body animation
+  can fill the pose without a preliminary copy. Reloaded clips with the
+  wrong joint count are skipped. Long AI path predictions now round up
+  the step count without overflowing.
+- Vulkan reuses the lookup table for render snapshots across views.
+  [FPS-08](roadmap/frame-rate.md) records timings and memory use.
+  Render demos reuse unchanged HUD geometry and check the combined size
+  of new and repeated surfaces. Save, network and demo formats are unchanged.
+- On Windows x64, 315 distinct Meson tests passed across the main run
+  and targeted reruns. The staged client replayed all 241 recorded frames,
+  loaded a campaign save and ran a four-bot match on Q4DM1. Reloading
+  preserved all 1,886 entries in the object table. The resaved game state
+  differed at the byte level. OpenGL on Air Defense 2 and Vulkan with
+  validation on Medlabs both ran with decal response and highlights enabled.
+
 ## Material loading, decals and multiplayer awards, 22 December 2026
 
 - Literal materials reuse their register storage. The parser skips unused

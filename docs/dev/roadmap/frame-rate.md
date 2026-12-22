@@ -971,6 +971,22 @@ equal work), FPS-07 (one unexplained event-pump stall, not the build's) and FPS-
   to 787 duplicate allocations each. On Hub 2 the parser removed 30 unused operations.
   See [material registers](../material-constant-registers.md) for the load
   counters, lookup benchmark and limits of the measurements.
+  **22 December 2026, Vulkan render snapshots.** With `r_vkRenderThread 2`,
+  the producer keeps the lookup table between views and invalidates every
+  mapping at the start of each view. The table grows on demand to at most
+  1.5 MiB on x64 and is released on teardown. Frame data stays with its owner.
+  An isolated Windows x64 benchmark (Clang `-O2`, 11 interleaved samples)
+  copied every third 64-byte range, recorded the others as retained and
+  looked up each range once. At 640 ranges, median time per view fell
+  from 6.92 to 3.36 microseconds and frame arena use from 110,464 to 13,696
+  bytes. At 128 and 2,400 ranges the respective times fell from 0.97 to
+  0.68 and from 51.80 to 14.45 microseconds.
+  In Air Defense 1 at 1280×720, `rendererFrameSnapshotStats` recorded
+  2.79 million vs 2.03 million median snapshot thread cycles per frame
+  across five 300-frame runs per build. Each run covered 2,400 views with
+  `g_stopTime 1`. The staged Vulkan builds (SHA-256 prefixes `E383BFA93D3D`
+  and `07B2DFCA8928`) averaged 1,045 and 997 copies per frame respectively.
+  That workload difference limits the comparison. Neither test measures FPS.
 - [x] **FPS-09 — P1, qualification: regression gate.** Put the suite in the release
   checklist (`docs/dev/release-completion.md`, the manual release workflow): the core
   scenarios on the reference machine before every release and on every renderer,

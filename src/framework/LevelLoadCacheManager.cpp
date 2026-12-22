@@ -22,6 +22,7 @@ any cached payload can be accepted.
 #include "LevelLoadCacheFormat.h"
 #include "LevelLoadPipeline.h"
 #include "File.h"
+#include "FileSeek.h"
 
 #if defined( __ANDROID__ )
 // Android NDK libc++'s <sstream>/<locale> internals call vsnprintf/snprintf
@@ -652,31 +653,7 @@ public:
 	int GetContainerChecksum() const override { return containerChecksum; }
 	int Tell() override { return static_cast<int>( position ); }
 	int Seek( long offset, fsOrigin_t origin ) override {
-		const std::int64_t length = static_cast<std::int64_t>( size );
-		std::int64_t requested = 0;
-		switch ( origin ) {
-			case FS_SEEK_CUR:
-				requested = static_cast<std::int64_t>( position ) + offset;
-				break;
-			case FS_SEEK_END:
-				requested = length - offset;
-				break;
-			case FS_SEEK_SET:
-				requested = offset;
-				break;
-			default:
-				return -1;
-		}
-		if ( requested < 0 ) {
-			position = 0;
-			return -1;
-		}
-		if ( requested > length ) {
-			position = static_cast<std::size_t>( length );
-			return -1;
-		}
-		position = static_cast<std::size_t>( requested );
-		return 0;
+		return FS_SeekBounded( position, Length(), offset, origin );
 	}
 	const char *GetDataPtr() const override {
 		return size > 0 ? reinterpret_cast<const char *>( data ) : nullptr;
@@ -719,31 +696,7 @@ public:
 	ID_TIME_T Timestamp() override { return 0; }
 	int Tell() override { return static_cast<int>( position ); }
 	int Seek( long offset, fsOrigin_t origin ) override {
-		const std::int64_t length = static_cast<std::int64_t>( bytes.size() );
-		std::int64_t requested = 0;
-		switch ( origin ) {
-			case FS_SEEK_CUR:
-				requested = static_cast<std::int64_t>( position ) + offset;
-				break;
-			case FS_SEEK_END:
-				requested = length - offset;
-				break;
-			case FS_SEEK_SET:
-				requested = offset;
-				break;
-			default:
-				return -1;
-		}
-		if ( requested < 0 ) {
-			position = 0;
-			return -1;
-		}
-		if ( requested > length ) {
-			position = static_cast<std::size_t>( length );
-			return -1;
-		}
-		position = static_cast<std::size_t>( requested );
-		return 0;
+		return FS_SeekBounded( position, Length(), offset, origin );
 	}
 	const char *GetDataPtr() const override {
 		return !bytes.empty() ? reinterpret_cast<const char *>( bytes.data() ) : nullptr;
@@ -799,32 +752,7 @@ public:
 	int GetContainerChecksum() const override { return containerChecksum; }
 	int Tell() override { return static_cast<int>( position ); }
 	int Seek( long offset, fsOrigin_t origin ) override {
-		const std::int64_t length = bytes != nullptr
-			? static_cast<std::int64_t>( bytes->size() ) : 0;
-		std::int64_t requested = 0;
-		switch ( origin ) {
-			case FS_SEEK_CUR:
-				requested = static_cast<std::int64_t>( position ) + offset;
-				break;
-			case FS_SEEK_END:
-				requested = length - offset;
-				break;
-			case FS_SEEK_SET:
-				requested = offset;
-				break;
-			default:
-				return -1;
-		}
-		if ( requested < 0 ) {
-			position = 0;
-			return -1;
-		}
-		if ( requested > length ) {
-			position = static_cast<std::size_t>( length );
-			return -1;
-		}
-		position = static_cast<std::size_t>( requested );
-		return 0;
+		return FS_SeekBounded( position, Length(), offset, origin );
 	}
 	const char *GetDataPtr() const override {
 		return bytes != nullptr && !bytes->empty()

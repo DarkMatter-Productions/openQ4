@@ -71,6 +71,7 @@ void ReleaseRetainedLeases( int slot, bool shrink = false ) {
 // One view's identities: geometry, caches, surfaces and entities. Reused by
 // every view; only one view is frozen at a time.
 idFrameSnapshotIdentities snapshotGeometry, snapshotCaches, snapshotSurfaces, snapshotEntities;
+idFrameSnapshotCopies snapshotStreams;
 bool snapshotInProgress = false;
 
 // The Vulkan consumer never reads these streams: silhouette indexes and
@@ -126,7 +127,7 @@ template<class T> T *Copy( const T *source, size_t count = 1 ) {
 }
 
 class viewSnapshot_t {
-	idFrameSnapshotCopies streamCopies;
+	idFrameSnapshotCopies &streamCopies = snapshotStreams;
 	idFrameSnapshotIdentities &geometry = snapshotGeometry;
 	idFrameSnapshotIdentities &caches = snapshotCaches;
 	idFrameSnapshotIdentities &surfaces = snapshotSurfaces;
@@ -170,8 +171,7 @@ class viewSnapshot_t {
 		if ( leased == nullptr ) return CopyStream( source, count );
 		if ( immutableRetained != NULL ) *immutableRetained = neverRewritten;
 		void *data = const_cast<void *>( leased );
-		streamCopies.Remember( source, bytes, data,
-			[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+		streamCopies.Remember( source, bytes, data );
 		if ( snapshotProfiling ) {
 			if ( reused ) { snapshotStats.reusedBytes += bytes; snapshotStats.retainedVertexBytes += bytes; }
 			else { snapshotStats.copiedBytes += bytes; snapshotStats.copies++; }
@@ -183,6 +183,7 @@ public:
 		if ( snapshotInProgress ) common->FatalError( "render snapshot re-entered" );
 		snapshotInProgress = true;
 		geometry.Begin(); caches.Begin(); surfaces.Begin(); entities.Begin();
+		streamCopies.Begin();
 	}
 	~viewSnapshot_t() { snapshotInProgress = false; }
 	// temporary: the bytes are frame-temporary (frame memory or a temporary
@@ -206,8 +207,7 @@ public:
 			const std::uint32_t *leased = retainedIndexes.Lease( source, bytes, leaseEpoch, leases, reused );
 			if ( leased != nullptr ) {
 				void *data = const_cast<std::uint32_t *>( leased );
-				streamCopies.Remember( source, bytes, data,
-					[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+				streamCopies.Remember( source, bytes, data );
 				if ( snapshotProfiling ) {
 					if ( reused ) snapshotStats.reusedBytes += bytes;
 					else { snapshotStats.copiedBytes += bytes; snapshotStats.copies++; }
@@ -219,9 +219,10 @@ public:
 	}
 	vertCache_t *Cache( const vertCache_t *source, bool indexStream = false, bool stable = false ) {
 		if ( source == NULL ) return NULL;
-		if ( void *found = caches.Find( source ) ) return static_cast<vertCache_t *>( found );
+		void *&cached = caches.Insert( source );
+		if ( cached != NULL ) return static_cast<vertCache_t *>( cached );
 		vertCache_t *copy = Copy( source );
-		caches.Insert( source ) = copy;
+		cached = copy;
 		// Vulkan consumes CPU staging bytes. Owning the bytes as well as the
 		// header permits skinning fallback to repair the submitted stream.
 		bool immutableStatic = false;
@@ -277,9 +278,10 @@ public:
 	// passes it on to the ambient surface it references.
 	srfTriangles_t *Geometry( const srfTriangles_t *source, bool stableSpace = false ) {
 		if ( source == NULL ) return NULL;
-		if ( void *found = geometry.Find( source ) ) return static_cast<srfTriangles_t *>( found );
+		void *&cached = geometry.Insert( source );
+		if ( cached != NULL ) return static_cast<srfTriangles_t *>( cached );
 		srfTriangles_t *copy = Copy( source );
-		geometry.Insert( source ) = copy;
+		cached = copy;
 		const bool stable = stableSpace && retainStreams && StableGeometry( source );
 		const size_t numVerts = source->numVerts > 0 ? static_cast<size_t>( source->numVerts ) : 0;
 		const size_t numIndexes = source->numIndexes > 0 ? static_cast<size_t>( source->numIndexes ) : 0;
@@ -306,8 +308,7 @@ public:
 			&& static_cast<size_t>( copy->ambientCache->size ) >= vertBytes;
 		if ( aliasVertsToAmbientCache ) {
 			copy->verts = static_cast<idDrawVert *>( copy->ambientCache->virtMem );
-			streamCopies.Remember( source->verts, vertBytes, copy->verts,
-				[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+			streamCopies.Remember( source->verts, vertBytes, copy->verts );
 			if ( snapshotProfiling ) snapshotStats.aliasedVertexBytes += vertBytes;
 		} else {
 			copy->verts = StableStream( source->verts, numVerts, stable );
@@ -545,6 +546,7 @@ void R_ClearRetainedSnapshotStreams() {
 	retainedIndexes.Clear();
 	retainedStreams.Clear();
 	snapshotGeometry.Release(); snapshotCaches.Release(); snapshotSurfaces.Release(); snapshotEntities.Release();
+	snapshotStreams.Release();
 }
 
 // Device uploads and light-grid residency changes run after joining the prior

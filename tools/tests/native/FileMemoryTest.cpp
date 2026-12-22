@@ -10,11 +10,13 @@
 #include <unordered_map>
 
 // Minimal engine services; the generated include contains the actual class
-// declaration and every memory-file method from File.h / File.cpp.
+// declarations and methods from File.h / File.cpp.
 using idStr = std::string;
 using ID_TIME_T = std::int64_t;
+using byte = unsigned char;
 enum { FS_READ, FS_WRITE };
 enum fsOrigin_t { FS_SEEK_CUR, FS_SEEK_END, FS_SEEK_SET };
+#include "src/framework/FileSeek.h"
 class idFile {
 public:
 	virtual ~idFile() = default;
@@ -29,6 +31,7 @@ template<typename T> T Max( T a, T b ) { return std::max( a, b ); }
 struct idMath { static constexpr int INT_MAX = std::numeric_limits<int>::max(); };
 struct TestError : std::runtime_error { using std::runtime_error::runtime_error; };
 struct TestCommon {
+	void LoadingCheckpoint() {}
 	[[noreturn]] void Error( const char *message, ... ) { throw TestError( message ); }
 	[[noreturn]] void FatalError( const char *message, ... ) { throw TestError( message ); }
 };
@@ -75,7 +78,100 @@ static void Mem_Free( void *data ) {
 	std::free( data );
 }
 
+// Count actual requests to the inflater separately from the bytes delivered
+// to callers. Generate each byte by its position without a large test file.
+struct TestMember {
+	int length;
+	int cursor = 0;
+	int inflated = 0;
+	int reopens = 0;
+};
+struct TestFileSystem {
+	int delivered = 0;
+	void AddToReadCount( int count ) { delivered += count; }
+};
+static TestFileSystem testFileSystem;
+static TestFileSystem *fileSystem = &testFileSystem;
+static constexpr int UNZ_OK = 0;
+static int unzReadCurrentFile( void *z, void *buf, unsigned length ) {
+	TestMember &member = *static_cast<TestMember *>( z );
+	const int count = Min( static_cast<int>( length ), member.length - member.cursor );
+	for ( int i = 0; i < count; i++ ) {
+		static_cast<byte *>( buf )[i] = static_cast<byte>( member.cursor++ );
+	}
+	member.inflated += count;
+	return count;
+}
+static int unzSetCurrentFileInfoPosition( void *, std::uint64_t ) { return UNZ_OK; }
+static int unzOpenCurrentFile( void *z ) {
+	TestMember &member = *static_cast<TestMember *>( z );
+	member.cursor = 0;
+	member.reopens++;
+	return UNZ_OK;
+}
+static std::int64_t unztell64( void *z ) { return static_cast<TestMember *>( z )->cursor; }
+static void unzCloseCurrentFile( void * ) {}
+static void unzClose( void * ) {}
+static bool unzIsMemoryMapped( void * ) { return false; }
+static ID_TIME_T FS_PakMemberContentStamp( std::uint32_t, int ) { return 0; }
+#ifdef _MSC_VER
+#include <malloc.h>
+#define _alloca16( size ) _alloca( size )
+#else
+#define _alloca16( size ) __builtin_alloca( size )
+#endif
 #include "FileMemoryUnderTest.inc"
+
+class idFileSystemLocal {
+public:
+	static void Attach( idFile_InZip &file, TestMember &member ) {
+		file.z = &member;
+		file.fileSize = member.length;
+		testFileSystem.delivered = 0;
+	}
+};
+
+static void CheckZipBounds( idFile_InZip &file ) {
+	const int before = file.Tell();
+	for ( fsOrigin_t origin : { FS_SEEK_SET, FS_SEEK_CUR, FS_SEEK_END } ) {
+		Check( file.Seek( std::numeric_limits<long>::max(), origin ) == -1, "oversized PK4 seek" );
+		Check( file.Seek( std::numeric_limits<long>::min(), origin ) == -1, "negative PK4 seek" );
+		Check( file.Tell() == before, "invalid PK4 seek changed cursor" );
+	}
+}
+
+static void TestZipSeeks() {
+	constexpr int step = ZIP_SEEK_CACHE_STEP_BYTES;
+	TestMember member{ 8 * 1024 * 1024 };
+	idFile_InZip file;
+	idFileSystemLocal::Attach( file, member );
+	Check( file.Seek( 3, FS_SEEK_SET ) == 0 && member.reopens == 0, "reopened fresh PK4 reader" );
+	for ( int i = 0; i < 128; i++ ) {
+		byte value;
+		Check( file.Read( &value, 1 ) == 1 && value == 3 + i, "PK4 header field" );
+	}
+	std::printf( "8 MiB PK4 / 128 header bytes: %d inflated bytes\n", member.inflated );
+	Check( member.inflated == step && testFileSystem.delivered == 128, "PK4 read ahead on cache hit" );
+	CheckZipBounds( file );
+	byte pair[2];
+	Check( file.Seek( step - 1, FS_SEEK_SET ) == 0 && file.Read( pair, 2 ) == 2 &&
+		pair[0] == 255 && pair[1] == 0 && member.inflated == 2 * step, "PK4 cache boundary" );
+	Check( file.Seek( -2, FS_SEEK_CUR ) == 0 && file.Read( pair, 2 ) == 2 &&
+		member.inflated == 2 * step, "PK4 cache reread" );
+	Check( file.Seek( 1, FS_SEEK_END ) == 0 && file.Read( pair, 2 ) == 1 &&
+		pair[0] == 255 && file.Read( pair, 2 ) == 0, "PK4 end-relative read" );
+
+	TestMember large{ ZIP_SEEK_CACHE_MAX_BYTES + 1 };
+	idFile_InZip stream;
+	idFileSystemLocal::Attach( stream, large );
+	Check( stream.Read( pair, 2 ) == 2, "PK4 initial read" );
+	CheckZipBounds( stream );
+	Check( stream.Seek( step, FS_SEEK_SET ) == 0 && stream.Seek( step + 7, FS_SEEK_SET ) == 0 &&
+		large.inflated == step + 7 && large.reopens == 0, "forward PK4 seek restarted stream" );
+	Check( stream.Seek( -5, FS_SEEK_CUR ) == 0 && large.reopens == 1 &&
+		stream.Read( pair, 2 ) == 2 && pair[0] == 2 && pair[1] == 3, "reverse PK4 seek" );
+	Check( testFileSystem.delivered == 4, "streamed PK4 seek charged as a read" );
+}
 
 static void CheckContents( idFile_Memory &file, const std::string &expected ) {
 	Check( file.Length() == static_cast<int>( expected.size() ), "incorrect logical file length" );
@@ -266,6 +362,7 @@ int main( int argc, char **argv ) {
 		else {
 			TestOverwrite();
 			TestBoundsAndSeeks();
+			TestZipSeeks();
 			TestAliasedWrites();
 			TestAllocationLimits();
 			TestOwnership();

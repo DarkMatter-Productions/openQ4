@@ -2,6 +2,8 @@
 #ifndef __LIST_H__
 #define __LIST_H__
 
+#include <new>
+
 /*
 ===============================================================================
 
@@ -27,7 +29,7 @@ ID_INLINE int idListSortCompare( const type *a, const type *b ) {
 #else
 template< class type >
 ID_INLINE int idListSortCompare( const type *a, const type *b ) {
-	return *a - *b;
+	return ( *b < *a ) - ( *a < *b );
 }
 #endif
 
@@ -131,6 +133,9 @@ public:
 //RAVEN END
 
 private:
+	int				RoundedSize( size_t required );
+	void			Grow( int extra );
+
 	int				num;
 	int				size;
 	int				granularity;
@@ -171,6 +176,9 @@ idList<type>::idList( const idList<type> &other )
 template< class type >
 ID_INLINE idList<type>::idList( const idList<type> &other ) {
 	list = NULL;
+#if defined(_RV_MEM_SYS_SUPPORT)
+	allocatorHeap = 0;
+#endif
 	*this = other;
 }
 
@@ -299,6 +307,9 @@ Resize to the exact size specified irregardless of granularity
 template< class type >
 ID_INLINE void idList<type>::SetNum( int newnum, bool resize ) {
 	assert( newnum >= 0 );
+	if ( newnum < 0 ) {
+		return;
+	}
 	if ( resize || newnum > size ) {
 		Resize( newnum );
 	}
@@ -321,12 +332,35 @@ ID_INLINE void idList<type>::SetGranularity( int newgranularity ) {
 
 	if ( list ) {
 		// resize it to the closest level of granularity
-		newsize = num + granularity - 1;
-		newsize -= newsize % granularity;
+		newsize = RoundedSize( num );
 		if ( newsize != size ) {
 			Resize( newsize );
 		}
 	}
+}
+
+// Keep exact-size operations independent of the growth policy. Rounding an
+// otherwise valid count must never wrap it into a smaller allocation.
+template< class type >
+ID_INLINE int idList<type>::RoundedSize( size_t required ) {
+	if ( granularity <= 0 ) {	// Some containing classes are zero-filled.
+		granularity = 16;
+	}
+	const size_t limit = static_cast<unsigned int>( -1 ) >> 1;
+	if ( required > limit ) {
+		throw std::bad_array_new_length();
+	}
+	const size_t rounded = ( required + granularity - 1 ) / granularity * granularity;
+	return static_cast<int>( rounded <= limit ? rounded : required );
+}
+
+// Amortize repeated appends without changing explicit Resize or SetNum.
+template< class type >
+ID_INLINE void idList<type>::Grow( int extra ) {
+	const size_t required = static_cast<size_t>( num ) + extra;
+	const size_t target = static_cast<size_t>( size ) + size / 2;
+	const size_t limit = static_cast<unsigned int>( -1 ) >> 1;
+	Resize( RoundedSize( target > required && target <= limit ? target : required ) );
 }
 
 /*
@@ -498,20 +532,14 @@ Makes sure the list has at least the given number of elements.
 */
 template< class type >
 ID_INLINE void idList<type>::AssureSize( int newSize ) {
-	int newNum = newSize;
-
+	if ( newSize < 0 ) {
+		return;
+	}
 	if ( newSize > size ) {
-
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
-		}
-
-		newSize += granularity - 1;
-		newSize -= newSize % granularity;
-		Resize( newSize );
+		Resize( RoundedSize( newSize ) );
 	}
 
-	num = newNum;
+	num = newSize;
 }
 
 /*
@@ -523,21 +551,21 @@ Makes sure the list has at least the given number of elements and initialize any
 */
 template< class type >
 ID_INLINE void idList<type>::AssureSize( int newSize, const type &initValue ) {
+	if ( newSize < 0 ) {
+		return;
+	}
 	int newNum = newSize;
 
 	if ( newSize > size ) {
 
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
-		}
-
-		newSize += granularity - 1;
-		newSize -= newSize % granularity;
+		// The initializer may itself be an element invalidated by Resize.
+		const type value = initValue;
+		newSize = RoundedSize( newSize );
 		num = size;
 		Resize( newSize );
 
 		for ( int i = num; i < newSize; i++ ) {
-			list[i] = initValue;
+			list[i] = value;
 		}
 	}
 
@@ -556,16 +584,14 @@ on non-pointer lists will cause a compiler error.
 */
 template< class type >
 ID_INLINE void idList<type>::AssureSizeAlloc( int newSize, new_t *allocator ) {
+	if ( newSize < 0 ) {
+		return;
+	}
 	int newNum = newSize;
 
 	if ( newSize > size ) {
 
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
-		}
-
-		newSize += granularity - 1;
-		newSize -= newSize % granularity;
+		newSize = RoundedSize( newSize );
 		num = size;
 		Resize( newSize );
 
@@ -698,12 +724,8 @@ Returns a reference to a new data element at the end of the list.
 */
 template< class type >
 ID_INLINE type &idList<type>::Alloc( void ) {
-	if ( !list ) {
-		Resize( granularity );
-	}
-
 	if ( num == size ) {
-		Resize( size + granularity );
+		Grow( 1 );
 	}
 
 	return list[ num++ ];
@@ -720,28 +742,18 @@ Returns the index of the new element.
 */
 template< class type >
 ID_INLINE int idList<type>::Append( type const & obj ) {
-	if ( !list ) {
-		Resize( granularity );
-	}
-
 	if ( num == size ) {
-		// obj may refer to an element that Resize is about to destroy.
-		const type value = obj;
-		int newsize;
-
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
+		if ( list ) {
+			// obj may refer to an element that Resize is about to destroy.
+			const type value = obj;
+			Grow( 1 );
+			list[ num ] = value;
+			return num++;
 		}
-		newsize = size + granularity;
-		Resize( newsize - newsize % granularity );
-		list[ num ] = value;
-	} else {
-		list[ num ] = obj;
+		Grow( 1 );
 	}
-
-	num++;
-
-	return num - 1;
+	list[ num ] = obj;
+	return num++;
 }
 
 
@@ -759,18 +771,8 @@ template< class type >
 ID_INLINE int idList<type>::Insert( type const & obj, int index ) {
 	// Preserve aliased values before either reallocating or shifting elements.
 	const type value = obj;
-	if ( !list ) {
-		Resize( granularity );
-	}
-
 	if ( num == size ) {
-		int newsize;
-
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
-		}
-		newsize = size + granularity;
-		Resize( newsize - newsize % granularity );
+		Grow( 1 );
 	}
 
 	if ( index < 0 ) {
@@ -799,12 +801,8 @@ Returns the size of the new combined list
 template< class type >
 ID_INLINE int idList<type>::Append( const idList<type> &other ) {
 	const int n = other.Num();
-	if ( num + n > size ) {
-		if ( granularity == 0 ) {	// this is a hack to fix our memset classes
-			granularity = 16;
-		}
-		const int newsize = num + n + granularity - 1;
-		Resize( newsize - newsize % granularity );
+	if ( n > size - num ) {
+		Grow( n );
 	}
 
 	// Reserve once, including for self-append, so large concatenations copy
@@ -1048,6 +1046,9 @@ Assumes the list is sorted and does a binary search for the given key
 */
 template< class type >
 ID_INLINE int idList<type>::FindBinary ( const type & key, cmp_t *compare ) const {
+	if ( !num ) {
+		return -1;
+	}
 
 	typedef int cmp_c(const void *, const void *);
 	cmp_c *vCompare = (cmp_c *)compare;
@@ -1179,11 +1180,17 @@ idList<type>::RemoveNull
 */
 template< class type >
 ID_INLINE void idList<type>::RemoveNull() {
-	for( int ix = Num() - 1; ix >= 0; --ix ) {
-		if( !list[ix] ) {
-			RemoveIndex( ix );
+	int kept = 0;
+	for ( int i = 0; i < num; ++i ) {
+		if ( !list[i] ) {
+			continue;
 		}
+		if ( kept != i ) {
+			list[kept] = list[i];
+		}
+		++kept;
 	}
+	num = kept;
 }
 
 /*

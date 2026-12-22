@@ -146,6 +146,7 @@ struct debugText_t { idStr text; int lifeTime=0; };
 static debugText_t rb_debugText[MAX_DEBUG_TEXT];
 static int rb_numDebugText=0,rb_debugTextTime=0;
 void R_ClearDrawSurfAreaMemo(){assert(!R_RenderThread_InFlight());}
+void R_EmissiveFill_ClearCache(){assert(!R_RenderThread_InFlight());}
 void R_StaticFree(void*){assert(!R_RenderThread_InFlight());}
 struct idRenderWorldLocal {
     bool generateAllInteractionsCalled=true;

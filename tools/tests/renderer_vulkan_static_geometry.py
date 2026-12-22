@@ -973,9 +973,20 @@ def main():
     # The wiring the functions rely on.
     upload = source[source.index('static bool VK_Exec_UploadTriGeometry('):]
     upload = upload[:upload.index('bool VK_Exec_BindTriGeometry(')]
-    if 'vertexOffset = freshGui ? -1 : VK_StaticGeo_VertexOffset( tri, vertexBytes );' not in upload:
-        raise AssertionError('world streams must be offered to the resident cache, 2D surfaces never')
-    if upload.index('memo.vertKey == vertKey') > upload.index('VK_StaticGeo_VertexOffset('):
+    # Screen geometry now returns directly from its ring uploads. Recycled GUI
+    # headers must bypass both the frame memo and the resident world cache.
+    if 'const bool freshGui = backEnd.viewDef != NULL && backEnd.viewDef->viewEntitys == NULL;' not in upload:
+        raise AssertionError('only screen views can take the fresh GUI path')
+    prefix, gui, world = upload.partition('if ( freshGui ) {')
+    gui_upload, end, world = world.partition('\n\t}')
+    if not gui or not end or not gui_upload.rstrip().endswith('return true;') \
+            or 'VK_Ring_Alloc( vkExec.vertexRings[' not in gui_upload \
+            or 'VK_Ring_Alloc( vkExec.indexRings[' not in gui_upload \
+            or any(token in prefix + gui_upload for token in ('VK_StaticGeo_', 'VK_TriMemo_', 'VK_GpuSkinning_FindMemo(')):
+        raise AssertionError('screen geometry must stream fresh vertices and indexes without probing world caches')
+    if 'vertexOffset = VK_StaticGeo_VertexOffset( tri, vertexBytes );' not in world:
+        raise AssertionError('world streams must be offered to the resident cache')
+    if world.index('memo.vertKey == vertKey') > world.index('VK_StaticGeo_VertexOffset('):
         raise AssertionError('the per-frame memo answers before the resident cache is asked')
     begin = source[source.index('bool VK_GuiExecutor_BeginFrame( void ) {'):]
     begin = begin[:begin.index('\n}\n')]

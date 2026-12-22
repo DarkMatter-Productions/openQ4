@@ -862,8 +862,13 @@ bool		idRenderWorldLocal::ProcessDemoCommand( idDemoFile *readDemo, renderView_t
 		if ( r_showDemo.GetBool() ) {
 			common->Printf( "DC_LOADMAP: %s\n", header.mapname );
 		}
-		// the writer dropped its joint history as it wrote this command
+		// A segment starts with fresh joint and HUD records. A repeat
+		// cannot refer to geometry from a previous map or playback.
 		ResetDemoJointHistory( -1 );
+		if ( tr.demoGuiModel != NULL ) {
+			idGuiModel empty;
+			tr.demoGuiModel->Swap( empty );
+		}
 		if ( !InitFromMap( header.mapname ) ) {
 			return R_RejectRenderDemo( readDemo, va( "map '%s' could not be loaded", header.mapname ) );
 		}
