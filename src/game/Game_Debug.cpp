@@ -88,6 +88,9 @@ void rvGameDebug::BeginFrame ( void ) {
 
 		// If the debug hud hasnt been loaded yet then load it now
 		if ( !hud[hudIndex] ) {
+			if ( fileSystem->ReadFile( va( "guis/debug/hud%d.gui", hudIndex ), NULL ) < 0 ) {
+				gameLocal.Warning( "Debug HUD %d missing. Install debug_huds.pk4 to use the SDK panels.", hudIndex );
+			}
 			hud[hudIndex] = uiManager->FindGui( va("guis/debug/hud%d.gui",hudIndex), true, true, true );
 			
 			// If the hud wasnt found auto-generate one
