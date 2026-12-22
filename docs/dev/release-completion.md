@@ -12,6 +12,21 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Widescreen startup movies, 22 December 2026
+
+- [Build 1080p startup movies](../user/startup-movies.md) from your own
+  Quake 4 files. Each clip carries its stereo soundtrack. Bethesda follows
+  id and Raven by default, with Activision available as the original ending.
+  The movies remain optional. Use `+set com_skipLogoVideos 0` to see them.
+- The session advances the sequence even with sound disabled. Missing
+  movies and invalid AVI headers fall back to the corresponding retail clip.
+  The native reader test covers stream formats, chunk boundaries, padding,
+  truncation and audio length.
+- On Windows x64, OpenGL reached `game/airdefense1` after the Bethesda
+  sequence. Vulkan confirmed an active player on `mp/q4dm1` after the
+  Activision sequence. All 1,408 frames decoded and the embedded PCM
+  matched the prepared stereo tracks sample for sample.
+
 ## Fighter gunfire in The Awakening, 22 December 2026
 
 - In the first speeder race, the fighters use Quake 4's convoy gunfire

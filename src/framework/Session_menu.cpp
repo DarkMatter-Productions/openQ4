@@ -2437,7 +2437,6 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 	guiMainMenu->HandleNamedEvent( shouldPlayIntro ? "playIntro" : "noIntro" );
 	const int introMsec = Sys_Milliseconds() - introStart;
 	menuIntroBlackoutActive = true;
-	menuIntroBlackoutAwaitMenuMusic = shouldPlayIntro;
 	menuIntroBlackoutFadeStart = -1;
 	fallbackMenuStartTime = -1;
 	if ( !shouldPlayIntro ) {
@@ -2469,9 +2468,10 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 }
 
 bool idSessionLocal::IsMainMenuIntroPlaying() const {
+	idStr value;
 	return guiActive == guiMainMenu &&
 		guiMainMenu != NULL &&
-		guiMainMenu->GetStateInt( "desktop::video_check", "0" ) != 0;
+		guiMainMenu->GetPresentationValue( "desktop::video_check", value ) && atoi( value.c_str() ) != 0;
 }
 
 /*
@@ -2480,6 +2480,7 @@ idSessionLocal::SetGUI
 =================
 */
 void idSessionLocal::SetGUI( idUserInterface *gui, HandleGuiCommand_t handle ) {
+	if ( gui != guiMainMenu ) StopStartupLogo();
 	if ( RetainedUI_IsOpen() ) RetainedUI_Close();
 	if ( gui != NULL ) {
 		// A GUI opened over a game start ends its start-up view: it shows.
@@ -2549,6 +2550,7 @@ idSessionLocal::ExitMenu
 ===============
 */
 void idSessionLocal::ExitMenu( void ) {
+	StopStartupLogo();
 	if ( guiSystem != NULL && ( guiActive == guiSystem || guiMsgRestore == guiSystem ) ) {
 		ReturnSystemSettings();
 		return;
@@ -5336,12 +5338,8 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
 		if ( !idStr::Icmp( cmd, "music" ) ) {
 			if ( args.Argc() - icmd >= 1 ) {
 				idStr snd = args.Argv( icmd++ );
+				StopStartupLogo();
 				menuSoundWorld->PlayShaderDirectly( snd, 2 );
-				if ( menuIntroBlackoutActive && menuIntroBlackoutAwaitMenuMusic &&
-					( snd.Icmp( "main_menu" ) == 0 || snd.Icmp( "main_menu_gameplay" ) == 0 ) ) {
-					menuIntroBlackoutAwaitMenuMusic = false;
-					menuIntroBlackoutFadeStart = -1;
-				}
 			}
 			continue;
 		}

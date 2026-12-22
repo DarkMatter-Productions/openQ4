@@ -521,6 +521,13 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-capture-resample', openq4_capture_resample_test, timeout: 30)
+
+  openq4_startup_movie_test = executable(
+    'openq4-startup-movie-test', files('tools/tests/native/StartupMovieTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-startup-movie', openq4_startup_movie_test, timeout: 30)
+
   openq4_checkpoint_preview_under_test = custom_target(
     'openq4-checkpoint-preview-source',
     input: files('src/framework/Session.cpp'), output: 'CheckpointPreviewUnderTest.inc',

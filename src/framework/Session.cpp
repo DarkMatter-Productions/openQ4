@@ -4588,7 +4588,6 @@ void idSessionLocal::Clear() {
 	guiMsgRestore = NULL;
 	msgIgnoreButtons = false;
 	menuIntroBlackoutActive = false;
-	menuIntroBlackoutAwaitMenuMusic = false;
 	menuIntroBlackoutFadeStart = -1;
 	fallbackMenuStartTime = -1;
 
@@ -11354,6 +11353,8 @@ void idSessionLocal::Draw() {
 	float menuIntroBlackoutAlpha = 0.0f;
 	bool drawingFallbackLoadingScreen = false;
 
+	const bool playingLogo = IsMainMenuIntroPlaying();
+	if ( startupLogo && !playingLogo ) StopStartupLogo();
 	if ( insideExecuteMapChange ) {
 		if ( guiLoading ) {
 			guiLoading->Redraw( presentationTime );
@@ -11393,6 +11394,9 @@ void idSessionLocal::Draw() {
 			renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 0, 1, 1, declManager->FindMaterial( "_white" ) );
 		}
 		guiTest->Redraw( presentationTime );
+	} else if ( playingLogo ) {
+		// The menu fade starts on the first frame after the last logo.
+		DrawStartupLogo();
 	} else if ( guiActive ) {
 		// A screen that took input this frame presents at the pointer.
 		CarryMenuPointer();
@@ -11457,9 +11461,6 @@ void idSessionLocal::Draw() {
 
 		if ( guiActive == guiMainMenu ) {
 			if ( menuIntroBlackoutActive ) {
-				if ( menuIntroBlackoutAwaitMenuMusic ) {
-					menuIntroBlackoutAlpha = 1.0f;
-				} else {
 				if ( menuIntroBlackoutFadeStart < 0 ) {
 					menuIntroBlackoutFadeStart = presentationTime;
 				}
@@ -11471,15 +11472,12 @@ void idSessionLocal::Draw() {
 
 				if ( t >= 1.0f ) {
 					menuIntroBlackoutActive = false;
-					menuIntroBlackoutAwaitMenuMusic = false;
 					menuIntroBlackoutFadeStart = -1;
 					menuIntroBlackoutAlpha = 0.0f;
-				}
 				}
 			}
 		} else {
 			menuIntroBlackoutActive = false;
-			menuIntroBlackoutAwaitMenuMusic = false;
 			menuIntroBlackoutFadeStart = -1;
 		}
 	} else if ( readDemo ) {

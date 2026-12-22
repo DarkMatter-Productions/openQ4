@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../snd_local.h"
 #include "../../framework/ParallelJobSystem.h"
+#include "../../framework/StartupMovie.h"
 #include <cstdlib>
 #include <memory>
 #include <stdint.h>
@@ -928,6 +929,17 @@ void idSoundSample_OpenAL::LoadResource()
 	}
 
 	loaded = false;
+
+	// The implicit sound shader shares the movie's stem. Keep the same
+	// backing file when the device or a PCM reader restores the sample.
+	if( !idStr::Icmpn( GetName(), "video/remastered/", 17 ) )
+	{
+		idStr movieName = GetName();
+		movieName.SetFileExtension( ".avi" );
+		loaded = LoadMovieAudio( movieName );
+		if( loaded && !skipOpenALUpload ) CreateOpenALBuffer();
+		return;
+	}
 
 	idList< idStr > sampleVariants;
 	SoundSample_BuildVariants( GetName(), sampleVariants );
@@ -1933,7 +1945,7 @@ bool idSoundSample_OpenAL::LoadOggStream( const idStr& filename )
 	timestamp = input->Timestamp();
 	buffers.SetNum( 1 );
 	buffers[0].buffer = NULL;
-	FinishOggLoad( channels, rate, frames );
+	FinishPCM( channels, rate, frames );
 	streamName = filename;
 	if( s_debugHardware.GetBool() ) idLib::Printf( "Compressed stream: %s, %d Hz, %d channels, %u frames%s\n", filename.c_str(), rate, channels, frames, counted ? " (counted; no length metadata)" : "" );
 	return true;
@@ -2015,7 +2027,7 @@ bool idSoundSample_OpenAL::BeginOggStreamEnvelope( const idStr& filename, idFile
 	}
 	buffers.SetNum( 1 );
 	buffers[0].buffer = NULL;
-	FinishOggLoad( channels, rate, frames );
+	FinishPCM( channels, rate, frames );
 	streamName = filename;
 	if( !submitted )
 	{
@@ -2259,7 +2271,7 @@ bool idSoundSample_OpenAL::BeginOggLoad( const idStr& filename, idSoundSampleDec
 		buffers[0].buffer = AllocBuffer( peekBytes, GetName() );
 		if( buffers[0].buffer != NULL )
 		{
-			FinishOggLoad( peekChannels, peekRate, peekFrames );
+			FinishPCM( peekChannels, peekRate, peekFrames );
 			idSoundSampleDecode* decode = new idSoundSampleDecode;
 			decode->fileData = fileData;
 			decode->fileLen = fileLen;
@@ -2367,7 +2379,7 @@ bool idSoundSample_OpenAL::BeginOggLoad( const idStr& filename, idSoundSampleDec
 		return false;
 	}
 	// Sized from the stream, so the length, rate and channels hold from here on.
-	FinishOggLoad( channels, sampleRate, streamFrames );
+	FinishPCM( channels, sampleRate, streamFrames );
 
 	idSoundSampleDecode* decode = new idSoundSampleDecode;
 	decode->vorbis = vorbis;
@@ -2423,7 +2435,7 @@ bool idSoundSample_OpenAL::FinishOggDecode( const idStr& filename, const unsigne
 	{
 		// stb_vorbis stops at the first page it cannot decode and keeps what it has
 		idLib::Warning( "LoadOgg( %s ) : decoded %u of %d frames; the file is damaged and plays short", filename.c_str(), decodedFrames, playLength );
-		return FinishOggLoad( NumChannels(), SampleRate(), decodedFrames );
+		return FinishPCM( NumChannels(), SampleRate(), decodedFrames );
 	}
 	return true;
 }
@@ -2608,12 +2620,12 @@ void idSoundSample_OpenAL::CancelDecode()
 
 /*
 ========================
-idSoundSample_OpenAL::FinishOggLoad
+idSoundSample_OpenAL::FinishPCM
 
 buffers[0] holds frames of interleaved 16-bit PCM.
 ========================
 */
-bool idSoundSample_OpenAL::FinishOggLoad( const int channels, const int sampleRate, const unsigned int frames )
+bool idSoundSample_OpenAL::FinishPCM( const int channels, const int sampleRate, const unsigned int frames )
 {
 	memset( &format, 0, sizeof( format ) );
 	format.basic.formatTag = idWaveFile::FORMAT_PCM;
@@ -2631,6 +2643,29 @@ bool idSoundSample_OpenAL::FinishOggLoad( const int channels, const int sampleRa
 	buffers[0].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( buffers[0].buffer );
 
 	return true;
+}
+
+bool idSoundSample_OpenAL::LoadMovieAudio( const idStr& filename )
+{
+	idFileLocal file( fileSystem->OpenFileRead( filename ) );
+	if( !file ) return false;
+	auto read = [&]( int pos, void* dest, int bytes ) {
+		return file->Seek( pos, FS_SEEK_SET ) == 0 && file->Read( dest, bytes ) == bytes;
+	};
+	openq4::StartupMovie movie;
+	if( !movie.Parse( file->Length(), read ) ) return false;
+	const int bytes = static_cast<int>( movie.video.size() ) * movie.BytesPerFrame;
+	std::unique_ptr<void, decltype( &FreeBuffer )> pcm( AllocBuffer( bytes, GetName() ), &FreeBuffer );
+	if( !pcm ) return false;
+	byte* output = static_cast<byte*>( pcm.get() );
+	for( const auto& chunk : movie.audio ) {
+		if( !read( chunk.offset, output, chunk.size ) ) return false;
+		output += chunk.size;
+	}
+	timestamp = file->Timestamp();
+	buffers.SetNum( 1 );
+	buffers[0].buffer = pcm.release();
+	return FinishPCM( 2, movie.Rate, bytes / 4 );
 }
 
 /*

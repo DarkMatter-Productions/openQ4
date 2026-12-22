@@ -307,6 +307,8 @@ public:
 	virtual idUserInterface *GetActiveGUI() const { return ( guiTest != NULL ) ? guiTest : guiActive; }
 	bool QueryNativeInputPublication(openq4::NativeSessionPublication&) const noexcept;
 	virtual bool		IsMainMenuIntroPlaying() const;
+	void				DrawStartupLogo();
+	void				StopStartupLogo();
 
 	virtual bool		ProcessEvent( const sysEvent_t *event );
 
@@ -1083,7 +1085,7 @@ public:
 	int					msgRetIndex;
 	bool				msgIgnoreButtons;
 	bool				menuIntroBlackoutActive;
-	bool				menuIntroBlackoutAwaitMenuMusic;
+	struct startupLogo_t *startupLogo = nullptr;
 	int					menuIntroBlackoutFadeStart;
 	int					fallbackMenuStartTime;
 	

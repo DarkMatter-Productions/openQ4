@@ -774,6 +774,11 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Change Log
 
+- **Widescreen startup movies.** [Build 1080p versions](../../user/startup-movies.md)
+  of the id, Raven and Bethesda movies from your Quake 4 installation,
+  complete with their stereo soundtracks. You can choose the original
+  Activision ending, too. Launch with `+set com_skipLogoVideos 0` to
+  watch them. Press **Esc** to skip the current movie.
 - **JPEG screenshots and compact savegame thumbnails.** **Settings → Game
   Options → General → Screenshot Format** now offers **JPG**
   (`r_screenshotFormat 2`) alongside **TGA** (`0`) and **PNG** (`1`, default),

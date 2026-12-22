@@ -80,6 +80,7 @@ struct idSessionLocal {
     void SetPlayingSoundWorld(idSoundWorld* world) { selected=world; }
     void SetPlayingSoundWorld();
     void ExitMenu();
+    void StopStartupLogo() {}
     void ReturnSystemSettings() {}
     void PumpApplicationActions(GUI*) {}
 };

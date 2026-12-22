@@ -69,16 +69,7 @@ windowDef Desktop
 				set "desktop::tooltip_y" "$desktop::tooltip_y_offset";
 			}
 
-		if ( "desktop::video_check" == 1 ) {
-			if ( "desktop::video_num" == 1 ) {
-				videoCompleteEvent "video_id" "IntroStartRavenLogo" ;
-			} else if ( "desktop::video_num" == 2 ) {
-				videoCompleteEvent "video_raven" "IntroStartBethsoftLogo" ;
-			} else if ( "desktop::video_num" == 3 ) {
-				videoCompleteEvent "video_bethsoft" "IntroFinishVideos" ;
-			}
-		}
-		}
+	}
 
 	onNamedEvent forceAspect0 {	
 		set "set_sys_screensize_val_0::visible" "1" ;
@@ -426,46 +417,21 @@ windowDef Desktop
 		set "desktop::motd" "0" ;
 		set "fade::backcolor_w" "1" ;
 		
-		set "videoBlack::visible" "1" ;
-		set "videoBlack::backcolor_w" "1" ;
-		
-		set	"cmd"	"music cine_id_logo" ;
-		resetVideo "video_id" ;
-		set "video_id::visible" "1" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
+		// The session plays the picture and sound together and signals the next event.
 	}
 
 	onNamedEvent IntroStartRavenLogo {
 		set "desktop::video_num" "2" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-
-		set "cmd" "music cine_raven_logo" ;
-		resetVideo "video_raven" ;
-		set "video_raven::visible" "1" ;
 	}
 
 	onNamedEvent IntroStartBethsoftLogo {
 		set "desktop::video_num" "3" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-
-		set "cmd" "music cine_bethsoft_logo" ;
-		resetVideo "video_bethsoft" ;
-		set "video_bethsoft::visible" "1" ;
 	}
 
 	onNamedEvent IntroFinishVideos {
 		set "desktop::video_num" "0" ;
 		set "desktop::video_check" "0" ;
 		set "desktop::active" "0" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-		set "videoBlack::visible" "0" ;
 		set "fade::backcolor_w" "1" ;
 
 		showcursor "1" ;
@@ -13023,40 +12989,6 @@ windowDef Desktop
 		rect	( 0 - "gui::virtual_screen_x_expand" ),( 0 - "gui::virtual_screen_y_expand" ),( 640 + ( "gui::virtual_screen_x_expand" * 2 ) ),( 480 + ( "gui::virtual_screen_y_expand" * 2 ) )
 		visible	1
 		backcolor	0,0,0,1
-	}
-	windowDef p_video
-	{
-		rect	0,0,640,480
-		visible	1
-		notime	1
-
-		windowDef videoBlack
-		{
-			rect	( 0 - "gui::virtual_screen_x_expand" ),( 0 - "gui::virtual_screen_y_expand" ),( 640 + ( "gui::virtual_screen_x_expand" * 2 ) ),( 480 + ( "gui::virtual_screen_y_expand" * 2 ) )
-			visible	0
-			backcolor	0,0,0,1
-			notime	1
-		}
-		windowDef video_id
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/idlogo"
-		}
-		windowDef video_raven
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/raven_logo"
-			notime	1
-		}
-		windowDef video_bethsoft
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/bethsoft_logo"
-			notime	1
-		}
 	}
 	windowDef p_anims
 	{
