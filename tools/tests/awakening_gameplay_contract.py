@@ -575,9 +575,10 @@ def check_harvester_turn() -> None:
 def check_scripts_and_triggers() -> None:
     thread = read("src/game/script/Script_Thread.cpp")
     require_order(thread, ('!gameLocal.isMultiplayer && !idStr::Icmp( name, "g_fov" )',
-                           '"openq4_scriptFovOffset", atof( value ) - 90.0f'), "Script_Thread.cpp")
+                           'const float offset = atof( value ) - 90.0f;',
+                           '"openq4_scriptFovOffset", offset', 'player->SetScriptFovOffset( offset )'), "Script_Thread.cpp")
     require(function_body(read("src/game/Player.cpp"), "float idPlayer::DefaultFov(", "Player.cpp"),
-            '"openq4_scriptFovOffset"', "idPlayer::DefaultFov")
+            'fov += cachedScriptFovOffset;', "idPlayer::DefaultFov")
     hurt = function_body(read("src/game/Trigger.cpp"), "void idTrigger_Hurt::Event_Touch(", "Trigger.cpp")
     require_order(hurt, ('spawnArgs.GetFloat( "velscale", "1" )', "SetLinearVelocity("), "idTrigger_Hurt::Event_Touch")
 
