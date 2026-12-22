@@ -16300,7 +16300,10 @@ const LightGrid *RB_PrepareEnvironmentLightGrid( const drawSurf_t *surf, rbLight
 	// A portal can overlap the bounds of an entire merged wall or floor.
 	// Keep its own probes even when the neighboring atlas is unavailable.
 	if ( RB_SurfaceHasLightGridPortalBlend( surf, blend ) &&
-		 !RB_PrepareLightGridImages( blend.neighborLightGrid, backEnd.viewDef->renderWorld ) ) {
+		 ( blend.neighborLightGrid == grid ||
+		   !RB_PrepareLightGridImages( blend.neighborLightGrid, backEnd.viewDef->renderWorld ) ) ) {
+		// The weapon can cross before the camera. The surface's neighbor
+		// is then the camera grid itself, which needs one full-weight draw.
 		blend.neighborLightGrid = NULL;
 	}
 	return grid;
