@@ -30,11 +30,11 @@ An open-source engine and game-code replacement that runs the original retail ga
 openQ4 replaces Quake 4's engine and game code with its own: an open-source engine, and game code rebuilt from the Quake 4 SDK. Your original campaign and multiplayer maps play as they always did, now with widescreen and high-refresh support, modern controls, optional visual upgrades and one install for single-player and multiplayer.
 
 > [!NOTE]
-> openQ4 does **not** include any Quake 4 game data. You need your own copy from [Steam](https://store.steampowered.com/app/2210/Quake_4/) or [GOG](https://www.gog.com/en/game/quake_4).
+> openQ4 doesn't include **Quake 4** game data. It uses your existing installation, including original CD installs. If you need a copy, you can get it on [Steam](https://store.steampowered.com/app/2210/Quake_4/) or [GOG](https://www.gog.com/en/game/quake_4).
 
 ## Quick start
 
-1. Install **Quake 4** from Steam or GOG.
+1. Install **Quake 4** from your CDs or a digital store, or keep your existing installation.
 2. Download [openQ4 0.15.0](https://github.com/themuffinator/openQ4/releases/tag/v0.15.0) for your system and extract it into its own folder.
 3. Launch it:
    - **Windows:** run the installer, or `openQ4-client_x64.exe` from the ZIP.

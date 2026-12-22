@@ -6,7 +6,7 @@ This guide gets you from download to playing. It covers what you need, installin
 
 ## What you need
 
-- **Your own copy of Quake 4** from [Steam](https://store.steampowered.com/app/2210/Quake_4/) or [GOG](https://www.gog.com/en/game/quake_4). openQ4 doesn't include any Quake 4 game files; it uses the ones from your installation (the `q4base` folder).
+- **Your own copy of Quake 4.** openQ4 doesn't include game data. It uses the `q4base` folder from your installation, including original CD installs. If you need a copy, see [Steam](https://store.steampowered.com/app/2210/Quake_4/) or [GOG](https://www.gog.com/en/game/quake_4).
 - **The openQ4 package for your system** from the [Releases page](https://github.com/themuffinator/openQ4/releases). Pick the one that matches your computer: `x64` for most PCs, `arm64` for ARM machines. Linux ARM64 packages are a preview and Windows ARM64 packages are experimental.
 - **Disk space** for openQ4 and Quake 4 together; see below.
 
@@ -21,14 +21,14 @@ openQ4 can scale down a long way through its performance presets, but very old o
 | **Memory** | 4 GB | 8 GB; 16 GB for the higher presets, high resolutions or plenty of background apps |
 | **Graphics** | Working OpenGL drivers with the older shader features Quake 4 itself needed, and about 1 GB of video memory | OpenGL 4.1 or Vulkan graphics with 2 GB or more; 6 GB or more for the Quality preset and above or high-resolution screens |
 | **Storage** | About 12 GB free for openQ4 plus Quake 4 | 15 GB or more, leaving room for saves, logs and updates |
-| **Game files** | Quake 4's original `q4base` files from Steam or GOG | The same files, unmodified |
+| **Game files** | Quake 4's original `q4base` files from a CD or digital installation | The same files, unmodified |
 | **Input and sound** | Keyboard, mouse and working audio output | A controller is optional; online play wants a broadband connection |
 
 **Choosing settings.** On first launch openQ4 picks a performance preset for your hardware. To change it, open **Settings → Display → Performance Preset** (the **System** tab in the classic menus), or press **Auto-Detect** beside it to pick again. A PC at the minimum requirements lands on **Low**, which keeps Quake 4's original shadows at a reduced resolution. Below that, use **Low Power** or **Minimum**, which draw no shadows; just above it, use **Performance**. Turn on expensive extras such as high anti-aliasing, a higher resolution scale or shadow maps only once the game runs smoothly.
 
 ## Install
 
-1. Install **Quake 4** through Steam or GOG.
+1. Install **Quake 4** from your CDs or a digital store, or keep your existing installation.
 2. Download the openQ4 package for your platform.
 3. Install or extract openQ4 into **its own folder**. On Linux you can instead run the AppImage directly.
 4. Launch it:
@@ -41,7 +41,7 @@ openQ4 looks for your Quake 4 installation by itself.
 
 ### Where to keep the files
 
-**Recommended:** leave Quake 4 where Steam or GOG installed it, keep openQ4 in a separate folder, and let openQ4 find Quake 4.
+Leave Quake 4 where you installed it and keep openQ4 in a separate folder. If openQ4 misses your installation, [point it to the game folder](#if-auto-detection-fails).
 
 **Portable setup:** if you want everything in one folder, put these side by side:
 
@@ -110,7 +110,7 @@ The Windows installer and the Linux AppImage always update as whole downloads. W
 ### Linux
 
 - **The easiest way to play** is the AppImage, a single file that runs without installing: `openq4-<version>-x86_64.AppImage` on most PCs, or the clearly marked `openq4-<version>-preview-aarch64.AppImage` on ARM64. Make it executable with `chmod +x openq4-*.AppImage` and run it.
-- The AppImage contains openQ4 and the libraries it needs, but **not** the Quake 4 assets. It finds your Steam or GOG installation the same way the other packages do; if it doesn't, add `+set fs_basepath "/path/to/Quake 4"` when you launch it.
+- The AppImage includes openQ4 and its libraries. It looks for your installed Quake 4 files at launch. If it can't find them, add `+set fs_basepath "/path/to/Quake 4"` when you launch it.
 - The `.tar.xz` archive has the same game as loose files, plus the dedicated server, the Steam Deck launcher and offline documentation. Extract it anywhere. Releases after 0.15.0 also offer the same archive as `.tar.gz`, for sites and tools that don't take `.tar.xz`.
 - openQ4 targets a 64-bit desktop comparable to Ubuntu 24.04, with working OpenGL graphics drivers. It runs on both Wayland and X11 desktops.
 - **Linux ARM64 packages are preview builds** until they have been fully tested on real ARM64 hardware. They need a 64-bit ARM computer with full desktop OpenGL drivers; boards that only offer OpenGL ES aren't supported.
