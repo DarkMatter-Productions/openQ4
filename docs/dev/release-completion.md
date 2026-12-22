@@ -1562,14 +1562,12 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Linux x64 and second-vendor RT GPUs (AMD RDNA 2+ / Intel Arc) remain open
   under RT-07.
 
-## Horde robustness, co-op scoring, and HUD polish (MP-26), 3 December 2026
+## Horde stability, scoring and HUD polish (MP-26), 3 December 2026
 
-- **Accurate co-op scoring and end-of-match summary.** Getting killed by a
-  Strogg monster in Horde no longer subtracts `-1` from your score as a
-  suicide, friendly-fire kills under `si_teamDamage 1` penalize the teamkiller
-  instead of awarding a frag, and Horde's end-of-match summary banner now shows
-  the team's actual co-op outcome (`VICTORY - N waves survived` or
-  `DEFEATED - every fighter has fallen`) instead of a free-for-all winner line.
+- **Accurate scores and match results.** Getting killed by the Strogg no
+  longer costs you a point. With `si_teamDamage 1`, killing a teammate costs
+  you a point. The final banner shows the team's result
+  (`VICTORY - N waves survived` or `DEFEATED - every fighter has fallen`).
   Eliminated Horde fighters now also grey out properly on the stock scoreboard.
 - **Unified Wildcards, client-predicted low gravity, and cross-wave Momentum.**
   All six Wildcard modifiers now read from one authoritative table—giving
@@ -1597,7 +1595,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   `mp_create_server_contract.py` pass, and live Vulkan client smokes on
   `mp/q4dm1` pass with zero failures across 3-wave client, Wave 6 Gladiator &
   Heavy Hover Tank Boss + Wildcard, and natural 2-wave client+bot victory runs
-  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and co-op summary
+  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and match summary
   screenshots visually verified.
 
 ## Clean level memory release on disconnect and map changes, 2 December 2026
@@ -2002,7 +2000,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   groups and OpenGL captures of every tab ([record](ui/create-server-audit.md)).
 - [ ] Vulkan and portrait captures; Horde's rows once its game type lands.
 
-## Horde, co-operative waves against the Strogg (MP-26), 30 November 2026
+## Horde, waves of Strogg (MP-26), 30 November 2026
 
 - [x] New game type **Horde** (`si_gameType Horde`): every player on the
   Marine side against server-spawned Quake 4 Strogg, in waves that count down,
