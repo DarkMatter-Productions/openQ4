@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Reject false passes in the retail/openQ4 rendered distance comparison."""
 from array import array
+import json
 import math
 from pathlib import Path
 import random
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from sound_distance_retail_compare import (CLEAR, GAP, PASSES, SETTLE, assess, build_cases, measure,
-                                           probe_commands, read_wav, window_for)
+from sound_distance_retail_compare import (CLEAR, GAP, PASSES, SETTLE, RetailProbe, assess, build_cases, measure,
+                                           probe_commands, read_wav, retail_launch, reuse_openq4, window_for)
 
 RATE = 4800
 FLOOR = 1e-4  # background amplitude, about -77 dB
@@ -118,6 +121,40 @@ class RetailComparisonTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             assess(self.retail, self.retail[:-1])
 
+    def test_rejects_a_whole_missing_pass(self):
+        cases = self.cases[:1]
+        wav, markers = synth(cases)
+        first = {key: value for key, value in markers.items() if not key.endswith("_P2")}
+        with self.assertRaisesRegex(ValueError, "Missing marker"):
+            measure(wav, first, cases)
+
+    def test_retail_retry_keeps_measured_build_and_checks_recording(self):
+        fixture = {"cases": self.cases, "retail_shaders": {"one": "source"}, "loops": {}, "routing": "dry",
+                   "s_diversity": 0}
+        hashes = {"openQ4-client_x64.exe": "client", "baseoq4/game_x64.dll": "game", "OpenAL32.dll": "audio"}
+        original = {**fixture, "source_head": "recording", "runtime_sha256": hashes,
+                    "source_sha256": {"tools/tests/sound_distance_retail_compare.py": "runner"},
+                    "stale_runtime_override": False, "openq4": {"levels": self.retail, "exit_code": 0}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            path.write_text(json.dumps(original), encoding="utf-8")
+            reused = reuse_openq4(path, fixture)
+            self.assertEqual(reused["reused_runtime_sha256"], hashes)
+            self.assertEqual(reused["reused_source_head"], "recording")
+            with self.assertRaisesRegex(ValueError, "fixtures"):
+                reuse_openq4(path, {**fixture, "loops": {"one": "other"}})
+            with self.assertRaisesRegex(ValueError, "fixtures"):
+                reuse_openq4(path, {**fixture, "s_diversity": None})
+            for change in ({"stale_runtime_override": True}, {"runtime_sha256": {}},
+                           {"openq4": {**original["openq4"], "exit_code": 1}},
+                           {"openq4": {"exit_code": 0, "levels": self.cases}}):
+                path.write_text(json.dumps({**original, **change}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    reuse_openq4(path, fixture)
+            path.write_text(json.dumps({**original, "stale_runtime_override": True}), encoding="utf-8")
+            pinned = reuse_openq4(path, {**fixture, "stale_runtime_override": True})
+            self.assertEqual(pinned["reused_runtime_sha256"], hashes)
+
     def test_rejects_marker_past_written_audio(self):
         wav, markers = synth(self.cases)
         markers["CMP_GAPEND_2_8_P2"] += RATE * 8
@@ -133,6 +170,74 @@ class RetailComparisonTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.compare(disturb={"0_6_P1": .05, "0_6_P2": .05})
 
+    def test_retail_launch_fits_command_line_and_sets_mix_before_map(self):
+        command, settings, mix = retail_launch(Path("Quake 4"), Path("runtime"), Path("save"))
+        # WinMain passes only the arguments after Quake4.exe to idCmdArgs.
+        self.assertLessEqual(len(command[1:]), 64)
+        self.assertEqual(command[-6:], ["+exec", "cmp_mix.cfg", "+devmap", "game/hangar1",
+                                        "+exec", "cmp_stage.cfg"])
+        self.assertEqual(mix[-1], "echo CMP_MIX_READY")
+        for key, value in {"s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0",
+                           "s_useOcclusion": "0"}.items():
+            self.assertIn(f"set {key} {value}", mix)
+            self.assertEqual(settings[key], value)
+        for key in ("com_skipLevelLoadPause", "s_useOpenAL"):
+            index = command.index(key)
+            self.assertEqual(command[index - 1:index + 2], ["+set", key, "1"])
+
+    @patch("builtins.print")
+    def test_retail_repeats_only_the_interrupted_step_after_a_fresh_view(self, _print):
+        view = "(-1344 -8336 374) 0.0\n"
+        session = SimpleNamespace(text=view, markers={}, wav_size=lambda: 555)
+        with tempfile.TemporaryDirectory() as folder:
+            probe = RetailProbe(Path(folder) / "cmp_stage.cfg", self.cases[:1])
+            probe.poll(session, True, 0)
+            self.assertFalse(probe.running)
+            probe.poll(session, True, 2)
+            self.assertTrue(probe.running)
+            session.markers["CMP_BG_END"] = 100
+            first = probe.stage
+            probe.poll(session, True, 10)
+            session.markers.update(CMP_ON_0_0_P1=200, CMP_OFF_0_0_P1=500)
+            probe.poll(session, False, 14)
+            self.assertFalse(probe.done)
+            session.markers.update(CMP_GAP_0_0_P1=600, CMP_GAPEND_0_0_P1=700)
+            probe.poll(session, True, 15)
+            self.assertEqual(session.markers, {"CMP_BG_END": 100})
+            self.assertEqual(probe.discarded[0]["markers"]["CMP_OFF_0_0_P1"], 500)
+            probe.poll(session, True, 18)
+            self.assertFalse(probe.running)  # the old view cannot restart a recording
+            session.text += view
+            retry = probe.stage
+            probe.poll(session, True, 19)
+            self.assertEqual(first.read_text().splitlines()[:-1], retry.read_text().splitlines()[:-1])
+            session.markers.update(CMP_ON_0_0_P1=800, CMP_OFF_0_0_P1=900, CMP_GAP_0_0_P1=950, CMP_GAPEND_0_0_P1=1000)
+            probe.poll(session, True, 24)
+            self.assertEqual(session.markers["CMP_ON_0_0_P1"], 800)
+            self.assertFalse(probe.done)
+            session.markers["CMP_GAPEND_0_0_P2"] = 2000
+            probe.poll(session, True, 30)
+            self.assertTrue(probe.done)
+            self.assertIn("echo CMP_COMPLETE", probe.stage.read_text())
+
+    @patch("builtins.print")
+    def test_interrupted_retail_setup_does_not_toggle_noclip_off(self, _print):
+        view = "(-1344 -8336 374) 0.0\n"
+        session = SimpleNamespace(text=view, markers={}, wav_size=lambda: 123)
+        with tempfile.TemporaryDirectory() as folder:
+            probe = RetailProbe(Path(folder) / "cmp_stage.cfg", self.cases[:1])
+            probe.poll(session, True, 0)
+            probe.poll(session, True, 2)
+            probe.poll(session, False, 3)
+            session.markers["CMP_BG_END"] = 456
+            probe.poll(session, False, 10)
+            retry = probe.stage
+            probe.poll(session, True, 11)
+            session.text += view
+            probe.poll(session, True, 13)
+            self.assertTrue(retry.read_text().startswith("setviewpos "))
+            self.assertIn("echo CMP_BG_END", retry.read_text())
+
     def test_commands_share_one_sequence(self):
         retail = probe_commands(self.cases, lambda s: f"wait {round(s * 60)}")
         openq4 = probe_commands(self.cases, lambda s: f"waitMsec {round(s * 1000)}")
@@ -143,6 +248,8 @@ class RetailComparisonTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith("spawn ") for line in retail), len(self.cases) * PASSES)
         # Every placement is stopped before it is removed, so no fade fills the gap.
         for index, line in enumerate(retail):
+            if line.startswith("spawn "):
+                self.assertIn(" s_diversity 0 ", line)
             if line.startswith("remove cmp_fixture"):
                 self.assertEqual(retail[index - 1], "trigger cmp_fixture")
 

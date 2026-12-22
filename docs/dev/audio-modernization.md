@@ -154,7 +154,8 @@ profile runs the one-time audio defaults migration, which turns
 `s_useEAXReverb` back on for the minimum, lowpower and performance presets, and
 these runs printed `s_useEAXReverb 0 -> 1`. The readings above are the dry
 channel and OpenAL gains, which reverb does not change, so they stand. The
-harness now sets `s_audioDefaultsMigrated 2` so the profile stays dry.
+harness now marks all three audio migrations complete with `s_audioDefaultsMigrated 3`
+so the profile stays dry.
 
 ### Rendered retail comparison, 13 November 2026
 
@@ -210,17 +211,33 @@ and three quarters of the way to the maximum are within 0.6 dB of the authored
 digitally silent. Inside the minimum, the level rises by 0.3–1.0 dB toward the
 listener as the source spreads. Evidence is in `.tmp/aud01/openq4-only-r6/`.
 
-**Retail half, pending.** Retail mutes itself and sleeps while it is not the
-active application: its session selects no sound world, and its view and
-listener stop updating. Faking focus would be synthetic input. The harness
-therefore waits, for up to ten minutes, until a person focuses the retail
-window. It starts the probe only after two seconds of focus and once retail's
-own printed view has moved to the sky room, which retail only does while it is
-drawing. If focus is lost during the probe, the harness stops retail at once.
-`--openq4-report` reuses the openQ4 levels from an earlier report, so a retail
-rerun does not repeat the openQ4 half. Unattended runs before this was understood rendered pure silence, and are
-kept as failed records in `.tmp/aud01/compare-r1/` and `compare-r3/`. The
-retail comparison has not passed yet.
+**November retail attempts.** Retail mutes itself and stops updating the
+listener while another application has focus. The unattended runs in
+`.tmp/aud01/compare-r1/` and `compare-r3/` captured silence and failed.
+
+### Running the distance comparison, 22 December 2026
+
+Run `tools/tests/sound_distance_retail_compare.py` on Windows with
+`--basepath` pointing to the Quake 4 installation, `--retail-openal` pointing
+to a 32-bit OpenAL Soft DLL with EAX and the wave writer, and a new
+`--output-dir` under `.tmp/`. The openQ4 window stays hidden. When retail
+opens, click its title bar and leave the window active until it closes. Both games
+write their mixes to disk. There is no need to change the system volume.
+
+The first December launch reached the console and stayed there. Retail's
+64-argument limit cut off the map name and script from a 67-argument command.
+The test now sets four mix controls in `cmp_mix.cfg` before starting Hangar 1,
+leaving 57 arguments. Both games start each speaker at the beginning of its
+loop (`s_diversity 0`). With random starts, two of the first six retail
+placements had enough leading silence to give a zero median.
+
+Retail must hold focus for two seconds and report a view in the sky room.
+If another window takes focus, the harness lets the speaker stop and discards
+that attempt. Once Quake 4 regains focus and reports its view again, the
+harness repeats the placement and its quiet gap. The report lists discarded
+attempts separately.
+Both complete passes are required. For a retail retry, `--openq4-report`
+can reuse the levels and build hashes from a matching openQ4 capture.
 
 On a shared machine, peers' `meson_setup.ps1 install` closes clients running
 from `.install`. Qualify a fixed copy instead, such as `.tmp/runtime/audio/` with

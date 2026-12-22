@@ -18,9 +18,9 @@ the output directory. No mouse or keyboard events are sent.
 
 The listener sits in the map's portal-sky room with the four map sounds that
 reach it removed, so each placement plays over digital silence. Retail mutes
-itself and sleeps while it is not the active application, and faking focus
-would be synthetic input, so the retail half waits until a person focuses its
-window and refuses the run if focus is lost. openQ4 runs first, unattended;
+itself and sleeps while it is not the active application. The retail half
+waits for focus, discards any interrupted placement and repeats it in full
+after focus returns. openQ4 runs first, unattended;
 `--skip-retail` runs only that half, as a partial check against the authored
 curve. Peers restaging `.install` close its clients: pass `--runtime-dir` to a
 fixed copy such as `.tmp/runtime/audio` on a shared machine.
@@ -119,28 +119,30 @@ def build_cases() -> list[dict]:
     return cases
 
 
-def probe_commands(cases: list[dict], wait, passes: int = PASSES) -> list[str]:
-    """One command list for both games; `wait(seconds)` is each game's wait.
-
-    The placements run `passes` times. A map sound that happens to play during
-    one window can only add power, so the quieter pass is the clean one.
-    """
+def probe_steps(cases: list[dict], wait, passes: int = PASSES):
+    """Yield setup and individual placements with the same commands in both games."""
     x, y, z = LISTENER
     # setviewpos and Teleport each add 0.25 units to the standing eye height.
-    commands = ["god", "notarget", "noclip", *(f"remove {name}" for name in QUIET),
-                f"setviewpos {x:g} {y:g} {z - .5:g} 0", wait(QUIET_SETTLE), "getviewpos",
-                "echo CMP_READY", wait(.3), "echo CMP_BG_BEGIN", wait(GAP * 2), "echo CMP_BG_END"]
+    yield ["god", "notarget", "noclip", *(f"remove {name}" for name in QUIET),
+           f"setviewpos {x:g} {y:g} {z - .5:g} 0", wait(QUIET_SETTLE), "getviewpos",
+           "echo CMP_READY", wait(.3), "echo CMP_BG_BEGIN", wait(GAP * 2), "echo CMP_BG_END"]
     for number in range(1, passes + 1):
         for case in cases:
             ox, oy, oz = case["origin"]
             tag = f"{case['tag']}_P{number}"
-            commands += [f'spawn speaker name {FIXTURE} s_shader {case["shader"]} origin "{ox:g} {oy:g} {oz:g}"',
-                         wait(SETTLE), f"echo CMP_ON_{tag}", wait(window_for(case["shader"])),
-                         f"echo CMP_OFF_{tag}",
-                         # A speaker's trigger toggles it off at once; a removed
-                         # emitter would play out its fade first.
-                         f"trigger {FIXTURE}", f"remove {FIXTURE}", wait(CLEAR),
-                         f"echo CMP_GAP_{tag}", wait(GAP), f"echo CMP_GAPEND_{tag}"]
+            # Start at the beginning of the loop. Random offsets in retail
+            # left up to two seconds of silence inside the measured window.
+            yield [f'spawn speaker name {FIXTURE} s_shader {case["shader"]} s_diversity 0 '
+                   f'origin "{ox:g} {oy:g} {oz:g}"',
+                   wait(SETTLE), f"echo CMP_ON_{tag}", wait(window_for(case["shader"])),
+                   f"echo CMP_OFF_{tag}",
+                   # Stop the speaker before removing it, so its fade cannot fill the gap.
+                   f"trigger {FIXTURE}", f"remove {FIXTURE}", wait(CLEAR),
+                   f"echo CMP_GAP_{tag}", wait(GAP), f"echo CMP_GAPEND_{tag}"]
+
+
+def probe_commands(cases: list[dict], wait, passes: int = PASSES) -> list[str]:
+    commands = [cmd for step in probe_steps(cases, wait, passes) for cmd in step]
     return commands + ["echo CMP_COMPLETE", wait(.3), "quit"]
 
 
@@ -242,9 +244,8 @@ def measure(wav: dict, markers: dict[str, int], cases: list[dict]) -> list[dict]
             raise ValueError(f"Marker {end} lies beyond the written audio")
         return window_power(wav, a + trim, b - trim)
 
-    passes = sorted({int(m.group(1)) for m in (re.match(r"CMP_ON_\d+_\d+_P(\d+)$", k) for k in markers) if m})
-    if not passes:
-        raise ValueError("No measured passes")
+    # Expect both passes even if an entire pass is missing from the log.
+    passes = range(1, PASSES + 1)
     span("CMP_BG_BEGIN", "CMP_BG_END")  # the opening floor must be on record too
     measured = {}
     for number in passes:
@@ -446,8 +447,9 @@ def prepare_retail_runtime(install: Path, openal: Path, runtime: Path) -> dict:
     data = openal.read_bytes()
     if data[:2] != b"MZ" or struct.unpack_from("<H", data, struct.unpack_from("<I", data, 0x3C)[0] + 4)[0] != 0x14C:
         raise ValueError("--retail-openal must be a 32-bit (x86) OpenAL Soft library")
-    version = re.search(rb"v?(1\.\d+\.\d+)(?:-[0-9a-f]+)?", data[data.find(b"Initializing library"):]
-                        if b"Initializing library" in data else data)
+    # Read the renderer's version string. A free-form search also matches
+    # speaker layout names such as "7.1.4.4 Surround".
+    version = re.search(rb"ALSOFT (1\.\d+\.\d+)\b", data)
     if b"ALSOFT" not in data:
         raise ValueError("--retail-openal is not OpenAL Soft (no wave writer)")
     target = runtime / "OpenAL32.dll"
@@ -459,24 +461,15 @@ def prepare_retail_runtime(install: Path, openal: Path, runtime: Path) -> dict:
     return identity
 
 
-def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) -> tuple[Session, dict]:
-    root = output / "retail"
-    save = root / "save"
-    game = save / "q4base"
-    game.mkdir(parents=True)
-    probe = probe_commands(cases, lambda s: f"wait {max(1, round(s * 60))}")
-    stage = game / "cmp_stage.cfg"
-    # Retail runs command-line commands while the map is still loading, and it
-    # has no after-load hook. Spin on a self-repeating file until the log shows
-    # the map loaded, then publish the probe into it.
-    write_script(stage, ["wait 15", "exec cmp_stage.cfg"])
-    conf = root / "alsoft.ini"
-    conf.write_text(ALSOFT.format(file=root / "mix.wav"), encoding="utf-8")
+def retail_launch(install: Path, runtime: Path, save: Path) -> tuple[list[str], dict, list[str]]:
+    # Retail tokenizes the whole command line into one 64-argument idCmdArgs.
+    # With 21 +set triples, +devmap was the last token to fit, losing both the
+    # map name and the stage script. Set the live mix controls before the map.
+    mix = {"s_useOcclusion": "0", "s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0"}
     settings = {
         # Lower-case search paths: retail prints a warning per path otherwise.
         "fs_basepath": str(install).lower(), "fs_savepath": str(save).lower(), "fs_cdpath": "",
         "fs_game": "", "s_useOpenAL": "1", "s_useEAXReverb": "0", "s_useEAXOcclusion": "0",
-        "s_useOcclusion": "0", "s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0",
         "s_numberOfSpeakers": "2", "s_deviceName": "", "r_fullscreen": "0", "r_mode": "3",
         "in_mouse": "0", "net_ip": "127.0.0.1", "logFile": "2", "developer": "0", "com_allowConsole": "1",
         # Without this retail holds the loaded level behind "click to continue":
@@ -484,7 +477,94 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
         "com_skipLevelLoadPause": "1",
     }
     command = [str(runtime / "Quake4.exe"), *(s for k, v in settings.items() for s in ("+set", k, v)),
-               "+devmap", MAP, "+exec", "cmp_stage.cfg"]
+               "+exec", "cmp_mix.cfg", "+devmap", MAP, "+exec", "cmp_stage.cfg"]
+    return command, {**settings, **mix}, [f"set {k} {v}" for k, v in mix.items()] + ["echo CMP_MIX_READY"]
+
+
+class RetailProbe:
+    """Feed retail one complete placement at a time, including its quiet gap."""
+
+    def __init__(self, stage: Path, cases: list[dict]):
+        self.stage = stage
+        self.steps = list(probe_steps(cases, lambda s: f"wait {max(1, round(s * 60))}"))
+        self.index = 0
+        self.running = False
+        self.done = False
+        self.focused_at = None
+        self.view_offset = 0
+        self.lost_at = None
+        self.discarded = []
+        self.prompted = False
+
+    def poll(self, session: Session, focused: bool, now: float) -> None:
+        if self.done:
+            return
+        if not focused:
+            if self.focused_at is not None or not self.prompted:
+                print("Waiting for retail Quake 4. Focus its window and leave it active until it closes.",
+                      flush=True)
+                self.prompted = True
+            self.focused_at = None
+            self.view_offset = len(session.text)
+            if self.running and self.lost_at is None:
+                self.lost_at = session.wav_size()
+        if self.running:
+            # Let an interrupted step stop and remove its own speaker. Never
+            # use any part of that attempt, even if focus returned mid-loop.
+            step = self.steps[self.index]
+            end = step[-1].removeprefix("echo ")
+            if end not in session.markers:
+                return
+            if self.lost_at is not None:
+                dropped = {cmd[5:]: session.markers.pop(cmd[5:], None) for cmd in step if cmd.startswith("echo ")}
+                self.discarded.append({"focus_lost_wav_bytes": self.lost_at, "markers": dropped})
+                self.lost_at = None
+                if self.index == 0:
+                    # The setup toggles god/noclip and removes map speakers
+                    # once. Only repeat positioning and the floor recording.
+                    self.steps[0] = step[next(i for i, cmd in enumerate(step) if cmd.startswith("setviewpos ")):]
+            else:
+                self.index += 1
+            self.running = False
+        if self.index == len(self.steps):
+            write_script(self.stage, ["echo CMP_COMPLETE", "wait 18", "quit"])
+            self.done = True
+            return
+        if not focused:
+            return
+        if self.focused_at is None:
+            self.focused_at = now
+        if now - self.focused_at < 2:
+            return
+        # Require retail's own drawn view after each return to the foreground.
+        recent = session.text[max(self.view_offset, len(session.text) - 4000):]
+        views = re.findall(r"(?m)^\(([-\d.]+) ([-\d.]+) [-\d.]+\) [-\d.]+\s*$", recent)
+        if not views or math.dist(tuple(map(float, views[-1])), LISTENER[:2]) >= 1.0:
+            return
+        # A fresh waiting file prevents a slow log poll from playing the same
+        # step twice. Publish it before linking it from the current script.
+        following = self.stage.with_name(f"cmp_wait_{self.index + len(self.discarded)}.cfg")
+        write_script(following, ["wait 6", "getviewpos", f"exec {following.name}"])
+        write_script(self.stage, [*self.steps[self.index], f"exec {following.name}"])
+        self.stage = following
+        self.running = True
+
+
+def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) -> tuple[Session, dict]:
+    root = output / "retail"
+    save = root / "save"
+    game = save / "q4base"
+    game.mkdir(parents=True)
+    command, settings, mix = retail_launch(install, runtime, save)
+    write_script(game / "cmp_mix.cfg", mix)
+    stage = game / "cmp_stage.cfg"
+    probe = RetailProbe(stage, cases)
+    # Retail runs command-line commands while the map is still loading, and it
+    # has no after-load hook. Spin on a self-repeating file until the log shows
+    # the map loaded, then publish the probe into it.
+    write_script(stage, ["wait 15", "exec cmp_stage.cfg"])
+    conf = root / "alsoft.ini"
+    conf.write_text(ALSOFT.format(file=root / "mix.wav"), encoding="utf-8")
     env = {**os.environ, "ALSOFT_CONF": str(conf), "ALSOFT_DRIVERS": "wave",
            "ALSOFT_LOGFILE": str(root / "openal.log"), "ALSOFT_LOGLEVEL": "3",
            # The unmanifested 32-bit exe trips installer detection; run it as
@@ -492,8 +572,7 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
            "__COMPAT_LAYER": "RunAsInvoker"}
     session = Session(command, runtime, env, game / "qconsole.log", root / "mix.wav", root / "console.log",
                       show=1)
-    state = {"loaded": None, "published": False, "prompted": False, "focus_lost": [], "focused_at": None,
-             "aborted": None, "idle": False, "active_at": None}
+    state = {"loaded": None, "aborted": None, "idle": False}
     x, y, z = LISTENER
     # After the load the idle loop keeps placing the player in the sky room and
     # printing the drawn view. Retail only draws, and so only moves that view,
@@ -501,56 +580,32 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
     # confirmation that it is active, independent of the foreground check.
     idle = [f"setviewpos {x:g} {y:g} {z - .5:g} 0", "wait 20", "getviewpos", "exec cmp_stage.cfg"]
 
-    def active(text: str) -> bool:
-        views = re.findall(r"(?m)^\(([-\d.]+) ([-\d.]+) [-\d.]+\) [-\d.]+\s*$", text[-4000:])
-        return bool(views) and math.dist(tuple(map(float, views[-1])), (x, y)) < 1.0
-
     def on_text(text: str) -> None:
         # Never let retail play aloud: without OpenAL it opens DirectSound on
         # the real device. Stop it the moment the log says so.
         if re.search(r"(?m)^sound: (STEREO|5\.1|QUAD|MONO)", text) or "Could not initialize OpenAL" in text:
             state["aborted"] = "retail fell back from OpenAL to DirectSound"
             session.process.kill()
-        if state["loaded"] is None and re.search(r"msec to load " + re.escape(MAP), text):
+        # Retail also prints a shutdown banner *before* loading the map.
+        _, loaded, after_load = text.partition("msec to load " + MAP)
+        if state["loaded"] is None and loaded:
             state["loaded"] = time.monotonic()
+        if not probe.done and "Game Map Shutdown" in after_load:
+            state["aborted"] = "the test map closed before the probe finished"
+            session.process.kill()
 
     def on_poll(current: Session) -> None:
-        focused = foreground_pid() == current.process.pid
-        if state["published"]:
-            # Retail selects no sound world and sleeps while it is not the
-            # active application, so every moment of the probe needs focus.
-            # Stop at once rather than finish a run that cannot be used.
-            if not focused:
-                state["focus_lost"].append(current.wav_size())
-                state["aborted"] = ("retail lost focus during the probe; rerun and leave its window "
-                                    "focused until it closes")
-                current.process.kill()
-            return
         if state["loaded"] is None or time.monotonic() - state["loaded"] < 3:
             return
         if not state["idle"]:
             write_script(stage, idle)
             state["idle"] = True
-        if not focused:
-            if not state["prompted"]:
-                print("Retail Quake 4 must be the focused window while it plays (it mutes itself otherwise).\n"
-                      "Click its window once and leave it alone until it closes; the harness sends no input.",
-                      flush=True)
-                state["prompted"] = True
-            state["focused_at"] = None
-            return
-        # Require two seconds of continuous focus and retail's own sign that it
-        # is drawing again before starting the probe.
-        state["focused_at"] = state["focused_at"] or time.monotonic()
-        if time.monotonic() - state["focused_at"] >= 2 and active(current.text):
-            write_script(stage, probe)
-            state["published"] = True
+        probe.poll(current, foreground_pid() == current.process.pid, time.monotonic())
 
     code = session.run(FOCUS_TIMEOUT + 600, on_text, on_poll)
     return session, {"command": command, "exit_code": code, "settings": settings,
-                     "probe_published": state["published"], "focus_lost_wav_bytes": state["focus_lost"][:20],
-                     "focus_lost_samples": len(state["focus_lost"]), "aborted": state["aborted"],
-                     "focus_prompted": state["prompted"]}
+                     "probe_complete": probe.done, "discarded_attempts": probe.discarded,
+                     "aborted": state["aborted"], "focus_prompted": probe.prompted}
 
 
 def run_openq4(output: Path, install: Path, runtime: Path, cases: list[dict]) -> tuple[Session, dict]:
@@ -591,11 +646,12 @@ def check_session(name: str, session: Session, info: dict) -> None:
     text = session.text
     if info.get("aborted"):
         raise ValueError(f"{name}: {info['aborted']}")
-    if info.get("focus_lost_samples"):
-        raise ValueError(f"{name} lost focus during the probe ({info['focus_lost_samples']} samples); "
-                         "rerun and leave its window focused until it closes")
+    if name == "retail" and not info.get("probe_complete"):
+        raise ValueError("retail did not complete every placement in focus")
     if name == "retail" and "OpenAL: found OpenAL Soft" not in text:
         raise ValueError("retail did not render through the supplied OpenAL Soft library")
+    if name == "retail" and "CMP_MIX_READY" not in session.markers:
+        raise ValueError("retail did not apply the test mix before loading the map")
     if info["exit_code"]:
         raise ValueError(f"{name} exited {info['exit_code']}")
     if "CMP_COMPLETE" not in session.markers or "CMP_READY" not in session.markers:
@@ -609,6 +665,34 @@ def check_session(name: str, session: Session, info: dict) -> None:
     if math.dist(eye, LISTENER) > 1.0 or abs((float(view[-1][3]) + 180) % 360 - 180) > .5:
         raise ValueError(f"{name} listener is at {eye}, not {LISTENER}")
     info["view"] = {"origin": eye, "yaw": float(view[-1][3])}
+
+
+def reuse_openq4(path: Path, report: dict) -> dict:
+    """Keep the identity of the measured client even if .install has since changed."""
+    earlier = json.loads(path.read_text(encoding="utf-8"))
+    info = earlier.get("openq4", {})
+    levels = info.get("levels")
+    cases = report["cases"]
+    if not levels or earlier.get("cases") != cases or len(levels) != len(cases):
+        raise ValueError("--openq4-report has no openQ4 levels for these placements")
+    for sample, case in zip(levels, cases):
+        if any(sample.get(k) != v for k, v in case.items()) or len(sample.get("pass_levels_db", [])) != PASSES:
+            raise ValueError(f"--openq4-report lacks matching passes for {case['tag']}")
+    if earlier.get("source_sha256", {}).get("tools/tests/sound_distance_retail_compare.py") is None:
+        raise ValueError("--openq4-report did not come from this harness")
+    if info.get("exit_code") != 0:
+        raise ValueError("--openq4-report requires a successful client run")
+    if earlier.get("stale_runtime_override") is not False and not report.get("stale_runtime_override"):
+        raise ValueError("--openq4-report lacks a freshness check. Re-record or explicitly select "
+                         "the same isolated baseline with OPENQ4_ALLOW_STALE_RUNTIME=1.")
+    if any(earlier.get(key) != report[key] for key in ("retail_shaders", "loops", "routing", "s_diversity")):
+        raise ValueError("--openq4-report used different sound fixtures or routing")
+    hashes = info.get("reused_runtime_sha256") or earlier.get("runtime_sha256", {})
+    if not all(hashes.get(key) for key in ("openQ4-client_x64.exe", "baseoq4/game_x64.dll", "OpenAL32.dll")):
+        raise ValueError("--openq4-report lacks the measured runtime hashes")
+    return {**info, "reused_from": str(path.resolve()), "reused_runtime_sha256": hashes,
+            "reused_source_head": info.get("reused_source_head", earlier["source_head"]),
+            "reused_source_sha256": info.get("reused_source_sha256", earlier["source_sha256"])}
 
 
 def main() -> None:
@@ -631,12 +715,13 @@ def main() -> None:
     output, runtime, install = args.output_dir.resolve(), args.runtime_dir.resolve(), args.basepath.resolve()
     if not output.is_relative_to(ROOT / ".tmp"):
         parser.error("Evidence output must be inside this checkout's .tmp directory")
-    verify_runtime_is_current(runtime)
+    if not args.openq4_report:
+        verify_runtime_is_current(runtime)
     authored = retail_shaders(install)
     loops = check_loops(install)
     output.mkdir(parents=True, exist_ok=False)
     cases = build_cases()
-    report = {"status": "fail", "cases": cases, "retail_shaders": authored, "loops": loops,
+    report = {"status": "fail", "cases": cases, "retail_shaders": authored, "loops": loops, "s_diversity": 0,
               "routing": "dry: no occlusion, reverb or air filter; stereo, HRTF off, wave writer",
               "tolerances_db": {"relative": RELATIVE_TOLERANCE_DB, "inner_radius": INNER_TOLERANCE_DB,
                                 "absolute": ABSOLUTE_TOLERANCE_DB,
@@ -649,25 +734,20 @@ def main() -> None:
                  "src/sound/sound.h", "src/sound/OpenAL/AL_SoundVoice.cpp",
                  "tools/tests/sound_distance_retail_compare.py"):
         report["source_sha256"][name] = sha(ROOT / name)
-    executable = runtime / "openQ4-client_x64.exe"
-    for path in (executable, runtime / "baseoq4/game_x64.dll", runtime / "OpenAL32.dll",
-                 runtime / "baseoq4/pak0.pk4"):
-        if path.is_file():
-            report["runtime_sha256"][path.relative_to(runtime).as_posix()] = sha(path)
+    if not args.openq4_report:
+        executable = runtime / "openQ4-client_x64.exe"
+        for path in (executable, runtime / "baseoq4/game_x64.dll", runtime / "OpenAL32.dll",
+                     runtime / "baseoq4/pak0.pk4"):
+            if path.is_file():
+                report["runtime_sha256"][path.relative_to(runtime).as_posix()] = sha(path)
     (output / "runner.py").write_bytes(Path(__file__).read_bytes())
     try:
         measured = {}
         runners = [] if args.openq4_report else [("openq4", run_openq4)]
         if args.openq4_report:
-            earlier = json.loads(args.openq4_report.read_text(encoding="utf-8"))
-            levels = earlier.get("openq4", {}).get("levels")
-            if not levels or [c["tag"] for c in levels] != [c["tag"] for c in cases]:
-                raise ValueError("--openq4-report has no openQ4 levels for these placements")
-            if earlier.get("source_sha256", {}).get("tools/tests/sound_distance_retail_compare.py") is None:
-                raise ValueError("--openq4-report did not come from this harness")
-            report["openq4"] = {**earlier["openq4"], "reused_from": str(args.openq4_report.resolve()),
-                                "reused_runtime_sha256": earlier.get("runtime_sha256")}
-            measured["openq4"] = levels
+            report["openq4"] = reuse_openq4(args.openq4_report, report)
+            report["runtime_sha256"] = report["openq4"]["reused_runtime_sha256"]
+            measured["openq4"] = report["openq4"]["levels"]
         if not args.skip_retail:
             report["retail_runtime"] = prepare_retail_runtime(install, args.retail_openal.resolve(),
                                                               args.retail_runtime.resolve())
