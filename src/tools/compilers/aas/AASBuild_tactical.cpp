@@ -862,28 +862,15 @@ Each area lists its own features, most recently added first, which is the order
 retail's per-area chains produced.
 */
 void idTacticalBuilder::BuildAreaIndex( void ) {
-	// areas address their span of the index with 16-bit fields
-	const int maxIndexes = 0xffff;
-
 	for ( int areaNum = 1; areaNum < file->GetNumAreas(); areaNum++ ) {
 		aasArea_t &area = file->GetArea( areaNum );
 		area.numFeatures = 0;
 		area.firstFeature = 0;
 
-		int count = 0;
-		for ( int featureNum = areaFeatures[areaNum]; featureNum >= 0; featureNum = featureChain[featureNum] ) {
-			count++;
-		}
-		if ( file->GetNumFeatureIndexes() + count > maxIndexes ) {
-			common->Warning( "%s: more than %d tactical feature references; area %d and later list none",
-				settings.fileExtension.c_str(), maxIndexes, areaNum );
-			return;
-		}
-
 		for ( int featureNum = areaFeatures[areaNum]; featureNum >= 0; featureNum = featureChain[featureNum] ) {
 			const int index = file->AppendFeatureIndex( featureNum );
 			if ( !area.numFeatures ) {
-				area.firstFeature = static_cast<unsigned short>( index );
+				area.firstFeature = index;
 			}
 			area.numFeatures++;
 		}

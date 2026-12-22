@@ -752,7 +752,7 @@ extern rvGameLog *				gameLog;
 //     appends the mode the engine loads it for (CORE-07)
 // 67: idCommon appends GetParallelWorkerCount and RunParallelFor so the game
 //     module shares the engine-owned idJobSystem worker pool (CORE-08).
-const int GAME_API_VERSION		= 67;
+const int GAME_API_VERSION		= 68;
 
 // openQ4 (CORE-07): what the engine loads the game library for. The logical
 // module names game_sp and game_mp (com_activeGameModule) are these two modes of
