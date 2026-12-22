@@ -61,6 +61,16 @@ If you have questions concerning this license or the applicable additional terms
 
 extern idCVar r_skipGuiShaders;		// 1 = don't render any gui elements on surfaces
 extern idCVar gui_debugScript;
+static renderDebugHudStats_t debugHudFrame;
+static int					 debugHudGameMsec	 = 0;
+static int					 debugHudWaitingMsec = 0;
+
+void UI_RecordDebugHudFrame( int gameMsec, int waitingMsec ) {
+	renderSystem->GetDebugHudStats( debugHudFrame );
+	debugHudGameMsec	= Max( 0, gameMsec );
+	debugHudWaitingMsec = Max( 0, waitingMsec );
+}
+
 idCVar ui_aspectCorrection( "ui_aspectCorrection", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL,
 	"preserve classic 4:3 layout for 2D UI (menu, HUD, console, loading/init); 0 = stretch to full 2D viewport" );
 static idCVar ui_retainedHudStateCache( "ui_retainedHudStateCache", "1", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT,
@@ -1648,6 +1658,25 @@ void idUserInterfaceLocal::HandleNamedEvent ( const char* eventName ) {
 }
 
 void idUserInterfaceLocal::Redraw( int _time, bool useAspectCorrection ) {
+	if ( source.Icmpn( "guis/debug/", 11 ) == 0 && State( ).GetInt( "debugHudFrame", "-1" ) != debugHudFrame.frame ) {
+		SetStateInt( "time_totalFrame", debugHudFrame.totalMsec );
+		SetStateInt( "time_gameFrame", debugHudGameMsec );
+		SetStateInt( "time_frontend", debugHudFrame.frontendMsec );
+		SetStateInt( "time_backend", debugHudFrame.backendMsec );
+		SetStateInt( "time_waiting", debugHudWaitingMsec );
+		SetStateInt( "r_views", debugHudFrame.views );
+		SetStateInt( "r_draws", debugHudFrame.draws );
+		SetStateInt( "r_verts", debugHudFrame.vertices );
+		SetStateInt( "r_tris", debugHudFrame.triangles );
+		SetStateInt( "r_shadowtris", debugHudFrame.shadowTriangles );
+		SetStateFloat( "r_mbytes", debugHudFrame.textureMiB );
+		SetStateInt( "r_viewEnts", debugHudFrame.visibleEntities );
+		SetStateInt( "r_shadowEnts", debugHudFrame.shadowEntities );
+		SetStateInt( "r_viewLights", debugHudFrame.visibleLights );
+		// Graphs sample once per completed presentation, including paused games.
+		SetStateInt( "debugHudFrame", debugHudFrame.frame );
+		StateChanged( _time, false );
+	}
 	if ( r_skipGuiShaders.GetInteger() > 5 ) {
 		return;
 	}

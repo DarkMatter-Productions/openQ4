@@ -636,8 +636,9 @@ class rvRenderEffectLocal;
 class rvBSEManagerLocal : public rvBSEManager
 {
 public:
+	static bool collectPerfCounters;
 	static void AddPerfCounter(eBSEPerfCounter counter, int count = 1) {
-		if (bse_speeds.GetBool() && count > 0) {
+		if ( collectPerfCounters && count > 0 ) {
 			mPerfCounters[counter] += count;
 		}
 	}

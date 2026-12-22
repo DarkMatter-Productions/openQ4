@@ -389,8 +389,7 @@ bool rvBSEManagerLocal::ServiceEffectTimed(class rvRenderEffectLocal* def, float
 	def->serviceTime = def->gameTime;
 	const idBounds currentLocalBounds = def->effect->GetCurrentLocalBounds();
 	def->referenceBounds = currentLocalBounds;
-	if (bse_speeds.GetBool())
-		++rvBSEManagerLocal::mPerfCounters[PERF_NUM_BSE];
+	AddPerfCounter( PERF_NUM_BSE );
 	if (bse_debug.GetInteger())
 		def->effect->EvaluateCost();
 
@@ -520,12 +519,14 @@ void rvBSEManagerLocal::ResetRateTimes(void) {
 	mEffectRateTime = Sys_Milliseconds();
 }
 
+bool rvBSEManagerLocal::collectPerfCounters = false;
+
 void rvBSEManagerLocal::StartFrame(void) {
 	BSE_ResetFrameCounters();
 	UpdateRateTimes();
 
-	if (bse_speeds.GetInteger())
-	{
+	collectPerfCounters = bse_speeds.GetBool( ) || cvarSystem->GetCVarInteger( "g_showDebugHud" ) == 6;
+	if ( collectPerfCounters ) {
 		for (int i = 0; i < NUM_PERF_COUNTERS; ++i) {
 			rvBSEManagerLocal::mPerfCounters[i] = 0;
 		}
@@ -533,6 +534,14 @@ void rvBSEManagerLocal::StartFrame(void) {
 }
 
 void rvBSEManagerLocal::EndFrame(void) {
+	if ( game && cvarSystem->GetCVarInteger( "g_showDebugHud" ) == 6 ) {
+		game->DebugSetInt( "fx_num_active", mPerfCounters[ PERF_NUM_BSE ] );
+		game->DebugSetInt( "fx_num_particles", mPerfCounters[ PERF_NUM_PARTICLES ] );
+		game->DebugSetInt( "fx_num_traces", mPerfCounters[ PERF_NUM_TRACES ] );
+		game->DebugSetInt( "fx_num_segments", mPerfCounters[ PERF_NUM_SEGMENTS ] );
+		game->DebugSetString( "fx_num_texels", "N/A" );
+	}
+
 	if (BSE_GetFrameCounterMode() > 0) {
 		common->Printf(
 			"BSE manager frame counters: spawned=%d serviced=%d rendered=%d\n",

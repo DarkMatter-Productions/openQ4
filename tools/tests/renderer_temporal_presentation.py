@@ -61,7 +61,7 @@ def main() -> int:
 
     require(
         read(RENDERER / "RenderModuleAPI.h"),
-        "#define RENDER_API_VERSION\t\t\t43",
+        "#define RENDER_API_VERSION\t\t\t44",
         "renderer ABI version",
     )
     require(

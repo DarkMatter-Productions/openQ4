@@ -1595,7 +1595,7 @@ void idAI::Think( void ) {
 	aiManager.thinkCount++;
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerThink.Start ( );
 	}
 
@@ -1717,7 +1717,7 @@ void idAI::Think( void ) {
 	LinkCombat();
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerThink.Stop ( );
 	}
 }

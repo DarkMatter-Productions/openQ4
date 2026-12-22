@@ -8,6 +8,22 @@
 class idImage;
 class idRenderTexture;
 
+struct renderDebugHudStats_t {
+	int	  frame			  = 0;
+	int	  totalMsec		  = 0;
+	int	  frontendMsec	  = 0;
+	int	  backendMsec	  = 0;
+	int	  views			  = 0;
+	int	  draws			  = 0;
+	int	  vertices		  = 0;
+	int	  triangles		  = 0;
+	int	  shadowTriangles = 0;
+	int	  visibleEntities = 0;
+	int	  shadowEntities  = 0;
+	int	  visibleLights	  = 0;
+	float textureMiB	  = 0;
+};
+
 #include "ImageOpts.h"
 #include "RendererCaps.h"
 #include "RendererHardware.h"
@@ -940,6 +956,7 @@ public:
 	// sleep + simulation/input markers or VK_AMD_anti_lag input updates; other
 	// backends and test doubles keep the no-op default.
 	virtual void BeginLowLatencyFrame( void ) {}
+	virtual void GetDebugHudStats( renderDebugHudStats_t &stats ) const { stats = {}; }
 };
 
 

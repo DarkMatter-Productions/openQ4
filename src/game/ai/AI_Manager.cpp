@@ -147,6 +147,18 @@ void rvAIManager::RunFrame ( void ){
 	}
 	// RAVEN END
 
+	if ( gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
+		const idTimer *timers[] = { &timerThink, &timerTactical, &timerFindEnemy, &timerMove };
+		const char	  *names[]	= { "timerThink (ms)", "timerTactical (ms)", "timerFindEnemy (ms)", "timerMove (ms)" };
+		for ( int i = 0; i < 4; ++i ) {
+			gameDebug.SetString( va( "timerKey_item_%d", i ), names[ i ] );
+			gameDebug.SetString( va( "timerValue_item_%d", i ), va( "%.3f", timers[ i ]->Milliseconds( ) ) );
+		}
+		gameDebug.SetString( "timerKey_item_4", "thinkCount" );
+		gameDebug.SetInt( "timerValue_item_4", thinkCount );
+		gameDebug.SetString( "timerKey_item_5", "simpleThinkCount" );
+		gameDebug.SetInt( "timerValue_item_5", simpleThinkCount );
+	}
 	timerThink.Clear ( );
 	timerTactical.Clear ( );
 	timerFindEnemy.Clear ( );
