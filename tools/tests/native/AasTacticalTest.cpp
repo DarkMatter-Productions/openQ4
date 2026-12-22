@@ -128,7 +128,7 @@ int main( int argc, char ** ) {
 	Check( sensor.mFeatures.Num() == 0, "search without an owner retained stale features" );
 	if ( argc > 1 ) { return failures ? 1 : 0; }
 
-	// Exercise both sides of the old signed boundary and the original Yavin1b high area.
+	// Exercise both sides of the old signed boundary and the high area of a large map.
 	sensor.mOwner = &owner;
 	for ( int destination : { 32767, 32768, 54796 } ) {
 		aas.ownerArea = destination - 1;
@@ -149,7 +149,7 @@ int main( int argc, char ** ) {
 			aas.ownerArea = invalid;
 			sensor.seen.clear( );
 			sensor.Search( );
-			Check( sensor.seen.empty( ), "invalid owner area must not be searched" );
+			Check( sensor.seen.empty( ) && sensor.mFeatures.Num( ) == 0, "invalid owner area must not be searched" );
 		}
 	}
 	// Reusing the static workspace for a smaller map must reset its bounds.
