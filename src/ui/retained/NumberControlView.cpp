@@ -1148,14 +1148,15 @@ bool NumberControlView::Paint(const Interaction& interaction,float ratio,double 
 		return changed;
 	}
 	std::string openColorId;
-	const NumberEditView* openColorEdit = nullptr;
+	// Painting happens after the loop, once the per-widget snapshots are gone.
+	std::optional<NumberEditView> openColorEdit;
 	std::string openColorRaw;
 	for (auto& [id,entry]:impl->entries) {
 		entry.geometryReady=false; entry.run.reset(); entry.maskBoundaries.clear();
 		entry.colorParsed={}; entry.colorRawSize=0;
 		const auto fail=[&] { changed|=impl->HideEditing(entry); };
 		// A text field (role "text") reads back its string; a number its value.
-		const auto view=interaction.Widget(id);
+		auto view=interaction.Widget(id);
 		if (!view || !(entry.spec.textField ? std::holds_alternative<std::string>(view->accepted) : std::holds_alternative<double>(view->accepted))) { fail(); continue; }
 		const auto& spec=entry.spec; const auto* edit=view->number ? &*view->number : nullptr;
 		const bool active=edit && edit->active && interaction.Focused()==id && interaction.CanActivate(id);
@@ -1341,7 +1342,7 @@ bool NumberControlView::Paint(const Interaction& interaction,float ratio,double 
 		entry.geometryReady=scrollDelta==0;
 		if (spec.colorEscapes && edit && !edit->conflict && !edit->composition) {
 			openColorId = id;
-			openColorEdit = edit;
+			openColorEdit = std::move(view->number);
 			openColorRaw = std::move(rawText);
 		}
 	}
