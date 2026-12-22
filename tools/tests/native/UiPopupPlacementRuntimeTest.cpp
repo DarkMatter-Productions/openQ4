@@ -1,5 +1,6 @@
 // Copyright (C) 2026 DarkMatter Productions. GPL-3.0-or-later.
 #define main LegacyPopupValueMain
+#include "UiSystemCVarFixture.h"
 #include "UiValueRuntimeTest.cpp"
 #undef main
 #include <RmlUi/Core/ElementUtilities.h>
@@ -195,10 +196,7 @@ struct PopupPageHost final:Host {
     std::map<std::string,std::string> strings;unsigned errors=0,draws=0,masks=0;std::uint64_t frame=1;float expansion=1;bool proportional=false;
     bool ReadFile(const std::string&,std::string&)override{return false;}
     bool softFocus=false;bool ReadCVar(const std::string& name,size_t type,StateValue& value)override{if(name=="sys_lang"&&type==2){value=std::string("english");return true;}
-  // SYSTEM reads its HDR Output rows from their CVars: off, with automatic levels.
-  if((name=="r_hdrOutput"||name=="r_hdrOutputPeak"||name=="r_hdrOutputPaperWhite"||name=="r_hdrOutputSDRCurve"||name=="r_hdrOutputCalibration")&&type==0){value=0.;return true;}
-  // and its EXPERIMENTAL tab from theirs: every preview off, at its default levels.
-  if((name=="r_rendererFroxelVolumetrics"||name=="r_rendererSSR"||name=="r_rendererSSGI"||name=="r_rendererDynamicResolution"||name=="r_gpuSkinning")&&type==1){value=false;return true;}if(name=="r_volumetricResolution"&&type==0){value=2.;return true;}if(name=="r_dynamicResolutionMinScale"&&type==0){value=50.;return true;}if((name=="r_rayTracing"||name=="r_md5Subdivision")&&type==0){value=0.;return true;}if(name=="r_rayTracingAvailable"&&type==1){value=true;return true;}if(name=="r_rayTracingStatus"&&type==2){value=std::string("ready");return true;}
+  if (ReadSystemDisplayCVar(name, type, value)) return true;
   // Tooltips (ui_tooltips) stay off: this suite measures the lists.
   if(name=="ui_tooltips"&&type==1){value=false;return true;}
  if(name!="ui_retainedSoftFocus"||type!=1)return false;value=softFocus;return true;}

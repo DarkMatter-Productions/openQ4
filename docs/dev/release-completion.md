@@ -12,6 +12,65 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Widescreen startup movies, 22 December 2026
+
+- [Widescreen startup movies](../user/startup-movies.md) play by default
+  in 1080p with the original stereo sound. The client reframes id, Raven
+  and Bethesda directly from the player's Quake 4 files. Optional AVIs
+  include the original Activision ending. **Settings → Game Options → General →
+  Skip Startup Logos** saves your preference separately from campaign
+  cinematics. Older profiles keep their saved value of `com_skipLogoVideos`.
+  Press Esc, Space, Enter, the left mouse button or a controller's confirm
+  or back button to advance one clip.
+- The client and AVI exporter project a wider view of the curved metal
+  into the id close-up. The native test checks that both sides retain
+  detail during the pullback and fade to black. It also covers stream
+  formats, chunk boundaries, padding, truncation and audio length.
+- Both Windows x64 archives (full and update) contained the tested client
+  and startup sequence. The core pack requires the menu files for playback
+  and skipping. With only retail movies, OpenGL played all three soundtracks
+  and reached `game/airdefense1`. Vulkan reached active play on `mp/q4dm1`
+  after skipping each clip. With sound disabled, a damaged id AVI fell
+  back to widescreen playback from the retail files.
+- On Windows x64, OpenGL reached `game/airdefense1` after the Bethesda
+  sequence. Vulkan confirmed an active player on `mp/q4dm1` after the
+  Activision sequence. All 1,408 frames decoded and the embedded PCM
+  matched the prepared stereo tracks sample for sample.
+
+## Fighter gunfire in The Awakening, 22 December 2026
+
+- In the first speeder race, the fighters use Quake 4's convoy gunfire
+  for either shot missing from The Awakening. If you have the original
+  sounds, the game keeps them.
+- Two Windows x64 OpenGL runs reached the first lockdown objective in
+  [M07](awakening-m07.md) with OpenAL mixing to a WAV file. With the
+  installed assets, the fighters fired ten shots using both convoy clips.
+  With a test WAV supplied for the first shot, the fighters used that WAV
+  and substituted only the second shot. Neither run logged turret sound
+  warnings.
+
+## Packed assets, character animation and rendering, 22 December 2026
+
+- Small reads from a cached PK4 header no longer decompress more of the
+  file on every hit. Large files can skip forward without restarting the
+  inflater. [CORE-09 and CORE-17](roadmap/engine-and-tools.md) cover the
+  seek tests and the cost of growing lists.
+- Character animation samples each synchronised clip at its own frame
+  rate. Exact keyframes skip interpolation, and a full-body animation
+  can fill the pose without a preliminary copy. Reloaded clips with the
+  wrong joint count are skipped. Long AI path predictions now round up
+  the step count without overflowing.
+- Vulkan reuses the lookup table for render snapshots across views.
+  [FPS-08](roadmap/frame-rate.md) records timings and memory use.
+  Render demos reuse unchanged HUD geometry and check the combined size
+  of new and repeated surfaces. Save, network and demo formats are unchanged.
+- On Windows x64, 315 distinct Meson tests passed across the main run
+  and targeted reruns. The staged client replayed all 241 recorded frames,
+  loaded a campaign save and ran a four-bot match on Q4DM1. Reloading
+  preserved all 1,886 entries in the object table. The resaved game state
+  differed at the byte level. OpenGL on Air Defense 2 and Vulkan with
+  validation on Medlabs both ran with decal response and highlights enabled.
+
 ## Material loading, decals and multiplayer awards, 22 December 2026
 
 - Literal materials reuse their register storage. The parser skips unused
@@ -1540,14 +1599,12 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Linux x64 and second-vendor RT GPUs (AMD RDNA 2+ / Intel Arc) remain open
   under RT-07.
 
-## Horde robustness, co-op scoring, and HUD polish (MP-26), 3 December 2026
+## Horde stability, scoring and HUD polish (MP-26), 3 December 2026
 
-- **Accurate co-op scoring and end-of-match summary.** Getting killed by a
-  Strogg monster in Horde no longer subtracts `-1` from your score as a
-  suicide, friendly-fire kills under `si_teamDamage 1` penalize the teamkiller
-  instead of awarding a frag, and Horde's end-of-match summary banner now shows
-  the team's actual co-op outcome (`VICTORY - N waves survived` or
-  `DEFEATED - every fighter has fallen`) instead of a free-for-all winner line.
+- **Accurate scores and match results.** Getting killed by the Strogg no
+  longer costs you a point. With `si_teamDamage 1`, killing a teammate costs
+  you a point. The final banner shows the team's result
+  (`VICTORY - N waves survived` or `DEFEATED - every fighter has fallen`).
   Eliminated Horde fighters now also grey out properly on the stock scoreboard.
 - **Unified Wildcards, client-predicted low gravity, and cross-wave Momentum.**
   All six Wildcard modifiers now read from one authoritative table—giving
@@ -1575,7 +1632,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   `mp_create_server_contract.py` pass, and live Vulkan client smokes on
   `mp/q4dm1` pass with zero failures across 3-wave client, Wave 6 Gladiator &
   Heavy Hover Tank Boss + Wildcard, and natural 2-wave client+bot victory runs
-  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and co-op summary
+  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and match summary
   screenshots visually verified.
 
 ## Clean level memory release on disconnect and map changes, 2 December 2026
@@ -1980,7 +2037,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   groups and OpenGL captures of every tab ([record](ui/create-server-audit.md)).
 - [ ] Vulkan and portrait captures; Horde's rows once its game type lands.
 
-## Horde, co-operative waves against the Strogg (MP-26), 30 November 2026
+## Horde, waves of Strogg (MP-26), 30 November 2026
 
 - [x] New game type **Horde** (`si_gameType Horde`): every player on the
   Marine side against server-spawned Quake 4 Strogg, in waves that count down,

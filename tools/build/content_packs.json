@@ -16,6 +16,10 @@
         "glprogs/smaa_edge.vs",
         "glprogs/smaa_weights.fs",
         "glprogs/smaa_weights.vs",
+        "guis/mainmenu.gui",
+        "guis/menu/settings/game.gui",
+        "guis/menu/settings/game.rui",
+        "guis/menu/touch/game.rui",
         "materials/postprocess_openq4.mtr"
       ]
     },

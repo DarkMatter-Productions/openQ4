@@ -623,7 +623,8 @@ static int GetControllerMenuNavigationKey( bool &fromAnalog ) {
 }
 
 static void PumpControllerMenuNavigation( idSessionLocal *session ) {
-	if ( session == NULL ) {
+	// Holding a button through a cut must not skip the next movie.
+	if ( session == NULL || session->IsMainMenuIntroPlaying() ) {
 		ClearMenuControllerRepeatState();
 		return;
 	}
@@ -2437,7 +2438,6 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 	guiMainMenu->HandleNamedEvent( shouldPlayIntro ? "playIntro" : "noIntro" );
 	const int introMsec = Sys_Milliseconds() - introStart;
 	menuIntroBlackoutActive = true;
-	menuIntroBlackoutAwaitMenuMusic = shouldPlayIntro;
 	menuIntroBlackoutFadeStart = -1;
 	fallbackMenuStartTime = -1;
 	if ( !shouldPlayIntro ) {
@@ -2469,9 +2469,10 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 }
 
 bool idSessionLocal::IsMainMenuIntroPlaying() const {
+	idStr value;
 	return guiActive == guiMainMenu &&
 		guiMainMenu != NULL &&
-		guiMainMenu->GetStateInt( "desktop::video_check", "0" ) != 0;
+		guiMainMenu->GetPresentationValue( "desktop::video_check", value ) && atoi( value.c_str() ) != 0;
 }
 
 /*
@@ -2480,6 +2481,7 @@ idSessionLocal::SetGUI
 =================
 */
 void idSessionLocal::SetGUI( idUserInterface *gui, HandleGuiCommand_t handle ) {
+	if ( gui != guiMainMenu ) StopStartupLogo();
 	if ( RetainedUI_IsOpen() ) RetainedUI_Close();
 	if ( gui != NULL ) {
 		// A GUI opened over a game start ends its start-up view: it shows.
@@ -2549,6 +2551,7 @@ idSessionLocal::ExitMenu
 ===============
 */
 void idSessionLocal::ExitMenu( void ) {
+	StopStartupLogo();
 	if ( guiSystem != NULL && ( guiActive == guiSystem || guiMsgRestore == guiSystem ) ) {
 		ReturnSystemSettings();
 		return;
@@ -5336,12 +5339,8 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
 		if ( !idStr::Icmp( cmd, "music" ) ) {
 			if ( args.Argc() - icmd >= 1 ) {
 				idStr snd = args.Argv( icmd++ );
+				StopStartupLogo();
 				menuSoundWorld->PlayShaderDirectly( snd, 2 );
-				if ( menuIntroBlackoutActive && menuIntroBlackoutAwaitMenuMusic &&
-					( snd.Icmp( "main_menu" ) == 0 || snd.Icmp( "main_menu_gameplay" ) == 0 ) ) {
-					menuIntroBlackoutAwaitMenuMusic = false;
-					menuIntroBlackoutFadeStart = -1;
-				}
 			}
 			continue;
 		}
@@ -6435,11 +6434,35 @@ static void SyncMainMenuSettingsScrollPages( idUserInterface *gui ) {
 	ScrollMainMenuSettingsFocusIntoView( gui );
 }
 
+static void Session_StartupLogoEvent( idUserInterface *menu, const sysEvent_t *event ) {
+	if ( event->evType != SE_KEY || event->evValue2 != 1 ) return;
+	switch ( event->evValue ) {
+		case K_ESCAPE:
+		case K_SPACE:
+		case K_ENTER:
+		case K_KP_ENTER:
+		case K_MOUSE1:
+		case K_JOY1:
+		case K_JOY2:
+		case K_JOY7:
+		case K_JOY8:
+			menu->HandleNamedEvent( "IntroSkipVideo" );
+			break;
+	}
+}
+
 void idSessionLocal::MenuEvent( const sysEvent_t *event ) {
     if (!NativeInput_SessionCurrent()) return;
 	const char	*menuCommand;
 
 	if ( guiActive == NULL ) {
+		return;
+	}
+
+	// The movie owns input. Keep pointer clicks and controller presses out
+	// of the hidden menu and advance one clip per press, never on release.
+	if ( IsMainMenuIntroPlaying() ) {
+		Session_StartupLogoEvent( guiMainMenu, event );
 		return;
 	}
 

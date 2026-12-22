@@ -31,6 +31,7 @@ def main():
 #include <map>
 #include <cstdarg>
 #include <cstdlib>
+#include "src/idlib/ContentIdentity.h"
 #include "src/ui/GuiStateNumber.h"
 const char* va(const char* format,...){
     static char text[128];va_list args;va_start(args,format);std::vsnprintf(text,sizeof(text),format,args);va_end(args);return text;
@@ -40,11 +41,10 @@ struct Common {int prints=0;void Printf(const char*,...){++prints;}} commonObjec
 auto* common=&commonObject;
 struct CVar {int value=0;bool GetBool()const{return value!=0;}int GetInteger()const{return value;}};
 CVar ui_retainedHudStateCache{1},gui_debugScript;
-// Match idDict's pooled immutable strings and refcounted copy semantics.
+// Match idDict's pooled strings and invalidate observers only on real changes.
 struct Entry {
     std::shared_ptr<const std::string> key,value;
     const std::string& GetValue()const{return *value;}
-    bool operator==(const Entry& other)const{return key==other.key && value==other.value;}
 };
 std::map<std::string,std::weak_ptr<const std::string>> keys,values;
 auto intern(const std::string& value,bool key=false){
@@ -55,15 +55,28 @@ auto intern(const std::string& value,bool key=false){
 }
 struct Dict {
     std::vector<Entry> entries;
+    idContentIdentity identity;
+    const idContentIdentity& ContentIdentity()const{return identity;}
     int writes=0;
     mutable int numericReads=0;
     void Set(const std::string& key,const std::string& value){
         ++writes;
-        for(auto& entry:entries)if(*entry.key==key){entry.value=intern(value);return;}
+        for(auto& entry:entries)if(*entry.key==key){
+            if(*entry.value==value)return;
+            identity.Invalidate();
+            entry.value=intern(value);
+            return;
+        }
+        identity.Invalidate();
         entries.push_back({intern(key,true),intern(value)});
     }
-    int GetNumKeyVals()const{return int(entries.size());}
-    const Entry* GetKeyVal(int index)const{return &entries[index];}
+    void Delete(const std::string& key){
+        for(auto it=entries.begin();it!=entries.end();++it)if(*it->key==key){
+            identity.Invalidate();
+            entries.erase(it);
+            return;
+        }
+    }
     const Entry* FindKey(const std::string& key)const{
         for(const auto& entry:entries)if(*entry.key==key)return &entry;
         return nullptr;
@@ -102,7 +115,8 @@ struct idRemasteredHud {
 struct idUserInterfaceLocal {
     int time=0,evaluatedHudTime=0;
     bool loading=false,interactive=false,evaluatedHudValid=false;
-    Dict state,evaluatedHudState;
+    Dict state;
+    idContentObserver evaluatedHudObserver;
     idWindow* desktop=nullptr;
     idRemasteredHud* remastered=nullptr; idRemasteredHud* essentialHud=nullptr;
     std::string source="guis/hud.gui";
@@ -126,7 +140,7 @@ int main(){
     // Dictionary writes made through a raw state pointer are detected too.
     gui.state.Set("health","80");gui.StateChanged(100,false);assert(window.evaluations==2);
     gui.state.Set("new","1");gui.StateChanged(100,false);assert(window.evaluations==3);
-    gui.state.entries.erase(gui.state.entries.begin()+1);gui.StateChanged(100,false);assert(window.evaluations==4);
+    gui.state.Delete("new");gui.StateChanged(100,false);assert(window.evaluations==4);
     gui.StateChanged(101,false);assert(window.evaluations==5);
     gui.RunTimeEvents(200);gui.StateChanged(101,false);assert(window.evaluations==6 && window.events==1);
     gui.RunTimeEvents(200);gui.StateChanged(101,false);assert(window.evaluations==6 && window.events==1);

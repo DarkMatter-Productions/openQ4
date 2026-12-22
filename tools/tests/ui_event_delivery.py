@@ -48,6 +48,7 @@ struct idSessionLocal {
     void TestGUI(const char*);
     void SetGUI(idUserInterface*,HandleGuiCommand_t);
     void ExitMenu();
+    void StopStartupLogo() {}
     void GuiFrameEvents();
     // idSessionLocal::GuiFrameEvents consumes an Android app suspension first; no desktop harness has one.
     void HandleAppResume(bool) {}

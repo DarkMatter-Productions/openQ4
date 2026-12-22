@@ -2833,5 +2833,7 @@
 	"#str_234364"	"Modula los brillos claros de impactos de bala y cristal agrietado según la superficie iluminada debajo para que no brillen en salas oscuras. Se aplica al instante."
 	"#str_234365"	"Calcomanías reactivas"
 	"#str_234366"	"Da a la sangre húmeda brillo especular y relieve en los bordes, mientras las quemaduras y la suciedad mates apagan los brillos y reflejos debajo. Se aplica al instante."
-	"#str_234367"	"luces: %d"
+	"#str_234367"	"Omitir logos iniciales"
+	"#str_234368"	"Ir directamente al menú principal al iniciar el juego."
+	"#str_234369"	"luces: %d"
 }

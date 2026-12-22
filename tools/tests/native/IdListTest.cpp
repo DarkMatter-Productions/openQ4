@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@ static void CheckHeap( const std::vector<int> &values ) {
 struct Counted {
 	static int assignments;
 	int value = 0;
+	bool operator!() const { return value == 0; }
 	Counted &operator=( const Counted &other ) {
 		value = other.value;
 		++assignments;
@@ -45,6 +47,92 @@ struct Counted {
 	}
 };
 int Counted::assignments = 0;
+
+static void CheckGrowth() {
+	const int count = 4096;
+	idList<Counted> entries;
+	Counted::assignments = 0;
+	int allocations = 0;
+	for ( int i = 0; i < count; ++i ) {
+		const int capacity = entries.NumAllocated();
+		Counted item;
+		item.value = i;
+		Check( entries.Append( item ) == i, "append returned the wrong index" );
+		if ( entries.NumAllocated() != capacity ) {
+			++allocations;
+			Check( entries.NumAllocated() % entries.GetGranularity() == 0, "growth ignored granularity" );
+		}
+	}
+	std::printf( "%d appends: %d allocations, %d assignments, %d slots\n",
+		count, allocations, Counted::assignments, entries.NumAllocated() );
+	Check( Counted::assignments < 5 * count, "appends repeatedly copied the growing prefix" );
+	Check( entries.NumAllocated() <= 2 * count, "appends reserved excessive spare capacity" );
+	for ( int i = 0; i < count; ++i ) {
+		Check( entries[i].value == i, "growth changed element order" );
+	}
+
+	// Exercise each incremental growth path with a non-power-of-two step.
+	idList<Counted> mixed( 3 ), single;
+	single.SetNum( 1 );
+	Counted::assignments = 0;
+	for ( int i = 0; i < count; ++i ) {
+		single[0].value = i;
+		switch ( ( i / 1024 ) % 3 ) {
+			case 0: mixed.Alloc().value = i; break;
+			case 1: mixed.Insert( single[0], mixed.Num() ); break;
+			case 2: mixed.Append( single ); break;
+		}
+	}
+	Check( Counted::assignments < 5 * count, "incremental growth exceeded the copy budget" );
+	Check( mixed.Num() == count && mixed.NumAllocated() % 3 == 0, "incorrect mixed growth size" );
+	for ( int i = 0; i < mixed.Num(); ++i ) {
+		Check( mixed[i].value == i, "incremental growth changed values" );
+	}
+	mixed.Condense();
+	Check( mixed.NumAllocated() == count, "Condense retained growth padding" );
+	mixed.SetNum( 17 );
+	Check( mixed.NumAllocated() == 17 && mixed.Num() == 17, "explicit SetNum must remain exact" );
+	mixed.SetGranularity( 5 );
+	Check( mixed.NumAllocated() == 20, "SetGranularity must round up once" );
+}
+
+static void CheckNullCompaction() {
+	idList<Counted> sparse;
+	sparse.RemoveNull();
+	sparse.SetNum( 1024 );
+	for ( int i = 1; i < sparse.Num(); i += 2 ) { sparse[i].value = i; }
+	Counted::assignments = 0;
+	sparse.RemoveNull();
+	Check( sparse.Num() == 512, "RemoveNull kept empty slots" );
+	Check( Counted::assignments <= sparse.Num(), "RemoveNull shifted survivors multiple times" );
+	for ( int i = 0; i < sparse.Num(); ++i ) {
+		Check( sparse[i].value == 2 * i + 1, "RemoveNull changed survivor order" );
+	}
+	Counted::assignments = 0;
+	sparse.RemoveNull();
+	Check( Counted::assignments == 0, "RemoveNull rewrote a dense list" );
+}
+
+static void CheckOrdering() {
+	idList<int> values;
+	Check( values.FindBinary( 1 ) == -1, "empty list should not match" );
+	const int low = std::numeric_limits<int>::min();
+	const int high = std::numeric_limits<int>::max();
+	values.Append( high );
+	values.Append( low );
+	values.Append( 0 );
+	values.Sort();
+	Check( values[0] == low && values[1] == 0 && values[2] == high, "integer ordering overflowed" );
+	Check( values.FindBinary( high ) == 2 && values.FindBinary( low ) == 0, "integer search overflowed" );
+	idList<float> fractions;
+	fractions.Append( 0.9f );
+	fractions.Append( 0.2f );
+	fractions.Append( 0.6f );
+	fractions.Sort();
+	Check( fractions[0] == 0.2f && fractions[1] == 0.6f && fractions[2] == 0.9f,
+		"sort treated distinct fractions as equal" );
+	Check( fractions.FindBinary( 0.4f ) == -1, "search matched a different fraction" );
+}
 
 int main( int argc, char **argv ) {
 	// Keep the heap reproduction separate from the alias tests so an ASan
@@ -59,6 +147,25 @@ int main( int argc, char **argv ) {
 	if ( argc > 1 && std::strcmp( argv[1], "heap" ) == 0 ) {
 		return failures ? 1 : 0;
 	}
+
+	CheckGrowth();
+	CheckNullCompaction();
+	CheckOrdering();
+
+	idList<std::string> initialized( 3 );
+	const std::string seed( 128, 's' );
+	initialized.Append( seed );
+	initialized.AssureSize( 5, initialized[0] );
+	Check( initialized.Num() == 5 && initialized.NumAllocated() == 6 &&
+		initialized[3] == seed && initialized[4] == seed, "AssureSize lost its aliased initializer" );
+	initialized.AssureSize( 6, std::string( "replacement" ) );
+	Check( initialized[5] == seed, "AssureSize lost the preinitialized spare slot" );
+	initialized.AssureSize( -1 );
+	initialized.AssureSize( -1, seed );
+#ifdef NDEBUG
+	initialized.SetNum( -1 );
+#endif
+	Check( initialized.Num() == 6 && initialized[0] == seed, "negative size corrupted the list" );
 
 	idList<std::string> strings( 1 );
 	strings.Append( std::string( 128, 'a' ) );
@@ -115,6 +222,6 @@ int main( int argc, char **argv ) {
 	Check( ptrs.Num() == 2 && ptrs[0] == nullptr && ptrs[1] == nullptr,
 		"DeleteContents(false) did not null remaining pointer slots" );
 
-	if ( !failures ) { std::puts( "idList priority, aliasing and linear bulk-copy tests passed" ); }
+	if ( !failures ) { std::puts( "idList priority, ordering, aliasing, growth and compaction tests passed" ); }
 	return failures ? 1 : 0;
 }

@@ -387,6 +387,14 @@ Completion must advance through the existing dependencies:
   per-entity instances, projected density
   and input, saves/checkpoints and exactly-once commands. Require accepted behavior
   and artwork for every resource; conversion counts do not close migration.
+  As of 22 December the client plays the [startup movies](../../user/startup-movies.md)
+  in 1080p directly from the retail PK4s. The client and optional AVI
+  exporter use the same camera track to widen the id close-up.
+  The GUI controls the sequence, skip events and transition to menu music.
+  Windows OpenGL and Vulkan captures cover the opening sequence at 16:9 and
+  4:3, including the alternate publisher and fallback from invalid AVIs.
+  The Game Options page saves Skip Startup Logos separately from campaign
+  cinematics. Keyboard, mouse and controller presses advance the current clip.
   Progress, 24 October: the Medical Labs implant overlay has
   [engine captures](../ui/remastered-hud.md#medical-labs-implant-captures-24-october-2026)
   through the level's own script at 4:3, 16:9, 21:9, 32:9 and 9:16 (`FLOW-062`).

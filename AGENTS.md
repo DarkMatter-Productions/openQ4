@@ -23,6 +23,7 @@ This file describes project goals, rules, and upstream credits for anyone workin
 - Keep BSE source integrated in-tree under `src/bse/` and treat it as first-party openQ4 code.
 
 **Rules**
+- Call the wave-based multiplayer mode **Horde** or **Horde mode** in all UI, documentation, release notes and promotional copy. Never attach a co-op or cooperative label to its name or describe it as campaign co-op. Describe the waves, enemies and ways to play instead.
 - Do not target compatibility with the proprietary Quake 4 game DLLs; openQ4 ships its own game modules and keeps full freedom to evolve the project.
 - Treat `openQ4-game` and `openQ4-game-awakening` as archived historical references; apply all new game-library edits in this repository.
 - For SDK/game-library work, edit canonical `src/game/` directly. Keep Awakening SP additive and scope campaign content/substitutions to active `q4xbase`; do not add an expansion multiplayer module.

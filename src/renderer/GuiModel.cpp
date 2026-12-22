@@ -74,6 +74,19 @@ static void R_ReserveGuiModelList( idList<type> &list, int count ) {
 	}
 }
 
+// Demo geometry always comes from a different model. Reserve once for
+// the whole surface, including when a changed HUD shifts a repeated range.
+template< class type >
+static void R_AppendGuiRange( idList<type> &dest, const idList<type> &source, int first, int count ) {
+	if ( count == 0 ) {
+		return;
+	}
+	const int start = dest.Num();
+	R_ReserveGuiModelList( dest, start + count );
+	dest.SetNum( start + count, false );
+	memcpy( dest.Ptr() + start, source.Ptr() + first, count * sizeof( type ) );
+}
+
 static bool R_IsFiniteGuiDemoDrawVert( const idDrawVert &vert ) {
 	for ( int component = 0; component < 3; component++ ) {
 		if ( !std::isfinite( vert.xyz[component] ) || !std::isfinite( vert.normal[component] ) ||
@@ -102,7 +115,7 @@ static bool R_RejectGuiModelDemo( idDemoFile *demo, const char *reason ) {
 idGuiModel::idGuiModel
 ================
 */
-idGuiModel::idGuiModel() {
+idGuiModel::idGuiModel() : surf( NULL ) {
 	indexes.SetGranularity( 1000 );
 	verts.SetGranularity( 1000 );
 }
@@ -361,13 +374,6 @@ of the model as it stood before this read.
 ================
 */
 bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
-	idGuiModel previous;
-	Swap( previous );
-	surfaces.SetNum( 0, false );
-	verts.SetNum( 0, false );
-	indexes.SetNum( 0, false );
-	surf = NULL;
-
 	int count = 0;
 	if ( demo == NULL || demo->ReadInt( count ) != sizeof( count ) ) {
 		Clear();
@@ -377,9 +383,38 @@ bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
 		Clear();
 		return R_RejectGuiModelDemo( demo, va( "surface count %d is out of range", count ) );
 	}
-	for ( int j = 0; j < count; j++ ) {
-		unsigned char kind = 0;
+	if ( count == 0 ) {
+		// Clear creates a drawing surface. Playback has no surface to
+		// repeat after an empty record.
+		surfaces.SetNum( 0, false );
+		verts.SetNum( 0, false );
+		indexes.SetNum( 0, false );
+		surf = NULL;
+		return true;
+	}
+	// Each leading zero repeats a surface in place. Consume just the tags
+	// until the first literal, leaving a completely unchanged model intact.
+	int firstLiteral = 0;
+	for ( ; firstLiteral < count; ++firstLiteral ) {
+		unsigned char kind;
 		if ( demo->ReadUnsignedChar( kind ) != sizeof( kind ) || kind > 1 ) {
+			Clear();
+			return R_RejectGuiModelDemo( demo, "invalid surface record" );
+		}
+		if ( kind == 1 ) {
+			break;
+		}
+	}
+	if ( firstLiteral == count && count == surfaces.Num() ) {
+		return true;
+	}
+
+	idGuiModel previous;
+	Swap( previous );
+	surfaces.Resize( count );
+	for ( int j = 0; j < count; j++ ) {
+		unsigned char kind = j == firstLiteral ? 1 : 0;
+		if ( j > firstLiteral && ( demo->ReadUnsignedChar( kind ) != sizeof( kind ) || kind > 1 ) ) {
 			Clear();
 			return R_RejectGuiModelDemo( demo, "invalid surface record" );
 		}
@@ -390,15 +425,17 @@ bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
 				return R_RejectGuiModelDemo( demo, "repeats a surface the previous frame did not have" );
 			}
 			const guiModelSurface_t &source = previous.surfaces[j];
+			// A new surface can use the entire budget before this repeat.
+			if ( source.numVerts > ( 1 << 20 ) - verts.Num() ||
+				 source.numIndexes > ( 1 << 21 ) - indexes.Num() ) {
+				Clear();
+				return R_RejectGuiModelDemo( demo, "repeated surface exceeds GUI geometry limits" );
+			}
 			surface = source;
 			surface.firstVert = verts.Num();
 			surface.firstIndex = indexes.Num();
-			for ( int i = 0; i < source.numVerts; i++ ) {
-				verts.Append( previous.verts[source.firstVert + i] );
-			}
-			for ( int i = 0; i < source.numIndexes; i++ ) {
-				indexes.Append( previous.indexes[source.firstIndex + i] );
-			}
+			R_AppendGuiRange( verts, previous.verts, source.firstVert, source.numVerts );
+			R_AppendGuiRange( indexes, previous.indexes, source.firstIndex, source.numIndexes );
 			surfaces.Append( surface );
 			continue;
 		}
@@ -432,6 +469,7 @@ bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
 		}
 		surface.firstVert = verts.Num();
 		surface.numVerts = numVerts;
+		R_ReserveGuiModelList( verts, surface.firstVert + numVerts );
 		for ( int i = 0; i < numVerts; i++ ) {
 			idDrawVert vert;
 			unsigned char layout = 0;
@@ -472,6 +510,7 @@ bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
 		}
 		surface.firstIndex = indexes.Num();
 		surface.numIndexes = numIndexes;
+		R_ReserveGuiModelList( indexes, surface.firstIndex + numIndexes );
 		const bool shortIndexes = numVerts <= 0xffff;
 		for ( int i = 0; i < numIndexes; i++ ) {
 			int index = 0;
@@ -494,11 +533,7 @@ bool idGuiModel::ReadSurfacesFromDemo( idDemoFile *demo ) {
 		}
 		surfaces.Append( surface );
 	}
-	if ( surfaces.Num() == 0 ) {
-		Clear();
-	} else {
-		surf = &surfaces[surfaces.Num() - 1];
-	}
+	surf = &surfaces[surfaces.Num() - 1];
 	return true;
 }
 
@@ -687,18 +722,16 @@ void idGuiModel::AppendForDemoScaled( const idGuiModel &other, float opacity ) {
 		// colour carries shader data, not light, so it is never scaled.
 		const bool scale = opacity < 1.0f && !( source.material != NULL &&
 			idStr::Icmpn( source.material->GetName(), "_retainedLinearMask/", 20 ) == 0 );
-		for ( int vert = 0; vert < source.numVerts; vert++ ) {
-			idDrawVert copy = other.verts[source.firstVert + vert];
-			if ( scale ) {
+		R_AppendGuiRange( verts, other.verts, source.firstVert, source.numVerts );
+		R_AppendGuiRange( indexes, other.indexes, source.firstIndex, source.numIndexes );
+		if ( scale ) {
+			for ( int vert = 0; vert < source.numVerts; vert++ ) {
+				idDrawVert &copy = verts[surf->firstVert + vert];
 				for ( int channel = 0; channel < 4; channel++ ) {
 					copy.color[channel] = static_cast<byte>( idMath::ClampFloat( 0.0f, 255.0f,
 						copy.color[channel] * opacity + 0.5f ) );
 				}
 			}
-			verts.Append( copy );
-		}
-		for ( int index = 0; index < source.numIndexes; index++ ) {
-			indexes.Append( other.indexes[source.firstIndex + index] );
 		}
 	}
 }

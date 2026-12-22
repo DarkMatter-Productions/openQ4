@@ -1,11 +1,10 @@
 # Horde
 
-Horde is a co-operative multiplayer mode. Everyone plays on the Marine side
-against waves of Quake 4's Strogg that the server sends in. Clear every wave
-to win the run. The run is lost when every fighter is out of lives.
+In Horde, you fight waves of Strogg as a Marine, alone or alongside friends
+and bots. Clear every wave to win. The run ends if everyone runs out of lives.
 
-Horde is new and still being finished (roadmap task MP-26). Expect rough
-edges, especially on maps it has not been tried on.
+Horde is playable in builds from the current source. It arrived after
+[0.15.0](release-status.md).
 
 ## Play
 
@@ -94,8 +93,8 @@ when needed.
   defeated bosses can drop timed powerups (`g_hordeBossPowerupChance`). Newly
   dropped supplies gently glide toward the nearest living fighter who can
   collect them with a clear line of sight (`g_hordeRewardMagnet`) so rewards
-  are easy to grab mid-fight. Horde is unranked co-op play (no player rating
-  updates and no PvP end-of-match awards reel).
+  are easy to grab mid-fight. Horde is unranked. Matches leave your rating
+  unchanged and skip the PvP awards reel.
 - **Combat, Audio & Modifiers.** Hitmarkers, damage numbers, hit tones, and
   server-side hitscan lag compensation work on Horde monsters just like on
   players, and remote clients hear full monster gunfire, shield loops, pain,
@@ -170,10 +169,10 @@ when needed.
   Tank, the Network Guardian and the Makron. Boss selection avoids immediate
   repeats across recent boss waves, checks upfront which boss hulls fit the
   map's navigation, and interleaves regular escorts if a tight arena delays
-  boss placement past 6 seconds. Bosses scale health in the same +10% every 5
-  rounds increments as other Strogg (plus +15% per extra fighter in co-op),
-  scale damage smoothly past wave 12 (up to 1.4x), and
-  slowly regenerate health after a 3-second combat damage lull
+  boss placement past 6 seconds. Like other Strogg, bosses gain 10% health
+  every five waves. Each extra fighter adds another 15% to boss health.
+  After wave 12, bosses gradually deal more damage (up to 1.4×). They
+  slowly regenerate health after three seconds without taking damage
   (`g_hordeBossRegen`) so passive kiting cannot wear them down for free. A
   fighter who deals more than half of a boss's total damage and lands the
   killing blow earns an extra life for the wave (reviving immediately if downed

@@ -362,6 +362,13 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   DEFLATED retail PK4 members (`2,700.1 -> 7,716.5 MiB`), full `airdefense1`
   texture decode is already `357.9 ms` off the main thread via SIMD `zlib-ng` +
   parallel prefetch (< 1% potential gain), so adding `libdeflate` is declined.
+  **22 December 2026, PK4 seeks.** In `openq4-file-memory`, 128 one-byte
+  reads starting at offset three of an 8 MiB member now ask the inflater
+  for one 64 KiB block in total. The old read-ahead rule would have
+  unpacked the entire member. Above the 32 MiB cache limit, forward seeks
+  keep the stream position and backward seeks reopen the member. The test
+  also covers short reads, cache boundaries and extreme signed offsets.
+  Memory files and the level-load readers share the same offset checks.
 - [x] **CORE-10 — P2, implementation: fast generated-cache pipeline
   (`com_levelLoadModernization` v2) and single-pass image identity.** Resolve
   the three measured bottlenecks recorded under CORE-02
@@ -613,6 +620,15 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   lifetime. On Air Defense 1 the parser tests generated 23 warnings across
   19 messages. `listWarnings PBR` matched 14 warnings across 10 messages.
   Regex filtering remains open.
+
+  **22 December 2026, lists and strings.** Appending 4,096 elements to
+  an empty list at the default granularity took 14 allocations and 14,048
+  assignments, down from 256 and 526,336. The final allocation held 5,040
+  slots. Explicit sizing and `Condense` still let callers release spare
+  space. Null removal now moves each survivor at most once. The tests
+  also cover integer and fractional ordering, initializers that point into
+  a growing list, and substring replacements that reuse the source buffer.
+  A failed string search no longer copies the input.
 
 ## TOOL completion checkpoints
 

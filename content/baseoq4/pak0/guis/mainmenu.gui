@@ -69,16 +69,7 @@ windowDef Desktop
 				set "desktop::tooltip_y" "$desktop::tooltip_y_offset";
 			}
 
-		if ( "desktop::video_check" == 1 ) {
-			if ( "desktop::video_num" == 1 ) {
-				videoCompleteEvent "video_id" "IntroStartRavenLogo" ;
-			} else if ( "desktop::video_num" == 2 ) {
-				videoCompleteEvent "video_raven" "IntroStartBethsoftLogo" ;
-			} else if ( "desktop::video_num" == 3 ) {
-				videoCompleteEvent "video_bethsoft" "IntroFinishVideos" ;
-			}
-		}
-		}
+	}
 
 	onNamedEvent forceAspect0 {	
 		set "set_sys_screensize_val_0::visible" "1" ;
@@ -229,15 +220,19 @@ windowDef Desktop
 		}
 	}
 
+	onNamedEvent IntroSkipVideo {
+		if ("desktop::video_num" == 1) {
+			namedevent "IntroStartRavenLogo" ;
+		} else if ("desktop::video_num" == 2) {
+			namedevent "IntroStartBethsoftLogo" ;
+		} else if ("desktop::video_num" == 3) {
+			namedevent "IntroFinishVideos" ;
+		}
+	}
+
 	onESC {
 		if ("desktop::video_check" == 1 ) {
-			if ("desktop::video_num" == 1 ) { 
-				namedevent "IntroStartRavenLogo" ;
-			} else if ("desktop::video_num" == 2) {
-				namedevent "IntroStartBethsoftLogo" ;
-			} else if ("desktop::video_num" == 3) {
-				namedevent "IntroFinishVideos" ;
-			} 
+			namedevent "IntroSkipVideo" ;
 		} else if ("desktop::curr" == 0 && "desktop::active" == 0 && "gui::ingame" != 0) {
 			namedevent "p_btns::hideMain" ;
 			resettime "anim_out" "0" ;
@@ -426,46 +421,21 @@ windowDef Desktop
 		set "desktop::motd" "0" ;
 		set "fade::backcolor_w" "1" ;
 		
-		set "videoBlack::visible" "1" ;
-		set "videoBlack::backcolor_w" "1" ;
-		
-		set	"cmd"	"music cine_id_logo" ;
-		resetVideo "video_id" ;
-		set "video_id::visible" "1" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
+		// The session plays the picture and sound together and signals the next event.
 	}
 
 	onNamedEvent IntroStartRavenLogo {
 		set "desktop::video_num" "2" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-
-		set "cmd" "music cine_raven_logo" ;
-		resetVideo "video_raven" ;
-		set "video_raven::visible" "1" ;
 	}
 
 	onNamedEvent IntroStartBethsoftLogo {
 		set "desktop::video_num" "3" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-
-		set "cmd" "music cine_bethsoft_logo" ;
-		resetVideo "video_bethsoft" ;
-		set "video_bethsoft::visible" "1" ;
 	}
 
 	onNamedEvent IntroFinishVideos {
 		set "desktop::video_num" "0" ;
 		set "desktop::video_check" "0" ;
 		set "desktop::active" "0" ;
-		set "video_id::visible" "0" ;
-		set "video_raven::visible" "0" ;
-		set "video_bethsoft::visible" "0" ;
-		set "videoBlack::visible" "0" ;
 		set "fade::backcolor_w" "1" ;
 
 		showcursor "1" ;
@@ -13024,40 +12994,6 @@ windowDef Desktop
 		visible	1
 		backcolor	0,0,0,1
 	}
-	windowDef p_video
-	{
-		rect	0,0,640,480
-		visible	1
-		notime	1
-
-		windowDef videoBlack
-		{
-			rect	( 0 - "gui::virtual_screen_x_expand" ),( 0 - "gui::virtual_screen_y_expand" ),( 640 + ( "gui::virtual_screen_x_expand" * 2 ) ),( 480 + ( "gui::virtual_screen_y_expand" * 2 ) )
-			visible	0
-			backcolor	0,0,0,1
-			notime	1
-		}
-		windowDef video_id
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/idlogo"
-		}
-		windowDef video_raven
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/raven_logo"
-			notime	1
-		}
-		windowDef video_bethsoft
-		{
-			rect	0,0,640,479
-			visible	0
-			background	"video/bethsoft_logo"
-			notime	1
-		}
-	}
 	windowDef p_anims
 	{
 		rect	0,0,1,1
@@ -16924,7 +16860,9 @@ windowDef Desktop
 			set "set_game_screenshotsound::visible" "1" ;
 			set "set_game_screenshotsound_hover::visible" "1" ;
 			set "set_game_vr_separateconfig::visible" "1" ;
+			set "set_game_skiplogos::visible" "1" ;
 			set "set_game_vr_separateconfig_hover::visible" "1" ;
+			set "set_game_skiplogos_hover::visible" "1" ;
 			set "set_game_freelook_value::noevents" "0" ;
 			set "set_game_autoreload::noevents" "0" ;
 			set "set_game_autoswitch::noevents" "0" ;
@@ -17030,6 +16968,7 @@ windowDef Desktop
 			set "set_game_screenshotnotice::noevents" "0" ;
 			set "set_game_screenshotsound::noevents" "0" ;
 			set "set_game_vr_separateconfig::noevents" "0" ;
+			set "set_game_skiplogos::noevents" "0" ;
 	
 
 		}
@@ -17255,7 +17194,9 @@ windowDef Desktop
 			set "set_game_screenshotsound::visible" "0" ;
 			set "set_game_screenshotsound_hover::visible" "0" ;
 			set "set_game_vr_separateconfig::visible" "0" ;
+			set "set_game_skiplogos::visible" "0" ;
 			set "set_game_vr_separateconfig_hover::visible" "0" ;
+			set "set_game_skiplogos_hover::visible" "0" ;
 			set "set_game_freelook_value::noevents" "1" ;
 			set "set_game_autoreload::noevents" "1" ;
 			set "set_game_autoswitch::noevents" "1" ;
@@ -17361,6 +17302,7 @@ windowDef Desktop
 			set "set_game_screenshotnotice::noevents" "1" ;
 			set "set_game_screenshotsound::noevents" "1" ;
 			set "set_game_vr_separateconfig::noevents" "1" ;
+			set "set_game_skiplogos::noevents" "1" ;
 			set "set_game_scroll_thumb::visible" "0" ;
 			set "set_game_scroll_thumb::noevents" "1" ;
 		}
@@ -19637,6 +19579,7 @@ windowDef Desktop
 				set "set_game_screenshotnotice_background::matcolor_w" "0.4" ;
 				set "set_game_screenshotsound_background::matcolor_w" "0.4" ;
 				set "set_game_vr_separateconfig_background::matcolor_w" "0.4" ;
+				set "set_game_skiplogos_background::matcolor_w" "0.4" ;
 				if ( "gui::g_crosshairCustom" == 1 ) {
 					set "set_game_previewxhair_background::matcolor" "$desktop::corner" ;
 					set "set_game_previewxhair_description::forecolor" "$desktop::white_8" ;				

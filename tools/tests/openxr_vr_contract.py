@@ -47,6 +47,8 @@ from pathlib import Path
 import re
 import sys
 
+from async_drop_client_contract import function_body
+
 ROOT = Path(__file__).resolve().parents[2]
 LANGUAGES = (
     "english", "spanish", "french", "italian", "polish", "russian", "german",
@@ -768,8 +770,11 @@ def check_body() -> None:
                    "static void VK_T_BlendLight( const drawSurf_t *surf ) {\n\tconst srfTriangles_t *tri = surf->geo;\n\tvkSurfaceWinding_t winding( interPass.cmd, surf );"):
         require(interactions, needle, "Vulkan interactions, fog and blend lights wind reflected surfaces")
     executor = read("src/renderer/Vulkan/vk_GuiExecutor.cpp")
-    if executor.count("vkSurfaceWinding_t winding( cmd, drawSurf );") != 2:
-        raise AssertionError("Vulkan depth fill and shader passes wind reflected surfaces")
+    # Decal passes also set winding. Check each receiver in its own function.
+    for signature in ("static bool VK_Exec_FillDepthSurface", "static bool VK_DecalSurface_RenderMask",
+                      "static bool VK_DecalSurface_DrawWetClearcoat", "void VK_GuiExecutor_Draw3DView"):
+        require(function_body(executor, signature + "("), "vkSurfaceWinding_t winding( cmd, drawSurf );",
+                f"{signature.split()[-1]} winds reflected surfaces")
 
 
 def check_strings() -> None:

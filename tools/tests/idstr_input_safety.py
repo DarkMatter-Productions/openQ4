@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Regression checks for idStr malformed-input handling.
+"""Check idStr input guards and matching behavior.
 
-The engine and companion GameLibs repository each build their own idlib copy.
-These checks keep the two implementations aligned, pin the source-level bounds
-guards, and exercise the legacy matching contract with a small independent
-model so safety fixes do not accidentally change valid filter behavior.
+Pass --replace-probe to run the production replacement code with a C++17 compiler.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -418,13 +419,104 @@ def validate_runner_wiring() -> None:
     require(native_test, "maximumRoundedAllocation + 1", "native rounded-int boundary test")
 
 
+def run_replace_probe() -> None:
+    compiler = next((path for name in ("clang++", "g++", "c++") if (path := shutil.which(name))), None)
+    if not compiler:
+        raise RuntimeError("--replace-probe requires clang++ or g++")
+    source = read_legacy_source(ROOT / "src/idlib/Str.cpp")
+    signature = "int idStr::Replace( const char *old, const char *nw )"
+    body = function_body(source, signature, "idStr")
+    probe = r"""
+#include <cassert>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "src/idlib/StrAllocation.h"
+namespace idLib {
+    int SizeToInt(size_t n, const char *) { return static_cast<int>(n); }
+    void Error(const char *message) { throw std::runtime_error(message); }
+}
+// Count snapshots and force storage to move on growth.
+struct idStr {
+    static inline int constructions = 0;
+    std::vector<char> bytes;
+    char *data;
+    int len;
+    explicit idStr(const char *s) : bytes(s, s + std::strlen(s) + 1), data(bytes.data()),
+                                    len(static_cast<int>(bytes.size() - 1)) { ++constructions; }
+    int Length() const { return len; }
+    const char *c_str() const { return data; }
+    void EnsureAlloced(size_t size, bool) {
+        if (size > bytes.size()) {
+            std::vector<char>(size).swap(bytes);
+            data = bytes.data();
+        }
+    }
+    int Replace(const char *, const char *);
+};
+""" + signature + body + r"""
+int main() {
+    idStr miss("no matching substring");
+    const int before = idStr::constructions;
+    assert(miss.Replace("absent", "text") == 0);
+    assert(miss.Replace("", "text") == 0);
+    assert(idStr::constructions == before);
+    assert(std::string(miss.c_str()) == "no matching substring");
+
+    // Exercise every pair of aliased suffixes, including the terminator and
+    // substitutions that expand, shrink or match multiple non-overlapping runs.
+    for (const std::string input : {"", "a", "aaaaa", "ababa", "abcabc", "xyz xyz xyz",
+                                     "long string repeated long string repeated long string repeated"}) {
+        for (size_t i = 0; i <= input.size(); ++i) {
+            for (size_t j = 0; j <= input.size(); ++j) {
+                const auto old = input.substr(i), replacement = input.substr(j);
+                std::string expected = input;
+                int count = 0;
+                if (!old.empty()) {
+                    size_t pos = 0;
+                    while ((pos = expected.find(old, pos)) != std::string::npos) {
+                        expected.replace(pos, old.size(), replacement);
+                        pos += replacement.size();
+                        ++count;
+                    }
+                }
+                idStr actual(input.c_str());
+                assert(actual.Replace(actual.data + i, actual.data + j) == count);
+                assert(actual.Length() == static_cast<int>(expected.size()));
+                assert(actual.c_str() == expected);
+            }
+        }
+    }
+    idStr token("abx abx yz");
+    assert(token.Replace("ab", "longer") == 2);
+    assert(std::string(token.c_str()) == "longerx longerx yz");
+}
+"""
+    scratch = ROOT / ".tmp"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="idstr-replace-", dir=scratch) as folder:
+        path = Path(folder)
+        source_path = path / "replace.cpp"
+        source_path.write_text(probe, encoding="utf-8")
+        binary = path / ("replace.exe" if os.name == "nt" else "replace")
+        subprocess.run([compiler, "-std=c++17", "-I", str(ROOT), str(source_path), "-o", str(binary)],
+                       cwd=path, check=True)
+        subprocess.run([str(binary)], cwd=path, check=True, timeout=30)
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replace-probe", action="store_true")
+    args = parser.parse_args()
     validate_source_guards()
     validate_allocation_guards()
     validate_numeric_helpers()
     validate_strip_quotes_behavior()
     validate_filter_behavior()
     validate_runner_wiring()
+    if args.replace_probe:
+        run_replace_probe()
     print("idstr_input_safety: ok")
 
 

@@ -61,6 +61,7 @@ TOOLTIPS = {
     "game_corpsetime": "#str_233005",
     "game_enhancedphysics": "#str_233006",
     "game_skipcinematics": "#str_233007",
+    "game_skiplogos": "#str_234368",
     "game_tooltips": "#str_233008",
     "game_language": "#str_233009",
     "game_console": "#str_233010",

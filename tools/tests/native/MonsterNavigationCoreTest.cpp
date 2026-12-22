@@ -632,6 +632,14 @@ static void TestPredictPathStepUps() {
 
 	Check( gPathStartSolid == 0, "PredictPath: no test trace starts inside a solid" );
 	gPathWorld.clear();
+
+	// Both times fit in an int, but adding them to round up would overflow.
+	idEntity weightless;
+	weightless.entityPhysics.gravity.Zero();
+	stopped = idAI::PredictPath( &weightless, nullptr, idVec3( 0, 0, 0 ), idVec3( 0.00001f, 0, 0 ),
+		1500000000, 1000000000, SE_BLOCKED, path );
+	Check( !stopped && path.endTime == 1500000000 && NearlyAt( path.endPos, 15.0f, 0, 0 ),
+		"PredictPath: long durations include the final partial frame" );
 }
 
 int main() {

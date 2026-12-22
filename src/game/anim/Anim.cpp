@@ -593,6 +593,7 @@ idMD5Anim::idMD5Anim() {
 	fromGeneratedCache = false;
 	numFrames	= 0;
 	numJoints	= 0;
+	numAnimatedComponents = 0;
 	frameRate	= 24;
 	animLength	= 0;
 	totaldelta.Zero();
@@ -615,6 +616,7 @@ idMD5Anim::Free
 void idMD5Anim::Free( void ) {
 	numFrames	= 0;
 	numJoints	= 0;
+	numAnimatedComponents = 0;
 	frameRate	= 24;
 	animLength	= 0;
 	name		= "";
@@ -1268,7 +1270,7 @@ bool idMD5Anim::LoadAnim( const char *filename ) {
 	// parse num joints
 	parser.ExpectTokenString( "numJoints" );
 	numJoints = parser.ParseInt();
-	if ( numJoints <= 0 ) {
+	if ( numJoints <= 0 || numJoints > MAX_GENERATED_ANIM_JOINTS ) {
 		parser.Error( "Invalid number of joints: %d", numJoints );
 	}
 
@@ -1289,7 +1291,7 @@ bool idMD5Anim::LoadAnim( const char *filename ) {
 	// floats. The product was taken in int, so a file naming 65536 frames of
 	// 65537 components got 65536 floats and the frame loop wrote the file's
 	// values past them. The generated-anim reader already holds to these limits.
-	if ( numFrames > MAX_GENERATED_ANIM_FRAMES || numJoints > MAX_GENERATED_ANIM_JOINTS ||
+	if ( numFrames > MAX_GENERATED_ANIM_FRAMES ||
 			static_cast<long long>( numAnimatedComponents ) * numFrames > 0x7fffffff / static_cast<int>( sizeof( float ) ) ) {
 		parser.Error( "Animation is too large: %d frames, %d joints, %d components", numFrames, numJoints, numAnimatedComponents );
 	}
@@ -1379,7 +1381,7 @@ bool idMD5Anim::LoadAnim( const char *filename ) {
 	}
 
 	// get total move delta
-	if ( !numAnimatedComponents ) {
+	if ( !( jointInfo[ 0 ].animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) ) ) {
 		totaldelta.Zero();
 	} else {
 		componentPtr = &componentFrames[ jointInfo[ 0 ].firstComponent ];
@@ -1496,7 +1498,7 @@ bool idMD5Anim::ParseFromBuffer( const char *buffer, int length, const char *fil
 		return false;
 	}
 	numJoints = parser.ParseInt();
-	if ( parser.HadError() || numJoints <= 0 ) {
+	if ( parser.HadError() || numJoints <= 0 || numJoints > MAX_GENERATED_ANIM_JOINTS ) {
 		Free();
 		return false;
 	}
@@ -1520,7 +1522,7 @@ bool idMD5Anim::ParseFromBuffer( const char *buffer, int length, const char *fil
 		Free();
 		return false;
 	}
-	if ( numFrames > MAX_GENERATED_ANIM_FRAMES || numJoints > MAX_GENERATED_ANIM_JOINTS ||
+	if ( numFrames > MAX_GENERATED_ANIM_FRAMES ||
 			static_cast<long long>( numAnimatedComponents ) * numFrames > 0x7fffffff / static_cast<int>( sizeof( float ) ) ) {
 		Free();
 		return false;
@@ -1629,7 +1631,7 @@ bool idMD5Anim::ParseFromBuffer( const char *buffer, int length, const char *fil
 		}
 	}
 
-	if ( !numAnimatedComponents ) {
+	if ( !( jointInfo[ 0 ].animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) ) ) {
 		totaldelta.Zero();
 	} else {
 		componentPtr = &componentFrames[ jointInfo[ 0 ].firstComponent ];
@@ -2015,23 +2017,30 @@ void idMD5Anim::GetInterpolatedFrame( const frameBlend_t &frame, idJointQuat *jo
 	// copy the baseframe
 	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
 
-#if 0
-	if ( !gameLocal.isLastPredictFrame ) {
-		return;
-	}
-#endif
-
 	if ( !numAnimatedComponents ) {
 		// just use the base frame
 		return;
 	}
 
+	// An explicit frame can come from another synced clip or predate a reload.
+	const int first = idMath::ClampInt( 0, numFrames - 1, frame.frame1 );
+	const int second = idMath::ClampInt( 0, numFrames - 1, frame.frame2 );
+	if ( frame.backlerp <= 0.0f || frame.backlerp >= 1.0f || first == second ) {
+		// At a keyframe Lerp and Slerp would just copy the selected endpoint.
+		// Decode its components even at frame zero, which can differ from the base pose.
+		ApplyFrameComponents( frame.backlerp >= 1.0f ? second : first, joints, index, numIndexes );
+		if ( frame.cycleCount ) {
+			joints[ 0 ].t += totaldelta * ( float )frame.cycleCount;
+		}
+		return;
+	}
+
 	blendJoints = (idJointQuat *)_alloca16( baseFrame.Num() * sizeof( blendPtr[ 0 ] ) );
-	lerpIndex = (int *)_alloca16( baseFrame.Num() * sizeof( lerpIndex[ 0 ] ) );
+	lerpIndex = (int *)_alloca16( numIndexes * sizeof( lerpIndex[ 0 ] ) );
 	numLerpJoints = 0;
 
-	frame1 = &componentFrames[ frame.frame1 * numAnimatedComponents ];
-	frame2 = &componentFrames[ frame.frame2 * numAnimatedComponents ];
+	frame1 = &componentFrames[ first * numAnimatedComponents ];
+	frame2 = &componentFrames[ second * numAnimatedComponents ];
 
 	for ( i = 0; i < numIndexes; i++ ) {
 		int j = index[i];
@@ -2196,20 +2205,20 @@ idMD5Anim::GetSingleFrame
 ====================
 */
 void idMD5Anim::GetSingleFrame( int framenum, idJointQuat *joints, const int *index, int numIndexes ) const {
+	// The articulated figure setup requests the unanimated base pose with frame zero.
+	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
+	if ( framenum > 0 && framenum < numFrames && numAnimatedComponents ) {
+		ApplyFrameComponents( framenum, joints, index, numIndexes );
+	}
+}
+
+void idMD5Anim::ApplyFrameComponents( int framenum, idJointQuat *joints, const int *index, int numIndexes ) const {
 	int						i;
 	const float				*frame;
 	const float				*jointframe;
 	int						animBits;
 	idJointQuat				*jointPtr;
 	const jointAnimInfo_t	*infoPtr;
-
-	// copy the baseframe
-	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
-
-	if ( ( framenum == 0 ) || !numAnimatedComponents ) {
-		// just use the base frame
-		return;
-	}
 
 	frame = &componentFrames[ framenum * numAnimatedComponents ];
 

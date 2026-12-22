@@ -492,6 +492,7 @@
   "r_pbrMaterials": "1",
   "r_pbrMaterialsDefaultMigrated": "0",
   "r_pbrProbeAsyncPrefilter": "1",
+  "r_playerOutlineOccludedAlpha": "0.55",
   "r_playerRimlightFloor": "0",
   "r_playerRimlightPower": "2.0",
   "r_portalsDistanceCull": "0",

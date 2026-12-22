@@ -68,6 +68,7 @@ SECTIONS = (
         verb_choice("game_corpsetime", "#str_229918", "gameCorpseTime", "#str_229919", 8, enabled=7),
         toggle("game_enhancedphysics", "#str_231720", "g_enhancedPhysics"),
         toggle("game_skipcinematics", "#str_229951", "g_autoSkipCinematics"),
+        toggle("game_skiplogos", "#str_234367", "com_skipLogoVideos"),
     )),
     ("interface", "#str_230018", (
         verb_choice("game_language", "#str_229907", "gameLanguage", "#str_229908", LANGUAGES),

@@ -118,9 +118,9 @@ dedicated server.
 | Horde | `Horde` | Everyone together against waves of Strogg, with boss waves and champions. Clear every wave to win. See [Horde](horde.md). |
 
 Duel, Clan Arena, Freeze Tag and Red Rover come from Quake Live and play on
-the stock Quake 4 maps. Horde is co-operative and also plays on the stock
-deathmatch maps; it can add The Awakening's Strogg when every player has it
-installed. Overload, Harvester, Domination and Attack & Defend
+the stock Quake 4 maps. Horde uses the stock deathmatch maps and can add
+Strogg from The Awakening when every player has the expansion installed.
+Overload, Harvester, Domination and Attack & Defend
 are not finished, so openQ4 hides them from hosting, voting and the server
 browser's filters. [Match rules](#match-rules) explains how matches start and
 end in each mode.

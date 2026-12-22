@@ -185,7 +185,7 @@ index 0 will never be NULL.  Any anim >= NumAnims will return NULL.
 =====================
 */
 const idMD5Anim *idAnim::MD5Anim( int num ) const {
-	if ( anims == NULL || anims[0] == NULL ) { 
+	if ( num < 0 || num >= numAnims ) {
 		return NULL;
 	}
 	return anims[ num ];
@@ -254,12 +254,13 @@ idAnim::GetOrigin
 =====================
 */
 bool idAnim::GetOrigin( idVec3 &offset, int animNum, int currentTime, int cyclecount ) const {
-	if ( !anims[ animNum ] ) {
+	const idMD5Anim *clip = MD5Anim( animNum );
+	if ( !clip ) {
 		offset.Zero();
 		return false;
 	}
 
-	anims[ animNum ]->GetOrigin( offset, currentTime, cyclecount );
+	clip->GetOrigin( offset, currentTime, cyclecount );
 	return true;
 }
 
@@ -269,12 +270,13 @@ idAnim::GetOriginRotation
 =====================
 */
 bool idAnim::GetOriginRotation( idQuat &rotation, int animNum, int currentTime, int cyclecount ) const {
-	if ( !anims[ animNum ] ) {
+	const idMD5Anim *clip = MD5Anim( animNum );
+	if ( !clip ) {
 		rotation.Set( 0.0f, 0.0f, 0.0f, 1.0f );
 		return false;
 	}
 
-	anims[ animNum ]->GetOriginRotation( rotation, currentTime, cyclecount );
+	clip->GetOriginRotation( rotation, currentTime, cyclecount );
 	return true;
 }
 
@@ -284,11 +286,12 @@ idAnim::GetBounds
 =====================
 */
 ID_INLINE bool idAnim::GetBounds( idBounds &bounds, int animNum, int currentTime, int cyclecount ) const {
-	if ( !anims[ animNum ] ) {
+	const idMD5Anim *clip = MD5Anim( animNum );
+	if ( !clip ) {
 		return false;
 	}
 
-	anims[ animNum ]->GetBounds( bounds, currentTime, cyclecount );
+	clip->GetBounds( bounds, currentTime, cyclecount );
 	return true;
 }
 
@@ -2067,16 +2070,20 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 	int				i;
 	float			lerp;
 	float			mixWeight;
-	const idMD5Anim	*md5anim;
 	idJointQuat		*ptr;
-	frameBlend_t	frametime = {0};
+	frameBlend_t	frametime = {};
 	idJointQuat		*jointFrame;
 	idJointQuat		*mixFrame;
 	int				numAnims;
-	int				time;
 
 	const idAnim *anim = Anim();
 	if ( !anim ) {
+		return false;
+	}
+
+	// A reload can replace a clip after the model's hierarchy check.
+	const idMD5Anim *primary = anim->MD5Anim( 0 );
+	if ( !primary || primary->NumJoints() != numJoints ) {
 		return false;
 	}
 
@@ -2101,17 +2108,17 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 		jointFrame = ( idJointQuat * )_alloca16( numJoints * sizeof( *jointFrame ) );
 	}
 
-	time = AnimTime( currentTime );
-
+	const int *index = modelDef->GetChannelJoints( channel );
+	const int num = modelDef->NumJointsOnChannel( channel );
+	const int time = useFrameBlend ? 0 : AnimTime( currentTime );
+	if ( useFrameBlend ) {
+		frametime = frameBlend;
+	} else {
+		primary->ConvertTimeToFrame( time, cycle, frametime );
+	}
 	numAnims = anim->NumAnims();
 	if ( numAnims == 1 ) {
-		md5anim = anim->MD5Anim( 0 );
-		if ( useFrameBlend ) {
-			md5anim->GetInterpolatedFrame( frameBlend, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
-		} else {
-			md5anim->ConvertTimeToFrame( time, cycle, frametime );
-			md5anim->GetInterpolatedFrame( frametime, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
-		}
+		primary->GetInterpolatedFrame( frametime, jointFrame, index, num );
 	} else {
 		//
 		// need to mix the multipoint anim together first
@@ -2119,26 +2126,28 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 		// allocate a temporary buffer to copy the joints to
 		mixFrame = ( idJointQuat * )_alloca16( numJoints * sizeof( *jointFrame ) );
 
-		if ( !useFrameBlend ) {
-			anim->MD5Anim( 0 )->ConvertTimeToFrame( time, cycle, frametime );
-		}
-
 		ptr = jointFrame;
 		mixWeight = 0.0f;
 		for( i = 0; i < numAnims; i++ ) {
 			if ( animWeights[ i ] > 0.0f ) {
+				const idMD5Anim *clip = anim->MD5Anim( i );
+				if ( !clip || clip->NumJoints() != numJoints ) {
+					continue;
+				}
 				mixWeight += animWeights[ i ];
-				lerp = animWeights[ i ] / mixWeight;
-				md5anim = anim->MD5Anim( i );
-				if ( useFrameBlend ) {
-					md5anim->GetInterpolatedFrame( frameBlend, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+				// Synced clips share a duration, but may have different sample rates.
+				if ( !useFrameBlend && !clip->HasSameFrameTimes( *primary ) ) {
+					frameBlend_t sample;
+					clip->ConvertTimeToFrame( time, cycle, sample );
+					clip->GetInterpolatedFrame( sample, ptr, index, num );
 				} else {
-					md5anim->GetInterpolatedFrame( frametime, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					clip->GetInterpolatedFrame( frametime, ptr, index, num );
 				}
 
 				// only blend after the first anim is mixed in
 				if ( ptr != jointFrame ) {
-					SIMDProcessor->BlendJoints( jointFrame, ptr, lerp, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					lerp = animWeights[ i ] / mixWeight;
+					SIMDProcessor->BlendJoints( jointFrame, ptr, lerp, index, num );
 				}
 
 				ptr = mixFrame;
@@ -2167,8 +2176,6 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 	if ( !blendWeight ) {
 		blendWeight = weight;
 		if ( channel != ANIMCHANNEL_ALL ) {
-			const int *index = modelDef->GetChannelJoints( channel );
-			const int num = modelDef->NumJointsOnChannel( channel );
 			for( i = 0; i < num; i++ ) {
 				int j = index[i];
 				blendFrame[j].t = jointFrame[j].t;
@@ -2178,7 +2185,7 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
     } else {
 		blendWeight += weight;
 		lerp = weight / blendWeight;
-		SIMDProcessor->BlendJoints( blendFrame, jointFrame, lerp, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+		SIMDProcessor->BlendJoints( blendFrame, jointFrame, lerp, index, num );
 	}
 
 	if ( printInfo ) {
@@ -5626,7 +5633,6 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 
 	numJoints = modelDef->Joints().Num();
 	idJointQuat *jointFrame = ( idJointQuat * )_alloca16( numJoints * sizeof( jointFrame[0] ) );
-	SIMDProcessor->Memcpy( jointFrame, defaultPose, numJoints * sizeof( jointFrame[0] ) );
 
 	hasAnim = false;
 
@@ -5640,6 +5646,12 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 				break;
 			}
 		}
+	}
+
+	// The first successful full-body sample writes the entire pose, even at
+	// zero weight. Only partial channels and joint modifiers need a fallback.
+	if ( !hasAnim ) {
+		SIMDProcessor->Memcpy( jointFrame, defaultPose, numJoints * sizeof( jointFrame[0] ) );
 	}
 
 	// only blend other channels if there's enough space to blend into

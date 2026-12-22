@@ -35,6 +35,7 @@ SUPPORT = r'''
 #include <string>
 #include <vector>
 enum { SE_KEY = 1 };
+enum { K_ESCAPE = 10, K_SPACE, K_ENTER, K_KP_ENTER, K_MOUSE1 };
 struct sysEvent_t { int evType = 0; int evValue = 0; int evValue2 = 0; int evValue3 = 0; int evPtrLength = 0; void* evPtr = nullptr; int inputDevice = 0; };
 enum { K_JOY1 = 200, K_JOY2, K_JOY3, K_JOY4, K_JOY5, K_JOY6, K_JOY7, K_JOY8, K_JOY9, K_JOY10, K_JOY11, K_JOY12 };
 enum { AXIS_SIDE, AXIS_FORWARD, AXIS_UP, AXIS_ROLL, AXIS_YAW, AXIS_PITCH };
@@ -54,7 +55,13 @@ template <typename T> static T Min(T a, T b) { return a < b ? a : b; }
 static bool invertLook = false;
 struct CVarSystem { bool GetCVarBool(const char* name) const { return std::strcmp(name, "in_joystickInvertLook") == 0 && invertLook; } } cvarObject, *cvarSystem = &cvarObject;
 static bool UI_IsRetainedPath(const char* qpath) { const std::string p = qpath ? qpath : ""; return p.size() >= 4 && p.compare(p.size() - 4, 4, ".rui") == 0; }
-struct idUserInterface { std::string name; explicit idUserInterface(const char* n) : name(n) {} const char* Name() const { return name.c_str(); } };
+struct idUserInterface {
+    std::string name;
+    int skipped = 0;
+    explicit idUserInterface(const char* n) : name(n) {}
+    const char* Name() const { return name.c_str(); }
+    void HandleNamedEvent(const char* event) { CHECK(!std::strcmp(event, "IntroSkipVideo")); ++skipped; }
+};
 struct Delivered { int key, down; };
 struct Stick { idUserInterface* gui; float x, y, seconds; };
 static std::vector<Stick> sticks;
@@ -63,6 +70,8 @@ struct idSessionLocal {
     idUserInterface *guiRetainedMultiplayer = nullptr, *retainedSubpageFrom = nullptr;
     // Whether the retained multiplayer card covers the game's menu (guiActive).
     bool cardCovers = false, homeBlocked = false;
+    bool playingLogo = false;
+    bool IsMainMenuIntroPlaying() const { return playingLogo; }
     std::vector<Delivered> events;
     void MenuEvent(const sysEvent_t* e) { events.push_back({e->evValue, e->evValue2}); }
     bool RetainedHomePresenting() const { return guiRetainedHome != nullptr; }
@@ -79,6 +88,19 @@ static int Downs(const idSessionLocal& s) { int n = 0; for (const auto& e : s.ev
 int main() {
     idUserInterface legacy("guis/mainmenu.gui"), page("guis/menu/settings/system.rui"), home("guis/menu/title.rui");
     auto step = [](idSessionLocal& s, int ms) { now += ms; PumpControllerMenuNavigation(&s); };
+    {   // Each press advances once. Releases, motion and held-pad repeats do nothing.
+        idSessionLocal s; s.guiActive = s.guiMainMenu = &legacy; s.playingLogo = true;
+        for (int key : std::vector<int>{K_ESCAPE,K_ENTER,K_KP_ENTER,K_SPACE,K_MOUSE1,K_JOY1,K_JOY2,K_JOY7,K_JOY8}) {
+            const int before = legacy.skipped;
+            sysEvent_t e{SE_KEY, key, 1};
+            Session_StartupLogoEvent(&legacy, &e);
+            e.evValue2 = 0; Session_StartupLogoEvent(&legacy, &e);
+            e.evType = 0; e.evValue2 = 1; Session_StartupLogoEvent(&legacy, &e);
+            CHECK(legacy.skipped == before + 1);
+        }
+        held[K_JOY1] = true; step(s, 0); step(s, 500); CHECK(s.events.empty());
+        held[K_JOY1] = false;
+    }
     {   // The stick on a retained page: every step pairs its press and its release,
         // and centring the stick ends the steps with nothing left held.
         idSessionLocal s; s.guiActive = &page; s.guiMainMenu = &legacy; CHECK(s.RetainedInputTarget());
@@ -188,7 +210,7 @@ def main():
         'static int MenuControllerAbs(', 'static void ClearMenuControllerRepeatState(', 'static int GetHeldControllerMenuKey(',
         'static int GetAnalogControllerMenuKey(', 'static int GetControllerMenuNavigationKey(', 'static void PumpControllerMenuNavigation(',
         'bool idSessionLocal::RetainedInputTarget(', 'static float MenuDetailStickAxis(', 'static void PumpControllerDetailStick(',
-        'idUserInterface *idSessionLocal::RetainedStickTarget(')]
+        'idUserInterface *idSessionLocal::RetainedStickTarget(', 'static void Session_StartupLogoEvent(')]
     # Every retained input target pairs the pump's steps, not only the home screen.
     assert 'if ( session->RetainedInputTarget() ) {' in bodies[5]
     # The frame pumps the right stick beside the navigation.

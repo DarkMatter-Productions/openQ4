@@ -499,6 +499,17 @@ if get_option('build_native_tests')
   )
   test('openq4-dict-identity', dict_identity_test, timeout: 30)
 
+  anim_frame_source = custom_target(
+    'openq4-anim-frame-source', input: files('src/game/anim/Anim.cpp', 'src/game/anim/Anim_Blend.cpp'),
+    output: 'AnimFrameUnderTest.inc',
+    command: [py, files('tools/tests/generate_anim_frame_test.py'), '@INPUT@', '@OUTPUT@'],
+  )
+  anim_frame_test = executable(
+    'openq4-anim-frame-test', [files('tools/tests/native/AnimFrameTest.cpp'), anim_frame_source],
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-anim-frame', anim_frame_test, timeout: 30)
+
   openq4_capture_resample_under_test = custom_target(
     'openq4-capture-resample-under-test', input: files('src/renderer/RenderSystem.cpp'),
     output: 'CaptureResampleUnderTest.inc',
@@ -510,6 +521,13 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-capture-resample', openq4_capture_resample_test, timeout: 30)
+
+  openq4_startup_movie_test = executable(
+    'openq4-startup-movie-test', files('tools/tests/native/StartupMovieTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-startup-movie', openq4_startup_movie_test, timeout: 30)
+
   openq4_checkpoint_preview_under_test = custom_target(
     'openq4-checkpoint-preview-source',
     input: files('src/framework/Session.cpp'), output: 'CheckpointPreviewUnderTest.inc',
@@ -552,6 +570,8 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-idlist', openq4_idlist_test, timeout: 30)
+  test('openq4-idstr-replace', py,
+    args: [files('tools/tests/idstr_input_safety.py'), '--replace-probe'], timeout: 90)
 
   openq4_cmdargs_under_test = custom_target(
     'openq4-cmdargs-under-test',
@@ -964,6 +984,8 @@ if get_option('build_native_tests')
     args: [files('tools/tests/renderer_frame_ownership.py')], timeout: 90)
   test('openq4-render-snapshot-copy', py,
     args: [files('tools/tests/renderer_snapshot_copy.py')], timeout: 240)
+  test('openq4-render-gui-demo', py,
+    args: [files('tools/tests/renderer_gui_demo.py')], timeout: 90)
   test('openq4-render-overlap-benchmark', py,
     args: [files('tools/tests/renderer_overlap_benchmark_test.py')], timeout: 30)
   test('openq4-render-frame-identity', py,

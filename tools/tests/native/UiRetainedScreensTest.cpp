@@ -356,7 +356,7 @@ static const std::set<std::string> PlayerSettings = {"ui_handicap","ui_identity"
 	"ui_hudSafeInset","g_objectivesToggle","ui_hudOpacity","ui_hudDamageDirection","ui_hudPickups","ui_hudWeaponStrip",
 	"ui_reducedFlashing","ui_retainedOpaqueBacking","ui_tooltips",
 	// openQ4: ACCESSIBILITY's SUBTITLES section
-	"ui_subtitles","ui_subtitleScale","ui_subtitleBackground","ui_subtitleSpeakers","ui_subtitleUntranscribed","g_corpseSink","con_allowConsole","r_screenshotFormat","r_screenshotNaming","r_screenshotCopyClipboard","r_screenshotNotice","r_screenshotSound","g_autoSkipCinematics","ui_cinematicShake","g_screenShake","g_enhancedPhysics","cl_gunfov","cl_gunfov_adjust","cl_gun_x",
+	"ui_subtitles","ui_subtitleScale","ui_subtitleBackground","ui_subtitleSpeakers","ui_subtitleUntranscribed","g_corpseSink","con_allowConsole","r_screenshotFormat","r_screenshotNaming","r_screenshotCopyClipboard","r_screenshotNotice","r_screenshotSound","g_autoSkipCinematics","com_skipLogoVideos","ui_cinematicShake","g_screenShake","g_enhancedPhysics","cl_gunfov","cl_gunfov_adjust","cl_gun_x",
 	"cl_gun_y","cl_gun_z","g_weaponMuzzleKick","g_viewKick","vr_enable","vr_separateConfig","vr_aimMode","vr_leftHanded","vr_turnMode","vr_snapTurnAngle",
 	"vr_moveDirection","vr_roomScale","vr_aimLaser","vr_hapticStrength","vr_twoHanded","vr_comfortVignette","vr_physicalCrouch",
 	"vr_playSpace","vr_body","vr_hudMode","vr_hrtf","vr_weaponPitch","vr_weaponYaw","vr_hudWidth",
@@ -5548,7 +5548,7 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 		{"game.crosshairImage",std::string("gfx/guis/crosshairs/crosshair_blaster.tga")},{"game.corpseTime",6.0},{"game.language",0.0}},error,0.1),
 		"the session publishes the computed rows");
 	Check(runtime.RunEvent("onActivate",0.2,effects,error),"the page arrives");
-	runtime.Frame(viewport,0.5);
+	runtime.Frame(viewport,0.45);
 	Check(tab() == 0 && runtime.FocusedControl() == "game_autoreload","the page opens on GENERAL's first row");
 	// GENERAL: GAMEPLAY in the first column, INTERFACE and VIDEO CAPTURE in the
 	// second; Down from the first column's last row goes on to the second, and
@@ -5556,6 +5556,11 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	const auto gameplay = bounds("game_autoreload"), interface = bounds("game_language"), video = bounds("game_videoformat");
 	Check(interface.x > gameplay.x+gameplay.width,"the sections stand in two columns");
 	Check(std::abs(video.x-interface.x) < .5f && video.y > interface.y,"VIDEO CAPTURE follows INTERFACE");
+	Check(runtime.FocusControl("game_skipcinematics",0.46),"focus Auto Skip Cinematics");
+	press(MenuInput::Down,0.47);
+	Check(runtime.FocusedControl() == "game_skiplogos","the startup toggle follows the campaign toggle");
+	press(MenuInput::Accept,0.49);
+	Check(std::get<bool>(taken("set.com_skipLogoVideos").arguments.at("value")),"Accept skips logos on the next launch");
 	Check(runtime.FocusControl("game_storage",0.51),"focus the first column's last row");
 	press(MenuInput::Down,0.52);
 	Check(runtime.FocusedControl() == "game_language","Down goes on to the second column");

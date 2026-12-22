@@ -1581,7 +1581,7 @@ idAI::PredictPath
 // nmckenzie: Added ignore ent parm.
 bool idAI::PredictPath( const idEntity *ent, const idAAS *aas, const idVec3 &start, const idVec3 &velocity, int totalTime, int frameTime, int stopEvent, predictedPath_t &path, const idEntity *ignore ) {
 // RAVEN END
-	int i, j, step, numFrames, curFrameTime;
+	int i, j, step;
 	idVec3 delta, curStart, curEnd, curVelocity, lastEnd, stepUp, tmpStart;
 	idVec3 gravity, gravityDir, invGravityDir;
 	float maxStepHeight, minFloorCos;
@@ -1625,10 +1625,11 @@ bool idAI::PredictPath( const idEntity *ent, const idAAS *aas, const idVec3 &sta
 		return false;
 	}
 
-	numFrames = ( totalTime + frameTime - 1 ) / frameTime;
+	// Round up without adding two potentially large millisecond counts.
+	const int numFrames = 1 + ( totalTime - 1 ) / frameTime;
 	for ( i = 0; i < numFrames; i++ ) {
 
-		curFrameTime = ( i == numFrames - 1 ) ? ( totalTime - i * frameTime ) : frameTime;
+		const float curFrameTime = static_cast<float>( i == numFrames - 1 ? totalTime - i * frameTime : frameTime );
 
 		delta = curVelocity * curFrameTime * 0.001f;
 
