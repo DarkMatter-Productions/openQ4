@@ -1,11 +1,10 @@
 # Horde
 
-Horde is a co-operative multiplayer mode. Everyone plays on the Marine side
-against waves of Quake 4's Strogg that the server sends in. Clear every wave
-to win the run. The run is lost when every fighter is out of lives.
+In Horde, you fight waves of Strogg as a Marine, alone or alongside friends
+and bots. Clear every wave to win. The run ends if everyone runs out of lives.
 
-Horde is new and still being finished (roadmap task MP-26). Expect rough
-edges, especially on maps it has not been tried on.
+Horde is playable in builds from the current source. It arrived after
+[0.15.0](release-status.md).
 
 ## Play
 
