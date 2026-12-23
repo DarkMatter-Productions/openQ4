@@ -1337,9 +1337,10 @@ idCVar r_showUpdates( "r_showUpdates", "0", CVAR_RENDERER | CVAR_BOOL, "report e
 idCVar r_showDemo( "r_showDemo", "0", CVAR_RENDERER | CVAR_BOOL, "report reads and writes to the demo file" );
 idCVar r_showDynamic( "r_showDynamic", "0", CVAR_RENDERER | CVAR_BOOL, "report stats on dynamic surface generation" );
 idCVar r_showLightScale( "r_showLightScale", "0", CVAR_RENDERER | CVAR_BOOL, "report the scale factor applied to drawing for overbrights" );
-idCVar
-	r_viewLightCount( "r_viewLightCount", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ROM,
-					  "main camera lights retained after portal, frustum and light-state culling; excludes subviews" );
+// Only the front end and console use this count. CVAR_RENDERER would make
+// its reset in BeginFrame wait for the previous frame to finish.
+idCVar r_viewLightCount( "r_viewLightCount", "0", CVAR_INTEGER | CVAR_ROM,
+	"main camera lights retained after portal, frustum and light-state culling; excludes subviews" );
 idCVar r_showDefs( "r_showDefs", "0", CVAR_RENDERER | CVAR_BOOL, "report the number of modeDefs and lightDefs in view" );
 idCVar r_showTrace( "r_showTrace", "0", CVAR_RENDERER | CVAR_INTEGER, "show the intersection of an eye trace with the world", idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_showIntensity( "r_showIntensity", "0", CVAR_RENDERER | CVAR_BOOL, "draw the screen colors based on intensity, red = 0, green = 128, blue = 255" );
