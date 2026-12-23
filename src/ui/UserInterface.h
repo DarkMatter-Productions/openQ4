@@ -4,6 +4,9 @@
 #ifndef __USERINTERFACE_H__
 #define __USERINTERFACE_H__
 
+// Publish the last completed presentation to the SDK debug HUD.
+void UI_RecordDebugHudFrame( );
+
 struct wrapInfo_t {
 	int lastWhitespace;
 	int maxIndex;

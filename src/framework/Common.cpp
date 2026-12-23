@@ -8194,9 +8194,9 @@ void idCommonLocal::Frame( void ) {
 			int		com_frameMsec = nowTime - lastTime;
 			lastTime = nowTime;
 			Printf( "frame:%i all:%3i gfr:%3i rf:%3i bk:%3i\n", com_frameNumber, com_frameMsec, time_gameFrame, time_frontend, time_backend );
-			time_gameFrame = 0;
-			time_gameDraw = 0;
-		}	
+		}
+		time_gameFrame = 0;
+		time_gameDraw  = 0;
 
 		com_frameNumber++;
 

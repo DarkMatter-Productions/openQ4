@@ -58,6 +58,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../imagetools/ImageTools.h"
 #include "../ui/RetainedUI.h"
 #include "../ui/SettingsService.h"
+#include "../ui/UserInterface.h"
 #include "../ui/UserInterfaceManaged.h"
 #include "../ui/UserInterfaceRetained.h"
 #include "../sound/SoundCapture.h"
@@ -11687,12 +11688,19 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 	vrSystem->DrawMenuPointer();
 
 	settingsFrame.Submitting();
+	const bool recordHud = !outOfSequence && mapSpawned && cvarSystem->GetCVarInteger( "g_showDebugHud" ) > 0;
+	if ( recordHud ) {
+		renderSystem->SetDebugHudTimings( time_gameFrame, framePacingStats.lastWaitMsec );
+	}
 	if ( com_speeds.GetBool() ) {
 		renderSystem->EndFrame( &time_frontend, &time_backend );
 	} else {
 		renderSystem->EndFrame( NULL, NULL );
 	}
 	settingsFrame.Presented();
+	if ( recordHud ) {
+		UI_RecordDebugHudFrame( );
+	}
 	RetainedUI_FrameSubmitted();
 	LoadingPresentation_Presented( presentStart, LoadingPresentation_Now() );
 	vrSystem->EndFrame();

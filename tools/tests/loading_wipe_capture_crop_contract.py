@@ -50,6 +50,10 @@ struct idStr {
     }
 };
 struct {
+    int GetCVarInteger(const char *name)const{
+        Check(idStr::Icmp(name,"g_showDebugHud")==0,"debug HUD lookup");
+        return 1;
+    }
     bool GetCVarBool(const char *name)const{
         return idStr::Icmp(name,"ui_retained")==0 ? retainedEnabled : reducedMotion;
     }
@@ -67,6 +71,8 @@ int com_editors=0;
 bool Sys_IsWindowVisible(){return true;}
 void Sys_GrabMouseCursor(bool){}
 void RetainedUI_FrameSubmitted(){}
+int time_gameFrame=0;
+void UI_RecordDebugHudFrame(){Check(false,"loading frames must not sample the debug HUD");}
 // No video recording runs: VideoCapture.cpp's present hooks return at once while idle.
 void VideoCapture_BeforePresent(){}
 void VideoCapture_AfterPresent(){}
@@ -101,12 +107,15 @@ struct Renderer {
     void SetLoadingScreenSwapIntervalBypass(bool){}
     void BeginFrame(int,int){crops=0;++frames;}
     void EndFrame(int*,int*){}
+    void SetDebugHudTimings(int,int){Check(false,"loading frames must not publish HUD timings");}
     void CropRenderSize(int,int,bool=false,bool=false){++crops;}
     void UnCrop(){if(crops<1)throw CropDrop{};--crops;}
     void CaptureRenderToImage(const char*);
 } rendererValue,*renderSystem=&rendererValue;
 struct idSessionLocal {
     bool insideExecuteMapChange=true,insidePacifierUpdate=false,insideUpdateScreen=false,startupLoadingHandoff=false;
+    bool mapSpawned=false;
+    struct {int lastWaitMsec=0;} framePacingStats;
     int lastPacifierTime=0,bytesNeededForMapLoad=100;
     openq4::LoadingFramePacer loadingFramePacer;
     bool loadingAssetQueueActive=false;

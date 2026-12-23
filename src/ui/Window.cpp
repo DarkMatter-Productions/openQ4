@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RetainedHud.h"
 #include "LegacyGuiLayout.h"
 #include "AudioGraph.h"
+#include "GraphWindow.h"
 #include "../framework/Session.h"
 #include "../framework/SaveGameReleases.h"
 #include "../idlib/SaveCodec.h"
@@ -3811,7 +3812,25 @@ bool idWindow::Parse( idParser *src, bool rebuild) {
 					drawWindows.Append(dwt);
 				}
 			}
-		} 
+		} else if ( token == "graphDef" ) {
+			idGraphWindow *win = new idGraphWindow( dc, gui );
+			SaveExpressionParseState( );
+			const bool parsed = win->Parse( src, rebuild );
+			RestoreExpressionParseState( );
+			if ( !parsed ) {
+				delete win;
+				return false;
+			}
+			if ( !win->IsDefinitionValid( ) ) {
+				delete win;
+			} else {
+				AddChild( win );
+				win->SetParent( this );
+				dwt.simp = NULL;
+				dwt.win = win;
+				drawWindows.Append( dwt );
+			}
+		}
 		else if ( token == "editDef" ) {
 			idEditWindow *win = new idEditWindow(dc, gui);
 		  	SaveExpressionParseState();

@@ -196,7 +196,10 @@ struct Cvars {
     bool GetCVarBool(const char* key) const { Check(std::string(key)=="ui_retainedTrace","trace lookup only");return trace; }
     // FPS-05: the MSAA row's clamp status reads the request and the drawn count.
     int samples=4;const char* drawn="";
-    int GetCVarInteger(const char* key) const { Check(std::string(key)=="r_multiSamples","sample request lookup only");return samples; }
+    int GetCVarInteger(const char* key) const {
+        if(std::string(key)=="g_showDebugHud")return 1;
+        Check(std::string(key)=="r_multiSamples","sample request lookup only");return samples;
+    }
     const char* GetCVarString(const char* key) const { Check(std::string(key)=="r_multiSamplesEffective","drawn sample lookup only");return drawn; }
     int GetModifiedFlags() const { return flags; }
     void ClearModifiedFlags(int value) { flags&=~value;++clears; }
@@ -315,12 +318,17 @@ public:
 // synchronous renderer. No window, GPU or input APIs are used by these doubles.
 static std::function<void()> beginHook, drawHook, endHook;
 static int completedFrames=0;
+static int time_gameFrame=7,hudTimings=0,hudFrames=0;
+static void UI_RecordDebugHudFrame(){++hudFrames;}
 struct FrameRenderer {
     int GetScreenWidth()const{return 1280;}
     int GetScreenHeight()const{return 720;}
     void SetLoadingScreenSwapIntervalBypass(bool){}
     void BeginFrame(int,int){if(beginHook)beginHook();}
     void EndFrame(int*,int*){if(endHook)endHook();}
+    void SetDebugHudTimings(int game,int wait){
+        Check(game==time_gameFrame && wait==3,"HUD receives game and wait times");++hudTimings;
+    }
 } frameRenderer,*renderSystem=&frameRenderer;
 struct Speeds {bool value=false;bool GetBool()const{return value;}} com_speeds;
 static int com_editors=0;
@@ -339,6 +347,8 @@ struct FrameVRSystem {
 } frameVRSystem,*vrSystem=&frameVRSystem;
 struct idSessionLocal {
     bool insideUpdateScreen=false,insideExecuteMapChange=false;
+    bool mapSpawned=false;
+    struct {int lastWaitMsec=3;} framePacingStats;
     int time_frontend=0,time_backend=0;
     bool IsDedicatedServer() const{return false;}
     void Draw(){if(drawHook)drawHook();}
@@ -751,12 +761,16 @@ static std::string AwaitDisplay(std::uint64_t owner,const char* operation="apply
 }
 static void Presented(std::uint64_t owner,const std::string& request) {
     idSessionLocal screen;
+    hudTimings=hudFrames=0;
     drawHook=[&]{UI_SettingsOwnerDrawn(owner,request);};
     endHook=[] {++deviceData.observation.submitted;++deviceData.observation.presented;};
     screen.UpdateScreen();UI_SettingsFrame(false);
     Expect(owner,"canConfirm",false);
+    Check(hudTimings==0 && hudFrames==0,"no HUD sample without a map");
     // A second receipt must not move the first acknowledged counter threshold.
+    screen.mapSpawned=true;
     screen.UpdateScreen();
+    Check(hudTimings==1 && hudFrames==1,"one HUD sample per in-game presentation");
     UI_SettingsFrame(false);
     Expect(owner,"phase",static_cast<double>(SettingsPhase::Confirming));Expect(owner,"canConfirm",true);
     Check(std::get<double>(Read(owner).at("settings.remaining"))>0,"countdown starts after exact owner frame receipt and one conservative later present");
