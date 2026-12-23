@@ -78,7 +78,7 @@ struct rvMarker;
 // RAVEN END
 
 
-#define MAX_REACH_PER_AREA			256
+#define MAX_REACH_PER_AREA			65535
 #define MAX_AAS_TREE_DEPTH			128
 
 #define MAX_AAS_BOUNDING_BOXES		4
@@ -114,13 +114,13 @@ public:
 	virtual ~idReachability( void ) = default;
 public:
 	int							travelType;			// type of travel required to get to the area
-	short						toAreaNum;			// number of the reachable area
-	short						fromAreaNum;		// number of area the reachability starts
+	int							toAreaNum;			// number of the reachable area
+	int							fromAreaNum;		// number of area the reachability starts
 	idVec3						start;				// start point of inter area movement
 	idVec3						end;				// end point of inter area movement
 	int							edgeNum;			// edge crossed by this reachability
 	unsigned short				travelTime;			// travel time of the inter area movement
-	byte						number;				// reachability number within the fromAreaNum (must be < 256)
+	unsigned short				number;				// reachability number within the fromAreaNum
 	byte						disableCount;		// number of times this reachability has been disabled
 	idReachability *			next;				// next reachability in list
 	idReachability *			rev_next;			// next reachability in reversed list
@@ -166,11 +166,11 @@ typedef struct aasEdge_s {
 
 // area boundary face
 typedef struct aasFace_s {
-	unsigned short				planeNum;			// number of the plane this face is on
+	int							planeNum;			// number of the plane this face is on
 	unsigned short				flags;				// face flags
 	int							numEdges;			// number of edges in the boundary of the face
 	int							firstEdge;			// first edge in the edge index
-	short						areas[2];			// area at the front and back of this face
+	int							areas[ 2 ];			// area at the front and back of this face
 } aasFace_t;
 
 // area with a boundary of faces
@@ -182,16 +182,16 @@ typedef struct aasArea_s {
 	float						ceiling;			// top of the area
 	unsigned short				flags;				// several area flags
 	unsigned short				contents;			// contents of the area
-	short						cluster;			// cluster the area belongs to, if negative it's a portal
-	short						clusterAreaNum;		// number of the area in the cluster
+	int							cluster;			// cluster the area belongs to, if negative it's a portal
+	int							clusterAreaNum;		// number of the area in the cluster
 	int							travelFlags;		// travel flags for traveling through this area
 	idReachability *			reach;				// reachabilities that start from this area
 	idReachability *			rev_reach;			// reachabilities that lead to this area
 
 	// RAVEN BEGIN
 	// cdr: AASTactical
-	unsigned short				numFeatures;		// number of features in this area
-	unsigned short				firstFeature;		// first feature in the feature index within this area
+	int numFeatures;  // number of features in this area
+	int firstFeature; // first feature in the feature index within this area
 
 	// cdr: Obstacle Avoidance
 	rvMarker*					firstMarker;		// first obstacle avoidance threat in this area (0 if none)
@@ -200,15 +200,15 @@ typedef struct aasArea_s {
 
 // nodes of the bsp tree
 typedef struct aasNode_s {
-	unsigned short				planeNum;			// number of the plane that splits the subspace at this node
+	int							planeNum;			// number of the plane that splits the subspace at this node
 	int							children[2];		// child nodes, zero is solid, negative is -(area number)
 } aasNode_t;
 
 // cluster portal
 typedef struct aasPortal_s {
-	short						areaNum;			// number of the area that is the actual portal
-	short						clusters[2];		// number of cluster at the front and back of the portal
-	short						clusterAreaNum[2];	// number of this portal area in the front and back cluster
+	int							areaNum;			 // number of the area that is the actual portal
+	int							clusters[ 2 ];		 // number of cluster at the front and back of the portal
+	int							clusterAreaNum[ 2 ]; // number of this portal area in the front and back cluster
 	unsigned short				maxAreaTravelTime;	// maximum travel time through the portal area
 } aasPortal_t;
 

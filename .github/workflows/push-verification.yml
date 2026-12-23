@@ -128,6 +128,7 @@ jobs:
             tools/validation/stock_asset_baseline.py \
             tools/tests/renderer_validation_matrix.py \
             tools/tests/aas_compiler_contract.py \
+            tools/tests/aas_routing_capacity.py \
             tools/tests/stock_aas_availability.py \
             tools/tests/aas_settings_contract.py \
             tools/tests/chat_gameplay_smoke.py \
@@ -869,6 +870,7 @@ jobs:
           python tools/tests/renderer_selection_startup.py
           python tools/tests/ui_rendering_settings.py
           python tools/tests/aas_compiler_contract.py
+          python tools/tests/aas_routing_capacity.py
           python tools/tests/stock_aas_availability.py
           python tools/tests/aas_settings_contract.py
           python tools/tests/chat_history.py

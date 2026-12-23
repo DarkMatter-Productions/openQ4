@@ -128,19 +128,29 @@ int main( int argc, char ** ) {
 	Check( sensor.mFeatures.Num() == 0, "search without an owner retained stale features" );
 	if ( argc > 1 ) { return failures ? 1 : 0; }
 
-	// Real area numbers can exceed the former 32000-bit fixed bitmap.
-	sensor.mOwner = &owner; aas.ownerArea = 40000;
-	aas.file.areas.clear(); aas.file.areas.resize( 40002 );
-	aas.file.areas[40000].reach = &reaches[0];
-	reaches[0].toAreaNum = 40001; reaches[0].next = &reaches[1];
-	reaches[1].toAreaNum = -1; reaches[1].next = &reaches[2];
-	reaches[2].toAreaNum = 40002; reaches[2].next = nullptr;
-	aas.file.areas[40001].numFeatures = 1;
-	sensor.seen.clear(); sensor.Search();
-	Check( sensor.seen == std::vector<int>({2}), "large-map feature search or invalid-edge handling" );
-	for ( int invalid : { 0, -1, 40002 } ) {
-		aas.ownerArea = invalid; sensor.seen.clear(); sensor.Search();
-		Check( sensor.mFeatures.Num() == 0 && sensor.seen.empty(), "invalid owner area must not be searched" );
+	// Exercise both sides of the old signed boundary and the high area of a large map.
+	sensor.mOwner = &owner;
+	for ( int destination : { 32767, 32768, 54796 } ) {
+		aas.ownerArea = destination - 1;
+		aas.file.areas.clear( );
+		aas.file.areas.resize( destination + 1 );
+		aas.file.areas[ aas.ownerArea ].reach	  = &reaches[ 0 ];
+		reaches[ 0 ].toAreaNum					  = destination;
+		reaches[ 0 ].next						  = &reaches[ 1 ];
+		reaches[ 1 ].toAreaNum					  = -1;
+		reaches[ 1 ].next						  = &reaches[ 2 ];
+		reaches[ 2 ].toAreaNum					  = destination + 1;
+		reaches[ 2 ].next						  = nullptr;
+		aas.file.areas[ destination ].numFeatures = 1;
+		sensor.seen.clear( );
+		sensor.Search( );
+		Check( sensor.seen.size( ) == 1 && sensor.seen[ 0 ] == 2, "large-map feature search or invalid edge" );
+		for ( int invalid : { 0, -1, destination + 1 } ) {
+			aas.ownerArea = invalid;
+			sensor.seen.clear( );
+			sensor.Search( );
+			Check( sensor.seen.empty( ) && sensor.mFeatures.Num( ) == 0, "invalid owner area must not be searched" );
+		}
 	}
 	// Reusing the static workspace for a smaller map must reset its bounds.
 	aas.file.areas.resize( 2 ); aas.ownerArea = 1;
