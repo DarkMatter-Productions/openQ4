@@ -1665,6 +1665,16 @@ void R_RenderView( viewDef_t *parms ) {
 	// the lights that remain share the projected shadow atlas: size their tiles
 	// so they all fit, before anything reads a tile size
 	R_ShadowMapAssignAtlasTiles( tr.viewDef );
+	if ( parms == tr.primaryView && !parms->isSubview && parms->renderWorld != NULL &&
+		 tr.tiledViewport[ 0 ] == 0 ) {
+		// Count the retained camera list, not the accumulated frame counter:
+		// mirrors and remote cameras must not inflate the on-screen value.
+		int lightCount = 0;
+		for ( const viewLight_t *light = parms->viewLights; light != NULL; light = light->next ) {
+			++lightCount;
+		}
+		r_viewLightCount.SetInteger( lightCount );
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildPruneMsec = now - viewBuildLastMark;

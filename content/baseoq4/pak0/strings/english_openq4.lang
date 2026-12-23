@@ -2835,4 +2835,5 @@
 	"#str_234366"	"Makes wet blood decals reflect light with specular sheen and meniscus edge relief while matte scorch and grime dull glare and reflections underneath. Takes effect at once."
 	"#str_234367"	"Skip Startup Logos"
 	"#str_234368"	"Go straight to the main menu when you start the game."
+	"#str_234369"	"lights: %d"
 }

@@ -2835,4 +2835,5 @@
 	"#str_234366"	"Faz respingos de sangue molhado refletirem luz com brilho especular e relevo nas bordas, enquanto queimaduras e sujeira opacas reduzem brilhos e reflexos abaixo. Entra em vigor imediatamente."
 	"#str_234367"	"Pular logos iniciais"
 	"#str_234368"	"Ir direto ao menu principal ao iniciar o jogo."
+	"#str_234369"	"luzes: %d"
 }

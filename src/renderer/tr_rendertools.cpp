@@ -946,6 +946,74 @@ static void RB_AppendViewLightDebugVisual( const viewLight_t *vLight, bool affec
 	rb_viewLightDebugVisuals.Append( visual );
 }
 
+// Unlike the interval-based report overlay, walk this frame's submitted lights.
+// The origin can be occluded while the light still affects visible receivers.
+static void RB_ShowLightOrigins( void ) {
+	const int mode = r_showLightOrigins.GetInteger( );
+	if ( mode <= 0 || backEnd.viewDef == NULL || backEnd.viewDef != R_SubmittedPrimaryView( ) ||
+		 backEnd.viewDef->viewEntitys == NULL || tr.tiledViewport[ 0 ] != 0 ) {
+		return;
+	}
+	const viewDef_t *view		 = backEnd.viewDef;
+	const idMat3	&axis		 = view->renderView.viewaxis;
+	const int		 height		 = Max( 1, view->viewport.y2 - view->viewport.y1 + 1 );
+	const float		 projectionY = idMath::Fabs( view->projectionMatrix[ 5 ] );
+	if ( projectionY <= 0.0f ) {
+		return;
+	}
+
+	RB_SimpleWorldSetup( );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	RB_BindNullDebugImage( );
+	glDisable( GL_STENCIL_TEST );
+	glDisable( GL_DEPTH_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHMASK );
+
+	for ( const viewLight_t *vLight = view->viewLights; vLight != NULL; vLight = vLight->next ) {
+		const idRenderLightLocal *light = vLight->lightDef;
+		if ( light == NULL ) {
+			continue;
+		}
+		const idVec3 &origin = light->globalLightOrigin;
+		const float	  depth	 = ( origin - view->renderView.vieworg ) * axis[ 0 ];
+		if ( depth <= 1.0f ) {
+			continue;
+		}
+		// Screen-sized billboards also work through the Vulkan debug-tool bridge.
+		const float	 unitsPerPixel = 2.0f * depth / ( projectionY * height );
+		const idVec4 color		   = RB_ViewLightDebugColor( &light->parms );
+		for ( int pass = 0; pass < 2; ++pass ) {
+			const float	 size  = unitsPerPixel * ( pass == 0 ? 4.0f : 2.5f );
+			const idVec3 right = axis[ 1 ] * size;
+			const idVec3 up	   = axis[ 2 ] * size;
+			if ( pass == 0 ) {
+				glColor4f( 0, 0, 0, 1 );
+			} else {
+				glColor4fv( color.ToFloatPtr( ) );
+			}
+			glBegin( GL_TRIANGLE_FAN );
+			glVertex3fv( ( origin + up ).ToFloatPtr( ) );
+			glVertex3fv( ( origin + right ).ToFloatPtr( ) );
+			glVertex3fv( ( origin - up ).ToFloatPtr( ) );
+			glVertex3fv( ( origin - right ).ToFloatPtr( ) );
+			glEnd( );
+		}
+		if ( mode >= 2 ) {
+			const int interactions = RB_CountDebugDrawSurfChain( vLight->localInteractions ) +
+									 RB_CountDebugDrawSurfChain( vLight->globalInteractions ) +
+									 RB_CountDebugDrawSurfChain( vLight->translucentInteractions );
+			const int shadows	   = RB_CountDebugDrawSurfChain( vLight->localShadows ) +
+									 RB_CountDebugDrawSurfChain( vLight->globalShadows );
+			RB_DrawText( va( "%d i:%d s:%d", light->index, interactions, shadows ),
+						 origin + axis[ 2 ] * ( unitsPerPixel * 7.0f ), unitsPerPixel * 0.4f, color, axis, 1 );
+		}
+	}
+	glEnable( GL_DEPTH_TEST );
+	GL_State( GLS_DEFAULT );
+	GL_Cull( CT_FRONT_SIDED );
+}
+
 static const char *RB_ViewLightDebugTypeName( const viewLight_t *vLight ) {
 	if ( vLight == NULL || vLight->lightShader == NULL ) {
 		return "<null>";
@@ -3303,6 +3371,7 @@ void RB_RenderDebugTools( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	RB_ShowLights();
 	RB_ReportViewLights();
 	RB_DrawCachedViewLightDebugVisuals();
+	RB_ShowLightOrigins( );
 	RB_ShowLightGrid();
 	RB_ShowTextureVectors( drawSurfs, numDrawSurfs );
 	RB_ShowDominantTris( drawSurfs, numDrawSurfs );

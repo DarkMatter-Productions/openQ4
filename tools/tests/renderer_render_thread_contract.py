@@ -241,6 +241,11 @@ def check_vulkan() -> None:
                       "CVar_AssignString(", "renderer settings retire their reader before mutation")
     require(function_body(read(RENDERER / "RendererGLModule.cpp"), "static void RGM_SyncConfiguration("),
             'R_RenderThread_Sync( "renderer configuration" );', "module configuration barrier")
+    # BeginFrame resets the count while Vulkan can still be drawing the previous frame.
+    init = read(RENDERER / "RenderSystem_init.cpp")
+    counter = re.search(r'"r_viewLightCount"\s*,\s*"0"\s*,\s*([^,]+),', init)
+    if not counter or "CVAR_ROM" not in counter[1] or "CVAR_RENDERER" in counter[1]:
+        raise AssertionError("The read-only light count must not trigger a renderer configuration sync")
     require(read(RENDERER / "RenderModuleAPI.h"), "(*SyncConfiguration)(void)", "configuration export")
     local = read(RENDERER / "tr_local.h")
     require(local, "ID_INLINE void	R_RenderThread_Sync( const char * ) {}", "other modules run the backend inline")
