@@ -1636,7 +1636,13 @@ void idAsyncServer::SendUserInfoBroadcast( int userInfoNum, const idDict &info, 
 		return;
 	}
 
+	const bool connected = clients[ userInfoNum ].clientState > SCS_ZOMBIE;
 	gameInfo = game->SetUserInfo( userInfoNum, info, false );
+	// Validation may disconnect the sender. Never broadcast the rejected
+	// dictionary or install it as the delta base for the next occupant.
+	if ( connected && clients[ userInfoNum ].clientState <= SCS_ZOMBIE ) {
+		return;
+	}
 	if ( gameInfo ) {
 		gameModifiedInfo = true;
 	} else {
