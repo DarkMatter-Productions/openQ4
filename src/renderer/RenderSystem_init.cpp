@@ -3053,6 +3053,71 @@ R_TestVideo_f
 Plays the cinematic file in a testImage
 =============
 */
+static bool R_RoQTestCount( const char *text, int maximum, int &value ) {
+	value = 0;
+	for ( ; *text; ++text ) {
+		if ( *text < '0' || *text > '9' ) {
+			return false;
+		}
+		value = value * 10 + ( *text - '0' );
+		if ( value > maximum ) {
+			return false;
+		}
+	}
+	return value > 0;
+}
+
+static void R_RoQHoldSelfTest_f( const idCmdArgs &args ) {
+	const bool truncated = args.Argc( ) == 6 && !idStr::Icmp( args.Argv( 5 ), "truncated" );
+	if ( args.Argc( ) != 5 && !truncated ) {
+		common->Printf( "rendererRoQHoldSelfTest <material> <video> <end-ms> <frames> [truncated]\n" );
+		return;
+	}
+	int endTime;
+	int frames;
+	const idMaterial *material = declManager->FindMaterial( args.Argv( 1 ), false );
+	if ( material == NULL || material->GetNumStages( ) != 1 || !R_RoQTestCount( args.Argv( 3 ), 600000, endTime ) ||
+		 !R_RoQTestCount( args.Argv( 4 ), 72000, frames ) || frames < 2 ) {
+		common->Warning( "RoQ hold self-test has invalid inputs" );
+		return;
+	}
+	idCinematic *held = material->GetStage( 0 )->texture.cinematic;
+	if ( held == NULL ) {
+		common->Warning( "RoQ hold self-test material has no cinematic" );
+		return;
+	}
+	R_RenderThread_Sync( "RoQ hold self-test" );
+	held->ResetTime( 0 );
+	const cinData_t first	 = held->ImageForTime( 0 );
+	const cinData_t last	 = held->ImageForTime( endTime );
+	const cinData_t repeated = held->ImageForTime( endTime + 1000 );
+	if ( truncated ) {
+		if ( first.image == NULL || last.frameSerial - first.frameSerial != frames - 1 || repeated.image != NULL ) {
+			common->Warning( "RoQ short-read self-test failed" );
+		} else {
+			common->Printf( "RoQ short-read self-test passed (%d decoded frames, no retained image)\n", frames );
+		}
+		return;
+	}
+	held->ResetTime( 0 );
+	const cinData_t restarted	= held->ImageForTime( 0 );
+	idCinematic	   *ordinary	= idCinematic::Alloc( );
+	const bool		initialized = ordinary->InitFromFile( args.Argv( 2 ), false );
+	ordinary->ResetTime( 0 );
+	ordinary->ImageForTime( endTime );
+	const cinData_t ordinaryAfterEnd = ordinary->ImageForTime( endTime + 1000 );
+	delete ordinary;
+	if ( first.image == NULL || last.image == NULL || last.frameSerial - first.frameSerial != frames - 1 ||
+		 repeated.image != last.image || repeated.frameSerial != last.frameSerial || restarted.image == NULL ||
+		 restarted.frameSerial <= last.frameSerial || !initialized || ordinaryAfterEnd.image != NULL ) {
+		common->Warning( "RoQ hold self-test failed (frame serials %d %d %d %d)", first.frameSerial, last.frameSerial,
+						 repeated.frameSerial, restarted.frameSerial );
+		return;
+	}
+	common->Printf( "RoQ hold self-test passed (%d decoded frames, final frame retained and playback restarted)\n",
+					frames );
+}
+
 void R_TestVideo_f( const idCmdArgs &args ) {
 	if ( tr.testVideo ) {
 		delete tr.testVideo;
@@ -7320,6 +7385,8 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "modulateLights", R_ModulateLights_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "modifies shader parms on all lights" );
 	cmdSystem->AddCommand( "testImage", R_TestImage_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given image centered on screen", idCmdSystem::ArgCompletion_ImageName );
 	cmdSystem->AddCommand( "testVideo", R_TestVideo_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given cinematic", idCmdSystem::ArgCompletion_VideoName );
+	cmdSystem->AddCommand( "rendererRoQHoldSelfTest", R_RoQHoldSelfTest_f, CMD_FL_RENDERER,
+						   "verify native RoQ frame hold and restart" );
 	cmdSystem->AddCommand( "reportSurfaceAreas", R_ReportSurfaceAreas_f, CMD_FL_RENDERER, "lists all used materials sorted by surface area" );
 	cmdSystem->AddCommand( "reportImageDuplication", R_ReportImageDuplication_f, CMD_FL_RENDERER, "checks all referenced images for duplications" );
 	cmdSystem->AddCommand( "reportShaderPrograms", R_ReportShaderPrograms_f, CMD_FL_RENDERER, "shows ARB plus material/shadow GLSL shader program status" );

@@ -53,9 +53,16 @@ public:
 	virtual cinData_t		ImageForTime(int milliseconds);
 	virtual int				AnimationLength();
 	virtual void			Close();
-	virtual void			ResetTime(int time);
+	virtual void ResetTime( int time );
+
+	void SetHoldAtEnd( bool hold ) override {
+		holdAtEnd = hold;
+	}
 
 private:
+	bool					holdAtEnd		 = false;
+	bool					heldFrame		 = false;
+	bool					reachedStreamEnd = false;
 	ptrdiff_t				mcomp[256];
 	byte** qStatus[2];
 	idStr					fileName;
@@ -326,8 +333,9 @@ bool idCinematicLocal::InitFromFile(const char* qpath, bool amilooping) {
 
 	Close();
 
+	holdAtEnd		= false;
 	inMemory = 0;
-	animationLength = 100000;
+	animationLength = 0;
 
 	if (strstr(qpath, "/") == NULL && strstr(qpath, "\\") == NULL) {
 		fileName = "video/";
@@ -344,6 +352,10 @@ bool idCinematicLocal::InitFromFile(const char* qpath, bool amilooping) {
 	}
 
 	ROQSize = iFile->Length();
+	if ( ROQSize < 16 || iFile->Read( file, 16 ) != 16 ) {
+		Close( );
+		return false;
+	}
 
 	looping = amilooping;
 
@@ -352,11 +364,6 @@ bool idCinematicLocal::InitFromFile(const char* qpath, bool amilooping) {
 	samplesPerPixel = 4;
 	startTime = 0;	//Sys_Milliseconds();
 	buf = NULL;
-
-	if (ROQSize < 16 || iFile->Read(file, 16) != 16) {
-		RoQShutdown();
-		return false;
-	}
 
 	RoQID = (unsigned short)(file[0]) + (unsigned short)(file[1]) * 256;
 
@@ -370,7 +377,11 @@ bool idCinematicLocal::InitFromFile(const char* qpath, bool amilooping) {
 	if (RoQID == ROQ_FILE) {
 		RoQ_init();
 		status = FMV_PLAY;
-		ImageForTime(0);
+		if ( ImageForTime( 0 ).image == NULL ) {
+			Close( );
+			return false;
+		}
+		animationLength = 100000;
 		status = (looping) ? FMV_PLAY : FMV_IDLE;
 		return true;
 	}
@@ -391,6 +402,8 @@ void idCinematicLocal::Close() {
 	}
 	imageCapacity = 0;
 	buf = NULL;
+	heldFrame		 = false;
+	reachedStreamEnd = false;
 	status = FMV_EOF;
 	RoQShutdown();
 }
@@ -411,6 +424,14 @@ idCinematicLocal::ResetTime
 */
 void idCinematicLocal::ResetTime(int time) {
 	startTime = time;
+	if ( heldFrame ) {
+		heldFrame = false;
+		buf		  = NULL;
+		RoQReset( );
+		if ( status != FMV_LOOPED ) {
+			return;
+		}
+	}
 	status = FMV_PLAY;
 }
 
@@ -427,7 +448,14 @@ cinData_t idCinematicLocal::ImageForTime(int thisTime) {
 	}
 
 	memset(&cinData, 0, sizeof(cinData));
-
+	if ( heldFrame ) {
+		cinData.imageWidth	= CIN_WIDTH;
+		cinData.imageHeight = CIN_HEIGHT;
+		cinData.status		= FMV_IDLE;
+		cinData.image		= buf;
+		cinData.frameSerial = lastDecodeSerial;
+		return cinData;
+	}
 
 	if (status == FMV_EOF || status == FMV_IDLE) {
 		return cinData;
@@ -484,7 +512,7 @@ cinData_t idCinematicLocal::ImageForTime(int thisTime) {
 			startTime = thisTime;
 		}
 		else {
-			status = FMV_IDLE;
+			heldFrame = holdAtEnd && reachedStreamEnd && buf != NULL;
 			RoQShutdown();
 		}
 	}
@@ -1392,6 +1420,7 @@ idCinematicLocal::RoQReset
 ==============
 */
 void idCinematicLocal::RoQReset() {
+	reachedStreamEnd = false;
 
 	// the initial open may have failed, or Close()/RoQShutdown released the
 	// file while the object stayed alive; reopen or stay inert
@@ -1403,8 +1432,8 @@ void idCinematicLocal::RoQReset() {
 		}
 	}
 
-	iFile->Seek(0, FS_SEEK_SET);
-	if (iFile->Read(file, 16) != 16) {
+	if ( iFile->Seek( 0, FS_SEEK_SET ) != 0 || iFile->Read( file, 16 ) != 16 ) {
+		RoQShutdown( );
 		status = FMV_EOF;
 		return;
 	}
@@ -1561,21 +1590,13 @@ void idCinematicLocal::RoQInterrupt(void) {
 		status = FMV_EOF;
 		return;
 	}
-	const int bytesRead = iFile->Read(file, RoQFrameSize + 8);
-	if (RoQPlayed >= ROQSize) {
-		if (looping) {
-			RoQReset();
-		}
-		else {
-			status = FMV_EOF;
-		}
-		return;
-	}
-	if (bytesRead < static_cast<int>(RoQFrameSize)) {
+	const int bytesRead = iFile->Read( file, RoQFrameSize + 8 );
+	if ( RoQPlayed > ROQSize || bytesRead < int( RoQFrameSize ) ) {
 		status = FMV_EOF;
 		return;
 	}
-	const byte* const readEnd = file + bytesRead;
+	const byte *const readEnd	 = file + bytesRead;
+	const byte *const payloadEnd = file + RoQFrameSize;
 
 	framedata = file;
 	//
@@ -1655,17 +1676,19 @@ redump:
 	//
 	// read in next frame data
 	//
-	if (RoQPlayed >= ROQSize) {
-		if (looping) {
-			RoQReset();
-		}
-		else {
+	// A packet at the end of the file still owns an embedded chunk.
+	// Dispatch it before committing the last decoded image.
+	if ( !inMemory && RoQPlayed == ROQSize ) {
+		reachedStreamEnd = status != FMV_EOF;
+		if ( looping && reachedStreamEnd ) {
+			RoQReset( );
+		} else {
 			status = FMV_EOF;
 		}
 		return;
 	}
 
-	if (framedata + RoQFrameSize + 8 > readEnd) {
+	if ( readEnd - framedata < int( RoQFrameSize ) + 8 ) {
 		if (looping) {
 			RoQReset();
 		}
@@ -1676,6 +1699,10 @@ redump:
 	}
 
 	framedata += RoQFrameSize;
+	if ( file + bytesRead - framedata < 8 ) {
+		status = FMV_EOF;
+		return;
+	}
 	roq_id = framedata[0] + framedata[1] * 256;
 	RoQFrameSize = framedata[2] + framedata[3] * 256 + framedata[4] * 65536;
 	roq_flags = framedata[6] + framedata[7] * 256;
@@ -1693,7 +1720,7 @@ redump:
 	if (inMemory && (status != FMV_EOF)) {
 		inMemory = false;
 		framedata += 8;
-		if (RoQFrameSize > static_cast<unsigned int>(readEnd - framedata)) {
+		if ( framedata > payloadEnd || int( RoQFrameSize ) > payloadEnd - framedata ) {
 			status = FMV_EOF;
 			return;
 		}
@@ -1712,10 +1739,7 @@ redump:
 idCinematicLocal::RoQ_init
 ==============
 */
-void idCinematicLocal::RoQ_init(void) {
-
-	RoQPlayed = 24;
-
+void idCinematicLocal::RoQ_init( void ) {
 	/*	get frame rate */
 	roqFPS = file[6] + file[7] * 256;
 
@@ -1726,6 +1750,8 @@ void idCinematicLocal::RoQ_init(void) {
 	roq_id = file[8] + file[9] * 256;
 	RoQFrameSize = file[10] + file[11] * 256 + file[12] * 65536;
 	roq_flags = file[14] + file[15] * 256;
+	// The first chunk can be audio, so its size need not match QUAD_INFO.
+	RoQPlayed = 16 + RoQFrameSize;
 }
 
 /*
@@ -1733,10 +1759,7 @@ void idCinematicLocal::RoQ_init(void) {
 idCinematicLocal::RoQShutdown
 ==============
 */
-void idCinematicLocal::RoQShutdown(void) {
-	if (status == FMV_IDLE) {
-		return;
-	}
+void idCinematicLocal::RoQShutdown( void ) {
 	status = FMV_IDLE;
 
 	if (iFile) {
