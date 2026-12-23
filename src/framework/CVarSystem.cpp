@@ -1774,8 +1774,8 @@ void idCVarSystemLocal::Restart_f( const idCmdArgs &args ) {
 	for ( i = 0; i < localCVarSystem.cvars.Num(); i++ ) {
 		cvar = localCVarSystem.cvars[i];
 
-		// don't mess with rom values
-		if ( cvar->flags & ( CVAR_ROM | CVAR_INIT ) ) {
+		// A console restart must preserve settings explicitly marked for retention.
+		if ( cvar->flags & ( CVAR_ROM | CVAR_INIT | CVAR_NORESET ) ) {
 			continue;
 		}
 
