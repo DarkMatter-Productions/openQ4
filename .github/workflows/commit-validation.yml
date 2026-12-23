@@ -537,6 +537,7 @@ jobs:
             tools/tests/material_quality_reparse_contract.py \
             tools/tests/renderer_gl_window_view_contract.py \
             tools/tests/renderer_gl_shadow_caster_contract.py \
+            tools/tests/renderer_gl_pbr_portal.py \
             tools/tests/renderer_classic_gui_domain.py \
             tools/tests/renderer_classic_cinematic_post_domain.py \
             tools/tests/renderer_milestone_d_acceptance.py \
@@ -1190,6 +1191,7 @@ jobs:
           python tools/tests/material_quality_reparse_contract.py
           python tools/tests/renderer_gl_window_view_contract.py
           python tools/tests/renderer_gl_shadow_caster_contract.py
+          python tools/tests/renderer_gl_pbr_portal.py
           python tools/tests/renderer_classic_gui_domain.py
           python tools/tests/renderer_classic_cinematic_post_domain.py
           python tools/tests/renderer_classic_special_frame_domain.py

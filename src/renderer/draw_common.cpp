@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <functional>
 
 #include "tr_local.h"
+#include "LightGridPortal.h"
 #include "GaussianBlurCore.h"
 #include "VolumetricLighting.h"
 #include "draw_pbr.h"
@@ -15956,13 +15957,6 @@ static bool RB_LightGridUsesReceiverOnlySubmission( const int debugMode ) {
 		debugMode == 7;
 }
 
-struct rbLightGridPortalBlend_t {
-	const LightGrid *	neighborLightGrid;
-	idPlane				portalPlane;
-	idBounds			portalBounds;
-	float				blendDistance;
-};
-
 static bool RB_LightGridIsUsable( const LightGrid &candidate ) {
 	return candidate.IsUsable();
 }
@@ -16250,17 +16244,10 @@ bool RB_LightGridSurfaceModernRepresentable( const drawSurf_t *surf, const viewD
 	return blockReason == NULL;
 }
 
-bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef, const LightGrid *&grid ) {
-	grid = NULL;
-	if ( surf == NULL || surf->material == NULL || surf->space == NULL || surf->geo == NULL
-			|| viewDef == NULL || viewDef->renderWorld == NULL ) { return false; }
-	// The packet inventory is deliberately broader than the native receiver
-	// loop (it includes translucent albedo). Preserve that loop's exclusions.
-	if ( !RB_SurfaceCanReceiveLightGrid( surf ) ) { return true; }
-	if ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) { return false; }
-	if ( !RB_SurfaceHasLightGrid( surf, grid ) ) { return true; }
-	if ( RB_LightGridSurfaceNearBlendingPortal( surf, viewDef )
-			|| !viewDef->renderWorld->EnsureLightGridAreaImages( grid->area ) ) { return false; }
+static bool RB_PrepareLightGridImages( const LightGrid *grid, idRenderWorldLocal *world ) {
+	if ( !world->EnsureLightGridAreaImages( grid->area ) ) {
+		return false;
+	}
 	idImage *images[] = { grid->irradianceImage, grid->visibilityImage, grid->probeImage };
 	for ( int i = 0; i < 3; ++i ) {
 		if ( images[i] == NULL ) { return false; }
@@ -16278,6 +16265,51 @@ bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef
 		&& images[1]->GetOpts().width == images[0]->GetOpts().width
 		&& images[1]->GetOpts().height == images[0]->GetOpts().height
 		&& images[2]->GetOpts().width == cellsX && images[2]->GetOpts().height == cellsY;
+}
+
+bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef, const LightGrid *&grid ) {
+	grid = NULL;
+	if ( surf == NULL || surf->material == NULL || surf->space == NULL || surf->geo == NULL || viewDef == NULL ||
+		 viewDef->renderWorld == NULL ) {
+		return false;
+	}
+	// The packet inventory is deliberately broader than the native receiver
+	// loop (it includes translucent albedo). Preserve that loop's exclusions.
+	if ( !RB_SurfaceCanReceiveLightGrid( surf ) ) {
+		return true;
+	}
+	if ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) {
+		return false;
+	}
+	if ( !RB_SurfaceHasLightGrid( surf, grid ) ) {
+		return true;
+	}
+	return !RB_LightGridSurfaceNearBlendingPortal( surf, viewDef ) &&
+		   RB_PrepareLightGridImages( grid, viewDef->renderWorld );
+}
+
+static bool RB_SurfaceHasViewWeaponLightGrid( const drawSurf_t *surf, const LightGrid *&lightGrid );
+
+const LightGrid *RB_PrepareEnvironmentLightGrid( const drawSurf_t *surf, rbLightGridPortalBlend_t &blend ) {
+	const LightGrid *grid = NULL;
+	// A first-person weapon follows the camera's grid even when the muzzle
+	// crosses into another area. Its PBR pass already owns the depth hack.
+	if ( !backEnd.viewDef || !backEnd.viewDef->renderWorld ||
+		 ( !RB_SurfaceHasLightGrid( surf, grid ) && !RB_SurfaceHasViewWeaponLightGrid( surf, grid ) ) ||
+		 !RB_PrepareLightGridImages( grid, backEnd.viewDef->renderWorld ) ) {
+		return NULL;
+	}
+
+	// A portal can overlap the bounds of an entire merged wall or floor.
+	// Keep its own probes even when the neighboring atlas is unavailable.
+	if ( RB_SurfaceHasLightGridPortalBlend( surf, blend ) &&
+		 ( blend.neighborLightGrid == grid ||
+		   !RB_PrepareLightGridImages( blend.neighborLightGrid, backEnd.viewDef->renderWorld ) ) ) {
+		// The weapon can cross before the camera. The surface's neighbor
+		// is then the camera grid itself, which needs one full-weight draw.
+		blend.neighborLightGrid = NULL;
+	}
+	return grid;
 }
 
 static bool RB_SurfaceHasViewWeaponLightGrid( const drawSurf_t *surf, const LightGrid *&lightGrid ) {

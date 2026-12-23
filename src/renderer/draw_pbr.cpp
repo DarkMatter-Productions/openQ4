@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "tr_local.h"
+#include "LightGridPortal.h"
 #include "MaterialLightingHelpers.h"
 #include "draw_pbr.h"
 #include "PBRMath.h"
@@ -581,6 +582,7 @@ typedef struct {
 	GLint		modelMatrixRow[3];
 	GLint		probeHeader;
 	GLint		bakedGrid;
+	GLint		bakedPortal;
 	// direct-light contact shadows (REN-19) and analytical skin SSS (REN-22)
 	GLint		csLightView;
 	GLint		csProj;
@@ -786,6 +788,7 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 	program.modelMatrixRow[1] = glGetUniformLocationARB( object, "uModelMatrixRow1" );
 	program.modelMatrixRow[2] = glGetUniformLocationARB( object, "uModelMatrixRow2" );
 	program.probeHeader = glGetUniformLocationARB( object, "uProbeHeader[0]" );
+	program.bakedPortal		  = glGetUniformLocationARB( object, "uBakedPortal[0]" );
 	program.bakedGrid = glGetUniformLocationARB( object, "uBakedGrid[0]" );
 	program.csLightView = glGetUniformLocationARB( object, "uContactShadowLightView" );
 	program.csProj = glGetUniformLocationARB( object, "uContactShadowProj" );
@@ -938,7 +941,8 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"uniform vec3 uObjectToWorld0;\n"
 		"uniform vec3 uObjectToWorld1;\n"
 		"uniform vec3 uObjectToWorld2;\n"
-		"uniform vec4 uPBREnvironment;\n"	// intensity, diagnostic mode, atlas ready, analytic weight
+		"uniform vec4 uBakedPortal[3];\n" // plane, expanded bounds and signed blend radius
+		"uniform vec4 uPBREnvironment;\n" // intensity, diagnostic mode, atlas ready, analytic weight
 		"varying vec2 vBumpTexCoord;\n"
 		"varying vec2 vDiffuseTexCoord;\n"
 		"varying vec2 vSpecularTexCoord;\n"
@@ -1180,11 +1184,25 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		// irradiance and keeps the reflections (pbr_environment.glsl).
 		"	vec4 baked = ModernBakedIrradiance( vWorldPosition, n, true );\n"
 		"	if ( baked.x >= 0.0 ) {\n"
-		"		diffuse = ModernBakedClamp( ( 1.0 - fresnel ) * diffuseColor * baked.rgb * diffuseAO * vertexTint, baked.w );\n"
-		"		gl_FragColor = vec4( PBRDisplayOutput( diffuse + specular * uPBREnvironment.x * vertexTint ), alpha );\n"
+		"		diffuse = ModernBakedClamp( ( 1.0 - fresnel ) * diffuseColor * baked.rgb * diffuseAO * vertexTint, "
+		"baked.w );\n"
+		// Match lightgrid_indirect.fs. Split the whole additive environment
+		// contribution so reflections are counted exactly once at the seam.
+		"		float radius = uBakedPortal[1].w;\n"
+		"		float weight = 1.0;\n"
+		"		if ( radius != 0.0 ) {\n"
+		"			float planeDist = abs( dot( vec4( vWorldPosition, 1.0 ), uBakedPortal[0] ) );\n"
+		"			vec3 nearest = clamp( vWorldPosition, uBakedPortal[1].xyz, uBakedPortal[2].xyz );\n"
+		"			float neighbor = 0.5 * ( 1.0 - smoothstep( 0.0, abs( radius ), planeDist ) )\n"
+		"				* ( 1.0 - smoothstep( 0.0, abs( radius ), length( vWorldPosition - nearest ) ) );\n"
+		"			weight = radius > 0.0 ? neighbor : 1.0 - neighbor;\n"
+		"		}\n"
+		"		gl_FragColor = vec4( weight * PBRDisplayOutput( diffuse + specular * uPBREnvironment.x * vertexTint ), "
+		"alpha );\n"
 		"		return;\n"
 		"	}\n"
-		"	gl_FragColor = vec4( PBRDisplayOutput( ( diffuse + specular ) * uPBREnvironment.x * vertexTint ), alpha );\n"
+		"	gl_FragColor = vec4( PBRDisplayOutput( ( diffuse + specular ) * uPBREnvironment.x * vertexTint ), alpha "
+		");\n"
 		"}\n";
 	return glPBREnvironmentFragment.c_str();
 }
@@ -2079,17 +2097,6 @@ static bool RB_GLPBR_Illuminated( void ) {
 		&& ( r_pbrAnalyticEnvironment.GetBool() || RB_GLPBR_ProbeView( backEnd.viewDef ) != NULL );
 }
 
-static const LightGrid *RB_GLPBR_SurfaceGrid( const drawSurf_t *surf ) {
-	if ( !r_useLightGrid.GetBool() || r_skipDiffuse.GetBool() || r_pbrDebug.GetInteger() != 0 ) {
-		return NULL;
-	}
-	// The modern receiver contract: no grid (or a rejected one, such as a
-	// surface beside a blending portal or a depth-hacked weapon) leaves the
-	// environment diffuse, never the classic grid pass.
-	const LightGrid *grid = NULL;
-	return RB_PrepareModernLightGrid( surf, backEnd.viewDef, grid ) ? grid : NULL;
-}
-
 /*
 One draw of the environment program over the surface's ambient geometry: the
 environment term, a material diagnostic (diagnostic != 0) or, for a
@@ -2097,7 +2104,8 @@ translucent surface, its coverage alone. alphaScale > 0 composites through the
 authored coverage under the given blend; zero keeps the additive contract.
 */
 static void RB_GLPBR_EnvironmentPass( const drawSurf_t *surf, const pbrNativeMaterial_t &material, idDrawVert *ac,
-		int diagnostic, bool coverageOnly, float alphaScale, int stateBits, const LightGrid *grid = NULL ) {
+									  int diagnostic, bool coverageOnly, float alphaScale, int stateBits,
+									  const LightGrid *grid = NULL, const rbLightGridPortalBlend_t *blend = NULL ) {
 	const glPBRProgram_t &program = g_glPBREnvironment;
 	const bool diagnosticView = diagnostic != 0;
 	const bool lit = !diagnosticView && !coverageOnly;
@@ -2187,6 +2195,16 @@ static void RB_GLPBR_EnvironmentPass( const drawSurf_t *surf, const pbrNativeMat
 		RB_GLPBR_BindImage( GL_PBR_UNIT_BAKED_VISIBILITY, grid->visibilityImage );
 		RB_GLPBR_BindImage( GL_PBR_UNIT_BAKED_RELOCATION, grid->probeImage );
 	}
+	if ( program.bakedPortal >= 0 && grid != NULL ) {
+		float portal[ 3 ][ 4 ] = { };
+		if ( blend != NULL ) {
+			memcpy( portal[ 0 ], blend->portalPlane.ToFloatPtr( ), sizeof( portal[ 0 ] ) );
+			memcpy( portal[ 1 ], blend->portalBounds[ 0 ].ToFloatPtr( ), sizeof( float ) * 3 );
+			memcpy( portal[ 2 ], blend->portalBounds[ 1 ].ToFloatPtr( ), sizeof( float ) * 3 );
+			portal[ 1 ][ 3 ] = grid == blend->neighborLightGrid ? blend->blendDistance : -blend->blendDistance;
+		}
+		glUniform4fvARB( program.bakedPortal, 3, portal[ 0 ] );
+	}
 	if ( program.bakedGrid >= 0 ) {
 		// Program state persists: a draw without a grid disables it.
 		glUniform4fvARB( program.bakedGrid, 7, bakedGrid[0] );
@@ -2228,7 +2246,11 @@ void RB_GLPBR_DrawEnvironment( const drawSurf_t *surf ) {
 		return;
 	}
 	const bool illuminated = diagnostic == 0 && RB_GLPBR_Illuminated();
-	const LightGrid *grid = diagnostic == 0 ? RB_GLPBR_SurfaceGrid( surf ) : NULL;
+	rbLightGridPortalBlend_t		portal;
+	const LightGrid				   *grid  = diagnostic == 0 && r_useLightGrid.GetBool( ) && !r_skipDiffuse.GetBool( )
+												? RB_PrepareEnvironmentLightGrid( surf, portal )
+												: NULL;
+	const rbLightGridPortalBlend_t *blend = grid && portal.neighborLightGrid ? &portal : NULL;
 	if ( diagnostic == 0 && !illuminated && grid == NULL ) {
 		return;
 	}
@@ -2252,8 +2274,12 @@ void RB_GLPBR_DrawEnvironment( const drawSurf_t *surf ) {
 	if ( alphaToCoverage ) {
 		glDisable( GL_SAMPLE_ALPHA_TO_COVERAGE );
 	}
-	RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f,
-		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL, grid );
+	const int stateBits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
+	RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f, stateBits, grid, blend );
+	if ( blend ) {
+		RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f, stateBits, blend->neighborLightGrid,
+								  blend );
+	}
 	if ( alphaToCoverage ) {
 		glEnable( GL_SAMPLE_ALPHA_TO_COVERAGE );
 	}
