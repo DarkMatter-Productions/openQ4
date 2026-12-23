@@ -229,6 +229,7 @@ jobs:
             tools/tests/docs_link_integrity.py \
             tools/tests/dmap_render_geometry_lifecycle.py \
             tools/tests/dmap_vertex_sharing.py \
+            tools/tests/dmap_brush_seams.py \
             tools/tests/dmap_tjunction_slivers.py \
             tools/tests/dmap_optimizer_zero_area.py \
             tools/tests/dmap_patch_texture_groups.py \
@@ -928,6 +929,7 @@ jobs:
           python tools/tests/docs_link_integrity.py
           python tools/tests/dmap_render_geometry_lifecycle.py
           python tools/tests/dmap_vertex_sharing.py
+          python tools/tests/dmap_brush_seams.py --self-test
           python tools/tests/dmap_tjunction_slivers.py
           python tools/tests/dmap_optimizer_zero_area.py
           python tools/tests/dmap_patch_texture_groups.py

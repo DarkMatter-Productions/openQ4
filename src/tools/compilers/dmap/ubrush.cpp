@@ -228,6 +228,116 @@ bool BoundBrush (uBrush_t *brush) {
 	return true;
 }
 
+// A small error in the world-sized starting polygon becomes a wide gap
+// where shallow slopes meet. Round only after clipping the entire face.
+struct brushPoint_t {
+	double xyz[ 3 ];
+
+	double Distance( const idPlane &plane ) const {
+		return xyz[ 0 ] * plane[ 0 ] + xyz[ 1 ] * plane[ 1 ] + xyz[ 2 ] * plane[ 2 ] + plane[ 3 ];
+	}
+};
+
+static void BaseBrushFace( const idPlane &plane, idList<brushPoint_t> &points ) {
+	// Solve for the dominant coordinate to avoid division by a small normal
+	// component. The other axes span the full legal map extent.
+	int axis = 0;
+	for ( int i = 1; i < 3; ++i ) {
+		if ( idMath::Fabs( plane[ i ] ) > idMath::Fabs( plane[ axis ] ) ) {
+			axis = i;
+		}
+	}
+	points.SetNum( 0, false );
+	if ( plane[ axis ] == 0.0f ) {
+		return;
+	}
+	const int	 u		= ( axis + 1 ) % 3;
+	const int	 v		= ( axis + 2 ) % 3;
+	const double extent = plane[ axis ] > 0.0f ? MAX_WORLD_SIZE : -MAX_WORLD_SIZE;
+	for ( int i = 0; i < 4; ++i ) {
+		brushPoint_t point = { };
+		point.xyz[ u ]	   = i < 2 ? MAX_WORLD_SIZE : -MAX_WORLD_SIZE;
+		point.xyz[ v ]	   = ( i == 0 || i == 3 ) ? extent : -extent;
+		point.xyz[ axis ]  = -point.Distance( plane ) / plane[ axis ];
+		points.Append( point );
+	}
+}
+
+static void ClipBrushFace( const idPlane &plane, idList<brushPoint_t> &points, idList<brushPoint_t> &output ) {
+	output.SetNum( 0, false );
+	bool inside = false;
+	for ( int i = 0; i < points.Num( ); ++i ) {
+		const brushPoint_t &a  = points[ i ];
+		const brushPoint_t &b  = points[ ( i + 1 ) % points.Num( ) ];
+		const double		da = a.Distance( plane );
+		const double		db = b.Distance( plane );
+		if ( da <= 0.0 ) {
+			output.Append( a );
+			inside |= da < 0.0;
+		}
+		if ( ( da < 0.0 && db > 0.0 ) || ( da > 0.0 && db < 0.0 ) ) {
+			const double fraction = da / ( da - db );
+			brushPoint_t mid;
+			for ( int j = 0; j < 3; ++j ) {
+				mid.xyz[ j ] = a.xyz[ j ] + fraction * ( b.xyz[ j ] - a.xyz[ j ] );
+			}
+			const int type = plane.Type( );
+			if ( type < PLANETYPE_TRUEAXIAL ) {
+				const int axis	= type % 3;
+				mid.xyz[ axis ] = double( plane.Dist( ) ) / plane[ axis ];
+			}
+			output.Append( mid );
+		}
+	}
+	if ( !inside || output.Num( ) < 3 ) {
+		output.SetNum( 0, false );
+	}
+	points.Swap( output );
+}
+
+static bool CreatePreciseBrushWindings( uBrush_t *brush ) {
+	idList<brushPoint_t> points;
+	idList<brushPoint_t> output;
+	for ( int i = 0; i < brush->numsides; ++i ) {
+		side_t &side = brush->sides[ i ];
+		BaseBrushFace( dmapGlobals.mapPlanes[ side.planenum ], points );
+		for ( int j = 0; j < brush->numsides && points.Num( ); ++j ) {
+			const int clip = brush->sides[ j ].planenum;
+			if ( i != j && clip != ( side.planenum ^ 1 ) ) {
+				ClipBrushFace( dmapGlobals.mapPlanes[ clip ], points, output );
+			}
+		}
+		delete side.winding;
+		side.winding = NULL;
+		if ( points.Num( ) ) {
+			side.winding = new idWinding( points.Num( ) );
+			side.winding->SetNumPoints( points.Num( ) );
+			for ( int j = 0; j < points.Num( ); ++j ) {
+				const double *xyz	   = points[ j ].xyz;
+				( *side.winding )[ j ] = idVec5( float( xyz[ 0 ] ), float( xyz[ 1 ] ), float( xyz[ 2 ] ), 0.0f, 0.0f );
+			}
+		}
+	}
+	return BoundBrush( brush );
+}
+
+// A plane offset is amplified by approximately 1 / angle at a shallow
+// intersection. Switch the whole brush together above 100x amplification.
+// Keep the original winding order and BSP splitter choices elsewhere.
+static bool HasShallowIntersection( const uBrush_t *brush ) {
+	const float minAngle = 0.01f;
+	for ( int i = 1; i < brush->numsides; ++i ) {
+		const idVec3 &normal = dmapGlobals.mapPlanes[ brush->sides[ i ].planenum ].Normal( );
+		for ( int j = 0; j < i; ++j ) {
+			const idVec3 &other = dmapGlobals.mapPlanes[ brush->sides[ j ].planenum ].Normal( );
+			if ( ( normal - other ).LengthSqr( ) < minAngle * minAngle ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /*
 ==================
 CreateBrushWindings
@@ -237,6 +347,10 @@ returns false if the brush doesn't enclose a valid volume
 ==================
 */
 bool CreateBrushWindings (uBrush_t *brush) {
+	if ( HasShallowIntersection( brush ) ) {
+		return CreatePreciseBrushWindings( brush );
+	}
+
 	int			i, j;
 	idWinding	*w;
 	idPlane		*plane;
