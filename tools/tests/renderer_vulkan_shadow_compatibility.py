@@ -8686,7 +8686,12 @@ def validate_vulkan_receiver_scan_contract() -> None:
     # see. One still waiting for its visible entity's turn is answered by that
     # entity's model: the model itself when static, the remembered verdict of
     # the model it last drew when it animates.
-    require_order(scan, ("vLight->shadowMapReceiverScanValid", "return vLight->shadowMapReceiverScanAllowsMaps;",
+    live = braced_body(light, "static viewLight_t *R_CurrentReceiverViewLight(", "receiver frame ownership")
+    require_order(live, ("tr.viewDef == NULL", "lightDef->referencedFrameNum != tr.frameCount",
+                         "lightDef->viewCount != tr.viewCount", "return NULL;", "return lightDef->viewLight;"),
+                  "GUI frames recycle view lights without advancing the 3D view count")
+    require_order(scan, ("R_CurrentReceiverViewLight( lightDef )",
+                         "vLight->shadowMapReceiverScanValid", "return vLight->shadowMapReceiverScanAllowsMaps;",
                          "VK_MaterialPrograms_NeedsStencilGeneration()",
                          "const idInteraction *blocker = R_ShadowMapReceiverScanBlocker( lightDef, generation );",
                          "const bool allowsMaps = blocker == NULL;",
@@ -8716,8 +8721,10 @@ def validate_vulkan_receiver_scan_contract() -> None:
     # blocks, and is given up (never guessed) once it does not, or when the
     # blocker leaves the list. Outside a view's front end it is simply dropped.
     changed = braced_body(light, "void R_ShadowMapReceiverScanChanged(", "receiver scan correction")
-    require_order(changed, ("lightDef->viewCount != tr.viewCount", "#ifdef OPENQ4_RENDERER_VK_MODULE",
-                            "if ( tr.viewDef == NULL || inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {",
+    require_order(changed, ("R_ShadowMapReceiverCleanChanged( lightDef, inter, leavingList );",
+                            "R_CurrentReceiverViewLight( lightDef )", "if ( vLight == NULL )", "return;",
+                            "#ifdef OPENQ4_RENDERER_VK_MODULE", "vLight->shadowMapReceiverScanReferenceValid = false;",
+                            "if ( inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {",
                             "vLight->shadowMapReceiverScanValid = false;",
                             "const bool listed = !leavingList && ( inter->lightPrev != NULL || lightDef->firstInteraction == inter );",
                             "if ( vLight->shadowMapReceiverScanAllowsMaps ) {",

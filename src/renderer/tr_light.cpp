@@ -2108,6 +2108,16 @@ bool R_ShadowMapPrelightCasterSelfTest( void ) {
 	return true;
 }
 
+// GUI-only loading frames recycle frame storage without advancing the 3D
+// view count. A persistent light can then point into an unrelated draw surf.
+static viewLight_t *R_CurrentReceiverViewLight( const idRenderLightLocal *lightDef ) {
+	if ( lightDef == NULL || tr.viewDef == NULL || lightDef->referencedFrameNum != tr.frameCount ||
+		 lightDef->viewCount != tr.viewCount ) {
+		return NULL;
+	}
+	return lightDef->viewLight;
+}
+
 #ifdef OPENQ4_RENDERER_VK_MODULE
 // whether any surface with geometry of a model, drawn with an entity's skin
 // and custom shader, uses authored GLSL lighting
@@ -2317,7 +2327,7 @@ static const idInteraction *R_ShadowMapReceiverScanBlocker( const idRenderLightL
 }
 
 static bool R_ShadowMapReceiversAllowMaps( const idRenderLightLocal *lightDef ) {
-	viewLight_t *vLight = lightDef->viewCount == tr.viewCount ? lightDef->viewLight : NULL;
+	viewLight_t *vLight = R_CurrentReceiverViewLight( lightDef );
 	shadowMapReceiverScanStats.queries++;
 	const bool qualify = vLight != NULL && r_shadowMapReceiverScanIncremental.GetInteger() == 2;
 	if ( vLight != NULL && vLight->shadowMapReceiverScanValid && !qualify ) {
@@ -2410,24 +2420,23 @@ blocker and read nothing after it: nothing that happens to another
 interaction changes the verdict as long as the blocker still blocks, and
 once it does not the list has to be read again at the next question.
 
-Between views the game frees and allocates interactions by the thousand and
-nothing asks for a verdict, so the memo is simply dropped there.
+Between views only the persistent receiver state can be updated.
 =================
 */
 void R_ShadowMapReceiverScanChanged( const idRenderLightLocal *lightDef, const idInteraction *inter, const bool leavingList ) {
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	R_ShadowMapReceiverCleanChanged( lightDef, inter, leavingList );
 #endif
-	if ( lightDef == NULL || lightDef->viewCount != tr.viewCount || lightDef->viewLight == NULL ) {
+	viewLight_t *vLight = R_CurrentReceiverViewLight( lightDef );
+	if ( vLight == NULL ) {
 		return;
 	}
-	viewLight_t *vLight = lightDef->viewLight;
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	vLight->shadowMapReceiverScanReferenceValid = false;
 	if ( !vLight->shadowMapReceiverScanValid ) {
 		return;
 	}
-	if ( tr.viewDef == NULL || inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {
+	if ( inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {
 		vLight->shadowMapReceiverScanValid = false;
 		vLight->shadowMapReceiverScanBlocker = NULL;
 		return;
