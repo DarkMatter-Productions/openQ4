@@ -128,6 +128,7 @@ extern idCVar		com_developer;
 extern idCVar		con_allowConsole;
 extern idCVar		com_speeds;
 extern idCVar		com_showFPS;
+extern idCVar		com_showLightCount;
 extern idCVar		com_maxfps;
 extern idCVar		com_showFramePacing;
 extern idCVar		com_showMemoryUsage;
