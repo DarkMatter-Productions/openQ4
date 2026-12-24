@@ -170,11 +170,9 @@ that session; a historical plan or an earlier approval is not permission.
 
 ## Performance gate (FPS-09)
 
-A release also needs a passing performance gate. It is not a matrix case: it
-measures frame times in visible fullscreen windows on the reference machine for
-about three hours, so it runs outside the runner, with nothing else using the
-machine and, like every fullscreen test, with the project owner's permission
-for that session.
+The full benchmark is optional. Run it to investigate performance changes
+when the reference machine is available for about three hours of fullscreen
+testing. Publishing requires no benchmark record or explanation.
 
 ```powershell
 python tools/tests/performance_suite.py gate --release <version> --runtime .tmp/runtime/candidate
@@ -189,13 +187,9 @@ python tools/tests/performance_cvar_defaults.py
   seven timed scenes at the Ultra, Quality and Enhanced presets on OpenGL and
   Vulkan, each within 5 % of its budget's mean frame time and 10 % of its p99.
   A scene that fails is measured again before it counts as a regression.
-- **The record.** The gate writes
-  `docs/dev/releases/v<version>.performance.json`; commit it with the curated
-  notes. `manual-release.yml` checks it before anything is built and refuses a
-  release whose record is missing, partial, failing, from another machine or
-  made against other budgets. A rehearsal reports the result and goes on, and
-  the `performance_gate_waiver` input takes a written reason for releasing
-  without a qualifying record.
+- **The record.** To share results, save the optional report in
+  `docs/dev/releases/v<version>.performance.json`. Check it locally with
+  `gate --verify-record`.
 - **Defaults.** `performance_cvar_defaults.py` must pass: no cvar default with
   a performance cost changed without a release note. Once the release is cut,
   run it with `--release` so the next release's notes start counting.

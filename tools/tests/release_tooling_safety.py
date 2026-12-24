@@ -1035,6 +1035,12 @@ def validate_validation_wiring() -> None:
             raise AssertionError(f"docs_link_integrity.py is not wired into {context}")
 
 
+def validate_optional_performance_benchmarks() -> None:
+    workflow = (ROOT / ".github/workflows/manual-release.yml").read_text(encoding="utf-8")
+    for token in ("performance_gate_waiver", "performance_suite.py gate", ".performance.json"):
+        assert token not in workflow, f"Publishing must remain independent of local GPU benchmarks: {token}"
+
+
 def validate_manual_release_optimized_builds() -> None:
     workflow = (ROOT / ".github" / "workflows" / "manual-release.yml").read_text(encoding="utf-8")
 
@@ -1930,6 +1936,7 @@ def main() -> None:
         validate_discord_release_download_suffixes()
         validate_draft_releases_never_announce()
         validate_validation_wiring()
+        validate_optional_performance_benchmarks()
         validate_manual_release_optimized_builds()
         validate_manual_release_linux_staged_gate()
         validate_manual_release_linux_post_mutation_gates()

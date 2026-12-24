@@ -12,6 +12,12 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## 0.16.0 release workflow, 24 December 2026
+
+The full GPU benchmark is optional. Publishing no longer asks for a
+performance record or waiver. CI still checks changes to defaults. The
+release workflow still verifies packages and signs updates.
+
 ## Multiplayer protections for 0.16.0, 23 December 2026
 
 We recommend 0.16.0 for players and server operators. This candidate keeps
