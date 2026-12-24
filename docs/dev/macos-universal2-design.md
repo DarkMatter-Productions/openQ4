@@ -70,6 +70,14 @@ archives only. Developer ID mode requires the signing and notary credentials,
 then re-signs after `lipo`, notarizes, staples, runs Gatekeeper assessment, and
 checks each final slice and module install name.
 
+The Finder-style launch selects OpenGL because the renderer safety test
+checks the ARB2 rollback path. This leaves the player's renderer choice alone.
+To retry just that launch, enter the earlier ad-hoc run number from the
+Actions URL in `smoke_run_id` and select the affected bridge. The workflow
+checks the run's repository, branch, workflow and source revision, then
+verifies and launches the archived app. The result covers the archived
+revision only. Leave the input empty for a new build.
+
 Neither mode creates a GitHub release or changes the public package policy:
 user-facing macOS downloads remain an arm64-only preview. A successful
 candidate is evidence for a future expansion, not Intel or universal2 support

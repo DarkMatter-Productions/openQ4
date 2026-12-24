@@ -3633,6 +3633,12 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 	const VkPipelineLayout layout = shadowDraw ? interPass.layoutShadowed : interPass.layout;
 	vkPBRDirectInteraction_t pbr;
 	const bool nativePBR = allowNativePBR && VK_PBRDirectInteraction( din, pbr );
+	// Keep the shadowed draw on the ordinary layout when the extra material
+	// textures exceed this device's sampler limit. RT has a separate layout.
+	if ( nativePBR && pbr.blend.enabled && shadowDraw && interPass.shadowMode != 3
+			&& VK_Exec_PBRBlendInteractionPipelineLayout( true ) == VK_NULL_HANDLE ) {
+		pbr.blend.enabled = false;
+	}
 	const bool blendPBR = nativePBR && pbr.blend.enabled;
 	VkPipeline blendPipeline = VK_NULL_HANDLE;
 	VkPipelineLayout activeLayout = layout;

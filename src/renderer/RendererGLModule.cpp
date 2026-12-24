@@ -529,7 +529,10 @@ static HMODULE rgm_glDriverModule = NULL;
 PROC ( WINAPI *qwglGetProcAddress )( LPCSTR ) = NULL;
 
 bool QGL_Init( const char *dllname ) {
-	rgm_glDriverModule = LoadLibraryA( dllname );
+	// SDL owns the context. Only the Windows system OpenGL loader is
+	// needed for the legacy WGL fallback, never a user-selected library.
+	(void)dllname;
+	rgm_glDriverModule = LoadLibraryExW( L"opengl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 );
 	if ( rgm_glDriverModule == NULL ) {
 		return false;
 	}

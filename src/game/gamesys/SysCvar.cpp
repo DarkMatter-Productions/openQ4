@@ -895,7 +895,7 @@ idCVar aas_showRevReach(			"aas_showRevReach",			"0",			CVAR_GAME | CVAR_INTEGER
 // RAVEN END
 
 idCVar g_password(					"g_password",				"",				CVAR_GAME | PC_CVAR_ARCHIVE, "game password" );
-idCVar password(					"password",					"",				CVAR_GAME | CVAR_NOCHEAT, "client password used when connecting" );
+idCVar password(					"password",					"",				CVAR_GAME | CVAR_NOCHEAT | CVAR_PRIVATE | CVAR_CASE_SENSITIVE, "client password used when connecting" );
 
 // RAVEN BEGIN
 idCVar g_gameReviewPause(			"g_gameReviewPause",		"30",			CVAR_GAME | CVAR_NETWORKSYNC | CVAR_INTEGER | PC_CVAR_ARCHIVE, "scores review time in seconds (at end game)", 2, 3600 );

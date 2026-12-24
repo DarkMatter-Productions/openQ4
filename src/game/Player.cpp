@@ -20130,6 +20130,16 @@ void idPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	decodedWeapons = msg.ReadBits( MAX_WEAPONS );
 	newWeaponSpawnId = msg.ReadBits( 32 );
 	newWeaponWorldSpawnId = msg.ReadBits( 32 );
+	// A model may arrive in a later snapshot. A live reference of the
+	// wrong class, however, invalidates the update before either is bound.
+	idEntityPtr<idEntity> model;
+	if ( ( newWeaponSpawnId && model.SetSpawnId( newWeaponSpawnId ) &&
+		   !model.GetEntity()->IsType( rvViewWeapon::GetClassType() ) ) ||
+		 ( newWeaponWorldSpawnId && model.SetSpawnId( newWeaponWorldSpawnId ) &&
+		   !model.GetEntity()->IsType( idAnimatedEntity::GetClassType() ) ) ) {
+		msg.MarkReadOverflowed();
+		return;
+	}
 	decodedSpectator = msg.ReadBits( idMath::BitsForInteger( MAX_CLIENTS ) );
 	if ( msg.IsReadOverflowed() || decodedSpectator < 0 || decodedSpectator >= MAX_CLIENTS ) {
 		gameLocal.Warning( "ReadFromSnapshot: invalid spectator %d", decodedSpectator );

@@ -1,5 +1,6 @@
 // Generated includes contain complete production methods. Counted foreign
 // dependencies observe ordering; no engine/native/GUI/window is activated.
+#include "src/framework/ConfigSafety.h"
 #include "src/framework/NativeInputPublications.h"
 #include "src/framework/CVarAssignmentCapture.h"
 #include <algorithm>
@@ -29,6 +30,7 @@ bool NativeInputPublicationSlotEmpty()noexcept{return true;}
 #include "cvar_flags.inc"
 struct idStr {
     std::string text;
+    void Clear(){text.clear();}
     idStr(const char* v=""):text(v){}idStr(bool v):text(v?"1":"0"){}idStr(int v):text(std::to_string(v)){}
     idStr(float v):text(std::to_string(v)){}
     int Icmp(const char* v)const{auto a=text,b=std::string(v);for(auto&c:a)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));for(auto&c:b)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return a.compare(b);}
@@ -54,6 +56,8 @@ struct idCVar {
 };
 static void Mem_Free(const void*){}
 struct idInternalCVar {
+    idStr localValue;
+    bool remoteOverride=false;
     idStr nameString{"com_asyncInput"},valueString{"0"},resetString{"0"},descriptionString;
     const char* value=valueString.c_str();const char* description="";const char** valueStrings=nullptr;void* valueCompletion=nullptr;
     int flags=CVAR_BOOL|CVAR_NOCHEAT,integerValue=0;float floatValue=0,valueMin=0,valueMax=0;

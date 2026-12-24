@@ -128,16 +128,11 @@ void rvInstance::Populate( int serverChecksum ) {
 	gameLocal.minSpawnIndex = latchMinSpawnIndex;
 }
 
-void rvInstance::PopulateFromMessage( const idBitMsg& msg ) {
-	initialSpawnCount = msg.ReadShort();
-
+void rvInstance::PopulateFromMessage( int spawnCount, int populateIndex, int checksum ) {
+	initialSpawnCount = spawnCount;
 	delete[] mapEntityNumbers;
 	mapEntityNumbers = NULL;
-
-	int populateIndex = msg.ReadLong();
 	gameLocal.ClientSetStartingIndex( populateIndex );
-	//common->Printf( "pos: set firstFreeIndex to %d\n", populateIndex );
-	int checksum = msg.ReadLong();
 	Populate( checksum );
 }
 

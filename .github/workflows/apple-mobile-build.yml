@@ -1,8 +1,14 @@
 name: Apple Mobile (iOS / visionOS)
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 on:
   workflow_dispatch:
     inputs:
+      retry_lane:
+        description: Retry one unsigned build after contracts have passed, or run full validation
+        type: choice
+        options: [full, iphoneos-arm64, iphonesimulator-arm64, xros-arm64, xrsimulator-arm64]
+        default: full
       version:
         description: Marketing version string stamped into Info.plist (for example 0.15.0)
         required: false
@@ -51,6 +57,7 @@ permissions:
 
 jobs:
   contracts:
+    if: github.event_name != 'workflow_dispatch' || !inputs.retry_lane || inputs.retry_lane == 'full'
     name: Apple Mobile Source & Packaging Contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -81,20 +88,21 @@ jobs:
   build-apple-mobile:
     name: Build ${{ matrix.lane }} (unsigned)
     needs: contracts
+    if: >-
+      !cancelled() && (needs.contracts.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.retry_lane != 'full' && needs.contracts.result == 'skipped'))
     runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: iphonesimulator-arm64
-            device_lane: false
-          - lane: iphoneos-arm64
-            device_lane: true
-          - lane: xrsimulator-arm64
-            device_lane: false
-          - lane: xros-arm64
-            device_lane: true
+        lane: >-
+          ${{ fromJSON(
+            inputs.retry_lane == 'iphoneos-arm64' && '["iphoneos-arm64"]' ||
+            inputs.retry_lane == 'iphonesimulator-arm64' && '["iphonesimulator-arm64"]' ||
+            inputs.retry_lane == 'xros-arm64' && '["xros-arm64"]' ||
+            inputs.retry_lane == 'xrsimulator-arm64' && '["xrsimulator-arm64"]' ||
+            '["iphonesimulator-arm64","iphoneos-arm64","xrsimulator-arm64","xros-arm64"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -132,7 +140,7 @@ jobs:
           VER: ${{ inputs.version || '0.15.0' }}
           BUILD_NUM: ${{ inputs.build_number || '1' }}
           LANE: ${{ matrix.lane }}
-          DEVICE_LANE: ${{ matrix.device_lane }}
+          DEVICE_LANE: ${{ matrix.lane == 'iphoneos-arm64' || matrix.lane == 'xros-arm64' }}
           PACKAGE_IPA: ${{ inputs.package_unsigned_ipa }}
         run: |
           set -euo pipefail
@@ -149,7 +157,7 @@ jobs:
             --build-number "${BUILD_NUM}" \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
       - name: Upload unsigned sideload IPA artifact
-        if: steps.sdkcheck.outputs.available == 'true' && matrix.device_lane == true && inputs.package_unsigned_ipa == true
+        if: steps.sdkcheck.outputs.available == 'true' && (matrix.lane == 'iphoneos-arm64' || matrix.lane == 'xros-arm64') && inputs.package_unsigned_ipa == true
         uses: actions/upload-artifact@v7
         with:
           name: openq4-${{ inputs.version || '0.15.0' }}-${{ matrix.lane }}-unsigned

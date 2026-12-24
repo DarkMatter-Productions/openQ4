@@ -546,6 +546,7 @@ def common_args(
     skip_official_pak_validation: bool,
 ) -> list[str]:
     log_name = f"openq4_validation_{sanitize_case_id(case_id)}.log"
+    apple_core = sys.platform == "darwin" and case_id == "renderer-modern-visible-selftest"
     args = [
         "+set",
         "win_allowMultipleInstances",
@@ -570,7 +571,7 @@ def common_args(
         "0",
         "+set",
         "r_glTier",
-        "auto",
+        "gl41" if apple_core else "auto",
         "+set",
         "r_glDebugContext",
         "0",
@@ -599,6 +600,10 @@ def common_args(
         "fs_game",
         "baseoq4",
     ]
+    # Apple's compatibility context stops at 2.1. Only the modern composition
+    # fixture needs a core profile. Keep the normal startup and fallback probes.
+    if apple_core:
+        args += ["+set", "r_glCoreProfileFirst", "1"]
     if skip_official_pak_validation:
         args += [
             "+set",

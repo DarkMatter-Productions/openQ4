@@ -347,7 +347,10 @@ bool mpMapDatabase::NormalizeToken( const char *path, char token[ MP_MAPDB_TOKEN
 	char buffer[ MP_MAPDB_TOKEN_BYTES + 16 ];
 	int length = 0;
 	for ( const char *cursor = path; *cursor != '\0'; ++cursor ) {
-		if ( length >= static_cast<int>( sizeof( buffer ) ) - 1 ) {
+		// Check the entire supplied path before removing an extension.
+		if ( static_cast<unsigned char>( *cursor ) < 32 || *cursor == 127 ||
+			 *cursor == '"' || *cursor == ';' ||
+			 length >= static_cast<int>( sizeof( buffer ) ) - 1 ) {
 			return false;
 		}
 		buffer[ length++ ] = ( *cursor == '\\' ) ? '/' : *cursor;

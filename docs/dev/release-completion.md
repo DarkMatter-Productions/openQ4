@@ -12,6 +12,36 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Multiplayer protections for 0.16.0, 23 December 2026
+
+We recommend 0.16.0 for players and server operators. This candidate keeps
+network changes out of saved preferences, limits a join password to one
+connection attempt, and uses the server's own map names for votes. The
+server finishes game callbacks before dropping a client for a full reliable
+queue. The client checks entity types, instance ranges and message lengths
+before acting on multiplayer updates.
+
+Standard builds still offer web links for missing content. The separate
+pack changes apply even when players install a PK4 by hand. Only loose
+configs and verified game packs can supply `exec` scripts. Legacy GUI scripts
+from other packs cannot run console commands. Windows uses the system
+OpenGL library. The encoder path comes from startup arguments or local
+FFmpeg discovery.
+
+Local Windows x64 checks on the original security branch covered the
+staged client, dedicated server and game module. Air Defense reached
+gameplay. The IPv4 LAN test joined `mp/q4dm1` three times and the vote
+test passed with bots on that map.
+The demo check recorded a joined match, played it through, stepped in both
+directions and restored a keyframe. The local pass covered 32 test scripts
+and eight Meson tests. `tools/tests/multiplayer_trust.py` exercises settings,
+password retries, entity types, incomplete messages and deferred disconnects.
+The pack and map tests cover content precedence and map selection.
+
+On the CI candidate based on `d01a44d7e`, the same 32 scripts passed and
+all changed source files in the Windows x64 SDL3 targets compiled. Hosted
+CI and release approval are pending.
+
 ## Light diagnostics for map authors, 23 December 2026
 
 - Use `com_showLightCount 1` to see how many lights remain in the main
@@ -514,7 +544,29 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   41/41 PBR laboratory controls, 9/9 GL renderer self-tests, and clean bit-16/32 rollbacks; see
   [modern-lit-frame-inventory.md](modern-lit-frame-inventory.md).
 
+## Graphics sampler limits on Apple hardware
+
+On a 16-sampler device the modern OpenGL forward shaders omit six translucent
+shadow samplers. Vulkan checks the 17-sampler shadowed blend layout before
+creating it. If it cannot fit, shadowed direct lighting uses the base material
+layer. Unshadowed draws and ray-traced shadows retain their separate layouts.
+The standalone OpenGL core path now reads framebuffer attachment sizes after
+loading the driver and leaves rendering to the modern executor. Legacy drawing
+commands during loading had caused the dynamic geometry upload stream to shut down.
+Core OpenGL now uses a shader to copy single-sample scene depth into the
+depth pyramid and the window, whose depth formats can differ from the scene's.
+When a pass finishes, the executor checks buffer support before clearing
+bindings. It resets draw-record attributes only on the vertex array that owns
+them. This keeps unsupported cleanup calls out of the OpenGL 4.1 path.
+
 ## Apple mobile (iOS, iPadOS, visionOS) integration — 12 rounds (IOS-01..IOS-06), 9 December 2026
+
+The iOS and iPadOS builds include SDL's tablet detection header when selecting
+the initial menu text size. Saved text sizes still take precedence.
+Apple mobile builds now bind directly to the bundled MoltenVK library and keep
+the Vulkan loader's function pointers separate from MoltenVK's exported functions.
+Simulator builds link only the architecture selected for the engine. On visionOS,
+SDL reads the window size directly from the scene's coordinate space.
 
 - **Shared Vulkan diagnostics, host mobile services, and platform policy (IOS-02, IOS-03).**
   Added `VulkanRecreateAccounting.h`, `VulkanPassTrace.h`, `RENDERER_PRESENT_SUBMIT` / `queueSubmitUs`,

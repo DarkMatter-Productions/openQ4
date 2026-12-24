@@ -113,8 +113,15 @@ else
   py = find_program('python3', 'python', native: true, required: true)
 endif
 fs_mod = import('fs')
+apple_mobile_lane = get_option('apple_mobile_lane')
+apple_deps_root = get_option('apple_deps_root').strip()
+is_apple_mobile = apple_mobile_lane != 'none'
+is_apple_visionos = apple_mobile_lane in ['xros-arm64', 'xrsimulator-arm64']
 if host_system == 'darwin'
   add_languages('objc', 'objcpp', required: true)
+endif
+# The Apple mobile cross files already specify the platform and minimum OS.
+if host_system == 'darwin' and not is_apple_mobile
   macos_deployment_target = '11.0'
   add_project_arguments(
     '-mmacosx-version-min=' + macos_deployment_target,
@@ -267,10 +274,6 @@ endif
 if build_sigmatouch and sigmatouch_controls_root == ''
   error('sigmatouch_root requires sigmatouch_controls_root.')
 endif
-apple_mobile_lane = get_option('apple_mobile_lane')
-apple_deps_root = get_option('apple_deps_root').strip()
-is_apple_mobile = apple_mobile_lane != 'none'
-is_apple_visionos = apple_mobile_lane in ['xros-arm64', 'xrsimulator-arm64']
 if is_apple_mobile
   if host_system != 'darwin'
     error('apple_mobile_lane requires a Darwin cross build (tools/build/apple_mobile_cross.py).')
@@ -1586,7 +1589,18 @@ if build_engine or get_option('build_native_tests')
     pic: true,
     install: false,
   )
-  openq4_retained_dep = declare_dependency(link_with: openq4_retained_library)
+  openq4_retained_client_dep = declare_dependency(link_with: openq4_retained_library)
+  openq4_retained_dep = openq4_retained_client_dep
+  if host_system == 'linux' and get_option('build_native_tests') and get_option('b_sanitize').contains('address')
+    # Each test would otherwise duplicate the instrumented UI and its static
+    # dependencies. Share the same PIC objects in the build tree only.
+    retained_test_library = shared_library(
+      'openq4-retained-ui-tests',
+      link_whole: openq4_retained_library,
+      install: false,
+    )
+    openq4_retained_dep = declare_dependency(link_with: retained_test_library)
+  endif
   # Actual Windows SDK interfaces stay outside the portable runtime and engine
   # PCH. This object has no native activation, SDL or dedicated-server dependency.
   if host_system == 'windows'
@@ -3135,7 +3149,7 @@ if renderer_module_only_client
 endif
 
 if build_engine
-  client_deps += openq4_retained_dep
+  client_deps += openq4_retained_client_dep
   # RetainedHud parses the coverage catalog directly, including on platforms
   # where the optional OpenXR loader does not supply JsonCpp transitively.
   client_deps += jsoncpp_project.get_variable('jsoncpp_dep')
@@ -3198,7 +3212,7 @@ if build_engine or get_option('build_native_tests')
   endif
   text_ingress_library = static_library('openq4-text-ingress',
     files('src/sys/sdl3/TextProvenanceIngress.cpp'),
-    dependencies: [openq4_retained_dep] + text_ingress_headers,
+    dependencies: [openq4_retained_client_dep] + text_ingress_headers,
     cpp_args: text_ingress_args, pic: true, install: false)
   text_ingress_dep = declare_dependency(link_with: text_ingress_library)
   if build_engine
@@ -3211,7 +3225,7 @@ if build_engine or get_option('build_native_tests')
       files('src/ui/application/NativeTextCollectionCoordinator.cpp'),
       files('src/ui/application/ManagedNativeTextOwner.cpp'),
       include_directories: [root_include_dir] + sdl3_openq4_extension_includes,
-      dependencies: [openq4_retained_dep] + text_ingress_headers,
+      dependencies: [openq4_retained_client_dep] + text_ingress_headers,
       cpp_args: ['-DUSE_SDL3'], pic: true, install: false)
     native_queue_dep = declare_dependency(link_with: native_queue_library)
     client_deps += native_queue_dep
@@ -3360,7 +3374,7 @@ engine_link_args = []
 macos_openal_install_rpath = ''
 linux_executable_pie = false
 linux_module_link_hardening_args = []
-linux_cross_dso_sanitizer_cpp_args = []
+cross_dso_sanitizer_cpp_args = []
 
 if host_system == 'windows'
   shared_cpp_args += ['-D_WINDOWS', '-DWIN32']
@@ -3399,11 +3413,21 @@ if host_system == 'darwin'
   endforeach
   engine_link_args += macos_link_hardening_args
 
-  if use_macos_metal_bridge
-    shared_cpp_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']
-    shared_c_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']
-    shared_objcpp_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']
-    shared_objc_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']
+  # Only the SDL hints and the system console select a bridge. Keep this
+  # switch out of shared flags so Ninja can reuse the other objects.
+  bridge_config = configuration_data()
+  bridge_config.set('OPENQ4_MACOS_METAL_BRIDGE', use_macos_metal_bridge)
+  configure_file(output: 'openq4_macos_bridge.h', configuration: bridge_config)
+endif
+
+if host_system in ['linux', 'android', 'darwin']
+  if cpp.has_argument('-fno-sanitize=vptr')
+    # Engine, game, and in-process BSE translation units consume polymorphic
+    # interfaces whose key functions and RTTI live on the opposite side of a
+    # runtime-loaded module boundary. UBSan's vptr metadata cannot be resolved
+    # while preserving the executable/module ABI and strict symbol resolution.
+    # Keep AddressSanitizer and every other requested UBSan check enabled.
+    cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']
   endif
 endif
 
@@ -3416,15 +3440,6 @@ if host_system == 'linux' or host_system == 'android'
   endforeach
   shared_cpp_args += linux_compile_hardening_args
   shared_c_args += linux_compile_hardening_args
-
-  if cpp.has_argument('-fno-sanitize=vptr')
-    # Engine, game, and in-process BSE translation units consume polymorphic
-    # interfaces whose key functions and RTTI live on the opposite side of a
-    # runtime-loaded module boundary. UBSan's vptr metadata cannot be resolved
-    # while preserving the executable/module ABI and each module's -z defs contract.
-    # Keep AddressSanitizer and every other requested UBSan check enabled.
-    linux_cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']
-  endif
 
   linux_link_hardening_args = []
   foreach hardening_arg : ['-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,noexecstack']
@@ -3581,7 +3596,7 @@ if needs_game_headers
   bse_client_include_dirs += [staged_game_include_dir]
 endif
 
-engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + linux_cross_dso_sanitizer_cpp_args
+engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + cross_dso_sanitizer_cpp_args
 engine_c_args = shared_c_args
 # client-only flavor: module-only clients compile the loader/backend for the
 # shed-renderer shape (dedicated and library targets stay static-shaped)
@@ -3592,7 +3607,7 @@ endif
 if static_renderer_vk
   client_engine_cpp_args += ['-DOPENQ4_RENDERER_MODULE_STATIC']
 endif
-engine_objcpp_args = shared_objcpp_args + ['-D__DOOM_DLL__']
+engine_objcpp_args = shared_objcpp_args + ['-D__DOOM_DLL__'] + cross_dso_sanitizer_cpp_args
 engine_objc_args = shared_objc_args
 # Keep below the engine_objcpp_args assignment: Meson rejects += on an
 # unassigned name, and a later assignment would drop these defines.
@@ -3604,7 +3619,7 @@ if is_apple_mobile
     engine_objcpp_args += ['-DOPENQ4_SWIFT_MAIN=1', '-DOPENQ4_VISIONOS_3D=1']
   endif
 endif
-bse_cpp_args = shared_cpp_args + common_header_cpp_args + linux_cross_dso_sanitizer_cpp_args
+bse_cpp_args = shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args
 bse_c_args = shared_c_args
 bse_library = disabler()
 
@@ -3777,7 +3792,9 @@ if build_engine
       error('tools/build/meson_sources.py returned no renderer_vk source files.')
     endif
     renderer_vk_sources = files(renderer_vk_source_paths)
-    renderer_vk_sources += files('src/external/volk/volk.c')
+    if not is_apple_mobile
+      renderer_vk_sources += files('src/external/volk/volk.c')
+    endif
 
     renderer_vk_include_dirs = [
       engine_include_dirs,
@@ -3823,6 +3840,10 @@ if build_engine
 
     if static_renderer_vk
       renderer_vk_static_args = renderer_vk_module_args + ['-DOPENQ4_RENDERER_MODULE_STATIC']
+      if is_apple_mobile
+        # VulkanMobileLoader.cpp builds volk as C++ alongside static MoltenVK.
+        renderer_vk_static_args += ['-DOPENQ4_APPLE_MOBILE=1', '-DVOLK_NAMESPACE']
+      endif
       if is_apple_visionos
         renderer_vk_static_args += ['-DOPENQ4_VISIONOS_3D=1']
       endif
@@ -4097,7 +4118,7 @@ if build_engine
   endif
 endif
 
-game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + linux_cross_dso_sanitizer_cpp_args
+game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + cross_dso_sanitizer_cpp_args
 game_common_c_args = shared_c_args
 game_target_override_options = ['cpp_std=c++17']
 game_module_link_args = []

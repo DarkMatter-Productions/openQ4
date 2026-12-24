@@ -308,7 +308,6 @@ const char *r_rendererBenchmarkPresetArgs[] = { "low", "baseline", "modern", "hi
 const char *r_multiSamplesArgs[] = { "0", "2", "4", "8", "16", NULL };
 
 idCVar r_inhibitFragmentProgram( "r_inhibitFragmentProgram", "0", CVAR_RENDERER | CVAR_BOOL, "ignore the fragment program extension" );
-idCVar r_glDriver( "r_glDriver", "", CVAR_RENDERER, "\"opengl32\", etc." );
 idCVar r_useLightPortalFlow( "r_useLightPortalFlow", "1", CVAR_RENDERER | CVAR_BOOL, "use a more precise area reference determination" );
 // Where multisample textures are missing (Apple's OpenGL 2.1 context) the
 // window is the only MSAA there is, so that platform keeps it by default.
@@ -2695,7 +2694,10 @@ static bool R_CreateOpenGLContext( bool legacyPolicy, bool forceWindow, char *er
 	glConfig.vendor_string = (const char *)glGetString(GL_VENDOR);
 	glConfig.renderer_string = (const char *)glGetString(GL_RENDERER);
 	glConfig.version_string = (const char *)glGetString(GL_VERSION);
-	glConfig.extensions_string = (const char *)glGetString(GL_EXTENSIONS);
+	// Core contexts only expose indexed extensions. The capability probe
+	// enumerates them once the GL loader is ready.
+	glConfig.extensions_string = glConfig.contextRequest.profile == RENDERER_CONTEXT_PROFILE_CORE
+		? "" : (const char *)glGetString(GL_EXTENSIONS);
 	if ( glConfig.version_string == NULL ) {
 		return R_RendererRestartError( error, errorSize, "OpenGL context did not report GL_VERSION after window creation; context may not be current" );
 	}
@@ -2726,12 +2728,14 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	GLint alphaBits = 0;
 	GLint depthBits = 0;
 	GLint stencilBits = 0;
-	glGetIntegerv( GL_RED_BITS, &redBits );
-	glGetIntegerv( GL_GREEN_BITS, &greenBits );
-	glGetIntegerv( GL_BLUE_BITS, &blueBits );
-	glGetIntegerv( GL_ALPHA_BITS, &alphaBits );
-	glGetIntegerv( GL_DEPTH_BITS, &depthBits );
-	glGetIntegerv( GL_STENCIL_BITS, &stencilBits );
+	if ( glConfig.contextRequest.profile != RENDERER_CONTEXT_PROFILE_CORE ) {
+		glGetIntegerv( GL_RED_BITS, &redBits );
+		glGetIntegerv( GL_GREEN_BITS, &greenBits );
+		glGetIntegerv( GL_BLUE_BITS, &blueBits );
+		glGetIntegerv( GL_ALPHA_BITS, &alphaBits );
+		glGetIntegerv( GL_DEPTH_BITS, &depthBits );
+		glGetIntegerv( GL_STENCIL_BITS, &stencilBits );
+	}
 
 	if ( redBits < 0 ) {
 		redBits = 0;
@@ -2771,6 +2775,24 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	// recheck all the extensions (FIXME: this might be dangerous)
 	if ( legacyPolicy ) glConfig.isInitialized = true;
 	if ( !R_CheckPortableExtensions( legacyPolicy, error, errorSize ) ) return false;
+#if !defined( OPENQ4_RENDERER_GLES_MODULE )
+	// The corresponding *_BITS queries were removed from desktop core GL.
+	if ( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE && glGetFramebufferAttachmentParameteriv != NULL ) {
+		GLboolean doubleBuffered = GL_FALSE;
+		glGetBooleanv( GL_DOUBLEBUFFER, &doubleBuffered );
+		const GLenum color = doubleBuffered ? GL_BACK_LEFT : GL_FRONT_LEFT;
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, color, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &redBits );
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, color, GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &greenBits );
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, color, GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &blueBits );
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, color, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &alphaBits );
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, GL_DEPTH, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depthBits );
+		glGetFramebufferAttachmentParameteriv( GL_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &stencilBits );
+		glConfig.alphaBits = alphaBits;
+		glConfig.colorBits = redBits + greenBits + blueBits + alphaBits;
+		glConfig.depthBits = depthBits;
+		glConfig.stencilBits = stencilBits;
+	}
+#endif
 	// Query only the active context. OS adapter enumeration can describe a
 	// different GPU on a hybrid laptop; shared/free memory is not dedicated VRAM.
 	glConfig.gpuClass = RendererClassifyGLDevice( glConfig.renderer_string );

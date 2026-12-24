@@ -2132,6 +2132,9 @@ ID_INLINE idEntityPtr<type> &idEntityPtr<type>::operator=( type *ent ) {
 template< class type >
 ID_INLINE bool idEntityPtr<type>::SetSpawnId( int id ) {
 	if ( UnpackEntitySpawnId( id ) == gameLocal.spawnIds[ id & ( ( 1 << GENTITYNUM_BITS ) - 1 ) ] ) {
+		// A matching generation alone does not make the downcast valid.
+		const idEntity *entity = gameLocal.entities[ id & ( ( 1 << GENTITYNUM_BITS ) - 1 ) ];
+		if ( !entity || !entity->IsType( type::GetClassType() ) ) return false;
 		spawnId = id;
 		return true;
 	}

@@ -163,6 +163,7 @@ struct TestChannel {
 
 struct serverClient_t {
     serverClientState_t clientState = SCS_FREE;
+    bool dropPending = false;
     TestChannel channel{};
     int clientRate = 16000;
     unsigned int pendingUserInfo = 0;
@@ -289,6 +290,7 @@ struct idAsyncServer {
     float GetClientIncomingCompression( int ) const { return 0.0f; }
     void ProcessConnectionLessMessages() {}
     void MasterHeartbeat() { heartbeatTimes.push_back( serverTime ); }
+    void DropClient( int slot, const char * ) { clients[ slot ].clientState = SCS_ZOMBIE; }
     void CheckClientTimeouts() { timeoutCheckTimes.push_back( serverTime ); }
     void ExecuteMapChange() {}
     void SendSyncedCvarsBroadcast( const idDict & ) {}

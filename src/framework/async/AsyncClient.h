@@ -158,6 +158,10 @@ private:
 	int					clientPredictTime;			// prediction time used to send user commands
 
 	netadr_t			serverAddress;				// IP address of server
+	// Only the current challenge and retries to this exact endpoint may use it.
+	char				joinPassword[MAX_STRING_CHARS];
+	netadr_t			joinPasswordAddress;
+	void				ForgetJoinPassword( void );
 	// openQ4: every address a typed host name resolved to, in the order they are
 	// tried. While challenges go unanswered SetupConnection moves through them,
 	// so one unreachable record no longer strands the connection.

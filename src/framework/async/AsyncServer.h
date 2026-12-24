@@ -139,6 +139,7 @@ typedef struct serverClient_s {
 	int					OS;
 	int					clientId;
 	serverClientState_t	clientState;
+	bool				dropPending;		// reliable failure, drained outside game callbacks
 	int					clientPrediction;
 	int					clientAheadTime;
 	int					clientRate;

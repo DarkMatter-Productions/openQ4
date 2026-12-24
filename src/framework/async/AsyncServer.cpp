@@ -180,6 +180,8 @@ const int GAME_INIT_RESEND_TIME			= 250;
 const int COMMAND_SLACK_NONE			= 32767;
 const int COMMAND_SLACK_LIMIT			= 30000;
 
+#include "../ConfigSafety.h"
+
 static bool AsyncServer_UserInfoWithinLimits( const idDict &info ) {
 	const int numKeyVals = info.GetNumKeyVals();
 	if ( numKeyVals > CLIENT_USERINFO_MAX_KEYS ) {
@@ -188,6 +190,8 @@ static bool AsyncServer_UserInfoWithinLimits( const idDict &info ) {
 	int bytes = 0;
 	for ( int i = 0; i < numKeyVals; i++ ) {
 		const idKeyValue *keyValue = info.GetKeyVal( i );
+		if ( !oq4config::ValidValue( keyValue->GetKey() ) ||
+			 !oq4config::ValidValue( keyValue->GetValue() ) ) return false;
 		bytes += keyValue->GetKey().Length() + keyValue->GetValue().Length() + 2;
 	}
 	return bytes <= CLIENT_USERINFO_MAX_BYTES;
@@ -1230,6 +1234,7 @@ void idAsyncServer::ClearClient( int clientNum ) {
 	serverClient_t &client = clients[clientNum];
 	client.voiceMailbox.Clear();
 	client.clientId = 0;
+	client.dropPending = false;
 	client.clientState = SCS_FREE;
 	client.clientPrediction = 0;
 	client.clientAheadTime = 0;
@@ -1283,6 +1288,7 @@ void idAsyncServer::InitClient( int clientNum, int clientId, int clientRate ) {
 	serverClient_t &client = clients[clientNum];
 	client.voiceMailbox.Clear();
 	client.clientId = clientId;
+	client.dropPending = false;
 	client.clientState = SCS_CONNECTED;
 	client.clientPrediction = 0;
 	client.clientAheadTime = 0;
@@ -1450,6 +1456,7 @@ void idAsyncServer::DropClient( int clientNum, const char *reason ) {
 	// discover another failed queue and recursively request a drop; the zombie
 	// state makes every slot's teardown an exactly-once operation.
 	const serverClientState_t priorState = client.clientState;
+	client.dropPending = false;
 	client.clientState = SCS_ZOMBIE;
 	client.pendingUserInfo = 0;
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
@@ -1497,6 +1504,7 @@ void idAsyncServer::SendReliableMessage( int clientNum, const idBitMsg &msg ) {
 		return;
 // jmarshall end
 
+	if ( clients[ clientNum ].dropPending ) return;
 	if ( !clients[ clientNum ].channel.SendReliableMessage( msg ) ) {
 		// openQ4: the queue is cleared to make room for the disconnect message, which
 		// restarts its numbering, and a client that had already taken reliable
@@ -1518,7 +1526,9 @@ void idAsyncServer::SendReliableMessage( int clientNum, const idBitMsg &msg ) {
 			serverPort.SendPacket( to, outMsg.GetData(), outMsg.GetSize() );
 		}
 		clients[ clientNum ].channel.ClearReliableMessages();
-		DropClient( clientNum, "#str_07136" );
+		// A player method may be on the stack. Dropping here would
+		// destroy its receiver before it returned to the game.
+		clients[ clientNum ].dropPending = clients[ clientNum ].clientState > SCS_ZOMBIE;
 	}
 }
 
@@ -4345,6 +4355,16 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 	MasterHeartbeat();
 
 	// check for clients that timed out
+	// No game callback is on the stack here. ClearClient and InitClient
+	// cancel stale requests when a slot is recycled.
+	for ( int slot = 0; slot < MAX_ASYNC_CLIENTS; ++slot ) {
+		if ( clients[ slot ].dropPending ) {
+			clients[ slot ].dropPending = false;
+			if ( clients[ slot ].clientState > SCS_ZOMBIE ) {
+				DropClient( slot, "#str_07136" );
+			}
+		}
+	}
 	CheckClientTimeouts();
 
 	if ( idAsyncNetwork::idleServer.GetBool() == ( !GetNumClients() || GetNumIdleClients() != GetNumClients()  ) ) {

@@ -63,6 +63,7 @@ static const ID_TIME_T FILE_NOT_FOUND_TIMESTAMP = static_cast<ID_TIME_T>( -1 );
 #define FSFLAG_SEARCH_PAKS ( 1 << 1 )
 #define FSFLAG_PURE_NOREF ( 1 << 2 )
 #define FSFLAG_BINARY_ONLY ( 1 << 3 )
+#define FSFLAG_COMMAND_SOURCE ( 1 << 5 )
 #define FSFLAG_SEARCH_ADDONS ( 1 << 4 )
 #define BINARY_CONFIG "binary.conf"
 enum { FS_READ = 0 };
@@ -221,6 +222,7 @@ static bool FS_HasParentOSPathSegment( const char *path ) { return strstr( path,
 SUPPORT_TAIL = r'''
 struct directory_t { idStr path, gamedir; };
 struct pack_t {
+	bool trustedCommands = false;
 	idStr pakFilename;
 	fileInPack_t *hashTable[FILE_HASH_SIZE] = {};
 	bool referenced = false;
@@ -341,6 +343,28 @@ struct Fixture {
 };
 
 static void LengthProbes() {
+	{
+		// A command lookup ignores an added pack, but still finds the shipped
+		// copy underneath it. A loose user file keeps its ordinary precedence.
+		Fixture f;
+		f.member.name = "autoexec.cfg";
+		pack_t shipped = f.pak;
+		shipped.trustedCommands = true;
+		searchpath_t fallback;
+		fallback.pack = &shipped;
+		const int flags = FSFLAG_SEARCH_DIRS | FSFLAG_SEARCH_PAKS | FSFLAG_COMMAND_SOURCE;
+		pack_t *owner = nullptr;
+		auto open = [&] { return f.fs.OpenFileReadSearch( f.member.name, flags, &owner, false, nullptr, nullptr ); };
+		assert( open() == nullptr && !f.pak.referenced );
+		f.pakPath.next = &fallback;
+		idFile *file = open();
+		assert( file && owner == &shipped && !f.pak.referenced );
+		f.fs.CloseFile( file );
+		f.fs.looseFiles.push_back( "autoexec.cfg" );
+		file = open();
+		assert( file && !owner );
+		f.fs.CloseFile( file );
+	}
 	{
 		// a packed member: length from the index, timestamp 0, nothing opened
 		Fixture f;

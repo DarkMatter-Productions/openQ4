@@ -97,6 +97,16 @@ def validate_pinned_builder_and_licensing() -> None:
     require(copying, "GNU LIBRARY GENERAL PUBLIC LICENSE", "OpenAL Soft license")
 
 
+def validate_apple_compatibility() -> None:
+    voice = read("src/sound/OpenAL/AL_SoundVoice.cpp")
+    require(voice, "#if OPENQ4_OPENAL_EFX_SUPPORTED\nstatic ALuint OpenQ4_GenUnityLowpassFilter()",
+            "Apple OpenAL headers without EFX")
+    debug = read(".github/workflows/macos-debug.yml")
+    require(debug, "macos-debug:\n    if: inputs.bridge != 'openal'", "OpenAL-only retry")
+    require(debug, "macos-openal-migration:\n    if: (inputs.bridge == 'both' || inputs.bridge == 'openal') && inputs.probe_run_id == ''",
+            "Apple OpenAL selection")
+
+
 def validate_release_workflows() -> None:
     manual = read(".github/workflows/manual-release.yml")
     commit = read(".github/workflows/commit-validation.yml")
@@ -277,6 +287,7 @@ def validate_support_and_wiring() -> None:
 def main() -> None:
     validate_meson_provider_switch()
     validate_pinned_builder_and_licensing()
+    validate_apple_compatibility()
     validate_release_workflows()
     validate_package_contract()
     validate_nonfatal_allocation_policy()

@@ -15184,8 +15184,15 @@ void idMultiplayerGame::ServerCallPackedVote( int clientNum, const idBitMsg &msg
 			return;
 		}
 		msg.ReadString( buffer, sizeof( buffer ) );
-		voteData.m_map = buffer;
-		if ( 0 == idStr::Icmp( buffer, si_map.GetString() ) ) {
+		// because of addon pk4's clients may submit votes for maps the server doesn't have - audit here
+		// openQ4: the map database says which maps take votes
+		const mpMapDatabase &mapDatabase = mpMapHost.Database();
+		const mpMapEntry *votedMap = mapDatabase.Entry( mapDatabase.Find( buffer ) );
+		if( votedMap == NULL || ( votedMap->flags & MP_MAPDB_VOTE ) == 0 ) {
+			validVote = false;
+			voteData.m_fieldFlags &= ( ~VOTEFLAG_MAP );
+			gameLocal.ServerSendChatMessage( clientNum, "server", "#str_41800" );
+		} else if ( 0 == idStr::Icmp( votedMap->token, si_map.GetString() ) ) {
 			//gameLocal.ServerSendChatMessage( clientNum, "server", "Selected map is the same as current map." );
 			// mekberg: localized string
 			const char* mapName = si_map.GetString();
@@ -15196,16 +15203,8 @@ void idMultiplayerGame::ServerCallPackedVote( int clientNum, const idBitMsg &msg
 			gameLocal.ServerSendChatMessage( clientNum, "server", va( common->GetLocalizedString( "#str_104295" ), mapName ) );
 			validVote = false;
 			voteData.m_fieldFlags &= ( ~VOTEFLAG_MAP );
-		}
-
-		// because of addon pk4's clients may submit votes for maps the server doesn't have - audit here
-		// openQ4: the map database says which maps take votes
-		const mpMapDatabase &mapDatabase = mpMapHost.Database();
-		const mpMapEntry *votedMap = mapDatabase.Entry( mapDatabase.Find( voteData.m_map.c_str() ) );
-		if( votedMap == NULL || ( votedMap->flags & MP_MAPDB_VOTE ) == 0 ) {
-			validVote = false;
-			voteData.m_fieldFlags &= ( ~VOTEFLAG_MAP );
-			gameLocal.ServerSendChatMessage( clientNum, "server", "#str_41800" );
+		} else {
+			voteData.m_map = votedMap->token;
 		}
 	}
 
@@ -29302,7 +29301,7 @@ void idMultiplayerGame::ServerCallVote( int clientNum, const idBitMsg &msg ) {
 				common->Printf( "client %d: map not found: %s\n", clientNum, value );
 				return;
 			}
-			ServerStartVote( clientNum, voteIndex, value );
+			ServerStartVote( clientNum, voteIndex, votedMap->token );
 			ClientStartVote( clientNum, va( common->GetLocalizedString( "#str_104256" ), dict ? dict->GetString( "name" ) : value ) );
 #endif
 			break;
@@ -31940,12 +31939,17 @@ rvCTF_AssaultPoint* idMultiplayerGame::NextAP( int team ) {
 void idMultiplayerGame::ClientSetInstance( const idBitMsg& msg ) {
 	idPlayer* player = gameLocal.GetLocalPlayer();
 
-	int instance = msg.ReadByte();
-	if ( msg.IsReadOverflowed() || instance < 0 || instance >= MAX_INSTANCES ) {
-		gameLocal.Warning( "idMultiplayerGame::ClientSetInstance - invalid instance %d", instance );
+	// Decode the whole message before clearing the current instance.
+	if ( msg.GetRemainingReadBits() < 8 + 16 + 32 + 32 ) return;
+	const int instance = msg.ReadByte();
+	const int spawnCount = static_cast<unsigned short>( msg.ReadShort() );
+	const int populateIndex = msg.ReadLong();
+	const int checksum = msg.ReadLong();
+	if ( msg.IsReadOverflowed() || instance < 0 || instance >= MAX_INSTANCES ||
+		 populateIndex < MAX_CLIENTS || populateIndex >= ENTITYNUM_MAX_NORMAL ) {
+		gameLocal.Warning( "Invalid instance update" );
 		return;
 	}
-
 	if ( !player ) {
 		gameLocal.Warning( "idMultiplayerGame::ClientSetInstance - NULL local player" );
 		return;
@@ -31969,7 +31973,7 @@ void idMultiplayerGame::ClientSetInstance( const idBitMsg& msg ) {
 	player->SetInstance( instance );
 
 	// spawn the instance entities
-	baseInstance->PopulateFromMessage( msg );
+	baseInstance->PopulateFromMessage( spawnCount, populateIndex, checksum );
 
 	// players in other instances might have been hidden, update them
 	for( int i = 0; i < MAX_CLIENTS; i++ ) {

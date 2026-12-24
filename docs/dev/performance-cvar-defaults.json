@@ -332,7 +332,6 @@
   "r_glDebugContext": "0",
   "r_glDebugOutput": "1",
   "r_glDebugSynchronous": "0",
-  "r_glDriver": "",
   "r_glPBR": "1",
   "r_glProgramBinaryCache": "1",
   "r_glSSAOReferenceComposition": "0",

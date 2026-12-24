@@ -405,7 +405,7 @@ python tools/tests/renderer_validation_matrix.py \
 
 This matches the PR sanitizer build and runtime case; CI supplies the native Wayland session with headless Weston. No stock Quake 4 assets are required. The build still requires the normal Linux development dependencies with game modules compiled from this checkout. Separate staging is intentional: release package validation rejects sanitizer-only runtime dependencies, while this lane needs those dependencies to execute the instrumented client.
 
-Linux engine and game translation units disable only UBSan's `vptr` check. The runtime-loaded modules consume polymorphic engine interfaces, while engine code also consumes game interfaces whose key functions and RTTI are owned by those modules; instrumenting either side for `vptr` creates link-time RTTI references that cannot be resolved without changing the executable/module ABI or weakening the modules' `-z defs` contract. AddressSanitizer and all other requested UBSan checks remain enabled, and in-tree BSE retains `vptr` coverage because its polymorphic types resolve within the executable.
+On Linux, Android and macOS, the engine, in-process BSE and game module omit UBSan's `vptr` check. The engine and game share polymorphic interfaces across a runtime-loaded module boundary. Instrumenting those calls requires type information from the other module at link time. AddressSanitizer and the other requested UBSan checks remain enabled.
 
 ### Manual macOS Sanitizer Validation
 

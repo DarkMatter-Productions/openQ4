@@ -165,9 +165,12 @@ bool idBufferAllocator::AllocStaticBuffer( void *data, int bytes, bool indexBuff
 		staticBuffersLive++;
 	}
 
-	const GLenum target = indexBuffer ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
+	// Storage is independent of the eventual draw target. Core profiles
+	// require a VAO even to change the element buffer binding.
+	const bool elementTarget = indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE;
+	const GLenum target = elementTarget ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
 	const GLenum usage = streamDraw ? GL_STREAM_DRAW_ARB : GL_STATIC_DRAW_ARB;
-	if ( indexBuffer ) {
+	if ( elementTarget ) {
 		idVertexCache::BindIndexBuffer( vbo );
 	} else {
 		idVertexCache::BindArrayBuffer( vbo );

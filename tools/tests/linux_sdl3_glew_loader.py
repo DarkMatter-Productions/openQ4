@@ -121,6 +121,15 @@ def validate_renderer_context_guard(source: str | None = None) -> None:
     require(extensions, "const GLubyte *glewError = glewGetErrorString( glewResult );", "renderer GLEW error string guard")
     require(extensions, "Failed to init GLEW: %s", "renderer GLEW error diagnostics")
     require(init, "// get our config strings", "renderer GL string query block")
+    require(init, 'glConfig.contextRequest.profile == RENDERER_CONTEXT_PROFILE_CORE\n\t\t? ""',
+            "indexed extensions on core profiles")
+    require_before(internal, "R_CheckPortableExtensions( legacyPolicy", "glGetFramebufferAttachmentParameteriv(",
+                   "load framebuffer queries before querying core attachment sizes")
+    require(internal, "GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE", "core framebuffer depth")
+    render = (ROOT / "src/renderer/tr_render.cpp").read_text(encoding="utf-8")
+    draw = function_body(render, "void RB_DrawView( const void *data ) {")
+    require_before(draw, "tr.backEndRenderer == BE_MODERN && glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE",
+                   "RB_STD_DrawView();", "standalone core renderer must avoid legacy drawing")
     require_before(init, 'GLimp_EnsureActiveContext( "OpenGL startup string query" )', "glConfig.vendor_string", "renderer GL string context activation")
     require(init, "Unable to make OpenGL context current after window creation", "renderer startup context diagnostic")
     require(init, "OpenGL context did not report GL_VERSION after window creation", "renderer current-context diagnostic")

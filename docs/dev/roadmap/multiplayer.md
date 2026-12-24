@@ -836,6 +836,10 @@ Completion substeps:
   client frame problem fixed in the same round (above). `mp_predicted_hitscan_state.py`
   fails 42 single-reversal controls (nine new).
 - [ ] **MP-08 — P1, qualification and decision: network and content interoperability.**
+  The 0.16.0 candidate separates local preferences from server overrides and
+  checks map selections, entity classes and instance bounds before applying
+  updates. See `tools/tests/multiplayer_trust.py` and the
+  [release evidence](../release-completion.md) for local coverage.
   Qualify real cross-platform/architecture peers over IPv4 and IPv6, fragmentation/
   MTU/rate limits, congestion, high player counts, discovery and reconnect. Preserve
   the bounded multi-address/family failover sequence implemented

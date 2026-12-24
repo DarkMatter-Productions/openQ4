@@ -7522,7 +7522,7 @@ void idGameLocal::RegisterEntity( idEntity *ent ) {
 	firstFreeIndex = Max( minSpawnIndex, firstFreeIndex );
 
 	if ( !spawnArgs.GetInt( "spawn_entnum", "0", spawn_entnum ) ) {
-		while ( entities[firstFreeIndex] && firstFreeIndex < ENTITYNUM_MAX_NORMAL ) {
+		while ( firstFreeIndex < ENTITYNUM_MAX_NORMAL && entities[firstFreeIndex] ) {
 			firstFreeIndex++;
 		}
 		if ( firstFreeIndex >= ENTITYNUM_MAX_NORMAL ) {

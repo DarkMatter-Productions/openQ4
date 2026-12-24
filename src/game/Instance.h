@@ -15,7 +15,7 @@ public:
 	~rvInstance();
 
 	void Populate( int serverChecksum = 0 );
-	void PopulateFromMessage( const idBitMsg& msg );
+	void PopulateFromMessage( int spawnCount, int populateIndex, int checksum );
 	void Restart( void );
 	
 	void JoinInstance( idPlayer* player );

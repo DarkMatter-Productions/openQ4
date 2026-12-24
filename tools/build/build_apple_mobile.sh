@@ -105,6 +105,9 @@ XCODE_ARGS=(
   -sdk "${SDK}"
   -destination "${DESTINATION}"
   -derivedDataPath "${DERIVED_DATA}"
+  # Generic simulator destinations also request Intel, but each lane builds
+  # its engine and dependencies for exactly one architecture.
+  "ARCHS=${LANE##*-}"
   "OPENQ4_APPLE_LANE=${LANE}"
   "MARKETING_VERSION=${MARKETING_VERSION}"
   "CURRENT_PROJECT_VERSION=${BUILD_NUMBER}"

@@ -392,10 +392,16 @@ int idAsyncClient::GetLocalClientNum( void ) const {
 
 /*
 ==================
-idAsyncClient::Clear
+idAsyncClient::ForgetJoinPassword
 ==================
 */
+void idAsyncClient::ForgetJoinPassword( void ) {
+	idCrypto::SecureZero( joinPassword, sizeof( joinPassword ) );
+	memset( &joinPasswordAddress, 0, sizeof( joinPasswordAddress ) );
+}
+
 void idAsyncClient::Clear( void ) {
+	ForgetJoinPassword();
 	active = false;
 	realTime = 0;
 	clientTime = 0;
@@ -472,6 +478,7 @@ idAsyncClient::Shutdown
 ==================
 */
 void idAsyncClient::Shutdown( void ) {
+	ForgetJoinPassword();
 	RestoreSyncedCVars();
 	guiNetMenu = NULL;
 	backgroundDownload.url.url.Clear();
@@ -671,6 +678,7 @@ idAsyncClient::DisconnectFromServer
 ==================
 */
 void idAsyncClient::DisconnectFromServer( void ) {
+	ForgetJoinPassword();
 	idBitMsg	msg;
 	byte		msgBuf[MAX_MESSAGE_SIZE];
 
@@ -1996,7 +2004,10 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 				// server forces us to a different userinfo
 				if ( clientNum == idAsyncClient::clientNum ) {
 					common->DPrintf( "local user info modified by server\n" );
-					cvarSystem->SetCVarsFromDictByFlags( info, CVAR_USERINFO );
+					if ( !cvarSystem->SetCVarsFromDictByFlags( info, CVAR_USERINFO ) ) {
+						AsyncClient_StopAfterProtocolError();
+						return;
+					}
 					cvarSystem->ClearModifiedFlags( CVAR_USERINFO ); // don't emit back
 				}
 				game->SetUserInfo( clientNum, info, true );
@@ -2018,7 +2029,10 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 						hasSavedSyncedCVars = true;
 					}
 				}
-				cvarSystem->SetCVarsFromDictByFlags( info, CVAR_NETWORKSYNC );
+				if ( !cvarSystem->SetCVarsFromDictByFlags( info, CVAR_NETWORKSYNC ) ) {
+					AsyncClient_StopAfterProtocolError();
+					return;
+				}
 				if ( !idAsyncNetwork::AreCheatsEnabled() ) {
 					cvarSystem->ResetFlaggedVariables( CVAR_CHEAT );
 				}
@@ -2312,6 +2326,7 @@ void idAsyncClient::ProcessConnectResponseMessage( const netadr_t from, const id
 
 	channel.Init( from, clientId, serverChallenge );
 	clientNum = serverClientNum;
+	ForgetJoinPassword();
 	clientState = CS_CONNECTED;
 	// openQ4: this is the server's answer, so the time-out counts from it. Left at
 	// -9999 until the first channel packet, CheckTimeout never ran for a server
@@ -2528,9 +2543,9 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 				guiNetMenu->SetStateString( "status",  common->GetLanguageDict()->GetString ( "#str_04322" ));
 			}
 			if ( retpass ) {
-				// #790
-				cvarSystem->SetCVarString( "password", "" );
-				cvarSystem->SetCVarString( "password", retpass );			
+				ForgetJoinPassword();
+				joinPasswordAddress = serverAddress;
+				idStr::Copynz( joinPassword, retpass, sizeof( joinPassword ) );
 			} else {
 				cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 			}
@@ -3096,7 +3111,19 @@ void idAsyncClient::SetupConnection( void ) {
 		msg.WriteShort( clientId );
 		msg.WriteLong( cvarSystem->GetCVarInteger( "net_clientMaxRate" ) );
 		msg.WriteString( cvarSystem->GetCVarString( "com_guid" ) );
-		msg.WriteString( cvarSystem->GetCVarString( "password" ), -1 );
+		// Consume an explicitly supplied password once. Prompt answers never
+		// enter a process-wide CVar, and even retries are endpoint-bound.
+		const char *provided = cvarSystem->GetCVarString( "password" );
+		if ( provided[0] ) {
+			ForgetJoinPassword();
+			joinPasswordAddress = serverAddress;
+			idStr::Copynz( joinPassword, provided, sizeof( joinPassword ) );
+			cvarSystem->SetCVarString( "password", "" );
+		}
+		if ( joinPassword[0] && !AsyncClient_SameEndpoint( serverAddress, joinPasswordAddress ) ) {
+			ForgetJoinPassword();
+		}
+		msg.WriteString( joinPassword, -1 );
 		// do not make the protocol depend on PB
 		msg.WriteShort( 0 );
 		// openQ4: what this client can take (OutOfBandReply.h); servers that do
@@ -3104,6 +3131,7 @@ void idAsyncClient::SetupConnection( void ) {
 		msg.WriteLong( idOutOfBandReply::CAPABILITY_TAG );
 		msg.WriteLong( idOutOfBandReply::CAPABILITIES );
 		clientPort.SendPacket( serverAddress, msg.GetData(), msg.GetSize() );
+		idCrypto::SecureZero( msgBuf, sizeof( msgBuf ) );
 		
 		if ( idAsyncNetwork::LANServer.GetBool() ) {
 			common->Printf( "net_LANServer is set, connecting in LAN mode\n" );

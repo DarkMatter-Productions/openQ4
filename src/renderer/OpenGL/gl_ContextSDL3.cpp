@@ -816,14 +816,14 @@ bool GLimp_Init(glimpParms_t parms) {
 	}
 
 #if defined(__linux__)
-	driverName = r_glDriver.GetString()[0] ? r_glDriver.GetString() : "libGL.so.1";
+	driverName = "libGL.so.1";
 #elif defined(__APPLE__)
-	driverName = r_glDriver.GetString()[0] ? r_glDriver.GetString() : "OpenGL.framework";
+	driverName = "OpenGL.framework";
 #else
-	driverName = r_glDriver.GetString()[0] ? r_glDriver.GetString() : "opengl32";
+	driverName = "opengl32";
 #endif
 	if (!QGL_Init(driverName)) {
-		common->Printf("^3GLimp_Init() could not load r_glDriver \"%s\"^0\n", driverName);
+		common->Printf("^3GLimp_Init() could not load system OpenGL \"%s\"^0\n", driverName);
 		GLimp_Shutdown();
 		return false;
 	}

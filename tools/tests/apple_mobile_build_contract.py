@@ -163,6 +163,10 @@ def check_sdl_apple_patches() -> None:
                 f"Cumulative SDL3 patch application failed at {name}:\n{result.stderr}"
             )
 
+        video = (tmp_root / "src/video/uikit/SDL_uikitvideo.m").read_text(encoding="utf-8")
+        assert "scene.coordinateSpace.bounds" in video
+        assert "effectiveGeometry.coordinateSpace" not in video, "UIWindowSceneGeometry has no coordinateSpace"
+
     # Verify patch 0004 keeps nil-queue safety checks in cleanup and setIntensity.
     rumble_patch = (patch_dir / "0004-mfi-rumble-restarts-a-stopped-haptics-engine.patch").read_text(encoding="utf-8")
     assert rumble_patch.count("if (_queue == nil)") >= 2, (
@@ -282,6 +286,13 @@ def check_deps_script_and_meson() -> None:
         "meson.build must assign engine_objcpp_args before the Apple mobile block appends to it"
     )
 
+    # Clang rejects a macOS minimum alongside an iOS or visionOS target.
+    desktop = meson_build.index("if host_system == 'darwin' and not is_apple_mobile")
+    assert meson_build.index("is_apple_mobile = apple_mobile_lane != 'none'") < desktop
+    flags = meson_build[desktop:meson_build.index("\nendif", desktop)]
+    assert "add_project_arguments(" in flags and "add_project_link_arguments(" in flags
+    assert flags.count("-mmacosx-version-min=") == meson_build.count("-mmacosx-version-min=") == 2
+
     # Apple mobile lanes report host darwin; no dedicated-server branch may take them.
     assert "elif host_system == 'darwin' and not is_apple_mobile" in meson_build
     assert "elif host_system != 'android' and not is_apple_mobile" in meson_build, (
@@ -313,6 +324,9 @@ def check_deps_script_and_meson() -> None:
 
 def check_build_driver() -> None:
     driver = read("tools/build/build_apple_mobile.sh")
+
+    xcode = driver.split("XCODE_ARGS=(", 1)[1].split("\n)", 1)[0]
+    assert '"ARCHS=${LANE##*-}"' in xcode, "Xcode must link only the architecture built by Meson"
 
     lane_block = driver[driver.index('case "${LANE}" in'):]
     lane_block = lane_block[:lane_block.index("\nesac")]
@@ -370,6 +384,29 @@ def check_build_driver() -> None:
         assert valid is None or value in valid, f"build_apple_mobile.sh passes -D{name}={value}; {kind} option accepts {valid}"
 
 
+def check_static_vulkan_loader() -> None:
+    meson = read("meson.build")
+    # A global C pointer and a MoltenVK function with the same name can link
+    # without a duplicate-symbol error and leave arm64 loading code as data.
+    assert re.search(r"if not is_apple_mobile\s+renderer_vk_sources \+= files\('src/external/volk/volk.c'\)\s+endif", meson)
+    static = meson[meson.index("renderer_vk_static_args ="):meson.index("renderer_vk_static_library = static_library(")]
+    mobile = static.split("if is_apple_mobile", 1)[1].split("endif", 1)[0]
+    assert "-DOPENQ4_APPLE_MOBILE=1" in mobile and "-DVOLK_NAMESPACE" in mobile
+    loader = read("src/renderer/Vulkan/VulkanMobileLoader.cpp")
+    assert loader.index("#define VOLK_IMPLEMENTATION") < loader.index('#include "volk.h"')
+    assert "volkInitializeCustom( MoltenVK::vkGetInstanceProcAddr )" in loader
+
+
+def check_tablet_declaration() -> None:
+    # The mobile startup path calls SDL_IsTablet on iOS as well as Android.
+    common = read("src/framework/Common.cpp")
+    platforms = "defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )"
+    caller = common.index("SDL_IsTablet()")
+    assert f"#if {platforms}\n#include <SDL3/SDL_system.h>" in common[:caller], (
+        "The SDL tablet query must be declared on both iOS and Android"
+    )
+
+
 def check_workflow() -> None:
     workflow = read(".github/workflows/apple-mobile-build.yml")
     contracts = workflow[workflow.index("\n  contracts:"):workflow.index("\n  build-apple-mobile:")]
@@ -409,6 +446,8 @@ def main() -> int:
     check_cross_file_generator()
     check_deps_script_and_meson()
     check_build_driver()
+    check_static_vulkan_loader()
+    check_tablet_declaration()
     check_workflow()
     print("apple_mobile_build_contract: PASS (4 SDL3 patches, 4 cross lanes, deps script, Meson wiring, build driver, CI workflow)")
     return 0

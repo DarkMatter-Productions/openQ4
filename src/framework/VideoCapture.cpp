@@ -100,8 +100,9 @@ idCVar com_videoHardware( "com_videoHardware", "1", CVAR_SYSTEM | CVAR_ARCHIVE |
 idCVar com_videoPreset( "com_videoPreset", "auto", CVAR_SYSTEM | CVAR_ARCHIVE,
 	"speed of FFmpeg's software H.264/HEVC encoders (x264 preset names); auto: veryfast in real time, fast at a fixed rate",
 	videoPresetNames, idCmdSystem::ArgCompletion_String<videoPresetNames> );
-idCVar com_videoFFmpeg( "com_videoFFmpeg", "", CVAR_SYSTEM | CVAR_ARCHIVE,
-	"the ffmpeg program (or its folder) video capture uses; empty looks next to the game, then on PATH" );
+extern const char *Com_LaunchFFmpeg();
+idCVar com_videoFFmpeg( "com_videoFFmpeg", "", CVAR_SYSTEM | CVAR_INIT,
+	"launch option only: absolute local FFmpeg path or folder; empty looks next to the game, then on PATH" );
 idCVar com_videoFolder( "com_videoFolder", "videos", CVAR_SYSTEM | CVAR_ARCHIVE,
 	"folder under the save path that video captures are written to" );
 // Read by the game: a fixed-rate recording draws every frame on its tic's own pose.
@@ -864,8 +865,8 @@ bool VideoCapture_Start( const char *name, int fixedTics ) {
 		common->Printf( "Video capture: this build cannot run FFmpeg; recording Motion JPEG AVI instead.\n" );
 		choice = VIDEO_ENCODER_BUILTIN;
 #else
-		if ( !VideoEncoder_FindFFmpeg( com_videoFFmpeg.GetString(), ffmpeg ) ) {
-			common->Printf( "Video capture: %s needs FFmpeg, which was not found (set com_videoFFmpeg, or put ffmpeg next to the game "
+		if ( !VideoEncoder_FindFFmpeg( Com_LaunchFFmpeg(), ffmpeg ) ) {
+			common->Printf( "Video capture: %s needs FFmpeg, which was not found (use +set com_videoFFmpeg at launch, or put ffmpeg next to the game "
 				"or on PATH); recording Motion JPEG AVI instead.\n", container.c_str() );
 			choice = VIDEO_ENCODER_BUILTIN;
 		} else {
@@ -1125,14 +1126,14 @@ static void Video_Toggle_f( const idCmdArgs &args ) {
 
 static void Video_Encoders_f( const idCmdArgs &args ) {
 	std::string ffmpeg;
-	const bool haveFFmpeg = VideoEncoder_FindFFmpeg( com_videoFFmpeg.GetString(), ffmpeg );
+	const bool haveFFmpeg = VideoEncoder_FindFFmpeg( Com_LaunchFFmpeg(), ffmpeg );
 	common->Printf( "Video capture encoders:\n" );
 #if defined( _WIN32 )
 	common->Printf( "  mediafoundation  %s\n", VideoEncoder_MediaFoundationAvailable() ? "available: H.264/HEVC + AAC in MP4" :
 		"unavailable (Windows N editions need the Media Feature Pack)" );
 #endif
 #if defined( USE_SDL3 )
-	common->Printf( "  ffmpeg           %s%s\n", haveFFmpeg ? "found at " : "not found (set com_videoFFmpeg, or put ffmpeg next to the game or on PATH)",
+	common->Printf( "  ffmpeg           %s%s\n", haveFFmpeg ? "found at " : "not found (use +set com_videoFFmpeg at launch, or put ffmpeg next to the game or on PATH)",
 		haveFFmpeg ? ffmpeg.c_str() : "" );
 #endif
 	common->Printf( "  builtin          available: Motion JPEG + PCM in AVI\n" );

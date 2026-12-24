@@ -213,11 +213,11 @@ def validate_changelog_input_and_markdown_safety() -> None:
         release_tag="v0.1.010",
         release_scale="patch",
         release_reason="safe | injected\nnext row",
-        repo_url="https://github.com/themuffinator/openQ4",
+        repo_url="https://github.com/openQ4/openQ4",
         head_sha="0123456789abcdef",
         generated_at="2026-06-23 00:00 UTC",
         run_id="run | id",
-        run_url="https://github.com/themuffinator/openQ4/actions/runs/1",
+        run_url="https://github.com/openQ4/openQ4/actions/runs/1",
         previous_tag="v0.1.009",
     )
     rendered = "\n".join(header)
@@ -695,7 +695,7 @@ def validate_release_docs_symlink_and_link_guards() -> None:
         "[Game sources](src/game/)", source_relative=Path('README.md'),
         rendered_sources={'readme.md','licensing.md'})
     assert '](LICENSING.html)' in prepared
-    assert 'https://github.com/themuffinator/openQ4/tree/main/src/game' in prepared
+    assert 'https://github.com/openQ4/openQ4/tree/main/src/game' in prepared
 
 
 def validate_docs_link_integrity_work_roots() -> None:

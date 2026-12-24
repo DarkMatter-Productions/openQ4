@@ -220,6 +220,7 @@ typedef struct modernGLShaderLibraryStats_s {
 
 const char *ModernGLShaderProgramKind_Name( modernGLShaderProgramKind_t kind );
 void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const renderFeatureSet_t &features );
+bool R_ModernGLShaderLibrary_ShadowMomentsEnabled( void );
 void R_ModernGLShaderLibrary_Shutdown( void );
 bool R_ModernGLShaderLibrary_Reload( void );
 const modernGLShaderLibraryStats_t &R_ModernGLShaderLibrary_Stats( void );

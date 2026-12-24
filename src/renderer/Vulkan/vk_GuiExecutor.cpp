@@ -3571,6 +3571,17 @@ VkDescriptorSet VK_Exec_PBRBlendDescriptor( idImage * const images[4] ) {
 	return item.set;
 }
 
+// Set 0 has four images, sets 1-5 one each, set 6 two effects and set 7
+// six shadow maps. Check both per-stage and aggregate limits.
+static constexpr uint32_t blendShadowSamplers = 4 + 5 + 2 + 6;
+static constexpr bool VK_Exec_CanBlendShadows( uint32_t stageSamplers, uint32_t stageImages,
+		uint32_t samplers, uint32_t images ) {
+	return stageSamplers >= blendShadowSamplers && stageImages >= blendShadowSamplers
+		&& samplers >= blendShadowSamplers && images >= blendShadowSamplers;
+}
+static_assert( !VK_Exec_CanBlendShadows( 16, 128, 96, 256 ) && !VK_Exec_CanBlendShadows( 32, 16, 96, 256 )
+	&& VK_Exec_CanBlendShadows( 17, 17, 17, 17 ), "Shadowed blend layout must fit the fragment stage" );
+
 static bool VK_Exec_PBRBlendCreateLayout( const VkDescriptorSetLayout baseLayouts[8],
 		VkDescriptorSetLayout probeLayout, VkPipelineLayoutCreateInfo info ) {
 	const struct {
@@ -3638,7 +3649,11 @@ static bool VK_Exec_PBRBlendCreateLayout( const VkDescriptorSetLayout baseLayout
 	}
 	info.setLayoutCount = 8;
 	layouts[7] = vkExec.shadowSetLayout;
-	if ( vkCreatePipelineLayout( vkCtx.device, &info, NULL, &vkPBRBlendShadowInteractionLayout ) != VK_SUCCESS ) {
+	const VkPhysicalDeviceLimits &limits = vkCtx.deviceProperties.limits;
+	if ( !VK_Exec_CanBlendShadows( limits.maxPerStageDescriptorSamplers, limits.maxPerStageDescriptorSampledImages,
+			limits.maxDescriptorSetSamplers, limits.maxDescriptorSetSampledImages ) ) {
+		common->Printf( "Vulkan: shadowed PBR draws use the base layer (two layers need %u samplers)\n", blendShadowSamplers );
+	} else if ( vkCreatePipelineLayout( vkCtx.device, &info, NULL, &vkPBRBlendShadowInteractionLayout ) != VK_SUCCESS ) {
 		return false;
 	}
 	// Environment & baked PBR blend passes keep the single-UBO set 6 layout.

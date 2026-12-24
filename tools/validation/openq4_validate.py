@@ -802,6 +802,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "oob_reply_budget_state.py",
         root / "tools" / "tests" / "oob_reply_contract.py",
         root / "tools" / "tests" / "network_security.py",
+        root / "tools" / "tests" / "multiplayer_trust.py",
         root / "tools" / "tests" / "untrusted_file_bounds.py",
         root / "tools" / "tests" / "openurl_security.py",
         root / "tools" / "tests" / "openq4_pure_pack.py",

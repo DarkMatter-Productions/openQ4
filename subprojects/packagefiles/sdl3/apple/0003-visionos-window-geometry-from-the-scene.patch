@@ -18,7 +18,7 @@ diff --git a/src/video/uikit/SDL_uikitvideo.h b/src/video/uikit/SDL_uikitvideo.h
 diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
 --- a/src/video/uikit/SDL_uikitvideo.m
 +++ b/src/video/uikit/SDL_uikitvideo.m
-@@ -211,9 +211,59 @@
+@@ -211,9 +211,53 @@
  }
  
  #ifdef SDL_PLATFORM_VISIONOS
@@ -38,13 +38,7 @@ diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
 +            return false;
 +        }
 +
-+        CGRect bounds = CGRectZero;
-+        if (@available(visionOS 2.0, *)) {
-+            bounds = scene.effectiveGeometry.coordinateSpace.bounds;
-+        }
-+        if (CGRectIsEmpty(bounds)) {
-+            bounds = scene.coordinateSpace.bounds;
-+        }
++        const CGRect bounds = scene.coordinateSpace.bounds;
 +        if (CGRectIsEmpty(bounds)) {
 +            return false;
 +        }

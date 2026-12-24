@@ -127,7 +127,7 @@ struct ScreenHost final : Host {
 	bool RenderModelScene(std::uint64_t, const ModelScene&, int, int, double, std::string& image, std::string&) override {
 		image = "model-preview"; return true;
 	}
-	bool recordDraws = true;   // the pointer probe reads no submissions
+	bool recordDraws = true;
 	void Draw(const std::vector<Vertex>& vertices, const std::vector<int>& indices, std::uintptr_t material) override {
 		Check(indices.size()%3 == 0,"triangle topology");
 		for (int index : indices) Check(index >= 0 && static_cast<size_t>(index) < vertices.size(),"valid indices");
@@ -7738,6 +7738,17 @@ int main(int argc, char** argv) {
 	if (runs("menus")) CheckSchema();
 	ScreenHost host;
 	if (runs("menus")) CheckTransformedClip(host);
+	// Layout sweeps render hundreds of frames. Keep checking the topology
+	// and indices of every submission, but copy vertices only for the two
+	// title frames whose geometry we inspect.
+	host.draws.clear();
+	host.recordDraws = false;
+	const auto captureTitleFrame = [&](Runtime& runtime, const Viewport& view, double time) {
+		host.draws.clear();
+		host.recordDraws = true;
+		runtime.Frame(view,time);
+		host.recordDraws = false;
+	};
 	if (runs("menus")) CheckViewSource(host);
 	if (runs("menus")) CheckPromptGlyphs(host,argv[1]);
 	if (runs("mp-card")) CheckCardPromptGlyphs(host,argv[7]);
@@ -7778,7 +7789,7 @@ int main(int argc, char** argv) {
 		Check(runtime.Initialize(),"retained runtime");
 		Check(runtime.LoadDocument(source,"guis/menu/title.rui",diagnostics),"title loads into a runtime");
 		Viewport viewport; viewport.canvasHeight = 720;
-		runtime.Frame(viewport,1);
+		captureTitleFrame(runtime,viewport,1);
 		Bounds label, focus;
 		Check(runtime.GetBounds("nav_singleplayer-label",label),"navigation label laid out");
 		// 1280x720: the 4:3 canvas starts at 160 px; labels at 44 u (66 dp).
@@ -7900,8 +7911,8 @@ int main(int argc, char** argv) {
 				host.softened.empty() && runtime.Statistics().backdropFallbacks == 0,
 				"without soft focus the scrim and the stock glow column stand in, and no backdrop pass runs");
 			Check(runtime.FocusedControl().empty(),"focus waits for the contents");
-			host.draws.clear(); host.compositeOpacities.clear();
-			runtime.Frame(viewport,14.25);
+			host.compositeOpacities.clear();
+			captureTitleFrame(runtime,viewport,14.25);
 			const auto appeared = runtime.PresentedValue("exitModal-contents","display");
 			Check(appeared && appeared->text == "block" && runtime.FocusedControl() == "exitModal_no",
 				"the contents appear together at 200 ms and NO takes focus");
@@ -9126,9 +9137,14 @@ int main(int argc, char** argv) {
 	if (runs("mp-admin")) CheckAdmin(host,argv[7]);
 	if (runs("mp-settings-welcome")) CheckSettings(host,argv[7],argv[8]);
 	if (runs("mp-settings-welcome")) CheckWelcome(host,argv[8]);
-	if (runs("optics")) CheckScopes(host,argv+9);
-	if (runs("optics")) CheckContinuity(host,argv+12,argv[6]);
-	if (runs("optics")) CheckWeaponWheels(host,argv+15);
+	if (runs("optics")) {
+		host.draws.clear();
+		host.recordDraws = true;
+		CheckScopes(host,argv+9);
+		CheckContinuity(host,argv+12,argv[6]);
+		CheckWeaponWheels(host,argv+15);
+		host.recordDraws = false;
+	}
 	if (runs("pages")) CheckLoadPage(host,argv[19]);
 	if (runs("pages")) CheckSavePage(host,argv[20]);
 	if (runs("pages")) CheckRestartPage(host,argv[21]);

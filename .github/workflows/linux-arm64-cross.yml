@@ -1,4 +1,5 @@
 name: Linux ARM64 Cross Build
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 # Push Verification and Commit Validation build every change natively on ARM64
 # runners. This supplementary lane checks the x64-hosted multiarch cross
