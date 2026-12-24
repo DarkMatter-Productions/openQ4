@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 
@@ -105,6 +106,23 @@ def validate_validation_runner() -> None:
     )
 
 
+def validate_sanitizer_report_output() -> None:
+    sys.dont_write_bytecode = True
+    from renderer_validation_matrix import SANITIZER_REPORT_MAX_LINES, extract_sanitizer_report
+
+    noise = "libEGL warning: using software rendering"
+    asan = ["==7==ERROR: AddressSanitizer: heap-use-after-free on address 0x1", "    #0 0x1 in Reader()", "SUMMARY: AddressSanitizer: heap-use-after-free"]
+    if extract_sanitizer_report("\n".join([noise, *asan, "Shadow bytes around the buggy address:", "  0x1: fd"])) != asan:
+        raise AssertionError("an ASan report must print without unrelated output or the shadow dump")
+    ubsan = ["a.cpp:1:2: runtime error: signed integer overflow", "    #0 0x1 in Adder()"]
+    if extract_sanitizer_report("\n".join([noise, *ubsan])) != ubsan:
+        raise AssertionError("a UBSan report must print")
+    if extract_sanitizer_report(noise):
+        raise AssertionError("ordinary stderr is not a sanitizer report")
+    if len(extract_sanitizer_report("\n".join([asan[0]] * 500))) != SANITIZER_REPORT_MAX_LINES + 1:
+        raise AssertionError("a long sanitizer report must be truncated")
+
+
 def validate_documentation() -> None:
     source = read("BUILDING.md")
 
@@ -186,6 +204,7 @@ def main() -> None:
     validate_commit_workflow()
     validate_push_workflow()
     validate_validation_runner()
+    validate_sanitizer_report_output()
     validate_documentation()
     validate_release_note()
     validate_bse_without_pch()

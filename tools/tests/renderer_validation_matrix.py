@@ -2071,6 +2071,31 @@ def extract_summary(text: str) -> dict[str, str]:
     return summary
 
 
+# A sanitizer aborts the process after the engine log has already ended cleanly,
+# so its report exists only in stderr.
+SANITIZER_REPORT_START = re.compile(r"ERROR: \w+Sanitizer\b|WARNING: ThreadSanitizer\b|: runtime error: ")
+SANITIZER_REPORT_MAX_LINES = 80
+
+
+def extract_sanitizer_report(stderr_text: str) -> list[str]:
+    """Return the first sanitizer report, without the shadow-memory dump."""
+    lines = stderr_text.splitlines()
+    for start, line in enumerate(lines):
+        if SANITIZER_REPORT_START.search(line):
+            break
+    else:
+        return []
+    report: list[str] = []
+    for line in lines[start:]:
+        if line.startswith("Shadow bytes around"):
+            break
+        if len(report) == SANITIZER_REPORT_MAX_LINES:
+            report.append("... sanitizer report truncated; see the stderr file")
+            break
+        report.append(line)
+    return report
+
+
 def print_failure_details(result: dict[str, Any]) -> None:
     print(f"  exitCode={result['exitCode']} timedOut={int(result['timedOut'])}")
     if result["log"]:
@@ -2097,6 +2122,13 @@ def print_failure_details(result: dict[str, Any]) -> None:
                 print("  tail:")
                 for line in lines[-25:]:
                     print(f"    {line}")
+    stderr_path = Path(result["stderr"])
+    if stderr_path.is_file():
+        report = extract_sanitizer_report(stderr_path.read_text(encoding="utf-8", errors="replace"))
+        if report:
+            print("  sanitizer report:")
+            for line in report:
+                print(f"    {line}")
 
 
 def run_case(
