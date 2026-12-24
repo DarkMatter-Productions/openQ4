@@ -330,6 +330,7 @@ static void resetEnv( idAsyncServer &srv ) {
     cvarStore = TestCVarSystem{};
     cvarStore.SetInt( "bot_enable", 1 );
     cvarStore.SetInt( "bot_minPlayers", 0 );
+    cvarStore.SetInt( "bot_withHumans", 0 );
     cvarStore.Set( "g_autoExecAfterMapLoad", "" );
     cvarStore.SetInt( "g_serverShutdownPending", 0 );
     idAsyncNetwork::serverDedicated.intVal = 1;
@@ -443,6 +444,88 @@ int main() {
         check( addBotAtMs >= 596 && addBotAtMs <= 600 && gameStore.runFrameCalls == 1,
                "enabling bot_minPlayers via RCON did not run a single clean frame" );
 
+        // 4b. bot_withHumans 1: bot_minPlayers must not keep an empty dedicated
+        // server ticking. RCON can still set bot_minPlayers, but with no humans
+        // the fill target stays zero and the idle pause continues.
+        resetEnv( srv );
+        cvarStore.SetInt( "bot_withHumans", 1 );
+        for ( int pass = 0; pass < 5; ++pass ) {
+            srv.RunFrame( true );
+        }
+        check( simClockMs == 500 && gameStore.runFrameCalls == 0, "pre-rcon idle wait with bot_withHumans ran frames" );
+        srv.serverPort.packets.push_back( { 580, 'R' } );
+        srv.onPacket = [&]( byte kind ) -> bool {
+            if ( kind == 'R' ) {
+                srv.rconSeenResidual = srv.gameTimeResidual;
+                cvarStore.SetInt( "bot_minPlayers", 2 );
+                return true;
+            }
+            return false;
+        };
+        srv.RunFrame( true );
+        check( simClockMs == 580 && srv.rconSeenResidual == 0 && srv.gameTimeResidual == 0 && gameStore.runFrameCalls == 0,
+               "RCON waking an empty wait with bot_withHumans leaked idle residual" );
+        check( srv.ShouldPauseEmptyDedicated(), "bot_withHumans left bot_minPlayers ticking an empty server" );
+        srv.serverPort.blockingTimeouts.clear();
+        for ( int pass = 0; pass < 5; ++pass ) {
+            srv.RunFrame( true );
+        }
+        check( gameStore.runFrameCalls == 0 && srv.serverPort.blockingTimeouts.size() == 5,
+               "bot_withHumans did not keep the empty dedicated server paused after bot_minPlayers was set" );
+
+        // 4c. Last human leaves with bot_withHumans 1 and bot_minPlayers 2:
+        // remaining autofill bot slots keep the server ticking until
+        // CheckMinPlayers removes them, then the empty dedicated server
+        // returns to 100 ms idle waits.
+        resetEnv( srv );
+        cvarStore.SetInt( "bot_withHumans", 1 );
+        cvarStore.SetInt( "bot_minPlayers", 2 );
+        srv.clients[ 0 ].clientState = SCS_INGAME;
+        srv.clients[ 0 ].channel.remote.type = NA_IP;
+        srv.clients[ 1 ].clientState = SCS_INGAME;
+        srv.clients[ 1 ].channel.remote.type = NA_BOT;
+        bool botRemoved = false;
+        gameStore.onRunFrame = [&]( int ) {
+            bool humanPresent = false;
+            for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+                if ( srv.clients[ i ].clientState >= SCS_PUREWAIT &&
+                     srv.clients[ i ].channel.remote.type != NA_BOT ) {
+                    humanPresent = true;
+                }
+            }
+            if ( !humanPresent && srv.clients[ 1 ].clientState >= SCS_PUREWAIT ) {
+                srv.clients[ 1 ].clientState = SCS_ZOMBIE;
+                botRemoved = true;
+            }
+        };
+        srv.serverPort.packets.push_back( { 5, 'D' } );
+        srv.onPacket = [&]( byte kind ) -> bool {
+            if ( kind == 'D' ) {
+                srv.clients[ 0 ].clientState = SCS_ZOMBIE;
+            }
+            return false;
+        };
+        srv.RunFrame( true );
+        if ( !botRemoved ) {
+            check( !srv.ShouldPauseEmptyDedicated(), "server paused before remaining autofill bot was removed" );
+        }
+        while ( simClockMs < 80 && !botRemoved ) {
+            srv.RunFrame( true );
+            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+                ++simClockMs;
+            }
+        }
+        check( botRemoved && srv.clients[ 1 ].clientState == SCS_ZOMBIE,
+               "bot_withHumans did not remove autofill bot after the last human left" );
+        check( srv.ShouldPauseEmptyDedicated(), "server did not resume idle pause after bot_withHumans cleared the autofill roster" );
+        const int framesAfterHumansLeft = gameStore.runFrameCalls;
+        srv.serverPort.blockingTimeouts.clear();
+        for ( int pass = 0; pass < 5; ++pass ) {
+            srv.RunFrame( true );
+        }
+        check( gameStore.runFrameCalls == framesAfterHumansLeft && srv.serverPort.blockingTimeouts.size() == 5,
+               "server did not stay paused after bot_withHumans removed the last autofill bot" );
+
         // 5. 40 OOB queries spaced 50 ms apart followed by a client join at 2050 ms:
         // housekeeping must keep running every <= 100 ms throughout the query stream,
         // 0 game frames during queries, and the join pass runs 1 frame (not 123).
@@ -550,12 +633,23 @@ int main() {
                "post-disconnect pass with zombie client did not enter idle wait" );
 
         // 8. Guardrails that keep an empty server ticking:
-        // SCS_PUREWAIT, g_autoExecAfterMapLoad, g_serverShutdownPending, MVD recording, listen server.
+        // SCS_PUREWAIT, bot_minPlayers (unless bot_withHumans 1 with no bots),
+        // g_autoExecAfterMapLoad, g_serverShutdownPending, MVD recording, listen server.
         resetEnv( srv );
         check( srv.ShouldPauseEmptyDedicated(), "baseline empty dedicated server should pause" );
         srv.clients[ 0 ].clientState = SCS_PUREWAIT;
         check( !srv.ShouldPauseEmptyDedicated(), "SCS_PUREWAIT client must not pause server" );
         srv.clients[ 0 ].clientState = SCS_FREE;
+        cvarStore.SetInt( "bot_minPlayers", 1 );
+        check( !srv.ShouldPauseEmptyDedicated(), "bot_minPlayers > 0 must not pause server by default" );
+        cvarStore.SetInt( "bot_withHumans", 1 );
+        check( srv.ShouldPauseEmptyDedicated(), "bot_withHumans must allow pause when bot_minPlayers has no humans or bots" );
+        srv.clients[ 0 ].clientState = SCS_INGAME;
+        srv.clients[ 0 ].channel.remote.type = NA_BOT;
+        check( !srv.ShouldPauseEmptyDedicated(), "active bot slot must not pause server even with bot_withHumans 1" );
+        srv.clients[ 0 ].clientState = SCS_FREE;
+        cvarStore.SetInt( "bot_withHumans", 0 );
+        cvarStore.SetInt( "bot_minPlayers", 0 );
         cvarStore.Set( "g_autoExecAfterMapLoad", "smoke.cfg" );
         check( !srv.ShouldPauseEmptyDedicated(), "pending g_autoExecAfterMapLoad must not pause server" );
         cvarStore.Set( "g_autoExecAfterMapLoad", "" );
@@ -735,6 +829,24 @@ def verify_static_wiring() -> None:
     for rel in ("src/sys/linux/main.cpp", "src/sys/macos/macos_compat.mm"):
         body = function_body((ROOT / rel).read_text(encoding="utf-8"), "void Sys_AsyncThread(")
         require("usleep( openQ4_GetAsyncThreadSleepMsec() * 1000 );" in body, f"{rel} Sys_AsyncThread must use openQ4_GetAsyncThreadSleepMsec()")
+
+    should_pause = function_body(
+        (ROOT / "src/framework/async/AsyncServer.cpp").read_text(encoding="utf-8"),
+        "bool idAsyncServer::ShouldPauseEmptyDedicated(",
+    )
+    require("bot_withHumans" in should_pause, "ShouldPauseEmptyDedicated must honour bot_withHumans")
+    require("bot_minPlayers" in should_pause, "ShouldPauseEmptyDedicated must still honour bot_minPlayers")
+
+    bot_cpp = (ROOT / "src/game/bots/Bot.cpp").read_text(encoding="utf-8")
+    check_min = function_body(bot_cpp, "void rvBotManager::CheckMinPlayers(")
+    require("bot_withHumans.GetBool()" in check_min, "CheckMinPlayers must honour bot_withHumans")
+    require("humans == 0" in check_min, "CheckMinPlayers must drop autofill target when no human is present")
+    require("autoFillBots" in check_min, "CheckMinPlayers must only drain autofill bots when empty")
+    require("PickBotToRemove( true, true )" in check_min, "CheckMinPlayers must drain autofill bots even from live rounds/duels when empty")
+    require("RemoveBotAt( PickBotToRemove() );" in check_min, "CheckMinPlayers over-target path must preserve default PickBotToRemove() selection")
+    pending_branch = function_body(check_min, "if ( clientConnectionPending[i] )")
+    require("humans++" in pending_branch and "players" not in pending_branch and "connected" not in pending_branch,
+            "pending connections must only affect bot_withHumans human presence, not players/connected counts")
 
     network = (ROOT / "src/game/Game_network.cpp").read_text(encoding="utf-8")
     require('idCVar g_serverShutdownPending( "g_serverShutdownPending", "0", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT | CVAR_ROM,' in network,

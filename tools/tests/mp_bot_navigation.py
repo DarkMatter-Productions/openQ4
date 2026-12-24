@@ -880,6 +880,7 @@ def validate_cvars() -> None:
     for name in (
         "bot_enable",
         "bot_minPlayers",
+        "bot_withHumans",
         "bot_skill",
         "bot_debug",
         "bot_debugNav",

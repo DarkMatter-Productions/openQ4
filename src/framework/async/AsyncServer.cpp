@@ -4225,7 +4225,13 @@ bool idAsyncServer::ShouldPauseEmptyDedicated( void ) const {
 		return false;
 	}
 	if ( cvarSystem != NULL ) {
-		if ( cvarSystem->GetCVarBool( "bot_enable" ) && cvarSystem->GetCVarInteger( "bot_minPlayers" ) > 0 ) {
+		// bot_withHumans leaves bot_minPlayers idle on an empty server: once the
+		// last human leaves, existing autofill bots still occupy client slots
+		// (>= SCS_PUREWAIT above) so the server keeps ticking until CheckMinPlayers
+		// removes them, and manual addbot slots keep the server ticking as well.
+		if ( cvarSystem->GetCVarBool( "bot_enable" ) &&
+			 cvarSystem->GetCVarInteger( "bot_minPlayers" ) > 0 &&
+			 !cvarSystem->GetCVarBool( "bot_withHumans" ) ) {
 			return false;
 		}
 		const char *autoExec = cvarSystem->GetCVarString( "g_autoExecAfterMapLoad" );

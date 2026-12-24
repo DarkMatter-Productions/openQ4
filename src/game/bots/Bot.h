@@ -90,7 +90,7 @@ public:
 	// skillOverride is the optional per-bot level from "addbot <name> <skill>".
 	// -1 means "follow bot_skill", which is what every other caller wants.
 	void					Init( int clientNum, const char *name, int skillOverride = -1,
-							  bool requireExactCharacter = false );
+							  bool requireExactCharacter = false, bool isAutoFill = false );
 	void					Shutdown( void );
 
 	// Re-point this bot at the character of the same name in a freshly parsed
@@ -99,6 +99,7 @@ public:
 	void					RebindCharacter( void );
 
 	bool					IsActive( void ) const { return active; }
+	bool					IsAutoFill( void ) const { return active && autoFilled; }
 	idEntity *				GetHordeTarget( void ) const { return hordeTarget.GetEntity(); }
 	int						GetClientNum( void ) const { return clientNum; }
 	const char *			GetName( void ) const { return name.c_str(); }
@@ -317,6 +318,7 @@ private:
 	int						clientNum;
 	idStr					name;
 	bool					active;
+	bool					autoFilled;			// added by bot_minPlayers, not manual addbot
 	bool					initialTeamAssignmentPending;	// ignore inherited slot userinfo once
 	int						teamAssignment;		// pre-spawn reservation, TEAM_NONE when unset
 	int						teamAssignmentInstance;
@@ -611,7 +613,7 @@ public:
 	// Console entry points.  skillLevel is the optional per-bot override from
 	// "addbot <name> <skill>"; -1 means follow bot_skill.
 	bool					AddBot( const char *name, int skillLevel = -1,
-								bool requireExactCharacter = false );
+								bool requireExactCharacter = false, bool autoFill = false );
 	bool					RemoveBot( const char *name );
 	void					RemoveAll( void );
 	void					ListBots( bool weaponDetail = false ) const;
@@ -633,6 +635,7 @@ public:
 	void					RebindCharacters( void );
 
 	// Lifecycle hooks.
+	void					OnClientConnect( int clientNum );
 	void					OnSpawnPlayer( int clientNum, bool isBot, const char *botName );
 	void					OnClientDisconnect( int clientNum );
 	void					OnMapStart( void );
@@ -742,8 +745,9 @@ private:
 	void					CheckMinPlayers( void );
 	// The bot autofill should remove now, or -1 to wait: from the larger team,
 	// dead or queued before alive, and never a seated duel or a live round
-	// player in the middle of what they are playing.
-	int						PickBotToRemove( void ) const;
+	// player in the middle of what they are playing unless allowInterruptLive
+	// is set (draining autofill bots on an empty server for bot_withHumans).
+	int						PickBotToRemove( bool autoFillOnly = false, bool allowInterruptLive = false ) const;
 	bool					RemoveBotAt( int clientNum );
 	void					UpdateLeaderChat( void );
 	void					ResetReplyCooldowns( void );
@@ -801,6 +805,11 @@ private:
 	// skill has to be parked here for the length of that call.
 	int						pendingSkill;
 	bool					pendingExactCharacter;
+	bool					pendingAutoFill;
+	bool					allocatingBotSlot;
+	// Remote human slots between ServerClientConnect and ServerClientBegin
+	// (including remote humans reloading across a map change).
+	bool					clientConnectionPending[MAX_CLIENTS];
 
 	// Who is winning.  idMultiplayerGame::UpdateLeader is declared and never
 	// defined and the lead announcements in CommonRun are written for the local
