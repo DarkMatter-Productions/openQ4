@@ -373,7 +373,21 @@ def command_verify_update(args: argparse.Namespace) -> int:
             failures.append(f"differs after update: {path} (from the {origin})")
     allowed = tuple(args.allow_stale) or DEFAULT_ALLOWED_STALE
     stale = sorted(set(result) - set(new))
-    harmful = [path for path in stale if not any(fnmatch.fnmatch(path, pattern) for pattern in allowed)]
+    # The 0.15 updater leaves the split libraries on disk. The unified
+    # loader never opens them. Only accept a previous package's exact
+    # filenames when this update also supplies the matching new module.
+    retired = {
+        f"{GAME_DIR_NAME}/game-{mode}_{arch}.{ext}"
+        for arch in ("x64", "arm64") for ext in ("dll", "so")
+        if f"{GAME_DIR_NAME}/game_{arch}.{ext}" in new
+        and f"{GAME_DIR_NAME}/game_{arch}.{ext}" in update
+        for mode in ("sp", "mp")
+    }
+    harmful = [
+        path for path in stale
+        if not (path in retired and path in previous and path not in update)
+        and not any(fnmatch.fnmatch(path, pattern) for pattern in allowed)
+    ]
     failures.extend(f"left behind by the update and still loaded: {path}" for path in harmful)
 
     needed = sorted(

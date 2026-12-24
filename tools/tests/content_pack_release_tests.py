@@ -159,6 +159,26 @@ class ContentPackReleaseTests(unittest.TestCase):
         result = run(script, "verify-update", "--previous-full", stale_old, "--update", delta, "--new-full", full)
         self.assertIn("left behind by the update and still loaded: baseoq4/pak7.pk4", result.stdout)
 
+    def test_retired_modules_require_a_matching_unified_replacement(self) -> None:
+        for ext in ("dll", "so"):
+            with self.subTest(ext=ext):
+                old = {f"baseoq4/game-{mode}_x64.{ext}": b"old" for mode in ("sp", "mp")}
+                new = {f"baseoq4/game_x64.{ext}": b"new", "VERSION.txt": b"2"}
+                previous = make_zip(self.work / "old.zip", old, "prev")
+
+                def check(full, delta):
+                    return run(BUILD / "content_pack_release.py", "verify-update",
+                               "--previous-full", previous, "--new-full", make_zip(self.work / "full.zip", full, "next"),
+                               "--update", make_zip(self.work / "update.zip", delta))
+
+                result = check(new, new)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(set(json.loads(result.stdout)["harmless_stale"]), set(old))
+                for full, delta in (({"VERSION.txt": b"2"}, {"VERSION.txt": b"2"}), (new, {**new, **old})):
+                    result = check(full, delta)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("left behind by the update", result.stdout)
+
     def test_verify_identity_finds_packs_in_every_package_layout(self) -> None:
         source = self.work / "source"
         make_sources(source)

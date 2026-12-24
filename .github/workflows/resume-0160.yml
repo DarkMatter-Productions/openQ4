@@ -1,0 +1,690 @@
+name: Publish verified 0.16.0 packages
+on: workflow_dispatch
+concurrency:
+  group: openq4-manual-releases
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  release:
+    name: Publish Release
+    if: github.ref == 'refs/heads/main' && github.repository == 'openQ4/openQ4'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: a7de5978281600b10821c805e38d9af1ff769cb9
+
+      - name: Fetch tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+
+      - name: Validate release candidate source and tag target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENQ4_SOURCE_SHA: a7de5978281600b10821c805e38d9af1ff769cb9
+          RELEASE_TAG: v0.16.0
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51682941813" | jq -e --arg sha "$OPENQ4_SOURCE_SHA" '
+            .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch"
+            and .workflow_id == 260988825 and .run_attempt == 2 and .status == "completed"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51682941813/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion == "success")] | length == 9'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v0.15.0
+          test "$(git rev-parse "$GITHUB_SHA^")" = "$OPENQ4_SOURCE_SHA"
+          git diff --exit-code "$OPENQ4_SOURCE_SHA" "$GITHUB_SHA" -- . ':(exclude).github/workflows/resume-0160.yml' ':(exclude)tools/build/content_pack_release.py' ':(exclude)tools/tests/content_pack_release_tests.py'
+          checkout_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [ "${checkout_sha}" != "${OPENQ4_SOURCE_SHA}" ]; then
+            echo "Release checkout ${checkout_sha} does not match triggering candidate ${OPENQ4_SOURCE_SHA}."
+            exit 1
+          fi
+          git fetch --force origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${OPENQ4_SOURCE_SHA}" refs/remotes/origin/main; then
+            echo "Release candidate ${OPENQ4_SOURCE_SHA} is no longer reachable from origin/main."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG}"; then
+            existing_tag_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+            if [ "${existing_tag_sha}" != "${OPENQ4_SOURCE_SHA}" ]; then
+              echo "Existing tag ${RELEASE_TAG} targets ${existing_tag_sha}, not candidate ${OPENQ4_SOURCE_SHA}."
+              exit 1
+            fi
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 51682941813
+          pattern: openq4-release-0.16.0-*
+          path: ${{ runner.temp }}/release-artifacts
+          merge-multiple: true
+
+      - name: Verify platform archives
+        id: release_assets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          artifact_dir="${RUNNER_TEMP}/release-artifacts"
+          if [ ! -d "${artifact_dir}" ]; then
+            echo "Artifact directory is missing: ${artifact_dir}"
+            exit 1
+          fi
+
+          expected=(
+            "openq4-0.16.0-android-arm64-experimental.apk"
+            "openq4-0.16.0-android-dependency-sources.tar.xz"
+            "openq4-0.16.0-windows-x64.zip"
+            "openq4-0.16.0-windows-x64-update.zip"
+            "openq4-0.16.0-windows-x64-symbols.zip"
+            "openq4-0.16.0-windows-x64-setup.exe"
+            "openq4-0.16.0-windows-arm64.zip"
+            "openq4-0.16.0-windows-arm64-update.zip"
+            "openq4-0.16.0-windows-arm64-symbols.zip"
+            "openq4-0.16.0-windows-arm64-setup.exe"
+            "openq4-0.16.0-linux-x64.tar.xz"
+            "openq4-0.16.0-linux-x64.tar.gz"
+            "openq4-0.16.0-linux-x64-update.tar.xz"
+            "openq4-0.16.0-linux-x64-debugsymbols.tar.xz"
+            "openq4-0.16.0-x86_64.AppImage"
+            "openq4-0.16.0-x86_64.AppImage.zsync"
+            "openq4-0.16.0-content-packs.json"
+          )
+          # The bulk content packs are published under their runtime names.
+          mapfile -t bulk_packs < <(python tools/build/content_packs.py bulk-list)
+          expected+=("${bulk_packs[@]}")
+
+          echo "Linux ARM64 preview"
+          echo "Apple Silicon preview, unsigned packages"
+          if [ "preview" = "preview" ]; then
+            expected+=(
+              "openq4-0.16.0-linux-arm64-preview.tar.xz"
+              "openq4-0.16.0-linux-arm64-preview.tar.gz"
+              "openq4-0.16.0-linux-arm64-preview-update.tar.xz"
+              "openq4-0.16.0-linux-arm64-preview-debugsymbols.tar.xz"
+              "openq4-0.16.0-preview-aarch64.AppImage"
+              "openq4-0.16.0-preview-aarch64.AppImage.zsync"
+            )
+          else
+            expected+=(
+              "openq4-0.16.0-linux-arm64.tar.xz"
+              "openq4-0.16.0-linux-arm64.tar.gz"
+              "openq4-0.16.0-linux-arm64-update.tar.xz"
+              "openq4-0.16.0-linux-arm64-debugsymbols.tar.xz"
+              "openq4-0.16.0-aarch64.AppImage"
+              "openq4-0.16.0-aarch64.AppImage.zsync"
+            )
+          fi
+          if [ "false" = "true" ]; then
+            expected+=(
+              "openq4-0.16.0-macos-arm64-opengl.dmg"
+              "openq4-0.16.0-macos-arm64-opengl-symbols.tar.xz"
+              "openq4-0.16.0-macos-arm64-metal.dmg"
+              "openq4-0.16.0-macos-arm64-metal-symbols.tar.xz"
+            )
+          else
+            expected+=(
+              "openq4-0.16.0-macos-arm64-opengl-unsigned.tar.gz"
+              "openq4-0.16.0-macos-arm64-opengl-unsigned-symbols.tar.xz"
+              "openq4-0.16.0-macos-arm64-metal-unsigned.tar.gz"
+              "openq4-0.16.0-macos-arm64-metal-unsigned-symbols.tar.xz"
+            )
+          fi
+
+          asset_manifest="${RUNNER_TEMP}/openq4-release-assets.txt"
+          expected_args=()
+          for package_file in "${expected[@]}"; do
+            expected_args+=(--expected "${package_file}")
+          done
+          python tools/build/verify_release_asset_set.py \
+            --artifact-dir "${artifact_dir}" \
+            --manifest "${asset_manifest}" \
+            "${expected_args[@]}"
+          echo "asset_manifest=${asset_manifest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify content packs and update archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS_TAG: v0.15.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_dir="${RUNNER_TEMP}/release-artifacts"
+          tag="0.16.0"
+          manifest="${artifact_dir}/openq4-${tag}-content-packs.json"
+          mapfile -t bulk_packs < <(python tools/build/content_packs.py bulk-list)
+
+          # Every package that can be read here carries the manifest's bytes:
+          # the zips, tarballs and APK, full and update archives alike.
+          identity_args=(verify-identity --manifest "${manifest}" --report "${RUNNER_TEMP}/content-pack-identity.json")
+          shopt -s nullglob
+          for archive in "${artifact_dir}/openq4-${tag}-"*.zip "${artifact_dir}/openq4-${tag}-"*.tar.xz \
+              "${artifact_dir}/openq4-${tag}-"*.tar.gz "${artifact_dir}/openq4-${tag}-"*.apk; do
+            case "$(basename "${archive}")" in
+              *symbols*|*dependency-sources*) continue ;;
+            esac
+            identity_args+=(--archive "${archive}")
+          done
+          shopt -u nullglob
+          standalone_args=()
+          for pack in "${bulk_packs[@]}"; do
+            identity_args+=(--pack-file "${pack}=${artifact_dir}/${pack}")
+            standalone_args+=(--pack "${pack}=${artifact_dir}/${pack}")
+          done
+          python tools/build/content_pack_release.py "${identity_args[@]}"
+
+          # The previous full package plus this update archive (and any changed
+          # bulk pack, published on its own) must equal this full package.
+          previous_dir="${RUNNER_TEMP}/previous-release"
+          rm -rf "${previous_dir}"
+          mkdir -p "${previous_dir}"
+          if [ -z "${PREVIOUS_TAG}" ] || ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --pattern 'openq4-*-content-packs.json' --dir "${previous_dir}"; then
+            echo "${PREVIOUS_TAG:-The previous release} predates content pack manifests; this release is a full download, and the update proof starts with the next one."
+            exit 0
+          fi
+          shopt -s nullglob
+          previous_manifests=("${previous_dir}"/openq4-*-content-packs.json)
+          shopt -u nullglob
+          mv "${previous_manifests[0]}" "${previous_dir}/content-packs.json"
+          # Both platforms' proofs run at once; each downloads and reads its own
+          # previous full package, and a failure in either fails the step.
+          git show "$GITHUB_SHA:tools/build/content_pack_release.py" > tools/build/content_pack_release.py
+          verify_update_proof() {
+            local platform="$1"
+            local platform_dir="${previous_dir}/${platform}"
+            mkdir -p "${platform_dir}"
+            gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "openq4-*-${platform}" --dir "${platform_dir}"
+            shopt -s nullglob
+            local previous_full=("${platform_dir}"/openq4-*-"${platform}")
+            shopt -u nullglob
+            if [ "${#previous_full[@]}" -ne 1 ]; then
+              echo "Expected one previous ${platform} package, found ${#previous_full[@]}."
+              return 1
+            fi
+            local stem="${platform%%.*}"
+            local extension="${platform#*.}"
+            python tools/build/content_pack_release.py verify-update \
+              --previous-full "${previous_full[0]}" \
+              --update "${artifact_dir}/openq4-${tag}-${stem}-update.${extension}" \
+              --new-full "${artifact_dir}/openq4-${tag}-${platform}" \
+              "${standalone_args[@]}" \
+              --report "${RUNNER_TEMP}/update-proof-${stem}.json"
+            rm -f "${previous_full[0]}"
+          }
+          proof_pids=()
+          for platform in windows-x64.zip linux-x64.tar.xz; do
+            verify_update_proof "${platform}" &
+            proof_pids+=("$!")
+          done
+          proof_failed=0
+          for pid in "${proof_pids[@]}"; do
+            wait "${pid}" || proof_failed=1
+          done
+          git restore -- tools/build/content_pack_release.py
+          if [ "${proof_failed}" -ne 0 ]; then
+            echo "An update proof failed; see its output above."
+            exit 1
+          fi
+
+      - name: Build and sign the in-game update manifest
+        env:
+          OPENQ4_UPDATE_SIGNING_KEY: ${{ secrets.OPENQ4_UPDATE_SIGNING_KEY }}
+          RELEASE_ASSET_MANIFEST: ${{ steps.release_assets.outputs.asset_manifest }}
+          RELEASE_TAG: v0.16.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          # openq4-update.json names each platform's update archive and the
+          # content packs with their SHA-256; games fetch it from
+          # releases/latest/download/ and install in place only when its
+          # signature verifies against the key compiled from
+          # src/updater/UpdateSigningKey.h.
+          artifact_dir="${RUNNER_TEMP}/release-artifacts"
+          version="0.16.0"
+          python tools/build/update_manifest.py build \
+            --version "${version}" \
+            --tag "${RELEASE_TAG}" \
+            --artifact-dir "${artifact_dir}" \
+            --content-packs "${artifact_dir}/openq4-${version}-content-packs.json" \
+            --require windows-x64 --require windows-arm64 --require linux-x64 \
+            --out "${artifact_dir}/openq4-update.json"
+          echo "openq4-update.json" >> "${RELEASE_ASSET_MANIFEST}"
+
+          if [ -z "${OPENQ4_UPDATE_SIGNING_KEY}" ]; then
+            echo "::warning::OPENQ4_UPDATE_SIGNING_KEY is not set: the update manifest is unsigned, so games will point players at the release page instead of installing in place."
+            exit 0
+          fi
+          python -m pip install --quiet "cryptography>=42"
+          python tools/build/update_manifest.py sign \
+            --manifest "${artifact_dir}/openq4-update.json" \
+            --key-env OPENQ4_UPDATE_SIGNING_KEY \
+            --check-header src/updater/UpdateSigningKey.h
+          python tools/build/update_manifest.py verify \
+            --manifest "${artifact_dir}/openq4-update.json" \
+            --header src/updater/UpdateSigningKey.h
+          echo "openq4-update.json.sig" >> "${RELEASE_ASSET_MANIFEST}"
+
+      - name: Revalidate accepted Linux ARM64 archive after artifact download
+        if: false
+        env:
+          EXPECTED_ARM64_ARCHIVE_SHA256: ""
+          ARM64_ARCHIVE_FILENAME: openq4-0.16.0-linux-arm64.tar.xz
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${EXPECTED_ARM64_ARCHIVE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "First-class Linux ARM64 publication is missing a canonical accepted archive SHA-256."
+            exit 1
+          fi
+          if [[ ! "${ARM64_ARCHIVE_FILENAME}" =~ ^openq4-[A-Za-z0-9._+-]+-linux-arm64\.tar\.xz$ ]]; then
+            echo "First-class Linux ARM64 publication resolved an unsafe archive filename: ${ARM64_ARCHIVE_FILENAME@Q}"
+            exit 1
+          fi
+
+          arm64_archive="${RUNNER_TEMP}/release-artifacts/${ARM64_ARCHIVE_FILENAME}"
+          if [ -L "${arm64_archive}" ] || [ ! -f "${arm64_archive}" ]; then
+            echo "Accepted Linux ARM64 archive is missing or not a regular file: ${arm64_archive}"
+            exit 1
+          fi
+          actual_arm64_archive_sha256="$(sha256sum -- "${arm64_archive}" | awk '{print $1}')"
+          if [ "${actual_arm64_archive_sha256}" != "${EXPECTED_ARM64_ARCHIVE_SHA256}" ]; then
+            echo "Downloaded Linux ARM64 archive SHA-256 ${actual_arm64_archive_sha256} does not match accepted evidence ${EXPECTED_ARM64_ARCHIVE_SHA256}."
+            exit 1
+          fi
+          echo "Accepted Linux ARM64 archive reverified after artifact download: ${actual_arm64_archive_sha256}"
+
+      - name: Generate changelog
+        env:
+          LINUX_ARM64_RELEASE_REASON: Linux ARM64 preview
+          LINUX_ARM64_SUPPORT_TIER: preview
+          MACOS_SIGNED_RELEASE_ENABLED: false
+          MACOS_SUPPORT_TIER: preview
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python tools/build/generate_release_changelog.py \
+            --version "0.16.0" \
+            --version-tag "0.16.0" \
+            --release-tag "v0.16.0" \
+            --release-scale "override" \
+            --release-reason "Version override was supplied manually." \
+            --repo "${GITHUB_REPOSITORY}" \
+            --source-root "${GITHUB_WORKSPACE}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --output "${RUNNER_TEMP}/release-changelog.md"
+
+          notes_args=(
+            notes
+            --manifest "${RUNNER_TEMP}/release-artifacts/openq4-0.16.0-content-packs.json"
+            --update-asset-example "openq4-0.16.0-windows-x64-update.zip"
+            --out "${RUNNER_TEMP}/release-changelog.md"
+            --append
+          )
+          if [ -f "${RUNNER_TEMP}/previous-release/content-packs.json" ]; then
+            notes_args+=(--previous-manifest "${RUNNER_TEMP}/previous-release/content-packs.json")
+          fi
+          python tools/build/content_pack_release.py "${notes_args[@]}"
+
+          printf '\n## Linux ARM64 Support\n\n%s\n' \
+            "${LINUX_ARM64_RELEASE_REASON}" >> "${RUNNER_TEMP}/release-changelog.md"
+
+          if [ "${LINUX_ARM64_SUPPORT_TIER}" = "first-class" ]; then
+            # Same rule as the metadata job: "preview macOS" and
+            # "preview Apple Silicon" are macOS claims, not Linux ARM64 ones.
+            # grep -P needs a UTF-8 locale and exits 2 on any error, which
+            # must fail the release rather than read as "no claim found".
+            preview_claim_status=0
+            LC_ALL=C.UTF-8 grep -Piqz \
+              '(?s)linux[\s_-]+arm64.{0,240}preview(?![\s_-]+(?:apple|macos)\b)|preview(?![\s_-]+(?:apple|macos)\b).{0,240}linux[\s_-]+arm64' \
+              "${RUNNER_TEMP}/release-changelog.md" || preview_claim_status=$?
+            if [ "${preview_claim_status}" -eq 0 ]; then
+              echo "First-class Linux ARM64 release notes still contain preview claims:"
+              grep -Ein 'linux[[:space:]_-]+arm64|preview' \
+                "${RUNNER_TEMP}/release-changelog.md" | head -20 || true
+              exit 1
+            fi
+            if [ "${preview_claim_status}" -ne 1 ]; then
+              echo "Linux ARM64 preview-claim scan failed with grep status ${preview_claim_status}."
+              exit 1
+            fi
+          fi
+
+          # Appended after the Linux ARM64 check so the macOS preview wording
+          # cannot trip it. Windows ARM64 assets carry no tier suffix, so this
+          # section is the only label the release page gives them.
+          if [ "${MACOS_SUPPORT_TIER}" = "first-class" ]; then
+            macos_tier_note="macOS packages are first-class for Apple Silicon (arm64) Macs."
+          else
+            macos_tier_note="macOS packages are a preview for Apple Silicon (arm64) Macs. The build floor is macOS 11, but only current macOS releases have been played on real hardware."
+          fi
+          if [ "${MACOS_SIGNED_RELEASE_ENABLED}" = "true" ]; then
+            macos_package_note="The packages are signed and notarized DMGs."
+          else
+            macos_package_note="The packages are unsigned and not notarized, so macOS asks for approval the first time openQ4.app opens."
+          fi
+          printf '\n## macOS Support\n\n%s %s Intel Macs are not supported.\n' \
+            "${macos_tier_note}" "${macos_package_note}" >> "${RUNNER_TEMP}/release-changelog.md"
+
+          printf '\n## Windows ARM64 Support\n\n%s\n' \
+            "Windows ARM64 packages are experimental. They are built natively for Arm64 and automated tests start the dedicated server, but nothing has started the game client automatically yet, and no real-hardware report has confirmed that the packages run. If the renderer does not start, launch with +set r_renderApi vulkan, and please report the result with the Windows ARM64 issue template." \
+            >> "${RUNNER_TEMP}/release-changelog.md"
+
+      - name: Report release rehearsal
+        if: false
+        env:
+          RELEASE_ASSET_MANIFEST: ${{ steps.release_assets.outputs.asset_manifest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release rehearsal: nothing was published"
+            echo "Every asset below was built, packaged and verified for \`v0.16.0\`."
+            echo
+            sed 's/^/- /' "${RELEASE_ASSET_MANIFEST}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINUX_ARM64_SUPPORT_TIER: preview
+          OPENQ4_SOURCE_SHA: a7de5978281600b10821c805e38d9af1ff769cb9
+          RELEASE_ASSET_MANIFEST: ${{ steps.release_assets.outputs.asset_manifest }}
+          RELEASE_DRAFT: "false"
+          RELEASE_PRERELEASE: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${RELEASE_DRAFT}" != "true" ] && [ "${RELEASE_DRAFT}" != "false" ]; then
+            echo "Invalid draft selector: ${RELEASE_DRAFT@Q}"
+            exit 1
+          fi
+          if [ "${RELEASE_PRERELEASE}" != "true" ] && [ "${RELEASE_PRERELEASE}" != "false" ]; then
+            echo "Invalid prerelease selector: ${RELEASE_PRERELEASE@Q}"
+            exit 1
+          fi
+          latest_policy=legacy
+          if [ "${RELEASE_PRERELEASE}" = "true" ]; then
+            latest_policy=false
+          fi
+
+          tag="v0.16.0"
+          name="openQ4 0.16.0"
+          target="${OPENQ4_SOURCE_SHA}"
+          notes="${RUNNER_TEMP}/release-changelog.md"
+          assets_dir="${RUNNER_TEMP}/release-artifacts"
+
+          if [ -L "${RELEASE_ASSET_MANIFEST}" ] || [ ! -f "${RELEASE_ASSET_MANIFEST}" ]; then
+            echo "Verified release asset manifest is missing or not a regular file: ${RELEASE_ASSET_MANIFEST}"
+            exit 1
+          fi
+          mapfile -t asset_names < "${RELEASE_ASSET_MANIFEST}"
+          assets=()
+          for asset_name in "${asset_names[@]}"; do
+            if { [[ ! "${asset_name}" =~ ^openq4-[A-Za-z0-9._+-]+$ ]] && [[ ! "${asset_name}" =~ ^(pak[0-9]|zpak_[a-z]+_[a-z0-9]+)\.pk4$ ]]; } \
+                || [[ "${asset_name}" == *..* ]]; then
+              echo "Verified release asset manifest contains an unsafe filename: ${asset_name@Q}"
+              exit 1
+            fi
+            asset_path="${assets_dir}/${asset_name}"
+            if [ -L "${asset_path}" ] || [ ! -f "${asset_path}" ]; then
+              echo "Verified release asset disappeared or is not a regular file: ${asset_path}"
+              exit 1
+            fi
+            assets+=("${asset_path}")
+          done
+
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "Verified release asset whitelist is empty."
+            exit 1
+          fi
+
+          if git show-ref --verify --quiet "refs/tags/${tag}"; then
+            existing_tag_sha="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+            if [ "${existing_tag_sha}" != "${target}" ]; then
+              echo "Refusing to update release ${tag}: tag target ${existing_tag_sha} differs from ${target}."
+              exit 1
+            fi
+          fi
+
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            if [ "${LINUX_ARM64_SUPPORT_TIER}" = "preview" ]; then
+              stale_linux_arm64_assets=(
+                "openq4-0.16.0-linux-arm64.tar.xz"
+                "openq4-0.16.0-linux-arm64.tar.gz"
+                "openq4-0.16.0-linux-arm64-update.tar.xz"
+                "openq4-0.16.0-linux-arm64-debugsymbols.tar.xz"
+                "openq4-0.16.0-aarch64.AppImage"
+                "openq4-0.16.0-aarch64.AppImage.zsync"
+              )
+            else
+              stale_linux_arm64_assets=(
+                "openq4-0.16.0-linux-arm64-preview.tar.xz"
+                "openq4-0.16.0-linux-arm64-preview.tar.gz"
+                "openq4-0.16.0-linux-arm64-preview-update.tar.xz"
+                "openq4-0.16.0-linux-arm64-preview-debugsymbols.tar.xz"
+                "openq4-0.16.0-preview-aarch64.AppImage"
+                "openq4-0.16.0-preview-aarch64.AppImage.zsync"
+              )
+            fi
+            mapfile -t existing_release_assets < <(
+              gh release view "${tag}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --json assets \
+                --jq '.assets[].name'
+            )
+            for stale_asset in "${stale_linux_arm64_assets[@]}"; do
+              if printf '%s\n' "${existing_release_assets[@]}" | grep -Fxq -- "${stale_asset}"; then
+                echo "Removing stale opposite-tier Linux ARM64 release asset: ${stale_asset}"
+                gh release delete-asset "${tag}" "${stale_asset}" \
+                  --repo "${GITHUB_REPOSITORY}" \
+                  --yes
+              fi
+            done
+
+            mapfile -t remaining_release_assets < <(
+              gh release view "${tag}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --json assets \
+                --jq '.assets[].name'
+            )
+            for existing_asset in "${remaining_release_assets[@]}"; do
+              approved=0
+              for asset_name in "${asset_names[@]}"; do
+                if [ "${existing_asset}" = "${asset_name}" ]; then
+                  approved=1
+                  break
+                fi
+              done
+              if [ "${approved}" -ne 1 ]; then
+                printf 'Existing release contains an unapproved asset: %q\n' "${existing_asset}"
+                exit 1
+              fi
+            done
+
+            gh release edit "${tag}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${target}" \
+              --title "${name}" \
+              --notes-file "${notes}"
+            gh release upload "${tag}" "${assets[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            create_args=(
+              --repo "${GITHUB_REPOSITORY}"
+              --target "${target}"
+              --title "${name}"
+              --notes-file "${notes}"
+            )
+            # Keep new downloads unpublished until their stored bytes have
+            # been compared with the archives that passed validation.
+            create_args+=(--draft --prerelease="${RELEASE_PRERELEASE}")
+            gh release create "${tag}" "${assets[@]}" "${create_args[@]}"
+          fi
+
+          mapfile -t published_release_assets < <(
+            gh release view "${tag}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --json assets \
+              --jq '.assets[].name'
+          )
+          if [ "${#published_release_assets[@]}" -ne "${#asset_names[@]}" ]; then
+            echo "Published release asset count does not match the approved whitelist."
+            exit 1
+          fi
+          for published_asset in "${published_release_assets[@]}"; do
+            approved=0
+            for asset_name in "${asset_names[@]}"; do
+              if [ "${published_asset}" = "${asset_name}" ]; then
+                approved=1
+                break
+              fi
+            done
+            if [ "${approved}" -ne 1 ]; then
+              printf 'Published release contains an unapproved asset: %q\n' "${published_asset}"
+              exit 1
+            fi
+          done
+          for asset_name in "${asset_names[@]}"; do
+            present=0
+            for published_asset in "${published_release_assets[@]}"; do
+              if [ "${published_asset}" = "${asset_name}" ]; then
+                present=1
+                break
+              fi
+            done
+            if [ "${present}" -ne 1 ]; then
+              echo "Published release is missing approved asset: ${asset_name}"
+              exit 1
+            fi
+          done
+
+          release_id="$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json databaseId --jq .databaseId)"
+          published_assets_json="${RUNNER_TEMP}/openq4-published-assets.json"
+          # The whitelist allows at most 64 assets, below this single-page limit.
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" \
+            > "${published_assets_json}"
+          expected_args=()
+          for asset_name in "${asset_names[@]}"; do
+            expected_args+=(--expected "${asset_name}")
+          done
+          python tools/build/verify_release_asset_set.py \
+            --artifact-dir "${assets_dir}" \
+            --published-assets "${published_assets_json}" \
+            "${expected_args[@]}"
+
+          if [ "${RELEASE_DRAFT}" = "true" ]; then
+            # A draft is not a release: GitHub creates no git tag for it, fires no
+            # release event, and the release-by-tag REST endpoint never returns it.
+            # Read it back through gh, which falls back to the draft listing.
+            gh release edit "${tag}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --draft \
+              --prerelease="${RELEASE_PRERELEASE}"
+            draft_state="$(
+              gh release view "${tag}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --json isDraft,targetCommitish \
+                --jq '[(.isDraft | tostring), .targetCommitish] | join(" ")'
+            )"
+            draft_is_draft="${draft_state%% *}"
+            draft_release_target="${draft_state##* }"
+            if [ "${draft_is_draft}" != "true" ]; then
+              echo "Release ${tag} was requested as a draft but reports isDraft=${draft_is_draft}."
+              exit 1
+            fi
+            if [ "${draft_release_target}" != "${target}" ]; then
+              echo "Draft release ${tag} records target ${draft_release_target}, expected ${target}."
+              exit 1
+            fi
+            {
+              echo "### Draft release staged"
+              echo "- Tag: \`${tag}\` (unpublished; no git tag exists until the draft is published)"
+              echo "- Target: \`${target}\`"
+              echo "- Discord announcement: skipped for drafts"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          # Resolve through gh so an existing unpublished draft can be promoted.
+          # The release-by-tag REST endpoint only returns published releases.
+          release_id="$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json databaseId --jq .databaseId)"
+          gh api \
+            --method PATCH \
+            "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
+            -F prerelease="${RELEASE_PRERELEASE}" \
+            -f make_latest="${latest_policy}" \
+            -F draft=false >/dev/null
+
+          published_state="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --jq '[.draft, .prerelease] | map(tostring) | join(" ")')"
+          if [ "${published_state}" != "false ${RELEASE_PRERELEASE}" ]; then
+            echo "Published release ${tag} has unexpected draft/prerelease state: ${published_state}"
+            exit 1
+          fi
+
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          published_tag_sha="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+          if [ "${published_tag_sha}" != "${target}" ]; then
+            echo "Published tag ${tag} targets ${published_tag_sha}, expected ${target}."
+            exit 1
+          fi
+          published_release_target="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .target_commitish)"
+          if [ "${published_release_target}" != "${target}" ]; then
+            echo "Published release ${tag} records target ${published_release_target}, expected ${target}."
+            exit 1
+          fi
+
+  discord:
+    name: Announce On Discord
+    needs: release
+    if: ${{ needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      # The announcer is one script that reads the release through the API;
+      # the full tree (about 3 GB of content sources) is not needed.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Send release embed
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: v0.16.0
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          DISCORD_RELEASE_EMOJI: ${{ vars.DISCORD_RELEASE_EMOJI || '<:quake4:1425986174941397105>' }}
+          DISCORD_RELEASE_MENTIONS: ${{ vars.DISCORD_RELEASE_MENTIONS || '<@&1425985498693898260> <@&1390287267276525628>' }}
+          DISCORD_FEEDBACK_CHANNEL: ${{ vars.DISCORD_FEEDBACK_CHANNEL || '<#1509926146018513077>' }}
+          DISCORD_RELEASE_AVATAR_URL: ${{ vars.DISCORD_RELEASE_AVATAR_URL || 'https://raw.githubusercontent.com/themuffinator/OpenQ4/main/assets/img/avatar.png' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .github/scripts/announce-release-discord.mjs
