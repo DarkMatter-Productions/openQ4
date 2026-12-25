@@ -1036,7 +1036,7 @@
 	"#str_223005"	"MOD :"
 	"#str_223006"	"Forcer skins pro"
 	"#str_223007"	"Position arme"
-	"#str_223008"	"Droite;Centree;Bas droite"
+	"#str_223008"	"Droite;Centree;Bas droite;Gauche"
 	"#str_223009"	"Ciel detaille active"
 	// openQ4 GUI strings : #str_229900 - #str_229999
 	"#str_229900"	"AFFICHAGE"

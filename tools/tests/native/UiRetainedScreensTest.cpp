@@ -5612,6 +5612,13 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	const auto showgun = bounds("game_showgun"), gunz = bounds("game_gunz"), gunfov = bounds("game_gunfov_row");
 	Check(std::abs(gunz.x-showgun.x) < .5f && gunz.y > showgun.y && gunfov.x > showgun.x+showgun.width,
 		"the offsets stand under Show Gun, the field of view beside them");
+	Check(runtime.FocusControl("game_gunposition",1.632),"focus Gun Position");
+	press(MenuInput::Right,1.633);
+	Check(std::get<double>(taken("gameGunPosition").arguments.at("value")) == 1,"Right advances to Centered");
+	Check(runtime.SetState({{"game.gunPosition",2.0}},error,1.634),"publish Lower Right");
+	runtime.Frame(viewport,1.634);
+	press(MenuInput::Right,1.634);
+	Check(std::get<double>(taken("gameGunPosition").arguments.at("value")) == 3,"Lower Right advances to Left");
 	// ACCESSIBILITY: the motion settings beside the visibility ones.
 	Check(runtime.RunEvent("onTabNext",1.635,effects,error),"the next tab");
 	runtime.Frame(viewport,1.636);

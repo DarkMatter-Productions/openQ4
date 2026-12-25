@@ -1509,6 +1509,53 @@ void rvWeapon::GetPresentationViewModelTransform( idVec3 &origin, idMat3 &axis )
 	axis = localAxis * playerAxis;
 }
 
+static int FlatViewWeaponHand() {
+	const int hand = cl_gunHand.GetInteger();
+	return hand && !pm_thirdPerson.GetBool() && ( vrSystem == NULL || !vrSystem->IsActive() ) ? hand : 0;
+}
+
+// Change only the drawn pose. The model, its joint-bound effects and
+// its lights share it, while shots still use the original pose.
+void rvWeapon::ApplyViewWeaponHand( const idVec3 &eye, const idMat3 &view, idVec3 &origin, idMat3 &axis ) const {
+	const idVec3 &left = view[1];
+	if ( cl_gunHand.GetInteger() == 2 ) {
+		// Reflect in the eye's forward/up plane. Keep the user's fine
+		// adjustment in screen space so positive Y always moves left.
+		origin = VRBody_MirrorPoint( origin, eye + left * cl_gun_y.GetFloat(), left );
+		for ( int i = 0; i < 3; ++i ) {
+			axis[i] = VRBody_MirrorPoint( axis[i], vec3_origin, left );
+		}
+		return;
+	}
+
+	// Straighten the idle barrel, then put its muzzle on the centerline.
+	// Using the cached idle frame leaves recoil, sway and reloads intact.
+	if ( viewAnimator != NULL ) {
+		MeasureViewModelHold();
+		const idMat3 idle = ForeshortenAxis( viewModelAngles.ToMat3() );
+		const idMat3 turn = idAngles( 0, -( vrHoldBarrel * idle ).ToYaw(), 0 ).ToMat3();
+		axis = axis * view.Transpose() * turn * view;
+		const idVec3 muzzle = vrHoldMuzzle * idle * turn;
+		origin -= left * ( viewModelOffset.y + g_gun_y.GetFloat() + muzzle.y );
+	}
+}
+
+// One-shot effects are spawned on a game tick, outside the draw pass.
+// Carry the point (including its joint offset) with that tick's weapon.
+void rvWeapon::AdjustViewEffect( idVec3 &origin, idMat3 *directionBasis ) const {
+	if ( !FlatViewWeaponHand() || !owner || !owner->CanShowWeaponViewmodel() ) {
+		return;
+	}
+	idVec3 drawnOrigin = viewModelOrigin;
+	idMat3 drawnAxis = viewModelAxis;
+	ApplyViewWeaponHand( playerViewOrigin, playerViewAxis, drawnOrigin, drawnAxis );
+	const idMat3 change = viewModelAxis.Transpose() * drawnAxis;
+	origin = drawnOrigin + ( origin - viewModelOrigin ) * change;
+	if ( directionBasis != NULL ) {
+		*directionBasis = *directionBasis * change;
+	}
+}
+
 /*
 ================
 rvWeapon::ApplyPresentationViewModelTransform
@@ -1524,6 +1571,12 @@ void rvWeapon::ApplyPresentationViewModelTransform( void ) {
 	// openQ4 VR: drawn at the weapon hand from this frame's tracked pose
 	if ( !owner->GetVRWeaponTransform( presentationWeaponOrigin, presentationWeaponAxis, true ) ) {
 		GetPresentationViewModelTransform( presentationWeaponOrigin, presentationWeaponAxis );
+		if ( FlatViewWeaponHand() ) {
+			idVec3 eye;
+			idMat3 view;
+			GetPresentationEye( eye, view );
+			ApplyViewWeaponHand( eye, view, presentationWeaponOrigin, presentationWeaponAxis );
+		}
 	}
 	viewModel->GetPhysics()->SetOrigin( presentationWeaponOrigin );
 	viewModel->GetPhysics()->SetAxis( presentationWeaponAxis );
@@ -1652,10 +1705,10 @@ static void rvWeapon_LogVRShot( const idPlayer *owner, const char *kind, bool cl
 
 /*
 ================
-rvWeapon::GetVRHold
+rvWeapon::MeasureViewModelHold
 
-openQ4 VR: how the view model holds its gun, so VR_WeaponTransform can put it
-in the weapon hand at true scale. The barrel runs along the flash joint, the
+Centered placement and VR share the same model-space reference pose.
+The barrel runs along the flash joint, the
 way the muzzle flash leaves it, and the right hand grips halfway between its
 wrist and index knuckle. Both come from the first frame of the idle animation,
 so the hold stays put while the gun animates in the hand. Stock barrels point
@@ -1663,21 +1716,19 @@ up to 13 degrees off the model's forward axis, toward a crosshair at the
 centre of a flat screen; the hold turns them onto the hand's aim.
 ================
 */
-void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
-	// unmeasured: straight ahead, held where the stock models put the right hand
-	barrel.Set( 1.0f, 0.0f, 0.0f );
-	grip.Set( 13.0f, -5.0f, -5.0f );
-	if ( viewAnimator == NULL ) {
+void rvWeapon::MeasureViewModelHold( void ) const {
+	if ( vrHoldKnown ) {
 		return;
 	}
-	if ( !vrHoldKnown ) {
+	// unmeasured: straight ahead, held where the stock models put the right hand
+	vrHoldBarrel.Set( 1.0f, 0.0f, 0.0f );
+	vrHoldGrip.Set( 13.0f, -5.0f, -5.0f );
+	vrHoldMuzzle = vrHoldGrip;
+	vrPistolGrip = false;
+	vrArmsMirrorable = false;
+	if ( viewAnimator != NULL ) {
 		vrHoldKnown = true;
-		vrPistolGrip = false;
-		vrHoldBarrel = barrel;
-		vrHoldGrip = grip;
-		vrHoldGripLeft = idVec3( grip.x, -grip.y, grip.z );
-		vrHoldMuzzle = vec3_origin;
-		vrArmsMirrorable = false;
+		vrHoldGripLeft = idVec3( vrHoldGrip.x, -vrHoldGrip.y, vrHoldGrip.z );
 		vrArmsValid = false;
 		vrArmSurfaces = 0;
 		// the support hand's index finger, which presses world screens
@@ -1698,6 +1749,11 @@ void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
 			gameEdit->ANIM_CreateAnimFrame( model, md5, numJoints, joints, 0,
 				viewAnimator->ModelDef()->GetVisualOffset(), viewAnimator->RemoveOrigin() );
 			vrHoldGrip = ( joints[ wrist ].ToVec3() + joints[ knuckle ].ToVec3() ) * 0.5f;
+			// A melee weapon has no flash. Center its blade when the def
+			// names one (the gauntlet), otherwise use the hand on the grip.
+			const char *bladeName = spawnArgs.GetString( "joint_blade" );
+			const jointHandle_t blade = *bladeName ? viewAnimator->GetJointHandle( bladeName ) : INVALID_JOINT;
+			vrHoldMuzzle = blade != INVALID_JOINT ? joints[ blade ].ToVec3() : vrHoldGrip;
 			vrHoldWristOrigin = joints[ wrist ].ToVec3();
 			vrHoldWristAxis = joints[ wrist ].ToMat3();
 			// The arms every stock view model carries: the left forearm hangs from
@@ -1772,15 +1828,16 @@ void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
 		gameLocal.DPrintf( "VR hold %s: barrel %s, grip %s%s\n", spawnArgs.GetString( "classname" ),
 			vrHoldBarrel.ToString( 3 ), vrHoldGrip.ToString( 1 ), vrPistolGrip ? " (pistol grip)" : "" );
 	}
+}
+
+void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
+	MeasureViewModelHold();
 	barrel = vrHoldBarrel;
 	grip = leftHand && vrArmsMirrorable ? vrHoldGripLeft : vrHoldGrip;
 }
 
 bool rvWeapon::IsVRPistolGrip( void ) const {
-	if ( !vrHoldKnown ) {
-		idVec3 barrel, grip;
-		GetVRHold( barrel, grip );
-	}
+	MeasureViewModelHold();
 	return vrPistolGrip;
 }
 
@@ -4529,7 +4586,12 @@ void rvWeapon::EjectBrass ( void ) {
 	}
 
 	cent->SetOwner( GetOwner() );
-	cent->SetOrigin ( origin + playerViewAxis * ejectOffset );
+	origin += playerViewAxis * ejectOffset;
+	// The launch direction follows the display pose. Keep the rigid body's
+	// own axis right-handed even when the display pose is reflected.
+	idMat3 ejectionAxis = playerViewAxis;
+	AdjustViewEffect( origin, &ejectionAxis );
+	cent->SetOrigin( origin );
 	cent->SetAxis ( playerViewAxis );	
 	
 	// Depth hack the brass to make sure it clips in front of view weapon properly
@@ -4544,7 +4606,7 @@ void rvWeapon::EjectBrass ( void ) {
 
 	// Generate a good velocity for the brass
 	idVec3 linearVelocity = brassDict.GetVector("linear_velocity").Random( brassDict.GetVector("linear_velocity_range"), gameLocal.random );
-	cent->GetPhysics()->SetLinearVelocity( GetOwner()->GetPhysics()->GetLinearVelocity() + linearVelocity * cent->GetPhysics()->GetAxis() );
+	cent->GetPhysics()->SetLinearVelocity( GetOwner()->GetPhysics()->GetLinearVelocity() + linearVelocity * ejectionAxis );
 	idAngles angularVelocity = brassDict.GetAngles("angular_velocity").Random( brassDict.GetVector("angular_velocity_range"), gameLocal.random );
 	cent->GetPhysics()->SetAngularVelocity( angularVelocity.ToAngularVelocity() * cent->GetPhysics()->GetAxis() );
 }

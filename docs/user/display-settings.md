@@ -469,17 +469,22 @@ seta gui_textBackgroundPadding 2
 
 ## View weapon position and field of view
 
-These settings move and frame the weapon you hold on screen. They only change what you see, never gameplay. They are on **Settings → Game Options → View Weapon**, with **Show Gun** and **Gun Position** (in 0.14.1, on the **General** tab).
+Open **Settings → Game Options → View Weapon → Gun Position**. Choose **Centered** to line up the barrel under the crosshair, or **Left** to hold the weapon in your left hand. **Lower Right** restores the default view. **Right** moves the gun a little closer to the middle.
+
+The new positions work in the campaign and multiplayer. Your aim and the weapon other players see stay the same. In VR, use **Weapon Hand** instead.
+
+If you chose **Centered** in an older build, select it again once. Older configs saved a fixed offset. The new setting lines up each weapon individually.
 
 | Setting | Default | What it does |
 |---|---:|---|
-| `cl_gunfov` | `0` | Weapon field of view. `0` follows your view's field of view; other values are kept within a safe range. |
+| `cl_gunHand` | `0` | `0` right-handed, `1` centered, `2` left-handed. Both right-side presets use `0`. |
+| `cl_gunfov` | `0` | Weapon field of view. `0` follows your view's field of view. |
 | `cl_gunfov_adjust` | `1` | `1` keeps the classic 4:3 weapon framing on any screen shape; `0` converts the field of view directly for your screen. |
-| `cl_gun_x` | `0` | Moves the weapon right. |
-| `cl_gun_y` | `0` | Moves the weapon forward. |
+| `cl_gun_x` | `0` | Positive values move the weapon forward. |
+| `cl_gun_y` | `0` | Positive values move the weapon left. Set this to `0` for a centered barrel. |
 | `cl_gun_z` | `0` | Moves the weapon up. |
 
-`cl_gun_x/y/z` add to the original `g_gunX/Y/Z` offsets; use the `cl_gun_*` settings in your own config. openQ4 keeps `g_gunX` at `1` and `g_gunZ` at `-1` so the weapon stays clear of the screen edge on widescreen displays.
+Use the three `cl_gun_*` offsets for fine adjustments. They stay in place when you change **Gun Position**. Centered takes its starting position from the barrel and ignores the old `g_gunY` offset.
 
 ```cfg
 // Classic framing, slightly lower

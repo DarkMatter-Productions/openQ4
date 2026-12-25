@@ -524,16 +524,19 @@ typedef struct mainMenuGunPositionPreset_s {
 	float	y;
 	float	z;
 	bool	weaponFovEffect;
+	int		hand;
 } mainMenuGunPositionPreset_t;
 
 static menuControllerRepeat_t menuControllerRepeat = { 0, false, 0 };
 
 static const int MENU_SETTINGS_PAGE_SCROLL_STEP = 6;
 static const mainMenuGunPositionPreset_t MAINMENU_GUN_POSITION_PRESETS[] = {
-	{ 1.0f, 2.0f, -1.0f, true },
-	{ 1.0f, -5.0f, -1.0f, true },
-	{ 1.0f, 0.0f, -1.0f, true }
+	{ 1.0f, 2.0f, -1.0f, true, 0 },	// Right
+	{ 1.0f, 0.0f, -1.0f, true, 1 },	// Centered
+	{ 1.0f, 0.0f, -1.0f, true, 0 },	// Lower Right (default)
+	{ 1.0f, 0.0f, -1.0f, true, 2 }	// Left
 };
+static const int MAINMENU_GUN_POSITION_COUNT = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
 static const char *MAINMENU_FORCE_MODEL_MARINE = "model_player_marine_helmeted_bright";
 static const char *MAINMENU_FORCE_MODEL_STROGG = "model_player_tactical_transfer_bright";
 static const float MAINMENU_CORPSE_TIME_PRESET_VALUES[] = {
@@ -710,18 +713,31 @@ static void PumpControllerDetailStick( idSessionLocal *session ) {
 #endif
 }
 
+static int MainMenuGunPositionChoice() {
+	const int hand = cvarSystem->GetCVarInteger( "cl_gunHand" );
+	for ( int i = 0; i < MAINMENU_GUN_POSITION_COUNT; ++i ) {
+		const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ i ];
+		if ( hand == preset.hand && ( hand != 0 ||
+			( cvarSystem->GetCVarFloat( "g_gunX" ) == preset.x && cvarSystem->GetCVarFloat( "g_gunY" ) == preset.y &&
+			cvarSystem->GetCVarFloat( "g_gunZ" ) == preset.z ) ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 static void ApplyMainMenuGunPositionChoice( idUserInterface *gui ) {
 	if ( gui == NULL ) {
 		return;
 	}
 
 	const int choice = gui->State().GetInt( "g_gunXYZ" );
-	const int numChoices = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
-	if ( choice < 0 || choice >= numChoices ) {
+	if ( choice < 0 || choice >= MAINMENU_GUN_POSITION_COUNT ) {
 		return;
 	}
 
 	const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ choice ];
+	cvarSystem->SetCVarInteger( "cl_gunHand", preset.hand );
 	cvarSystem->SetCVarFloat( "g_gunX", preset.x );
 	cvarSystem->SetCVarFloat( "g_gunY", preset.y );
 	cvarSystem->SetCVarFloat( "g_gunZ", preset.z );
@@ -3168,16 +3184,7 @@ void idSessionLocal::PublishRetainedGame( idUserInterface *gui ) {
 	if ( gui == NULL ) {
 		return;
 	}
-	int gunPosition = -1;
-	const int gunPositions = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
-	for ( int i = 0; i < gunPositions; i++ ) {
-		const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ i ];
-		if ( cvarSystem->GetCVarFloat( "g_gunX" ) == preset.x && cvarSystem->GetCVarFloat( "g_gunY" ) == preset.y &&
-			cvarSystem->GetCVarFloat( "g_gunZ" ) == preset.z ) {
-			gunPosition = i;
-		}
-	}
-	gui->SetStateInt( "game.gunPosition", gunPosition );
+	gui->SetStateInt( "game.gunPosition", MainMenuGunPositionChoice() );
 	const idDict *crosshairs = MainMenuCrosshairDict();
 	if ( crosshairs != NULL ) {
 		const idKeyValue *current = MainMenuFindCrosshair( *crosshairs, cvarSystem->GetCVarString( "g_crosshairCustomFile" ), 0 );
@@ -3246,7 +3253,7 @@ void idSessionLocal::HandleRetainedGameRequest( idUserInterface *gui, const char
 	}
 	switch ( field ) {
 		case 0:
-			if ( value < 0 || value >= static_cast<int>( sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] ) ) ) {
+			if ( value < 0 || value >= MAINMENU_GUN_POSITION_COUNT ) {
 				return;
 			}
 			guiMainMenu->SetStateInt( "g_gunXYZ", value );
@@ -4338,6 +4345,7 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 #endif
 	guiMainMenu->SetStateString( "browser_levelshot", "gfx/guis/loadscreens/generic" );
 	SetMainMenuQualityGuiVars( guiMainMenu );
+	guiMainMenu->SetStateInt( "g_gunXYZ", MainMenuGunPositionChoice() );
 	SyncMainMenuAspectVisibility( guiMainMenu );
 	guiMainMenu->SetStateInt( "gui_set_sys_scroll", 0 );
 	guiMainMenu->SetStateInt( "gui_set_audio_scroll", 0 );

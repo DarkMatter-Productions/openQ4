@@ -12511,6 +12511,14 @@ idEntity* idGameLocal::HitScan(
 
 	origin		 = origOrigin;
 	fxOrigin	 = origFxOrigin;
+	// Only move the local trail. The shot, its network message and its
+	// PVS area above all use the original coordinates.
+	if ( drawShotEffects && cl_gunHand.GetInteger() && owner && owner == GetLocalPlayer() ) {
+		idPlayer *shooter = static_cast<idPlayer *>( owner );
+		if ( shooter->weapon ) {
+			shooter->weapon->AdjustViewEffect( fxOrigin );
+		}
+	}
 	dir			 = origDir;
 	tracerChance = ((g_perfTest_weaponNoFX.GetBool())?0:hitscanDict.GetFloat( "tracerchance", "0" ));
 

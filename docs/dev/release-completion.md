@@ -16,6 +16,13 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## First-person weapon position (post-0.16.0), 25 December 2026
+
+Gun Position now offers Left and lines up Centered with each weapon's barrel.
+Lower Right remains the default. The setting applies to the flat-screen
+view in both game modes and leaves VR controller selection alone.
+See [view weapon settings](../user/display-settings.md#view-weapon-position-and-field-of-view).
+
 ## 0.16.0 release workflow, 24 December 2026
 
 The full GPU benchmark is optional. Publishing no longer asks for a
