@@ -288,6 +288,62 @@ int main() {
 		availability_t stock; stock.All(false);
 		CHECK(CheapestAvailable(stock, 1, 0) >= 0);
 	}
+	// Teleport Dropper is part of the stock Horde roster, uses aas48, and spawns from its unlock wave onward
+	{
+		int tdIndex = -1;
+		for (int i = 0; i < NUM_MONSTER_TYPES; i++) {
+			if (std::strcmp(monsterTypes[i].classname, "monster_teleport_dropper") == 0) {
+				tdIndex = i;
+				break;
+			}
+		}
+		CHECK(tdIndex >= 0);
+		CHECK(!IsAwakeningType(tdIndex));
+		CHECK(monsterTypes[tdIndex].aasSize == AAS_SIZE_48);
+		CHECK(StrategyForType(tdIndex, -1) == STRAT_BALANCED);
+		availability_t stock; stock.All(false);
+		CHECK(stock.monster[tdIndex]);
+		// Unthemed unlock wave features and spawns the Teleport Dropper
+		settings_t unthemed = s;
+		unthemed.themedWaves = false;
+		int tdUnlockSpawns = 0;
+		for (uint32_t seed = 1; seed <= 40; seed++) {
+			random_t rng(seed * 2654435761u);
+			championState_t champs;
+			wavePlan_t plan = PlanWave(unthemed, stock, monsterTypes[tdIndex].unlockWave, 2, 1.0f, rng, champs, THEME_NONE, -1);
+			for (int guard = 0; guard < 256; guard++) {
+				const int pick = PickMonster(unthemed, plan, rng);
+				if (pick < 0) break;
+				if (pick == tdIndex) tdUnlockSpawns++;
+				SpendSpawn(plan, pick);
+			}
+		}
+		CHECK(tdUnlockSpawns > 0);
+		// Full default runs (with themes enabled) never spawn it before unlockWave, and do spawn it across later waves
+		int tdEarlySpawns = 0;
+		int tdRunSpawns = 0;
+		for (uint32_t seed = 1; seed <= 30; seed++) {
+			random_t rng(seed * 2654435761u);
+			championState_t champs;
+			RollChampionAllowance(s, rng, champs);
+			int lastTheme = THEME_NONE, lastBoss = -1;
+			for (int w = 1; w <= 15; w++) {
+				wavePlan_t plan = PlanWave(s, stock, w, 2, 1.0f, rng, champs, lastTheme, lastBoss);
+				for (int guard = 0; guard < 256; guard++) {
+					const int pick = PickMonster(s, plan, rng);
+					if (pick < 0) break;
+					if (pick == tdIndex) {
+						if (w < monsterTypes[tdIndex].unlockWave) tdEarlySpawns++;
+						else tdRunSpawns++;
+					}
+					SpendSpawn(plan, pick);
+				}
+				lastTheme = plan.theme;
+				if (plan.boss >= 0) lastBoss = plan.boss;
+			}
+		}
+		CHECK(tdEarlySpawns == 0 && tdRunSpawns > 0);
+	}
 
 	// ---- adaptive pacing: coasting speeds up, struggling eases off, bounded ----
 	CHECK(std::abs(ComputeAdaptiveSpawnMult(0.55f, 0.20f, 0.90f) - 1.0f) < 1e-5f);

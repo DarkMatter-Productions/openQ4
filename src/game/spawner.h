@@ -12,6 +12,7 @@ Spawner.h
 const int MAX_SPAWN_TYPES	= 32;
 
 class rvSpawner;
+class idAI;
 
 typedef void (*spawnerCallbackProc_t) ( rvSpawner* spawner, idEntity* spawned, int userdata );
 
@@ -33,6 +34,7 @@ public:
 
 	void				Spawn					( void );
 	void				Think					( void );
+	virtual void		ThinkMatchPaused		( int deltaMsec );
 
 	void				Attach					( idEntity* ent );
 	void				Detach					( idEntity* ent );
@@ -47,6 +49,10 @@ public:
 	int					GetNumActive			( void ) const;
 	int					GetMaxActive			( void ) const;
 	idEntity*			GetSpawnPoint			( int index );
+
+	// Transient Horde owner (not saved; multiplayer-only)
+	void				SetHordeOwner			( idAI *owner );
+	idAI*				GetHordeOwner			( void ) const;
 
 	virtual void		FindTargets				( void );
 	bool				ActiveListChanged		( void );
@@ -70,6 +76,9 @@ protected:
 	idList< idEntityPtr<idEntity> >	spawnPoints;
 	
 	idList< spawnerCallback_t >		callbacks;
+
+	// Transient owning AI for multiplayer Horde (not serialized to campaign saves)
+	idEntityPtr<idAI>				hordeOwner;
 
 	// Check to see if its time to spawn
 	void				CheckSpawn				( void );
@@ -115,6 +124,14 @@ ID_INLINE int rvSpawner::GetNumActive( void ) const {
 
 ID_INLINE int rvSpawner::GetMaxActive( void ) const {
 	return maxActive;
+}
+
+ID_INLINE void rvSpawner::SetHordeOwner( idAI *owner ) {
+	hordeOwner = owner;
+}
+
+ID_INLINE idAI* rvSpawner::GetHordeOwner( void ) const {
+	return hordeOwner.GetEntity();
 }
 
 #endif // __GAME_SPAWNER_H__

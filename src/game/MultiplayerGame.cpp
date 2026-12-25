@@ -14315,6 +14315,28 @@ bool idMultiplayerGame::HordeSelectRespawnPoint( idPlayer *player, idVec3 &origi
 
 /*
 ================
+idMultiplayerGame::HordeCanSpawnAuxiliary
+================
+*/
+bool idMultiplayerGame::HordeCanSpawnAuxiliary( idAI *parent ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->CanSpawnAuxiliary( parent );
+}
+
+/*
+================
+idMultiplayerGame::HordePrepareAuxiliarySpawnArgs
+================
+*/
+void idMultiplayerGame::HordePrepareAuxiliarySpawnArgs( const char *classname, idDict &args ) const {
+	rvHordeGameState *horde = GetHordeState();
+	if ( horde != NULL ) {
+		horde->PrepareAuxiliarySpawnArgs( classname, args );
+	}
+}
+
+/*
+================
 idMultiplayerGame::HordeRegisterAuxiliaryMonster
 ================
 */

@@ -166,6 +166,7 @@ protected:
 
 	void					PlayPainEffect		( idEntity* ent, int damage, const rvDeclMatType* materialType, const idVec3& origin, const idVec3& direction );
 	virtual void			PlayDetonateEffect	( const idVec3& origin, const idMat3& axis, bool forceImpact = false );
+	void					SetSyncPhysics		( bool enable ) { syncPhysics = enable; }
 
 private:
 	void					DefaultDamageEffect	( const trace_t &collision, const idVec3 &velocity, const char *damageDefName );

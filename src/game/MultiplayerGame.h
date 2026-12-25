@@ -574,6 +574,8 @@ public:
 	int				HordeModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const;
 	bool			HordePlayerProtected( int clientNum ) const;
 	bool			HordeSelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles );
+	bool			HordeCanSpawnAuxiliary( idAI *parent ) const;
+	void			HordePrepareAuxiliarySpawnArgs( const char *classname, idDict &args ) const;
 	void			HordeRegisterAuxiliaryMonster( idAI *parent, idAI *child );
 	void			HordeOnMapLoad( void );
 	// openQ4 MP-26: the Horde state while Horde is the gametype, else NULL

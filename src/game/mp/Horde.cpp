@@ -11,6 +11,8 @@
 #include "../Game_local.h"
 #include "../ai/AI.h"
 #include "../ai/AAS.h"
+#include "../spawner.h"
+#include "../Projectile.h"
 #include "Horde.h"
 #include "HordeSnapshot.h"
 
@@ -154,6 +156,10 @@ static const int HORDE_BOSS_HP_SYNC_MSEC	= 150;
 static const int HORDE_MARKER_SYNC_MSEC		= 500;
 static const int HORDE_RADAR_SYNC_MSEC		= 250;
 static const int HORDE_WARMUP_SPAWN_MSEC	= 2500;
+// Upper bound on simultaneously living auxiliary monsters (e.g. Teleport Dropper
+// pod summons and split torsos) so summoners stay threatening without crowding
+// out the wave or breaching the MP-08 snapshot cap.
+static const int HORDE_MAX_AUX_ALIVE		= 12;
 
 static bool HordeFilterMatches( const idStr &filter, const char *candidate ) {
 	if ( filter.IsEmpty() ) {
@@ -2453,8 +2459,10 @@ void rvHordeGameState::RoundEnd( int winningTeam ) {
 		// the run is lost; nothing left fighting needs to keep running
 		RemoveMonsters( true );
 	} else {
-		// Sweep any living auxiliary split fragments (e.g. Failed Transfer torso)
-		// so they never attack celebrating survivors during inter-wave breather.
+		// Sweep any living auxiliary monsters (Failed Transfer torsos, Teleport
+		// Dropper summons) and lingering dropper pods/spawners so nothing spawns
+		// or attacks celebrating survivors during inter-wave breather.
+		ClearAuxiliarySpawners();
 		for ( int i = monsters.Num() - 1; i >= 0; i-- ) {
 			if ( !monsters[ i ].auxiliary ) {
 				continue;
@@ -2659,7 +2667,14 @@ void rvHordeGameState::RunDirector( void ) {
 	}
 	lastAdaptiveSpawnMult = ComputeLiveAdaptiveSpawnMult();
 	const int effectiveAliveCap = horde::AdaptiveAliveCap( plan.aliveCap, lastAdaptiveSpawnMult );
-	if ( monstersAlive >= effectiveAliveCap ) {
+	int totalLiving = 0;
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const idAI *m = monsters[ i ].Monster();
+		if ( m != NULL && m->health > 0 && !m->aifl.dead ) {
+			totalLiving++;
+		}
+	}
+	if ( monstersAlive >= effectiveAliveCap || totalLiving >= horde::MaxSafeAliveForBudget() ) {
 		// Holding back at the concurrency cap is working as intended, not a placement stall.
 		spawnFailureStreak = 0;
 		spawnFailureStartTime = 0;
@@ -4992,6 +5007,85 @@ void rvHordeGameState::RecordLofReposition( idAI *monster ) {
 
 /*
 ================
+HordeApplyArenaSpawnArgs
+
+Shared arena-combat tuning applied to both wave-spawned Horde monsters and
+dynamically summoned auxiliary monsters (e.g. Teleport Dropper pod spawns).
+================
+*/
+static void HordeApplyArenaSpawnArgs( const char *classname, const idDict *dict, idDict &args ) {
+	args.SetInt( "team", HORDE_MONSTER_TEAM );
+	// a Horde monster is awake and hunting from the moment it arrives
+	args.SetBool( "ambush", false );
+	args.SetBool( "passive", false );
+	args.SetFloat( "visRange", 8192.0f );
+	args.SetFloat( "earRange", 8192.0f );
+	// Preserve Gladiator's stock close-quarters awareRange (200) so it fights with its
+	// railgun instead of melee-rushing from 1024 units away.
+	if ( classname != NULL && idStr::Icmp( classname, "monster_gladiator" ) == 0 ) {
+		const float defAware = dict != NULL ? dict->GetFloat( "awareRange", "200" ) : 200.0f;
+		args.SetFloat( "awareRange", defAware > 0.0f ? defAware : 200.0f );
+	} else {
+		args.SetFloat( "awareRange", 1024.0f );
+	}
+	args.SetFloat( "maxLostVisTime", 3600.0f );
+	// Quake 4's monsters were tuned for campaign corridors, where the player
+	// is never far off. Across a deathmatch arena that tuning leaves them
+	// standing still: a monster looks for a firing spot only within
+	// searchRange of itself (1024 by default) and, finding none, falls back to
+	// standing as a turret or running off to hide. A Horde monster always
+	// closes in when it has nothing better to do, looks further for a firing
+	// spot, and never hides or takes cover (arenas carry no cover features).
+	args.SetBool( "tactical_rush", true );
+	args.SetBool( "tactical_hide", false );
+	args.SetBool( "tactical_cover", false );
+	args.SetBool( "tactical_passive", false );
+	args.Set( "searchRange", "0 2048" );
+	// Campaign ranges suit corridors. Across an arena a monster in sight of its
+	// fighter was mostly too far to use its gun, and mostly saw them from the
+	// side while it ran, where it would not open fire. A ranged monster reaches
+	// half as far again (up to HORDE_MAX_RANGE) and stands off a quarter
+	// further, and every monster sees and opens fire across HORDE_FOV degrees.
+	static const char * const hordeRangedMaxKeys[] = {
+		"action_rangedAttack_maxRange",
+		"action_nailgunAttack_maxRange",
+		"action_railgunAttack_maxRange",
+		"action_blasterAttack_maxRange",
+		"action_heavyBlasterAttack_maxRange",
+		"action_rocketAttack_maxRange",
+		"action_plasmaAttack_maxRange",
+		"action_lightningAttack_maxRange",
+		"action_machinegunAttack_maxRange",
+		"action_grenadeAttack_maxRange",
+		"action_cannonAttack_maxRange",
+		"action_DMGAttack_maxRange",
+		"action_whipAttack_maxRange",
+		"action_dropSpawners_maxRange",
+	};
+	if ( dict != NULL ) {
+		for ( int k = 0; k < int( sizeof( hordeRangedMaxKeys ) / sizeof( hordeRangedMaxKeys[ 0 ] ) ); k++ ) {
+			const float rangedMax = dict->GetFloat( hordeRangedMaxKeys[ k ], "0" );
+			if ( rangedMax > 0.0f ) {
+				args.SetFloat( hordeRangedMaxKeys[ k ], Min( rangedMax * 1.5f, HORDE_MAX_RANGE ) );
+			}
+		}
+		if ( dict->GetBool( "tactical_ranged" ) ) {
+			idVec2 attackRange = dict->GetVec2( "attackRange", "0 1000" );
+			attackRange.y = Min( attackRange.y * 1.25f, HORDE_MAX_RANGE );
+			args.SetVec2( "attackRange", attackRange );
+		}
+	}
+	args.SetFloat( "fov", Max( dict != NULL ? dict->GetFloat( "fov", "90" ) : 90.0f, HORDE_FOV ) );
+	// attacks come faster the closer a monster is to its fighter, from
+	// aggressiveRange in: start that pressure from across the arena
+	args.SetFloat( "aggressiveRange", Max( dict != NULL ? dict->GetFloat( "aggressiveRange", "0" ) : 0.0f, g_hordeAggressiveRange.GetFloat() ) );
+	// a monster spawned out of every fighter's connected areas would otherwise
+	// go dormant and never come looking
+	args.SetBool( "neverDormant", true );
+}
+
+/*
+================
 rvHordeGameState::SpawnMonster
 ================
 */
@@ -5042,11 +5136,7 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	args.SetVector( "origin", origin );
 	args.SetFloat( "angle", angles.yaw );
 	args.Set( "name", va( "horde_w%d_%d_%d", roundNumber, gameLocal.time, ++spawnSerial ) );
-	args.SetInt( "team", HORDE_MONSTER_TEAM );
 	args.SetInt( "health", health );
-	// a Horde monster is awake and hunting from the moment it arrives
-	args.SetBool( "ambush", false );
-	args.SetBool( "passive", false );
 	// No "hide" key, and "trigger_anim" only with the activation below:
 	// idAI::Begin waits hidden for an activation whenever trigger_anim is
 	// present, whatever its value. Like a Teleport Dropper's pod (rvSpawner), a
@@ -5068,67 +5158,7 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	if ( arrivalAnim ) {
 		args.Set( "trigger_anim", HORDE_ARRIVAL_ANIM );
 	}
-	args.SetFloat( "visRange", 8192.0f );
-	args.SetFloat( "earRange", 8192.0f );
-	// Preserve Gladiator's stock close-quarters awareRange (200) so it fights with its
-	// railgun instead of melee-rushing from 1024 units away.
-	if ( idStr::Icmp( classname, "monster_gladiator" ) == 0 ) {
-		const float defAware = dict->GetFloat( "awareRange", "200" );
-		args.SetFloat( "awareRange", defAware > 0.0f ? defAware : 200.0f );
-	} else {
-		args.SetFloat( "awareRange", 1024.0f );
-	}
-	args.SetFloat( "maxLostVisTime", 3600.0f );
-	// Quake 4's monsters were tuned for campaign corridors, where the player
-	// is never far off. Across a deathmatch arena that tuning leaves them
-	// standing still: a monster looks for a firing spot only within
-	// searchRange of itself (1024 by default) and, finding none, falls back to
-	// standing as a turret or running off to hide. A Horde monster always
-	// closes in when it has nothing better to do, looks further for a firing
-	// spot, and never hides or takes cover (arenas carry no cover features).
-	args.SetBool( "tactical_rush", true );
-	args.SetBool( "tactical_hide", false );
-	args.SetBool( "tactical_cover", false );
-	args.SetBool( "tactical_passive", false );
-	args.Set( "searchRange", "0 2048" );
-	// Campaign ranges suit corridors. Across an arena a monster in sight of its
-	// fighter was mostly too far to use its gun, and mostly saw them from the
-	// side while it ran, where it would not open fire. A ranged monster reaches
-	// half as far again (up to HORDE_MAX_RANGE) and stands off a quarter
-	// further, and every monster sees and opens fire across HORDE_FOV degrees.
-	static const char * const hordeRangedMaxKeys[] = {
-		"action_rangedAttack_maxRange",
-		"action_nailgunAttack_maxRange",
-		"action_railgunAttack_maxRange",
-		"action_blasterAttack_maxRange",
-		"action_heavyBlasterAttack_maxRange",
-		"action_rocketAttack_maxRange",
-		"action_plasmaAttack_maxRange",
-		"action_lightningAttack_maxRange",
-		"action_machinegunAttack_maxRange",
-		"action_grenadeAttack_maxRange",
-		"action_cannonAttack_maxRange",
-		"action_DMGAttack_maxRange",
-		"action_whipAttack_maxRange",
-	};
-	for ( int k = 0; k < int( sizeof( hordeRangedMaxKeys ) / sizeof( hordeRangedMaxKeys[ 0 ] ) ); k++ ) {
-		const float rangedMax = dict->GetFloat( hordeRangedMaxKeys[ k ], "0" );
-		if ( rangedMax > 0.0f ) {
-			args.SetFloat( hordeRangedMaxKeys[ k ], Min( rangedMax * 1.5f, HORDE_MAX_RANGE ) );
-		}
-	}
-	if ( dict->GetBool( "tactical_ranged" ) ) {
-		idVec2 attackRange = dict->GetVec2( "attackRange", "0 1000" );
-		attackRange.y = Min( attackRange.y * 1.25f, HORDE_MAX_RANGE );
-		args.SetVec2( "attackRange", attackRange );
-	}
-	args.SetFloat( "fov", Max( dict->GetFloat( "fov", "90" ), HORDE_FOV ) );
-	// attacks come faster the closer a monster is to its fighter, from
-	// aggressiveRange in: start that pressure from across the arena
-	args.SetFloat( "aggressiveRange", Max( dict->GetFloat( "aggressiveRange", "0" ), g_hordeAggressiveRange.GetFloat() ) );
-	// a monster spawned out of every fighter's connected areas would otherwise
-	// go dormant and never come looking
-	args.SetBool( "neverDormant", true );
+	HordeApplyArenaSpawnArgs( classname, dict, args );
 
 	idEntity *ent = NULL;
 	if ( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL ) {
@@ -5220,11 +5250,64 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 
 /*
 ================
+rvHordeGameState::CanSpawnAuxiliary
+
+Gates auxiliary monster spawns (e.g. Teleport Dropper pod summons) to active
+Horde play and keeps total living monsters strictly inside the MP-08 snapshot
+budget even under heavy waves or Clone Army.
+================
+*/
+bool rvHordeGameState::CanSpawnAuxiliary( idAI *parent ) const {
+	(void)parent;
+	if ( gameLocal.isClient ) {
+		return false;
+	}
+	const bool activeWave = ( currentState == GAMEON && roundState == RS_ACTIVE );
+	const bool activeWarmup = ( currentState == WARMUP && g_hordeWarmupCap.GetInteger() > 0 );
+	if ( !activeWave && !activeWarmup ) {
+		return false;
+	}
+	int totalLiving = 0;
+	int auxLiving = 0;
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const idAI *m = monsters[ i ].Monster();
+		if ( m != NULL && m->health > 0 && !m->aifl.dead ) {
+			totalLiving++;
+			if ( monsters[ i ].auxiliary ) {
+				auxLiving++;
+			}
+		}
+	}
+	return totalLiving < horde::MaxSafeAliveForBudget() && auxLiving < HORDE_MAX_AUX_ALIVE;
+}
+
+/*
+================
+rvHordeGameState::PrepareAuxiliarySpawnArgs
+================
+*/
+void rvHordeGameState::PrepareAuxiliarySpawnArgs( const char *classname, idDict &args ) const {
+	const idDict *dict = ( classname != NULL && classname[ 0 ] ) ? gameLocal.FindEntityDefDict( classname, false ) : NULL;
+	HordeApplyArenaSpawnArgs( classname, dict, args );
+
+	const char *trigAnim = args.GetString( "trigger_anim", "" );
+	if ( trigAnim[ 0 ] && dict != NULL ) {
+		const idDeclModelDef *modelDef = static_cast< const idDeclModelDef * >(
+			declManager->FindType( DECL_MODELDEF, dict->GetString( "model" ), false ) );
+		if ( modelDef == NULL || modelDef->GetAnim( trigAnim ) == 0 ) {
+			args.Delete( "trigger_anim" );
+		}
+	}
+}
+
+/*
+================
 rvHordeGameState::RegisterAuxiliaryMonster
 
-Adopts dynamically spawned split monsters (e.g. a Failed Transfer's crawling
-torso) under Horde targeting, hit feedback, difficulty/wildcard scaling, radar
-tracking, and corpse cleanup without inflating the wave's monster count.
+Adopts dynamically spawned split or summoned monsters (e.g. a Failed Transfer's
+crawling torso or a Teleport Dropper's pod spawns) under Horde targeting, hit
+feedback, difficulty/wildcard scaling, radar tracking, and corpse cleanup
+without inflating the wave's monster count or enabling infinite kill/drop farms.
 ================
 */
 void rvHordeGameState::RegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
@@ -5256,12 +5339,31 @@ void rvHordeGameState::RegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
 	child->health = health;
 
 	float damageScale = parent != NULL ? parent->GetHordeDamageScale() : hordeDifficultyDamage[ difficulty ];
+	if ( parent == NULL && !isWarmup && wc.damageMult != 1.0f ) {
+		damageScale *= wc.damageMult;
+	}
 	child->SetHordeDamageScale( damageScale );
 
-	const bool hasRangedTactic = ( child->combat.tacticalMaskAvailable & AITACTICAL_RANGED_BIT ) != 0;
+	int childType = -1;
+	const char *childClass = child->spawnArgs.GetString( "classname", "" );
+	if ( childClass[ 0 ] ) {
+		for ( int i = 0; i < horde::NUM_MONSTER_TYPES; i++ ) {
+			if ( idStr::Icmp( childClass, horde::monsterTypes[ i ].classname ) == 0 ) {
+				childType = i;
+				break;
+			}
+		}
+	}
+	if ( childType < 0 && parentRec != NULL ) {
+		childType = parentRec->type;
+	}
+	const int typeFlags = ( childType >= 0 && childType < horde::NUM_MONSTER_TYPES ) ? horde::monsterTypes[ childType ].flags : 0;
+	const bool hasRangedCapability = ( child->combat.tacticalMaskAvailable & AITACTICAL_RANGED_BIT ) != 0 ||
+		( typeFlags & horde::MF_RANGED ) != 0 || child->HordeHasRangedAttack();
+
 	hordeMonster_t record;
 	record.spawnId = gameLocal.GetSpawnId( child );
-	record.type = parentRec != NULL ? parentRec->type : -1;
+	record.type = childType;
 	record.boss = -1;
 	record.champion = false;
 	record.counted = false;
@@ -5281,11 +5383,11 @@ void rvHordeGameState::RegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
 	record.linkEntrySet = false;
 	record.linkIndex = -1;
 	record.linkSetTime = 0;
-	record.strategy = horde::STRAT_SWARM;
+	record.strategy = ( childType >= 0 ) ? horde::StrategyForType( childType, -1 ) : horde::STRAT_SWARM;
 	record.unreachMask = 0u;
 	record.unreachTime = 0;
-	record.swarmRole = horde::SWARM_ROLE_MELEE;
-	record.usesMeleeRing = horde::RoleUsesMeleeRing( record.swarmRole, hasRangedTactic );
+	record.swarmRole = horde::ClassifySwarmRole( false, ( typeFlags & horde::MF_HEAVY ) != 0, hasRangedCapability, ( typeFlags & horde::MF_MELEE ) != 0 );
+	record.usesMeleeRing = ( child->move.moveType != MOVETYPE_FLY ) && horde::RoleUsesMeleeRing( record.swarmRole, hasRangedCapability );
 	record.ringSlot = -1;
 	record.ringOverflow = false;
 	record.flankSign = nextFlankSign;
@@ -6246,10 +6348,30 @@ void rvHordeGameState::RecoverStalls( void ) {
 
 /*
 ================
+rvHordeGameState::ClearAuxiliarySpawners
+
+Removes active Teleport Dropper spawner entities and in-flight/settled spawner
+pods so wave clears, hordeKillAll, and full resets never leak pods or spawn
+Strogg during inter-wave countdowns.
+================
+*/
+void rvHordeGameState::ClearAuxiliarySpawners( void ) {
+	for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
+		if ( ent->IsType( rvSpawnerProjectile::GetClassType() ) || ent->IsType( rvSpawner::GetClassType() ) ) {
+			ent->PostEventMS( &EV_Remove, 0 );
+		}
+	}
+}
+
+/*
+================
 rvHordeGameState::RemoveMonsters
 ================
 */
 void rvHordeGameState::RemoveMonsters( bool everything ) {
+	if ( everything ) {
+		ClearAuxiliarySpawners();
+	}
 	for ( int i = monsters.Num() - 1; i >= 0; i-- ) {
 		idAI *monster = monsters[ i ].Monster();
 		const bool corpse = monster == NULL || monster->health <= 0;
@@ -6296,6 +6418,7 @@ void rvHordeGameState::KillAllMonsters( void ) {
 	horde::ForfeitBudget( plan );
 	bossPending = false;
 	waveSpawning = false;
+	ClearAuxiliarySpawners();
 	// a benchmark wants to know why monsters never reached its target
 	if ( g_hordeTestTarget.GetBool() ) {
 		for ( int i = 0; i < monsters.Num(); i++ ) {
@@ -7434,14 +7557,17 @@ void rvHordeGameState::PrecacheRoster( void ) {
 			gameLocal.CacheDictionaryMedia( dict );
 		}
 	}
-	// Failed Transfers split dynamically on fatal damage; precache both halves so
-	// the first split mid-wave never hitches loading models/sounds.
-	static const char *splitDefs[] = {
+	// Failed Transfers split dynamically on fatal damage and Teleport Droppers
+	// launch spawner pods mid-wave; precache their dependent defs so the first
+	// split or pod volley never hitches loading models/effects/sounds.
+	static const char *auxDefs[] = {
 		"monster_failed_transfer_torso",
-		"monster_failed_transfer_legs"
+		"monster_failed_transfer_legs",
+		"spawner_teleport_dropper",
+		"projectile_teleportDropper_spawner"
 	};
-	for ( int i = 0; i < 2; i++ ) {
-		const idDict *dict = gameLocal.FindEntityDefDict( splitDefs[ i ], false );
+	for ( int i = 0; i < int( sizeof( auxDefs ) / sizeof( auxDefs[ 0 ] ) ); i++ ) {
+		const idDict *dict = gameLocal.FindEntityDefDict( auxDefs[ i ], false );
 		if ( dict != NULL ) {
 			gameLocal.CacheDictionaryMedia( dict );
 		}
