@@ -16,6 +16,34 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## 4K Vulkan frame pacing, 25 December 2026
+
+- A hidden 3840×2160 window initially created the right swapchain, then
+  inherited the desktop work area and shrank to 2538×1312. Hidden renders
+  now keep their requested dimensions. Visible windows still use desktop
+  placement and recovery.
+- Tested on Windows x64 with an RTX 4060 Laptop GPU, driver 591.74, at
+  3840×2160 offscreen in `game/airdefense2` and `mp/q4dm1`. The normal
+  48 MiB vertex ring needed no extra pages during gameplay or the moving
+  machinegun, railgun and nailgun scope passes.
+- For the pressure test, a local timing build alternated the usable vertex
+  capacity between 48 and 16 MiB every 32 frames. VSync, the frame cap
+  and the hidden-window cap were off. Each mode opened the nailgun scope
+  every fourth frame for 2,048 frames, giving 256 control openings and 256
+  that needed a temporary page. Timings were buffered until the run ended.
+  These are intervals between renderer submissions. The test does not measure display latency.
+- The first temporary allocation took 1.205 ms in SP and 1.488 ms in MP.
+  When the same slot came back two frames later, it waited 29.914 ms and
+  59.489 ms respectively at the GPU fence. Temporary pages now try free
+  space in existing Vulkan memory blocks first. When none fits, they prefer
+  host memory. Primary rings and their growth policy are unchanged.
+- The first allocation in the full reruns took 0.012 ms in SP and 0.013 ms
+  in MP. The corresponding fence waits were 3.862 ms and 1.121 ms.
+  Neither run skipped a draw. Concurrent compilation affected overall
+  frame times, especially in MP. The scope reload itself is costly even
+  in control frames. These samples are specific to this GPU and do not
+  establish a frame-time guarantee.
+
 ## Vulkan geometry uploads for 0.16.0, 25 December 2026
 
 - Joining `mp/q4dm1` at 2560×1440 could skip a 768,000-byte HUD batch

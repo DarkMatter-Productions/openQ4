@@ -1276,7 +1276,7 @@ static bool VK_BuildCanonicalViewport( VkViewport &destination, float x, float y
 Rings
 ====================
 */
-static bool VK_Ring_Create( vkRing_t &ring, int capacity, VkBufferUsageFlags usage ) {
+static bool VK_Ring_Create( vkRing_t &ring, int capacity, VkBufferUsageFlags usage, bool temporary = false ) {
 	static uint32_t nextRingGeneration = 1u;
 	ring.generation = nextRingGeneration++;
 	if ( ring.generation == 0u ) {
@@ -1295,8 +1295,20 @@ static bool VK_Ring_Create( vkRing_t &ring, int capacity, VkBufferUsageFlags usa
 	vaci.usage = VMA_MEMORY_USAGE_AUTO;
 	vaci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
+	// Temporary pages are created while recording. Try all compatible mapped
+	// blocks before asking the driver for more memory. If none fit, prefer
+	// host memory for this one-frame upload over growing the device-local heap.
+	if ( temporary ) {
+		vaci.flags |= VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
+	}
 	VmaAllocationInfo info;
-	if ( vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &ring.buffer, &ring.allocation, &info ) != VK_SUCCESS ) {
+	VkResult result = vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &ring.buffer, &ring.allocation, &info );
+	if ( temporary && result == VK_ERROR_OUT_OF_DEVICE_MEMORY ) {
+		vaci.flags &= ~VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
+		vaci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+		result = vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &ring.buffer, &ring.allocation, &info );
+	}
+	if ( result != VK_SUCCESS ) {
 		common->Warning( "Vulkan: ring buffer creation failed (%d bytes)", capacity );
 		return false;
 	}
@@ -1339,7 +1351,7 @@ static vkRing_t *VK_Ring_UploadPage( vkRing_t &ring, size_t bytes, int alignment
 		if ( page->next == NULL ) {
 			const int size = Min( limit - base, Max( base, static_cast<int>( bytes ) ) );
 			vkRing_t *extra = new vkRing_t();
-			if ( !VK_Ring_Create( *extra, size, ring.usage ) ) {
+			if ( !VK_Ring_Create( *extra, size, ring.usage, true ) ) {
 				delete extra;
 				return NULL;
 			}

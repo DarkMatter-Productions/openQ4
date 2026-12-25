@@ -6778,7 +6778,15 @@ static bool SDL3_ApplyScreenParms(glimpParms_t parms) {
 			common->Printf("SDL3: failed to set border mode: %s\n", SDL_GetError());
 		}
 
-		if (useBorderlessWindow) {
+		if (parms.hiddenWindow) {
+			// A batch render has no desktop placement. Keep its requested extent
+			// even when it exceeds the monitor's usable area.
+			if (!SDL_SetWindowSize(s_sdlWindow, parms.width, parms.height)) {
+				common->Printf("SDL3: failed to resize hidden window: %s\n", SDL_GetError());
+				s_screenParmTransitionActive = false;
+				return false;
+			}
+		} else if (useBorderlessWindow) {
 			SDL_Rect bounds;
 			if (spanDisplays && SDL3_GetVirtualDisplayBounds(bounds)) {
 				if (!SDL_SetWindowSize(s_sdlWindow, bounds.w, bounds.h)) {

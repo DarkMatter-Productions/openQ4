@@ -23,7 +23,19 @@ using VkBuffer = unsigned char *;
 using VmaAllocation = VkBuffer;
 using VkDeviceSize = size_t;
 #define VK_NULL_HANDLE nullptr
-constexpr int VK_SUCCESS = 0;
+constexpr int VK_SUCCESS = 0, VK_ERROR_OUT_OF_DEVICE_MEMORY = -2;
+constexpr int VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = 1, VK_OBJECT_TYPE_BUFFER = 2;
+constexpr unsigned VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT = 8;
+constexpr unsigned VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT = 1;
+constexpr unsigned VMA_ALLOCATION_CREATE_MAPPED_BIT = 2;
+constexpr unsigned VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT = 4;
+constexpr int VMA_MEMORY_USAGE_AUTO = 1, VMA_MEMORY_USAGE_AUTO_PREFER_HOST = 2;
+using VkBufferUsageFlags = unsigned;
+struct VkBufferCreateInfo { int sType; VkDeviceSize size; VkBufferUsageFlags usage; };
+struct VmaAllocationCreateInfo { int usage; unsigned flags; };
+struct VmaAllocationInfo { void *pMappedData; };
+static const char *va(const char *, ...) { return ""; }
+static void VK_Debug_SetObjectName(int, uint64_t, const char *) {}
 constexpr int VK_BUFFER_USAGE_VERTEX_BUFFER_BIT = 1, VK_BUFFER_USAGE_INDEX_BUFFER_BIT = 2;
 constexpr int VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 4;
 template<class T> T Min(T a, T b) { return std::min(a,b); }
@@ -38,6 +50,7 @@ struct Console {
 } output, *common = &output;
 struct {
     int allocator;
+    bool debugUtilsEnabled;
     struct { struct { unsigned maxStorageBufferRange = 128 << 20; } limits; } deviceProperties;
 } vkCtx;
 '''
@@ -49,13 +62,24 @@ bool failAllocation;
 VkBuffer failFlush;
 std::vector<size_t> flushed;
 static void VK_GpuSkinning_BindVertexRingDescriptor(int) { ++descriptorUpdates; }
-static bool VK_Ring_Create(vkRing_t &ring, int bytes, unsigned usage) {
-    if (failAllocation) return false;
-    ring.buffer = ring.allocation = ring.mapped = new unsigned char[bytes];
-    ring.capacity = bytes;
-    ring.usage = usage;
+bool poolFull;
+int reuseRequests, hostRequests, normalRequests;
+static VkResult vmaCreateBuffer(int, const VkBufferCreateInfo *buffer, const VmaAllocationCreateInfo *alloc,
+        VkBuffer *handle, VmaAllocation *memory, VmaAllocationInfo *info) {
+    assert(alloc->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    if (alloc->flags & VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT) {
+        ++reuseRequests;
+        if (poolFull) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    } else if (alloc->usage == VMA_MEMORY_USAGE_AUTO_PREFER_HOST) {
+        ++hostRequests;
+    } else {
+        ++normalRequests;
+    }
+    if (failAllocation) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    *handle = *memory = new unsigned char[buffer->size];
+    info->pMappedData = *handle;
     ++live;
-    return true;
+    return VK_SUCCESS;
 }
 static void vmaDestroyBuffer(int, VkBuffer buffer, VmaAllocation) {
     delete[] buffer;
@@ -78,6 +102,7 @@ int main() {
     const int checkpoint = v.cursor;
     const int offset = VK_Ring_Alloc(v, batch.data(), batch.size(), 16);
     VkDeviceSize local;
+    assert(normalRequests == 1 && reuseRequests == 1 && hostRequests == 0);
     assert(offset == v.capacity && live == 2 && v.growRequested && !output.warnings);
     assert(VK_Ring_Stream(v, old, local) == v.buffer && local == 0 && *v.buffer == 42);
     assert(VK_Ring_Stream(v, offset, local) == v.next->buffer && local == 0);
@@ -108,10 +133,12 @@ int main() {
     auto &i = vkExec.indexRings[0];
     assert(VK_Ring_Create(i, VK_INDEX_RING_INITIAL_BYTES, VK_BUFFER_USAGE_INDEX_BUFFER_BIT));
     i.cursor = i.capacity;
+    poolFull = true;
     failAllocation = true;
     assert(VK_Ring_Alloc(i, batch.data(), 4, 4) == -1 && !i.next && i.cursor == i.capacity);
     failAllocation = false;
     assert(VK_Ring_Alloc(i, batch.data(), 4, 4) == i.capacity);
+    assert(hostRequests == 2 && normalRequests == 3);
     assert(VK_Ring_Stream(i, i.capacity, local) == i.next->buffer && local == 0);
     // Fill the remaining pages through the exact index budget.
     i.cursor = i.capacity * 2;
@@ -135,6 +162,7 @@ def main():
                  if line.startswith(('static const int VK_VERTEX_RING_', 'static const int VK_INDEX_RING_'))]
     ring = source[source.index('typedef struct vkRing_s {'):source.index('} vkRing_t;') + len('} vkRing_t;')]
     signatures = (
+        'static bool VK_Ring_Create(',
         'static bool VK_Ring_CountOverflowFrame(', 'static const char *VK_Ring_Label(',
         'static vkRing_t *VK_Ring_UploadPage(', 'static bool VK_Ring_ValidCursor(',
         'static VkResult VK_Ring_Flush(', 'static int VK_Ring_Alloc(', 'static int VK_Ring_Reserve(',
