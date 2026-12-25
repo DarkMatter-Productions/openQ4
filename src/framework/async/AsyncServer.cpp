@@ -4216,6 +4216,11 @@ bool idAsyncServer::ShouldPauseEmptyDedicated( void ) const {
 	if ( idAsyncNetwork::serverDedicated.GetInteger() == 0 ) {
 		return false;
 	}
+	// Run at least the initial post-map-load game frame before pausing an empty
+	// server so idMultiplayerGame::Run() marks pureReady and finishes map startup.
+	if ( gameFrame <= 0 ) {
+		return false;
+	}
 	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		if ( clients[ i ].clientState >= SCS_PUREWAIT ) {
 			return false;
