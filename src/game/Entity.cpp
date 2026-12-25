@@ -600,6 +600,8 @@ void idEntity::Spawn( void ) {
 		}
 	}
 // RAVEN END
+	// The Awakening reconciles missing or mismatched marine identities before squad patches.
+	Awakening_RepairMarineIdentity( spawnArgs );
 	// The Awakening dresses its marines in their squads' patches.
 	Awakening_ApplySquadPatch( spawnArgs );
 

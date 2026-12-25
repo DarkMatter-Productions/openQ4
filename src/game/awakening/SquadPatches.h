@@ -11,4 +11,13 @@ void Awakening_ApplySquadPatch( idDict &args );
 // entity's def_persona is copied into its spawn arguments.
 void Awakening_RepairPersona( idDict &args );
 
+// Completes and reconciles Awakening marine identities (names, squad
+// descriptions and heads) after def_persona keys are copied and before
+// Awakening_ApplySquadPatch and model/head spawning read them.
+void Awakening_RepairMarineIdentity( idDict &args );
+
+// Precaches replacement head definitions used by Awakening_RepairMarineIdentity
+// on fresh map loads and save restores.
+void Awakening_PrecacheMarineIdentity( void );
+
 #endif /* !__AWAKENING_SQUADPATCHES_H__ */

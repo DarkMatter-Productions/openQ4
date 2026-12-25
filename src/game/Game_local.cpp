@@ -11,6 +11,7 @@
 
 #include "awakening/MissionScripts.h"
 #include "awakening/ContentRepairs.h"
+#include "awakening/SquadPatches.h"
 
 struct game_name_s {
 	game_name_s( void ) {
@@ -3434,6 +3435,7 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	// precache any media specified in the map
 	BeginMapMediaPrecache();
 	Awakening_PrecacheContentRepairs();
+	Awakening_PrecacheMarineIdentity();
 	for ( i = 0; i < mapFile->GetNumEntities(); i++ ) {
 		idMapEntity *mapEnt = mapFile->GetEntity( i );
 
@@ -8325,6 +8327,7 @@ void idGameLocal::SpawnMapEntities( int instance, unsigned short* entityNumIn, u
 	const bool directAwakeningM01Retch = Awakening_PrepareM01Retch( mapFile );
 	const int awakeningChapter = Awakening_PrepareCampaignRepairs( mapFile );
 	Awakening_PrecacheContentRepairs();
+	Awakening_PrecacheMarineIdentity();
 	if ( startSpawnCount ) {
 		(*startSpawnCount) = spawnCount;
 	}

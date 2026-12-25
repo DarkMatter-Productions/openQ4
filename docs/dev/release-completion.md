@@ -16,6 +16,27 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Razor Squad identities across Trianfac and Air Assault, 25 December 2026
+
+- **Razor Squad matches across `m02_trianfac` and `m03_airassault`.** The
+  wounded Razor Squad marine lying beside Garrett in Trianfac (`razor3`) had no
+  name, squad description or head, leaving him as "Unnamed" in Rhino Squad's
+  patch with Kane's default face, while Garrett's nameplate read "PFC Garrett"
+  despite Corporal Gray introducing him as Sergeant Garrett. `razor3` now
+  carries "PFC Ridge" and "Razor Squad" (receiving Razor's patch), tying him
+  to the evacuated wounded Razor survivor aboard the Falcon gunship in `m03`.
+  PFC Ridge wears a distinct face (`char_marinehead_gen_white_3`) in both maps
+  instead of Kane's or Garrett's, and Garrett now reads "SGT Garrett" on the
+  crosshair and in subtitles. Marines already in a save keep their saved name,
+  face and patch.
+- Evidence: `tools/tests/awakening_squad_patch_contract.py`,
+  `awakening_m02_squad_contract.py`, `awakening_content_repairs.py`,
+  `awakening_gameplay_contract.py`, `repository_path_portability.py`, and
+  hidden Windows x64 OpenGL probes on `maps/game/m02_trianfac` (fresh load,
+  save/restore and screenshots of `PFC Ridge` and `SGT Garrett`) and
+  `maps/game/m03_airassault` (`wounded` and `wounded_ground` `PFC Ridge`
+  verified with `char_marinehead_gen_white_3` and Razor Squad skin).
+
 ## First-person weapon position (post-0.16.0), 25 December 2026
 
 Gun Position now offers Left and lines up Centered with each weapon's barrel.
