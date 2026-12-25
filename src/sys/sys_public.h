@@ -582,11 +582,16 @@ enum {
 // the pulse ends. Main thread only; in_joystickRumble and in_joystickRumbleScale
 // apply to both.
 void			Sys_UpdateJoystickRumble( float soundLowFrequency, float soundHighFrequency, int soundDurationMsec );
+void			Sys_UpdateJoystickRumbleStereo( float leftLow, float leftHigh, float rightLow, float rightHigh, int soundDurationMsec );
 void			Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durationMsec );
 // a shot in the trigger that fires (whichever trigger is bound to attack), and
 // a hit felt from its side: direction -1 from the left .. 1 from the right
 void			Sys_PulseJoystickTriggerRumble( float strength, int durationMsec );
 void			Sys_PulseJoystickRumbleDirected( float strength, float direction, int durationMsec );
+// openQ4 (PAD-10): HD haptics bridge (DualSense & Switch). Engine-internal;
+// kind: -1 = follow held weapon feel, 0 = light shot, 1 = heavy shot, 2 = beam, 3 = hit.
+void			Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional );
+void			Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec );
 // openQ4 VR: delivers a tracked-controller button exactly like a gamepad
 // button, to the event queue (menus, console) and the key poll queue (usercmd
 // bindings); mouse buttons are the menu pointer's clicks and take the mouse's

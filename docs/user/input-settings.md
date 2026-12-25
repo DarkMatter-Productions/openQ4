@@ -123,7 +123,7 @@ Tune your controller on **Settings → Controls**. The **Controller** tab holds 
 | Menu setting | Console setting | Default | What it does |
 |---|---|---:|---|
 | Controller | `in_joystick` | On | Turns controller input on or off. |
-| Active Controller *new* | `in_joystickDevice` | Automatic | **Automatic** uses whichever controller you used last. **This Controller** keeps the one in your hands. See [More than one controller](#more-than-one-controller). |
+| Active Controller *new* | `in_joystickDevice`, `in_joystickCopilot` | Automatic | **Automatic** uses whichever controller you used last. **This Controller** keeps the one in your hands. **Co-Pilot** lets two connected controllers drive the single local player together. See [More than one controller](#more-than-one-controller). |
 | Test Controller *new* | | | Opens a panel that shows what the controller is doing. See [Testing your controller](#testing-your-controller). |
 | Stick Layout | `in_joystickSouthpaw` | Default | **Southpaw** swaps the movement and look sticks. |
 | Wheel Sensitivity | `in_weaponWheelSensitivity` | `4.0` | Cursor speed on the classic interface's weapon wheel, `0.25` to `16`. The new interface's wheel follows the stick's direction once you push it past about a third. |
@@ -144,7 +144,7 @@ The **Aim** tab sets how the look stick turns the view. Its right-hand column ho
 
 | Menu setting | Console setting | Default | What it does |
 |---|---|---:|---|
-| Response | `in_joystickResponse` | Classic | A preset for the look curve, the dead zones and the turn boost together. **Classic** is how every earlier release aimed. **Precise** has a smaller dead zone and a gentler centre. **Dynamic** adds a fast turn when you hold the stick over. Changing any of those settings afterwards shows **Custom**. |
+| Response | `in_joystickResponse` | Classic | A preset for the look curve, the dead zones and the turn boost together. **Classic** is how every earlier release aimed. **Precise** has a smaller dead zone and a gentler centre. **Dynamic** adds a fast turn when you hold the stick over. **Flick Stick** points your horizontal heading directly where you push the right stick and turns 1:1 as you sweep around the rim, leaving vertical aim to [gyro](#gyro-touchpad-and-touchscreen). Changing a rate-preset value afterwards shows **Custom**. |
 | Turn Speed | `in_joystickYawSpeed` | `157.5` | How fast the view turns at full stick, in degrees per second. |
 | Look Up/Down Speed | `in_joystickPitchSpeed` | `157.5` | The same for looking up and down. |
 | Invert Look | `in_joystickInvertLook` | Off | Flips vertical look. It does not affect the menus. |
@@ -169,6 +169,7 @@ If you upgrade from 0.15.0 or earlier, your **Stick Dead Zone** and **Look Sensi
 - Small aim corrections are twitchy: raise **Look Curve**, or try **Response → Precise**.
 - Full turn speed is hard to reach: raise **Look Stick Outer Zone**, or lower **Look Curve** towards `1.0`.
 - Triggers fire too easily: raise **Trigger Press**. Triggers feel unresponsive: lower it.
+- Using **Flick Stick** with gyro: fine-tune from the console with `in_joystickFlickThreshold` (deflection that starts a flick, default `0.75`), `in_joystickFlickTime` (snap ease duration in seconds, default `0.10`, `0` = instant), `in_joystickFlickSmooth` (optional rim smoothing, default `0`), and `in_joystickFlickForwardDeadZone` (optional forward cone in degrees without an initial snap, default `0`).
 
 ### Aim assist
 
@@ -186,6 +187,8 @@ It never moves the crosshair onto an enemy, and with both sticks at rest it does
 Every connected controller is ready to use. With **Active Controller** on **Automatic**, the one in charge is whichever you used last: press a button or push a stick on another and it takes over, with the prompts changing to its buttons. Anything the first controller was holding is released.
 
 Set **Active Controller** to **This Controller** to keep the one in your hands in charge whatever else is connected, for example a Steam Deck with an external pad, or a remapping tool that shows a second, virtual controller. While that controller is unplugged the others work as usual, and it takes charge again when it comes back.
+
+Set **Active Controller** to **Co-Pilot** (`in_joystickCopilot 1`) to let two connected controllers control the single local player at the same time—for example, splitting movement and aim across two pads or assisting another player. Button prompts stay anchored to the primary controller, buttons stay held until neither controller holds them, sticks and gyro merge smoothly, lights and rumble mirror to both pads (Player 1 and Player 2), and unplugging either controller hands off without pausing as long as the other stays connected. Optionally pin a specific second pad with `in_joystickCopilotDevice` from `listControllers`.
 
 If the controller you are playing with disconnects, single-player pauses on the pause menu, and reconnecting does not resume the game for you. A multiplayer match cannot pause: its HUD tells you until a controller is back.
 
@@ -245,7 +248,7 @@ The right-hand column of the **Controller** tab:
 
 | Menu setting | Console setting | Default | What it does |
 |---|---|---:|---|
-| Rumble | `in_joystickRumble` | On | Vibration, on controllers that have it. Off also stops the trigger effects below. |
+| Rumble | `in_joystickRumble` | Standard | **Off** stops vibration and trigger effects. **Standard** uses standard motor rumble. **HD Haptics** sends frequency-shaped dual-actuator effects to DualSense (4-channel USB VCM audio or Bluetooth HID) and Nintendo Switch (HD Rumble LRA) controllers, and falls back to standard rumble on Xbox and other controllers. |
 | Rumble Strength | `in_joystickRumbleScale` | `1.0` | Vibration strength, `0` to `2`. |
 | Trigger Rumble | `in_joystickTriggerRumble` | On | The trigger you fire with pulses with each shot, on controllers with trigger motors (Xbox One and later). |
 | Adaptive Triggers | `in_joystickAdaptiveTriggers` | On | On a DualSense, the trigger's resistance follows your weapon: light for automatic weapons, firm for the shotgun, launchers and railgun, a hum for the lightning gun and gauntlet. |

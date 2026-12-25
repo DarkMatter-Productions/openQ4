@@ -1129,10 +1129,11 @@ static void Key_ControllerLayout_f( const idCmdArgs &args ) {
 // Settings each reset returns to its default. The controller's are every
 // in_joystick*, in_gyro* and in_touchpad* setting and the prompt choices.
 static const char *const key_controllerSettings[] = {
-	"in_joystick", "in_joystickDevice", "in_joystickSouthpaw", "in_joystickDeadZone", "in_joystickLookDeadZone",
+	"in_joystick", "in_joystickDevice", "in_joystickCopilot", "in_joystickCopilotDevice", "in_joystickSouthpaw", "in_joystickDeadZone", "in_joystickLookDeadZone",
 	"in_joystickMoveDeadZone", "in_joystickLookOuterDeadZone", "in_joystickMoveOuterDeadZone", "in_joystickMoveDeadZoneAxial",
 	"in_joystickLookSensitivity", "in_joystickYawSpeed", "in_joystickPitchSpeed", "in_joystickLookCurve", "in_joystickMoveCurve",
 	"in_joystickTurnBoost", "in_joystickTurnBoostRamp", "in_joystickResponse", "in_joystickInvertLook",
+	"in_joystickFlickThreshold", "in_joystickFlickTime", "in_joystickFlickSmooth", "in_joystickFlickForwardDeadZone",
 	"in_joystickTriggerThreshold", "in_joystickRumble", "in_joystickRumbleScale", "in_joystickLowBatteryRumbleThreshold",
 	"in_joystickLowBatteryRumbleScale", "in_joystickLowBatteryNotice", "in_joystickTriggerRumble", "in_joystickAdaptiveTriggers",
 	"in_joystickDirectionalRumble", "in_joystickLight", "in_joystickPlayerLight", "in_joystickContextActions",

@@ -81,8 +81,9 @@ The retained Display page's **Window Mode** (#264) replaces the classic page's F
 | Display | MSAA, Rendering Device, Renderer, Auto-Detect | The renderer or device reports it can | Unchanged capability gates. |
 | Controls | Accel Offset, Accel Curve, Sensitivity Cap | Mouse Accel is not 0 | Read only inside the acceleration branch. |
 | Controls | Every Controller and Aim tab row except those listed below | Controller Input is on | Controller input off closes the controllers. Toggle Crouch, Always Run, Wheel Sensitivity and Wheel Offset (also keyboard and VR), the two reset buttons and Touchscreen stay enabled. |
-| Controls | Rumble Strength, Trigger Rumble, Adaptive Triggers, Directional Hits, Low Battery Rumble | Rumble is on | The rumble senders return early with rumble off. |
-| Controls | Low Battery Cap | Rumble is on and Low Battery Rumble is above 0 | A threshold of 0 never applies the strength. |
+| Controls | Rumble Strength, Trigger Rumble, Adaptive Triggers, Directional Hits, Low Battery Rumble | Rumble is not Off (`Standard` or `HD Haptics`) | The rumble and HD haptic senders return early with rumble off. |
+| Controls | Low Battery Cap | Rumble is not Off and Low Battery Rumble is above 0 | A threshold of 0 never applies the strength. |
+| Controls | Turn Speed, Look Up/Down Speed, Look Curve, Invert Look, Turn Boost, Aim Assist | Controller Input is on and Response is not Flick Stick | Flick Stick maps the look stick directly to heading and leaves vertical aim to gyro. |
 | Controls | Gyro Turn Ratio, Gyro Tilt Ratio, Gyro Turning, Invert Gyro Turn/Tilt, Gyro Tightening, Calibrate Gyro | Gyro or Gyro Menu Pointer is on | The menu pointer keeps the sensor and its tuning. |
 | Controls | Gyro Active | Gyro is on | Gameplay only. |
 | Controls | Touchpad Sensitivity | Touchpad Mode is a pointer mode (not Off or buttons only) | Modes 0 and 3 never move a pointer. |

@@ -118,18 +118,40 @@ void Sys_UpdateJoystickRumble( float soundLowFrequency, float soundHighFrequency
 	if ( sysRumbleSoundDuration == 0 ) {
 		sysRumbleSoundLow = sysRumbleSoundHigh = 0.0f;
 	}
+	Sys_SetHDHapticSound( sysRumbleSoundLow, sysRumbleSoundHigh, sysRumbleSoundLow, sysRumbleSoundHigh, sysRumbleSoundDuration );
 	Sys_SendMixedJoystickRumble( NULL );
 }
 
-void Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durationMsec ) {
+void Sys_UpdateJoystickRumbleStereo( float leftLow, float leftHigh, float rightLow, float rightHigh, int soundDurationMsec ) {
+	const float ll = Sys_ClampRumble( leftLow );
+	const float lh = Sys_ClampRumble( leftHigh );
+	const float rl = Sys_ClampRumble( rightLow );
+	const float rh = Sys_ClampRumble( rightHigh );
+	sysRumbleSoundLow = ll > rl ? ll : rl;
+	sysRumbleSoundHigh = lh > rh ? lh : rh;
+	sysRumbleSoundDuration = soundDurationMsec > 0 ? soundDurationMsec : 0;
+	if ( sysRumbleSoundDuration == 0 ) {
+		sysRumbleSoundLow = sysRumbleSoundHigh = 0.0f;
+		Sys_SetHDHapticSound( 0.0f, 0.0f, 0.0f, 0.0f, 0 );
+	} else {
+		Sys_SetHDHapticSound( ll, lh, rl, rh, sysRumbleSoundDuration );
+	}
+	Sys_SendMixedJoystickRumble( NULL );
+}
+
+static void Sys_PulseJoystickRumbleInternal( float lowFrequency, float highFrequency, int durationMsec, bool emitHD ) {
 	const float low = Sys_ClampRumble( lowFrequency );
 	const float high = Sys_ClampRumble( highFrequency );
 	if ( durationMsec <= 0 || ( low <= SYS_RUMBLE_STOP_THRESHOLD && high <= SYS_RUMBLE_STOP_THRESHOLD ) ) {
 		return;
 	}
+	const int clampedDuration = durationMsec < 2000 ? durationMsec : 2000;
+	if ( emitHD ) {
+		Sys_TriggerHDHapticPulse( -1, low > high ? low : high, 0.0f, clampedDuration, false );
+	}
 	// a pulse over one still running takes the stronger of each and the later end
 	const int now = Sys_Milliseconds();
-	const int end = now + ( durationMsec < 2000 ? durationMsec : 2000 );
+	const int end = now + clampedDuration;
 	if ( now < sysRumblePulseEnd ) {
 		sysRumblePulseLow = low > sysRumblePulseLow ? low : sysRumblePulseLow;
 		sysRumblePulseHigh = high > sysRumblePulseHigh ? high : sysRumblePulseHigh;
@@ -140,6 +162,10 @@ void Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durat
 		sysRumblePulseEnd = end;
 	}
 	Sys_SendMixedJoystickRumble( "pulse" );
+}
+
+void Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durationMsec ) {
+	Sys_PulseJoystickRumbleInternal( lowFrequency, highFrequency, durationMsec, true );
 }
 
 /*
@@ -164,9 +190,11 @@ rumbles both alike, as every hit did before.
 ==============
 */
 void Sys_PulseJoystickRumbleDirected( float strength, float direction, int durationMsec ) {
-	float low = strength;
-	float high = strength;
-	if ( in_joystickDirectionalRumble.GetBool() && direction == direction ) {
+	const float clampedStrength = Sys_ClampRumble( strength );
+	float low = clampedStrength;
+	float high = clampedStrength;
+	const bool directional = in_joystickDirectionalRumble.GetBool() && direction == direction;
+	if ( directional ) {
 		const float side = direction < -1.0f ? -1.0f : ( direction > 1.0f ? 1.0f : direction );
 		if ( side > 0.0f ) {
 			low *= 1.0f - 0.75f * side;
@@ -174,7 +202,11 @@ void Sys_PulseJoystickRumbleDirected( float strength, float direction, int durat
 			high *= 1.0f + 0.75f * side;
 		}
 	}
-	Sys_PulseJoystickRumble( low, high, durationMsec );
+	if ( durationMsec > 0 && clampedStrength > SYS_RUMBLE_STOP_THRESHOLD ) {
+		Sys_TriggerHDHapticPulse( 3, clampedStrength, directional ? direction : 0.0f,
+			durationMsec < 2000 ? durationMsec : 2000, directional );
+	}
+	Sys_PulseJoystickRumbleInternal( low, high, durationMsec, false );
 }
 
 /*

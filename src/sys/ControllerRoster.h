@@ -62,26 +62,63 @@ public:
 	int Count() const { return count; }
 	const ControllerEntry &Entry(int index) const { return entries[index]; }
 	std::uint32_t Active() const { return active; }
+	std::uint32_t Copilot() const { return copilot; }
+	bool CopilotEnabled() const { return copilotEnabled; }
+	bool IsActiveOrCopilot(std::uint32_t id) const { return id != 0 && (id == active || (copilotEnabled && id == copilot)); }
 	bool Has(std::uint32_t id) const { return Find(id) >= 0; }
 	const char *Preference() const { return preference; }
+	const char *CopilotPreference() const { return copilotPreference; }
 
 	const ControllerEntry *ActiveEntry() const {
 		const int index = Find(active);
 		return index >= 0 ? &entries[index] : nullptr;
 	}
 
+	const ControllerEntry *CopilotEntry() const {
+		const int index = Find(copilot);
+		return index >= 0 ? &entries[index] : nullptr;
+	}
+
 	// Whether the saved device is connected, so use cannot move charge elsewhere.
 	bool PreferenceConnected() const { return FindPreferred() >= 0; }
+
+	// Whether the saved co-pilot device is connected and eligible (not active, not active's twin).
+	bool CopilotPreferenceConnected() const { return FindPreferredCopilot() >= 0; }
+
+	// Co-pilot mode (PAD-10): two controllers driving one player simultaneously.
+	// The primary (`active`) owns button prompts, Confirm/Back and glyph family
+	// so prompts never flicker between two pads; `copilot` joins it without
+	// triggering handover. Returns true if the co-pilot assignment changed.
+	bool SetCopilotEnabled(bool enabled) {
+		if (copilotEnabled == enabled) {
+			return false;
+		}
+		const std::uint32_t before = copilot;
+		copilotEnabled = enabled;
+		ResolveCopilot();
+		return copilot != before;
+	}
+
+	// Saved co-pilot device choice; empty is Automatic. Returns true if the
+	// co-pilot assignment changed.
+	bool SetCopilotPreference(const char *identity) {
+		Copy(copilotPreference, identity);
+		const std::uint32_t before = copilot;
+		ResolveCopilot();
+		return copilot != before;
+	}
 
 	// The saved device choice; empty is Automatic. Charge moves to the device
 	// at once when it is connected.
 	ControllerChange SetPreference(const char *identity) {
 		Copy(preference, identity);
 		const int preferred = FindPreferred();
+		ControllerChange change = ControllerChange::None;
 		if (preferred >= 0) {
-			return Activate(entries[preferred].id);
+			change = Activate(entries[preferred].id);
 		}
-		return ControllerChange::None;
+		ResolveCopilot();
+		return change;
 	}
 
 	// A device connected and was opened. False when the roster is full or the
@@ -104,6 +141,7 @@ public:
 		} else if (gamepad && !entries[current].gamepad && !Matches(entries[current])) {
 			change = Activate(id);
 		}
+		ResolveCopilot();
 		return true;
 	}
 
@@ -125,11 +163,19 @@ public:
 		if (handedFrom == id) {
 			handedFrom = 0;
 		}
+		if (id == copilot) {
+			copilot = 0;
+		}
 		if (id != active) {
+			ResolveCopilot();
 			return ControllerChange::None;
 		}
 		active = 0;
 		int successor = FindPreferred();
+		// In co-pilot mode, promote the connected co-pilot seamlessly if the primary leaves.
+		if (successor < 0 && copilotEnabled && copilot != 0) {
+			successor = Find(copilot);
+		}
 		for (int i = 0; successor < 0 && i < count; ++i) {
 			if (entries[i].gamepad) {
 				successor = i;
@@ -139,9 +185,14 @@ public:
 			successor = 0;
 		}
 		if (successor < 0) {
+			copilot = 0;
 			return ControllerChange::Lost;
 		}
 		active = entries[successor].id;
+		if (copilot == active) {
+			copilot = 0;
+		}
+		ResolveCopilot();
 		return ControllerChange::HandedOver;
 	}
 
@@ -149,7 +200,14 @@ public:
 	// passed its dead zone. The caller reports use of the active controller
 	// too, so its rest is known, and says whether the active controller holds
 	// anything now (a button, or a stick or trigger past its dead zone).
-	ControllerChange NoteUse(std::uint32_t id, int nowMsec, bool activeHolding) {
+	//
+	// In co-pilot mode (PAD-10):
+	//  - Use of the active co-pilot never triggers a primary handover, so both
+	//    pads drive the player together and prompts stay anchored to the primary.
+	//  - Use of a third waiting controller can claim the co-pilot seat once the
+	//    current co-pilot has rested (`copilotHolding == false`), unless the
+	//    saved co-pilot preference is connected.
+	ControllerChange NoteUse(std::uint32_t id, int nowMsec, bool activeHolding, bool copilotHolding = false) {
 		const int index = Find(id);
 		if (index < 0) {
 			return ControllerChange::None;
@@ -157,6 +215,36 @@ public:
 		entries[index].used = true;
 		entries[index].lastUseMsec = nowMsec;
 		if (id == active) {
+			return ControllerChange::None;
+		}
+		if (copilotEnabled) {
+			if (id == copilot) {
+				return ControllerChange::None;
+			}
+			const int current = Find(active);
+			if (current < 0) {
+				const ControllerChange change = Activate(id);
+				ResolveCopilot();
+				return change;
+			}
+			// Never promote a known twin of the primary into the co-pilot seat.
+			if (entries[current].twin == id) {
+				return ControllerChange::None;
+			}
+			const int prefCopilot = FindPreferredCopilot();
+			if (prefCopilot >= 0 && prefCopilot != index) {
+				return ControllerChange::None;
+			}
+			const int copilotIdx = Find(copilot);
+			if (copilotIdx < 0) {
+				copilot = id;
+				return ControllerChange::None;
+			}
+			const ControllerEntry &seat = entries[copilotIdx];
+			if (copilotHolding || (seat.used && nowMsec - seat.lastUseMsec < CONTROLLER_HANDOVER_REST_MSEC)) {
+				return ControllerChange::None;
+			}
+			copilot = id;
 			return ControllerChange::None;
 		}
 		const int preferred = FindPreferred();
@@ -196,6 +284,7 @@ public:
 		}
 		count = 0;
 		active = 0;
+		copilot = 0;
 		handedFrom = 0;
 	}
 
@@ -211,19 +300,23 @@ private:
 		}
 	}
 
-	bool Matches(const ControllerEntry &entry) const {
-		if (preference[0] == '\0') {
+	static bool MatchesIdentity(const char (&pattern)[CONTROLLER_IDENTITY_CHARS], const ControllerEntry &entry) {
+		if (pattern[0] == '\0') {
 			return false;
 		}
 		for (int i = 0; i < CONTROLLER_IDENTITY_CHARS; ++i) {
-			if (preference[i] != entry.identity[i]) {
+			if (pattern[i] != entry.identity[i]) {
 				return false;
 			}
-			if (preference[i] == '\0') {
+			if (pattern[i] == '\0') {
 				break;
 			}
 		}
 		return true;
+	}
+
+	bool Matches(const ControllerEntry &entry) const {
+		return MatchesIdentity(preference, entry);
 	}
 
 	int Find(std::uint32_t id) const {
@@ -244,21 +337,93 @@ private:
 		return -1;
 	}
 
+	bool EligibleCopilot(int index) const {
+		if (index < 0 || index >= count) {
+			return false;
+		}
+		const std::uint32_t id = entries[index].id;
+		if (id == 0 || id == active) {
+			return false;
+		}
+		const int activeIdx = Find(active);
+		if (activeIdx >= 0 && entries[activeIdx].twin == id) {
+			return false;
+		}
+		return true;
+	}
+
+	int FindPreferredCopilot() const {
+		if (copilotPreference[0] == '\0') {
+			return -1;
+		}
+		for (int i = 0; i < count; ++i) {
+			if (EligibleCopilot(i) && MatchesIdentity(copilotPreference, entries[i])) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	void ResolveCopilot() {
+		if (!copilotEnabled || active == 0) {
+			copilot = 0;
+			return;
+		}
+		const int pref = FindPreferredCopilot();
+		if (pref >= 0) {
+			copilot = entries[pref].id;
+			return;
+		}
+		const int current = Find(copilot);
+		if (current >= 0 && EligibleCopilot(current)) {
+			// Upgrade from a plain joystick to a connected gamepad if one arrived,
+			// matching the single-controller preference rule.
+			if (!entries[current].gamepad) {
+				for (int i = 0; i < count; ++i) {
+					if (EligibleCopilot(i) && entries[i].gamepad) {
+						copilot = entries[i].id;
+						return;
+					}
+				}
+			}
+			return;
+		}
+		copilot = 0;
+		for (int i = 0; i < count; ++i) {
+			if (EligibleCopilot(i) && entries[i].gamepad) {
+				copilot = entries[i].id;
+				return;
+			}
+		}
+		for (int i = 0; i < count; ++i) {
+			if (EligibleCopilot(i)) {
+				copilot = entries[i].id;
+				return;
+			}
+		}
+	}
+
 	ControllerChange Activate(std::uint32_t id) {
 		if (id == active) {
 			return ControllerChange::None;
 		}
 		const bool had = Find(active) >= 0;
 		active = id;
+		if (copilot == active) {
+			copilot = 0;
+		}
 		return had ? ControllerChange::HandedOver : ControllerChange::Activated;
 	}
 
 	ControllerEntry entries[CONTROLLER_ROSTER_MAX];
 	int count = 0;
 	std::uint32_t active = 0;
+	std::uint32_t copilot = 0;
+	bool copilotEnabled = false;
 	std::uint32_t handedFrom = 0;	// the controller the last use handover took charge from
 	int handoverMsec = 0;
 	char preference[CONTROLLER_IDENTITY_CHARS] = {};
+	char copilotPreference[CONTROLLER_IDENTITY_CHARS] = {};
 };
 
 // The battery notices (PAD-01): one when the active controller's charge

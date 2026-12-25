@@ -114,6 +114,15 @@ static bool SDLCALL SDL3_Virtual_SetSensorsEnabled(void *userdata, bool enabled)
 	return true;
 }
 
+static bool SDL3_IsVirtualControllerId(SDL_JoystickID id) {
+	for (int slot = 0; id != 0 && slot < SDL3_MAX_VIRTUAL_CONTROLLERS; ++slot) {
+		if (s_virtualControllers[slot].attached && s_virtualControllers[slot].id == id) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Whether an event came from one of the virtual pads. They exist only inside
 // this process, so the rule that drops user input while another window has
 // the desktop's focus does not apply to them.
@@ -148,12 +157,7 @@ static bool SDL3_IsVirtualControllerEvent(const SDL_Event &event) {
 		default:
 			return false;
 	}
-	for (int slot = 0; id != 0 && slot < SDL3_MAX_VIRTUAL_CONTROLLERS; ++slot) {
-		if (s_virtualControllers[slot].attached && s_virtualControllers[slot].id == id) {
-			return true;
-		}
-	}
-	return false;
+	return SDL3_IsVirtualControllerId(id);
 }
 
 static sdlVirtualController_t *SDL3_VirtualControllerSlot(const idCmdArgs &args, int arg) {
@@ -167,14 +171,16 @@ static sdlVirtualController_t *SDL3_VirtualControllerSlot(const idCmdArgs &args,
 
 static void SDL3_VirtualControllerReport(int slot) {
 	const sdlVirtualController_t &pad = s_virtualControllers[slot];
+	const int isCopilot = (s_controllerRoster.CopilotEnabled() &&
+		static_cast<std::uint32_t>(pad.id) == s_controllerRoster.Copilot()) ? 1 : 0;
 	common->Printf("VIRTUAL_CONTROLLER slot=%d id=%u profile=%s active=%d rumble=%d:%u:%u triggerRumble=%d:%u:%u "
-		"led=%d:%u,%u,%u player=%d effect=%d:%d:%u sensors=%d\n",
+		"led=%d:%u,%u,%u player=%d effect=%d:%d:%u sensors=%d copilot=%d\n",
 		slot, static_cast<unsigned int>(pad.id), pad.profile,
 		static_cast<std::uint32_t>(pad.id) == s_controllerRoster.Active() ? 1 : 0,
 		pad.rumbleCalls, pad.rumbleLow, pad.rumbleHigh,
 		pad.triggerRumbleCalls, pad.triggerRumbleLeft, pad.triggerRumbleRight,
 		pad.ledCalls, pad.led[0], pad.led[1], pad.led[2], pad.playerIndex,
-		pad.effectCalls, pad.effectBytes, pad.effectChecksum, pad.sensorsEnabled ? 1 : 0);
+		pad.effectCalls, pad.effectBytes, pad.effectChecksum, pad.sensorsEnabled ? 1 : 0, isCopilot);
 }
 
 static void SDL3_VirtualControllerDetach(int slot) {
@@ -409,6 +415,28 @@ static void SDL3_VirtualController_f(const idCmdArgs &args) {
 		}
 		return;
 	}
+	if (!idStr::Icmp(verb, "copilot")) {
+		// the saved co-pilot device choice (PAD-10): this slot's device, or automatic
+		if (!idStr::Icmp(args.Argv(2), "auto")) {
+			in_joystickCopilotDevice.SetString("");
+		} else if (sdlVirtualController_t *pad = SDL3_VirtualControllerSlot(args, 2)) {
+			const sdlController_t *controller = SDL3_FindController(pad->id);
+			if (controller != NULL) {
+				char identity[openq4::CONTROLLER_IDENTITY_CHARS];
+				SDL3_ControllerIdentity(*controller, identity, sizeof(identity));
+				in_joystickCopilotDevice.SetString(identity);
+			}
+		}
+		return;
+	}
+	if (!idStr::Icmp(verb, "hit")) {
+		// development probe (PAD-10): fire a directional impact pulse through the real rumble + HD haptics path
+		const float strength = args.Argc() > 2 ? static_cast<float>(atof(args.Argv(2))) : 0.8f;
+		const float direction = args.Argc() > 3 ? static_cast<float>(atof(args.Argv(3))) : 0.0f;
+		const int durationMsec = args.Argc() > 4 ? atoi(args.Argv(4)) : 160;
+		Sys_PulseJoystickRumbleDirected(strength, direction, durationMsec);
+		return;
+	}
 	if (!idStr::Icmp(verb, "detach")) {
 		if (!idStr::Icmp(args.Argv(2), "all")) {
 			SDL3_DetachVirtualControllers();
@@ -431,6 +459,8 @@ static void SDL3_VirtualController_f(const idCmdArgs &args) {
 			"       virtualController accel <slot> <x> <y> <z>                     (metres per second squared)\n"
 			"       virtualController touch <slot> <finger> <0|1> <x> <y>          (0..1)\n"
 			"       virtualController choose <slot|auto>                           (the saved device choice)\n"
+			"       virtualController copilot <slot|auto>                          (the saved co-pilot device choice)\n"
+			"       virtualController hit <strength> <direction> <msec>            (pulse a directional hit haptic)\n"
 			"       virtualController context <key> [command]                      (a button's context action; a command's prompt)\n"
 			"       virtualController report [slot]\n");
 		return;

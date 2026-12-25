@@ -40,7 +40,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 98% | 5 / 6 | macOS, Android and real ARM64 hardware verification |
 | [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
 | [Audio and voice (AUD)](#audio-and-voice) | 80% | 0 / 7 | Listening, device and subtitle checks |
-| [Controller (PAD)](#controller-experience) | 75% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
+| [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
 | [Steam (STEAM)](#steam-integration) | 0% | 0 / 6 | Identity, licence and distribution decisions first |
 | [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 80% / 67% | 12 / 17, 4 / 6 | CORE-07 macOS/human check; glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
@@ -276,7 +276,7 @@ Checkpoints, acceptance and evidence: [roadmap/audio.md](roadmap/audio.md).
 
 ## Controller experience
 
-Built and qualified with in-process virtual controllers. Open: the on-screen keyboard, the setup panel, stock-menu rows, multiplayer captures, the feel reviews and every physical run; PAD-10 is optional.
+Built and qualified with in-process virtual controllers, including opt-in Flick Stick, Co-Pilot Play and DualSense/Switch HD Haptics (PAD-10). Open: the on-screen keyboard, the setup panel, stock-menu rows, multiplayer captures, the feel reviews and every physical run.
 
 - **PAD-01** The controller in your hands is the one in charge. *P1, partial.*
 - **PAD-02** Stick aim that reaches full speed and turns quickly. *P1, partial.*
@@ -287,7 +287,7 @@ Built and qualified with in-process virtual controllers. Open: the on-screen key
 - **PAD-07** Controller setup and test panel. *P2, partial.*
 - **PAD-08** Haptics and lights. *P2, partial.*
 - **PAD-09** Controller families on real hardware. *P1, partial.*
-- **PAD-10** Advanced and assistive input. *P3, not started.*
+- **PAD-10** Advanced and assistive input. *P3, partial.*
 
 Checkpoints, acceptance and evidence: [roadmap/controller.md](roadmap/controller.md).
 

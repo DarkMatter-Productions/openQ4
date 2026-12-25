@@ -135,18 +135,29 @@ static const float SOUND_RUMBLE_HIGH_MOTOR_SCALE = 0.75f;
 // The sound's share of the controller rumble; gameplay pulses (weapon fire,
 // hits) are mixed on top by Sys_UpdateJoystickRumble, so a quiet frame no
 // longer cancels them.
-static void Sound_UpdateControllerRumble( float amplitude )
+static void Sound_UpdateControllerRumble( float amplitude, float leftLow = -1.0f, float leftHigh = -1.0f, float rightLow = -1.0f, float rightHigh = -1.0f )
 {
 	if( !s_controllerRumble.GetBool() )
 	{
-		Sys_UpdateJoystickRumble( 0.0f, 0.0f, 0 );
+		Sys_UpdateJoystickRumbleStereo( 0.0f, 0.0f, 0.0f, 0.0f, 0 );
 		return;
 	}
 
 	const float strength = idMath::ClampFloat( 0.0f, 1.0f, amplitude );
 	if( strength <= SOUND_RUMBLE_STOP_THRESHOLD )
 	{
-		Sys_UpdateJoystickRumble( 0.0f, 0.0f, 0 );
+		Sys_UpdateJoystickRumbleStereo( 0.0f, 0.0f, 0.0f, 0.0f, 0 );
+		return;
+	}
+
+	if( leftLow >= 0.0f && leftHigh >= 0.0f && rightLow >= 0.0f && rightHigh >= 0.0f )
+	{
+		Sys_UpdateJoystickRumbleStereo(
+			idMath::ClampFloat( 0.0f, 1.0f, leftLow ),
+			idMath::ClampFloat( 0.0f, 1.0f, leftHigh ),
+			idMath::ClampFloat( 0.0f, 1.0f, rightLow ),
+			idMath::ClampFloat( 0.0f, 1.0f, rightHigh ),
+			SOUND_RUMBLE_DURATION_MSEC );
 		return;
 	}
 
@@ -969,9 +980,16 @@ void idSoundSystemLocal::Render()
 		currentSoundWorld->Update();
 	}
 
-	const float controllerRumble = ( currentSoundWorld != NULL && session != NULL && currentSoundWorld == session->sw ) ?
-		currentSoundWorld->CurrentRumbleAmplitude() : 0.0f;
-	Sound_UpdateControllerRumble( controllerRumble );
+	if( currentSoundWorld != NULL && session != NULL && currentSoundWorld == session->sw )
+	{
+		float ll = 0.0f, lh = 0.0f, rl = 0.0f, rh = 0.0f;
+		currentSoundWorld->CurrentRumbleStereo( ll, lh, rl, rh );
+		Sound_UpdateControllerRumble( currentSoundWorld->CurrentRumbleAmplitude(), ll, lh, rl, rh );
+	}
+	else
+	{
+		Sound_UpdateControllerRumble( 0.0f );
+	}
 
 	hardware.Update();
 

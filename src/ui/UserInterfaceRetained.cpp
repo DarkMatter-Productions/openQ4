@@ -449,7 +449,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_joystick",{1}},{"in_joystickSouthpaw",{0,0,1,true,{},{0,1}}},{"in_joystickDeadZone",{0,0,0.95,false}},
 		{"in_joystickLookSensitivity",{0,0.1,4,false}},{"in_weaponWheelSensitivity",{0,0.25,16,false}},
 		{"ui_weaponWheelOffset",{0,-40,40,true}},{"in_joystickLookCurve",{0,1,3,false}},{"in_joystickInvertLook",{1}},
-		{"in_joystickTriggerThreshold",{0,0,1,false}},{"in_joystickRumble",{1}},{"in_joystickRumbleScale",{0,0,2,false}},{"in_gyro",{1}},
+		{"in_joystickTriggerThreshold",{0,0,1,false}},{"in_joystickRumble",{0,0,2,true,{},{0,1,2}}},{"in_joystickRumbleScale",{0,0,2,false}},{"in_gyro",{1}},
 		{"in_gyroSensitivity",{0,0,8,false}},{"in_touchpadMode",{0,0,3,true,{},{0,1,2,3}}},{"in_touchpadSensitivity",{0,0,8,false}},
 		{"in_touchscreen",{1}},{"in_joystickLowBatteryRumbleThreshold",{0,0,100,true}},
 		// The built-in touch controls (CONTROLS' ON-SCREEN CONTROLS, Android).
@@ -457,11 +457,11 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_touchLookSensitivity",{0,0.1,4,false}},
 		{"in_joystickLowBatteryRumbleScale",{0,0,2,false}},{"in_promptStyle",{0,0,5,true,{},{0,1,2,3,4,5}}},
 		{"in_swapConfirmBack",{0,0,2,true,{},{0,1,2}}},
-		// The controller's own tabs on CONTROLS (PAD-01 to PAD-08): the device
+		// The controller's own tabs on CONTROLS (PAD-01 to PAD-10): the device
 		// and layout, the stick response, gyro, and haptics and lights.
-		{"in_joystickDevicePin",{0,0,1,true,{},{0,1}}},{"in_joystickLayout",{0,0,4,true,{},{0,1,2,3,4}}},
+		{"in_joystickDevicePin",{0,0,2,true,{},{0,1,2}}},{"in_joystickLayout",{0,0,4,true,{},{0,1,2,3,4}}},
 		{"in_toggleCrouch",{1}},{"in_alwaysRun",{1}},{"in_joystickContextActions",{1}},
-		{"in_joystickResponse",{0,0,3,true,{},{0,1,2,3}}},{"in_joystickYawSpeed",{0,30,720,false}},
+		{"in_joystickResponse",{0,0,4,true,{},{0,1,2,3,4}}},{"in_joystickYawSpeed",{0,30,720,false}},
 		{"in_joystickPitchSpeed",{0,30,720,false}},{"in_joystickTurnBoost",{0,0,400,false}},
 		{"in_aimAssist",{0,0,3,true,{},{0,1,2,3}}},{"in_joystickLookDeadZone",{0,0,0.95,false}},
 		{"in_joystickLookOuterDeadZone",{0,0,0.5,false}},{"in_joystickMoveDeadZone",{0,0,0.95,false}},

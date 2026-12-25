@@ -479,6 +479,7 @@ private:
 	int				MovementProbe( void );
 	bool			PresentationLookRate( float &yawRate, float &pitchRate );
 	bool			StickLookRate( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::TurnBoostState &boost, float &yawRate, float &pitchRate );
+	bool			StickFlickDelta( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::FlickStickState &flick, float seconds, float &yawDelta );
     void MouseEvent(int action,int value);
 	void			Keyboard( void );
 	void			Joystick( void );
@@ -543,6 +544,7 @@ private:
 	int				scoreboardStickDirection;			// the right stick's scroll of the held scoreboard
 	int				scoreboardStickRepeat;				// when the held stick scrolls again
 	openq4::TurnBoostState	turnBoost;					// how long the look stick has been held hard over (PAD-02)
+	openq4::FlickStickState	flickStick;					// right-stick heading + rim rotation state (PAD-10)
 	std::atomic<std::thread::id> mainThreadId{ std::thread::id() };
 	friend bool		UsercmdGen_AdoptMainThread( void );
 	std::atomic<int>	pendingRadialStickActive{ -1 };
@@ -1329,6 +1331,45 @@ bool idUsercmdGenLocal::StickLookRate( const int axes[MAX_JOYSTICK_AXIS], bool r
 
 /*
 =================
+idUsercmdGenLocal::StickFlickDelta
+
+openQ4 (PAD-10): flick stick look transform. When in_joystickResponse is 4
+(Flick Stick) and a dedicated look stick is present outside radial wheels, the
+right stick points the view's horizontal heading and rotates 1:1 with rim sweep
+while leaving pitch to gyro (PAD-04). Returns true when Flick Stick owns look
+input for this tick so StickLookRate stays inactive.
+=================
+*/
+bool idUsercmdGenLocal::StickFlickDelta( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::FlickStickState &flick, float seconds, float &yawDelta ) {
+	static idCVar *responseCVar = NULL, *thresholdCVar = NULL, *timeCVar = NULL, *smoothCVar = NULL, *fwdDeadCVar = NULL;
+	yawDelta = 0.0f;
+
+	const int response = static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) );
+	const bool hasDedicatedLookAxis = axes[AXIS_ROLL] != 0;
+	if ( response != openq4::STICK_RESPONSE_FLICK || !hasDedicatedLookAxis ) {
+		flick = openq4::FlickStickState();
+		return false;
+	}
+	if ( radial ) {
+		// radial wheel owns the stick as a cursor; cancel any pending flick
+		flick = openq4::FlickStickState();
+		return false;
+	}
+
+	openq4::FlickStickSettings settings;
+	settings.threshold = Usercmd_ControllerSetting( thresholdCVar, "in_joystickFlickThreshold", settings.threshold );
+	settings.flickSeconds = Usercmd_ControllerSetting( timeCVar, "in_joystickFlickTime", settings.flickSeconds );
+	settings.smoothSeconds = Usercmd_ControllerSetting( smoothCVar, "in_joystickFlickSmooth", settings.smoothSeconds );
+	settings.forwardDeadZone = Usercmd_ControllerSetting( fwdDeadCVar, "in_joystickFlickForwardDeadZone", settings.forwardDeadZone );
+
+	const float lookAxisX = axes[AXIS_SIDE] * JOYSTICK_AXIS_LOOK_SCALE;
+	const float lookAxisY = axes[AXIS_FORWARD] * JOYSTICK_AXIS_LOOK_SCALE;
+	yawDelta = openq4::AdvanceFlickStick( flick, lookAxisX, lookAxisY, seconds, !ScoreboardScrolls(), settings );
+	return true;
+}
+
+/*
+=================
 idUsercmdGenLocal::JoystickMove
 =================
 */
@@ -1351,10 +1392,13 @@ void idUsercmdGenLocal::JoystickMove( void ) {
 	// inversion, and leaves the view's pitch alone (StickLookRate).
 	if ( hasDedicatedLookAxis && ScoreboardScrolls() ) {
 		// the platform layer already applied the inversion to a dedicated look axis
+		// except in Flick Stick mode, where lookY is always physical up/down
+		static idCVar *responseCVar = NULL;
+		const bool flickMode = static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) ) == openq4::STICK_RESPONSE_FLICK;
 		const float lookAxisY = joystickAxis[AXIS_FORWARD] * JOYSTICK_AXIS_LOOK_SCALE;
-		const bool invertLook = IsMainThread()
+		const bool invertLook = flickMode ? false : ( IsMainThread()
 			? cvarSystem->GetCVarBool( "in_joystickInvertLook" )
-			: cachedJoystickInvertLook.load( std::memory_order_relaxed );
+			: cachedJoystickInvertLook.load( std::memory_order_relaxed ) );
 		const float stickY = invertLook ? -lookAxisY : lookAxisY;
 		const int direction = stickY > 0.5f ? 1 : ( stickY < -0.5f ? -1 : 0 );
 		const int now = Sys_Milliseconds();
@@ -1372,10 +1416,18 @@ void idUsercmdGenLocal::JoystickMove( void ) {
 	// positive axis values mean stick right/down; turning right decreases yaw and
 	// looking down increases pitch, matching the mouse and keyboard handling above
 	const bool radial = ( cmd.buttons & ( BUTTON_WEAPONWHEEL | BUTTON_QUICKCHAT ) ) != 0;
-	float yawRate = 0.0f;
-	float pitchRate = 0.0f;
-	if ( StickLookRate( joystickAxis, radial, turnBoost, yawRate, pitchRate ) ) {
-		AddControllerLook( yawRate * usercmdSeconds, pitchRate * usercmdSeconds );
+	float flickYaw = 0.0f;
+	if ( StickFlickDelta( joystickAxis, radial, flickStick, usercmdSeconds, flickYaw ) ) {
+		turnBoost = openq4::TurnBoostState();
+		if ( flickYaw != 0.0f ) {
+			AddControllerLook( flickYaw, 0.0f );
+		}
+	} else {
+		float yawRate = 0.0f;
+		float pitchRate = 0.0f;
+		if ( StickLookRate( joystickAxis, radial, turnBoost, yawRate, pitchRate ) ) {
+			AddControllerLook( yawRate * usercmdSeconds, pitchRate * usercmdSeconds );
+		}
 	}
 
 	if ( hasDedicatedLookAxis ) {
@@ -1551,6 +1603,7 @@ void idUsercmdGenLocal::MakeCurrent( void ) {
 		float droppedYaw = 0.0f;
 		float droppedPitch = 0.0f;
 		(void)Sys_GetGyroLook( droppedYaw, droppedPitch, true );
+		flickStick = openq4::FlickStickState();
 	}
 	if ( !Inhibited() ) {
 #ifdef OPENQ4_HAS_TOUCH_MOTION
@@ -1762,6 +1815,7 @@ void idUsercmdGenLocal::Clear( void ) {
 	scoreboardStickDirection = 0;
 	scoreboardStickRepeat = 0;
 	turnBoost = openq4::TurnBoostState();
+	flickStick = openq4::FlickStickState();
 }
 
 /*
@@ -2365,6 +2419,25 @@ bool idUsercmdGenLocal::GetPresentationViewAngles( float &yaw, float &pitch ) {
 	const bool strafe = ButtonState( UB_STRAFE ) != 0;
 	const bool mouseLook = ( ButtonState( UB_MLOOK ) ^ in_freeLook.GetInteger() ) != 0;
 	const bool haveRate = !radial && PresentationLookRate( yawRate, pitchRate );
+	// Flick stick motion not yet in a usercmd: previewed from a copy through
+	// the same AdvanceFlickStick transform (PAD-10, rule 3: one look path).
+	float flickYaw = 0.0f;
+	if ( !radial && builtMsec >= 0.0 ) {
+		int axes[MAX_JOYSTICK_AXIS];
+		for ( int axis = 0; axis < MAX_JOYSTICK_AXIS; ++axis ) {
+			int value = 0;
+			if ( !Sys_GetJoystickAxisState( axis, value ) || ( axis != AXIS_ROLL && retainedAxisBlocked[axis] ) ) {
+				value = 0;
+			}
+			axes[axis] = idMath::ClampChar( value );
+		}
+		const double nowMsec = Sys_GetClockTicks() * 1000.0 / Sys_ClockTicksPerSecond();
+		const double tickSeconds = common->GetUserCmdSec();
+		const double elapsedSeconds = idMath::ClampFloat( 0.0f, static_cast<float>( tickSeconds ),
+			static_cast<float>( ( nowMsec - builtMsec ) * 0.001 ) );
+		openq4::FlickStickState flickPreview = flickStick;
+		(void)StickFlickDelta( axes, false, flickPreview, static_cast<float>( elapsedSeconds ), flickYaw );
+	}
 	// gyro motion the next usercmd will take: looked at, never taken
 	float gyroYaw = 0.0f;
 	float gyroPitch = 0.0f;
@@ -2406,6 +2479,9 @@ bool idUsercmdGenLocal::GetPresentationViewAngles( float &yaw, float &pitch ) {
 		yaw += gyroYaw * gyroScale;
 		pitch += gyroPitch * gyroScale;
 	}
+
+	// Flick stick motion not yet in a usercmd (PAD-10).
+	yaw += flickYaw;
 
 	// Look keys and stick deflection are rates the next usercmd integrates over
 	// a whole tick; show the share of that tick that has already elapsed.
@@ -2456,13 +2532,19 @@ bool idUsercmdGenLocal::PresentationLookRate( float &yawRate, float &pitchRate )
 		axes[axis] = idMath::ClampChar( value );
 	}
 	// The stick, through the transform the next usercmd applies; the boost is
-	// read from a copy, so this path advances nothing.
-	openq4::TurnBoostState boostPreview = turnBoost;
-	float stickYawRate = 0.0f;
-	float stickPitchRate = 0.0f;
-	if ( StickLookRate( axes, false, boostPreview, stickYawRate, stickPitchRate ) ) {
-		yawRate += stickYawRate;
-		pitchRate += stickPitchRate;
+	// read from a copy, so this path advances nothing. In Flick Stick mode,
+	// GetPresentationViewAngles previews the direct flick delta instead.
+	static idCVar *responseCVar = NULL;
+	const bool flickMode = axes[AXIS_ROLL] != 0 &&
+		static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) ) == openq4::STICK_RESPONSE_FLICK;
+	if ( !flickMode ) {
+		openq4::TurnBoostState boostPreview = turnBoost;
+		float stickYawRate = 0.0f;
+		float stickPitchRate = 0.0f;
+		if ( StickLookRate( axes, false, boostPreview, stickYawRate, stickPitchRate ) ) {
+			yawRate += stickYawRate;
+			pitchRate += stickPitchRate;
+		}
 	}
 	return yawRate != 0.0f || pitchRate != 0.0f;
 }

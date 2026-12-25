@@ -5225,6 +5225,28 @@ static void CheckControlsPage(ScreenHost& host, const char* path) {
 	runtime.TakeActions();
 	press(MenuInput::Right,1.03);
 	Check(std::get<double>(TakeOneAction(runtime,"set.in_promptStyle").arguments.at("value")) == 1,"Right offers the next prompt style");
+	// PAD-10: Rumble is a 3-way choice (Off, Standard, HD Haptics); Standard
+	// and HD Haptics keep Rumble Strength enabled while Off dims it.
+	host.cvars["in_joystickRumble"] = 0.0;
+	runtime.Frame(viewport,1.032);
+	Check(!runtime.FocusControl("controls_rumblescale",1.033),"Rumble Off dims Rumble Strength");
+	host.cvars["in_joystickRumble"] = 2.0;
+	runtime.Frame(viewport,1.034);
+	Check(runtime.FocusControl("controls_rumblescale",1.035),"Rumble HD Haptics keeps Rumble Strength enabled");
+	// PAD-10: Flick Stick (in_joystickResponse 4) dims rate-look rows on AIM
+	// while keeping Response and Gyro available.
+	Check(runtime.RunEvent("tab_aim",1.036,effects,error),"switch to AIM");
+	host.cvars["in_joystickResponse"] = 4.0;
+	runtime.Frame(viewport,1.037);
+	Check(runtime.FocusControl("controls_response",1.0375) && runtime.FocusControl("controls_gyro",1.0376) &&
+		!runtime.FocusControl("controls_turnspeed",1.0377) && !runtime.FocusControl("controls_lookcurve",1.0378) &&
+		!runtime.FocusControl("controls_invertlook",1.0379) && !runtime.FocusControl("controls_aimassist",1.038),
+		"Flick Stick dims rate-look rows while keeping Response and Gyro active");
+	host.cvars["in_joystickResponse"] = 1.0;
+	runtime.Frame(viewport,1.0385);
+	Check(runtime.FocusControl("controls_turnspeed",1.0386),"Classic restores rate-look rows");
+	Check(runtime.RunEvent("tab_controller",1.039,effects,error),"return to CONTROLLER");
+	runtime.Frame(viewport,1.0395);
 	// CONTROLLER TEST (PAD-07): the row opens the panel on TEST RUMBLE. What
 	// the session publishes moves a stick's dot, fills a trigger's bar and
 	// lights a held button; TEST RUMBLE asks the session for the motors and

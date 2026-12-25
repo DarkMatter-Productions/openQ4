@@ -347,6 +347,7 @@ idSoundWorldLocal::idSoundWorldLocal()
 
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
+	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
 	currentCushionDB = DB_SILENCE;
 	lastCushionTime = 0;
 	firstFreeEmitterHint = 1;
@@ -939,16 +940,46 @@ void idSoundWorldLocal::Update()
 
 		const float channelAmplitude = chan->hardwareVoice->GetGain() * chan->currentAmplitude;
 
-		float channelRumble = idMath::Fabs( chan->parms.shakes ) * channelAmplitude;
-		if( ( chan->parms.soundShaderFlags & SSF_CAUSE_RUMBLE ) != 0 )
-		{
-			const float flaggedRumble = 0.35f * channelAmplitude;
-			if( channelRumble < flaggedRumble )
-			{
-				channelRumble = flaggedRumble;
-			}
-		}
+		const float shakeRumble = idMath::Fabs( chan->parms.shakes ) * channelAmplitude;
+		const float flaggedRumble = ( ( chan->parms.soundShaderFlags & SSF_CAUSE_RUMBLE ) != 0 ) ? ( 0.35f * channelAmplitude ) : 0.0f;
+		const float channelRumble = shakeRumble > flaggedRumble ? shakeRumble : flaggedRumble;
 		rumbleAmp += channelRumble;
+
+		// PAD-10: stereo low/high-band sound energy for DualSense/Switch HD haptics.
+		if( channelRumble > 0.0f )
+		{
+			const float lowBand = shakeRumble > ( flaggedRumble * 0.70f ) ? shakeRumble : ( flaggedRumble * 0.70f );
+			const float highBand = flaggedRumble > ( shakeRumble * 0.65f ) ? flaggedRumble : ( shakeRumble * 0.65f );
+			float leftWeight = 1.0f;
+			float rightWeight = 1.0f;
+			if( chan->emitter != NULL && chan->emitter->emitterId != listener.id &&
+				( chan->parms.soundShaderFlags & SSF_OMNIDIRECTIONAL ) == 0 )
+			{
+				const idVec3 emitterPos = chan->emitter->spatializedOrigin.LengthSqr() > 0.0f ?
+					chan->emitter->spatializedOrigin : chan->emitter->origin;
+				const idVec3 delta = emitterPos - listener.pos;
+				const float fwd = delta * listener.axis[0];
+				const float left = delta * listener.axis[1];
+				const float horizLen = idMath::Sqrt( fwd * fwd + left * left );
+				if( horizLen > 0.001f )
+				{
+					// right > 0 means source is on listener's right; left > 0 means source is on listener's left
+					const float pan = idMath::ClampFloat( -1.0f, 1.0f, -left / horizLen );
+					if( pan > 0.0f )
+					{
+						leftWeight = 1.0f - 0.70f * pan;
+					}
+					else if( pan < 0.0f )
+					{
+						rightWeight = 1.0f + 0.70f * pan;
+					}
+				}
+			}
+			rumbleLeftLow += lowBand * leftWeight;
+			rumbleLeftHigh += highBand * leftWeight;
+			rumbleRightLow += lowBand * rightWeight;
+			rumbleRightHigh += highBand * rightWeight;
+		}
 	}
 	soundSystemLocal.hardware.EndDeferredUpdates();
 	if( showVoices )
@@ -1082,6 +1113,7 @@ void idSoundWorldLocal::ClearAllSoundEmitters()
 {
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
+	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
 	ForgetSubtitleTails( -1 );
 	for( int i = 0; i < emitters.Num(); i++ )
 	{
@@ -1108,6 +1140,7 @@ void idSoundWorldLocal::StopAllSounds()
 {
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
+	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
 	ForgetSubtitleTails( -1 );
 	for( int i = 0; i < emitters.Num(); i++ )
 	{
@@ -2575,6 +2608,7 @@ bool idSoundWorldLocal::ReadSoundState( idFile* savefile, idDemoFile* demoFile )
 	listener = restoredListener;
 	shakeAmp = restoredShakeAmp;
 	rumbleAmp = 0.0f;
+	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
 	return true;
 }
 

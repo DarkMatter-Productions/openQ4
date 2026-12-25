@@ -132,7 +132,7 @@ DEVICES = (
     ("controller", "#str_229924", (
         (heading("#str_232557"),
          toggle("controls_controller", "#str_229925", "in_joystick"),
-         choice("controls_device", "#str_232750", "in_joystickDevicePin", "#str_232751", (0, 1)),
+         choice("controls_device", "#str_232750", "in_joystickDevicePin", "#str_232751", (0, 1, 2)),
          opener("controls_test", TEST_LABEL, TEST_SHOW),
          choice("controls_southpaw", "#str_229930", "in_joystickSouthpaw", "#str_229934", (0, 1)),
          slider("controls_wheelsensitivity", "#str_42840", "in_weaponWheelSensitivity", 0.25, 16, 0.25, 2),
@@ -146,7 +146,7 @@ DEVICES = (
          button("controls_resetcontroller", "#str_232747", "controlsResetController"),
          button("controls_resetkeyboard", "#str_232748", "controlsResetKeyboard")),
         (heading("#str_232734"),
-         toggle("controls_rumble", "#str_229928", "in_joystickRumble"),
+         choice("controls_rumble", "#str_229928", "in_joystickRumble", "#str_234370", (0, 1, 2)),
          slider("controls_rumblescale", "#str_229929", "in_joystickRumbleScale", 0, 2, 0.05, 2),
          toggle("controls_triggerrumble", "#str_232736", "in_joystickTriggerRumble"),
          toggle("controls_adaptivetriggers", "#str_232737", "in_joystickAdaptiveTriggers"),
@@ -163,7 +163,7 @@ DEVICES = (
     )),
     ("aim", "#str_232702", (
         (heading("#str_232705"),
-         choice("controls_response", "#str_232707", "in_joystickResponse", "#str_232708", (0, 1, 2, 3)),
+         choice("controls_response", "#str_232707", "in_joystickResponse", "#str_232708", (0, 1, 2, 3, 4)),
          slider("controls_turnspeed", "#str_232709", "in_joystickYawSpeed", 30, 720, 10),
          slider("controls_pitchspeed", "#str_232710", "in_joystickPitchSpeed", 30, 720, 10),
          slider("controls_lookcurve", "#str_229932", "in_joystickLookCurve", 1, 3, 0.05, 2),
@@ -228,6 +228,10 @@ def dependencies() -> dict:
     - Rumble Strength, trigger and directional rumble, adaptive triggers and
       the low battery rumble with Rumble off, and the low battery rumble's
       strength while its threshold is 0;
+    - rate-look tuning (Turn Speed, Look Up/Down Speed, Look Curve, Invert
+      Look, Turn Boost and Aim Assist) while Response is Flick Stick (4),
+      where the look stick points heading directly and leaves vertical aim
+      to gyro;
     - the gyro's tuning with both Gyro and the gyro menu pointer off (the
       pointer keeps the sensor and its tuning), Gyro Activation with Gyro off;
     - Touchpad Sensitivity with the touchpad off or buttons only (modes 0
@@ -236,7 +240,8 @@ def dependencies() -> dict:
     both = lambda *terms: terms[0] if len(terms) == 1 else {"op": "&&", "args": [terms[0], both(*terms[1:])]}
     pad = cvar("in_joystick")
     accel = {"op": "!=", "args": [cvar("cl_mouseAccel"), 0]}
-    rumble = both(pad, cvar("in_joystickRumble"))
+    rumble = both(pad, {"op": ">", "args": [cvar("in_joystickRumble"), 0]})
+    rate_look = both(pad, {"op": "!=", "args": [cvar("in_joystickResponse"), 4]})
     sensor = both(pad, {"op": "||", "args": [cvar("in_gyro"), cvar("in_gyroMenuPointer")]})
     mode = cvar("in_touchpadMode")
     padless = {"controls_controller", "controls_wheelsensitivity", "controls_wheeloffset", "controls_togglecrouch", "controls_alwaysrun",
@@ -247,6 +252,8 @@ def dependencies() -> dict:
     needs.update({ident: rumble for ident in ("controls_rumblescale", "controls_triggerrumble", "controls_adaptivetriggers",
                                               "controls_directionalhits", "controls_batterythreshold")})
     needs["controls_batteryscale"] = both(rumble, {"op": ">", "args": [cvar("in_joystickLowBatteryRumbleThreshold"), 0]})
+    needs.update({ident: rate_look for ident in ("controls_turnspeed", "controls_pitchspeed", "controls_lookcurve",
+                                                 "controls_invertlook", "controls_turnboost", "controls_aimassist")})
     needs.update({ident: sensor for ident in ("controls_gyroturn", "controls_gyrotilt", "controls_gyrospace", "controls_gyroinvertturn",
                                               "controls_gyroinverttilt", "controls_gyrotightening", "controls_gyrocalibrate")})
     needs["controls_gyroactive"] = both(pad, cvar("in_gyro"))

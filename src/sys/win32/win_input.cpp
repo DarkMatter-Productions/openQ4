@@ -1162,6 +1162,12 @@ bool Sys_SetJoystickTriggerRumble( float left, float right, int durationMsec ) {
 void Sys_SetControllerPlayerState( int weaponFeel, int health, int team ) {
 }
 
+void Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional ) {
+}
+
+void Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec ) {
+}
+
 bool Sys_GetControllerTestState( controllerTestState_t &state ) {
 	memset( &state, 0, sizeof( state ) );
 	return false;

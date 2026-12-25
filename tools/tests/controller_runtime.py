@@ -51,6 +51,15 @@ Scenarios:
             stays nearly straight instead of snapping to full strafe, half
             throttle scales speed, and vertical wobble while strafing stays
             a clean sideways strafe
+  flickstick (PAD-10) direct heading snaps (-90, +90), continuous 1:1 rim
+            sweep, invert-look independence, gyro pairing and Classic restore
+  copilot   (PAD-10) two controllers driving one player simultaneously: no
+            handover, prompts anchored to primary, logical-OR button hold,
+            merged move/look axes, dual feedback, and seamless disconnect
+            handling without pausing
+  hdhaptics (PAD-10) HD haptics mode (in_joystickRumble 2): 47-byte DualSense
+            HID VCM reports, 10-byte Switch 0x10 LRA packets, and standard
+            rumble fallback on Xbox controllers
 """
 
 from __future__ import annotations
@@ -373,6 +382,7 @@ SCENARIOS = {
         # Response: Classic to Precise
         *press("right"), "waitMsec 500", "in_joystickResponse", "in_joystickLookDeadZone", "in_joystickLookCurve", *step("preset_chosen"),
         "openq4_retainedGui focus controls_aimassist", *press("right"), "waitMsec 500", "in_aimAssist", *step("assist_chosen"),
+        "openq4_retainedGui focus controls_gyro", *press("accept"), "waitMsec 400",
         "openq4_retainedGui focus controls_gyrospace", "waitMsec 300", "openq4_retainedGui report",
         'screenshot "screenshots/controls-aim-gyro.tga"', *step("gyro_column"),
         # Reset Controller puts all three back and leaves the keyboard alone
@@ -455,6 +465,84 @@ SCENARIOS = {
         "getviewpos", *step("strafe_wobble"),
         "virtualController axis 0 lefty 0", "virtualController axis 0 leftx 0",
     ],
+    "flickstick": [
+        "virtualController attach playstation", WAIT,
+        "set in_joystickResponse 4", "set in_joystickFlickTime 0.10",
+        "set in_joystickFlickSmooth 0", "set in_joystickFlickForwardDeadZone 0",
+        "set in_joystickInvertLook 1", "set in_gyro 1", "set in_gyroSpace 0",
+        "set in_gyroYawRatio 1", "set in_gyroPitchRatio 1",
+        "set in_gyroDeadZone 0", "set in_gyroSmoothing 0", WAIT,
+        *step("start"), "getviewpos",
+        # flick right (+1, 0): eases to -90 deg regardless of in_joystickInvertLook 1
+        "virtualController axis 0 rightx 1", "virtualController axis 0 righty 0", "waitMsec 350",
+        *step("flick_right"), "getviewpos",
+        # rim sweep clockwise from right (1, 0) through diagonal to down (0, 1): another -90 deg
+        "virtualController axis 0 rightx 0.707", "virtualController axis 0 righty 0.707", "waitMsec 120",
+        "virtualController axis 0 rightx 0", "virtualController axis 0 righty 1", "waitMsec 200",
+        *step("sweep_down"), "getviewpos",
+        # release to center, then flick left (-1, 0): +90 deg
+        "virtualController axis 0 rightx 0", "virtualController axis 0 righty 0", WAIT,
+        *step("before_left"), "getviewpos",
+        "virtualController axis 0 rightx -1", "virtualController axis 0 righty 0", "waitMsec 350",
+        *step("flick_left"), "getviewpos",
+        "virtualController axis 0 rightx 0", "virtualController axis 0 righty 0", WAIT,
+        # gyro continues to aim cleanly alongside Flick Stick (quarter turn left)
+        *step("gyro_a"), "getviewpos",
+        f"virtualController gyro 0 0 {math.pi / 2:.6f} 0 1", "waitMsec 1300",
+        *step("gyro_b"), "getviewpos",
+        # restoring Classic leaves rate look working
+        "set in_joystickResponse 1", "set in_joystickInvertLook 0", WAIT,
+        "in_joystickResponse", *step("classic_restored"),
+    ],
+    "copilot": [
+        "virtualController attach xbox", WAIT,
+        "virtualController attach playstation", WAIT,
+        "set in_joystickCopilot 1", WAIT,
+        *step("both_active"), "getviewpos",
+        # simultaneous input: slot 0 moves forward, slot 1 aims right; no handover, prompts stay xbox
+        "virtualController axis 0 lefty -1",
+        "virtualController axis 1 rightx 1", "waitMsec 600",
+        *step("simultaneous"), "getviewpos",
+        "virtualController axis 0 lefty 0", "virtualController axis 1 rightx 0", WAIT,
+        # logical-OR button hold: both press south (JOY3); slot 0 releases -> still held until slot 1 releases
+        "virtualController button 0 south 1", "virtualController button 1 south 1", WAIT, *step("both_hold"),
+        "virtualController button 0 south 0", WAIT, *step("primary_released"),
+        "virtualController button 1 south 0", WAIT, *step("both_released"),
+        # shots drive feedback on both controllers
+        "set in_presentationViewProbeAttack 1", "waitMsec 1000", "set in_presentationViewProbeAttack 0", WAIT,
+        "listControllers", *step("dual_feedback"),
+        # losing co-pilot keeps primary active without pausing
+        "virtualController detach 1", WAIT, *step("copilot_lost"),
+        # re-attaching slot 1 joins co-pilot again; losing primary promotes co-pilot cleanly without pausing
+        "virtualController attach playstation", WAIT, *step("copilot_rejoined"),
+        "virtualController detach 0", WAIT, *step("primary_lost_promoted"),
+        "set in_joystickCopilot 0", WAIT,
+        "virtualController detach all", WAIT,
+    ],
+    "hdhaptics": [
+        "virtualController attach playstation", WAIT,
+        "virtualController attach switch", WAIT,
+        "virtualController attach xbox", WAIT,
+        "set in_joystickRumble 2", WAIT,
+        *step("ps5_idle"),
+        # DualSense HD haptics: directional hit + shots send 47-byte HID VCM effects without legacy motor rumble
+        "virtualController hit 0.9 -1.0 200", "waitMsec 200",
+        "set in_presentationViewProbeAttack 1", "waitMsec 900", "set in_presentationViewProbeAttack 0", "waitMsec 300",
+        "listControllers", *step("ps5_hd"),
+        # Switch Pro HD haptics: directional hit + shots send 10-byte 0x10 LRA packets
+        "virtualController choose 1", WAIT, *step("switch_idle"),
+        "virtualController hit 0.9 1.0 200", "waitMsec 200",
+        "set in_presentationViewProbeAttack 1", "waitMsec 900", "set in_presentationViewProbeAttack 0", "waitMsec 300",
+        "listControllers", *step("switch_hd"),
+        # Xbox fallback: standard SDL_RumbleGamepad runs even when in_joystickRumble == 2
+        "virtualController choose 2", WAIT, *step("xbox_idle"),
+        "virtualController hit 0.9 0.0 200", "waitMsec 200",
+        "set in_presentationViewProbeAttack 1", "waitMsec 900", "set in_presentationViewProbeAttack 0", "waitMsec 300",
+        "listControllers", *step("xbox_fallback"),
+        # Off silences HD haptics cleanly
+        "virtualController choose 1", "set in_joystickRumble 0", WAIT, *step("off"),
+        "virtualController choose auto", "set in_joystickRumble 1", "virtualController detach all", WAIT,
+    ],
 }
 
 SCENARIO_MAPS = {"walker": "walker"}
@@ -528,20 +616,23 @@ class Steps:
             name, text = parts[index], parts[index + 1]
             pads = {}
             for match in re.finditer(r"VIRTUAL_CONTROLLER slot=(\d+) id=(\d+) profile=(\S+) active=(\d) rumble=(\d+):(\d+):(\d+) "
-                                     r"triggerRumble=(\d+):(\d+):(\d+) led=(\d+):(\d+),(\d+),(\d+) player=(-?\d+) effect=(\d+):(\d+):(\d+)",
+                                     r"triggerRumble=(\d+):(\d+):(\d+) led=(\d+):(\d+),(\d+),(\d+) player=(-?\d+) effect=(\d+):(\d+):(\d+)"
+                                     r"(?: sensors=(\d) copilot=(\d))?",
                                      text.split("PAD_STEP")[0]):
-                values = [int(value) if index != 2 else value for index, value in enumerate(match.groups())]
+                values = [None if value is None else (int(value) if idx != 2 else value) for idx, value in enumerate(match.groups())]
                 pads[values[0]] = {"id": values[1], "profile": values[2], "active": values[3] == 1,
                                    "rumble": values[4], "rumble_low": values[5], "rumble_high": values[6],
                                    "trigger": values[7], "trigger_left": values[8], "trigger_right": values[9],
                                    "led": values[10], "led_rgb": (values[11], values[12], values[13]), "player": values[14],
-                                   "effect": values[15], "effect_bytes": values[16], "effect_sum": values[17]}
+                                   "effect": values[15], "effect_bytes": values[16], "effect_sum": values[17],
+                                   "copilot": values[19] == 1 if len(values) > 19 and values[19] is not None else False}
             state = re.search(r"VIRTUAL_CONTROLLER keysDown=(\S+) look=(-?\d+),(-?\d+) move=(-?\d+),(-?\d+) family=(\S+) instance=(\d+) count=(\d+) time=(-?\d+)", text)
             view = re.search(r"(?m)^\(([-\d. ]+)\) (-?[\d.]+)\s*$", text)
             self.steps[name] = {
                 "pads": pads, "text": text, "since": previous_text,
                 "keys": [] if not state or state.group(1) == "none" else state.group(1).split(","),
                 "look": (int(state.group(2)), int(state.group(3))) if state else None,
+                "move": (int(state.group(4)), int(state.group(5))) if state else None,
                 "family": state.group(6) if state else None,
                 "instance": int(state.group(7)) if state else None,
                 "count": int(state.group(8)) if state else None,
@@ -974,7 +1065,90 @@ def check_walker(steps: Steps, failures: list[str]) -> dict:
     }
 
 
-CHECKS = {"walker": check_walker, "keyboard": check_keyboard, "testpanel": check_testpanel, "menu": check_menu, "assist": check_assist, "layout": check_layout, "feedback": check_feedback, "gyro": check_gyro, "baseline": lambda steps, failures: {}, "handover": check_handover, "twins": check_twins, "pause": check_pause, "battery": check_battery, "turnrate": check_turnrate}
+def check_flickstick(steps: Steps, failures: list[str]) -> dict:
+    s = steps
+    right = round(turned(s, "start", "flick_right"), 1)
+    sweep = round(turned(s, "flick_right", "sweep_down"), 1)
+    left = round(turned(s, "before_left", "flick_left"), 1)
+    gyro = round(turned(s, "gyro_a", "gyro_b"), 1)
+    expect(abs(right - (-90.0)) <= 4.0, f"right flick turns -90 deg: {right}", failures)
+    expect(abs(sweep - (-90.0)) <= 4.0, f"clockwise rim sweep to down turns another -90 deg: {sweep}", failures)
+    expect(abs(left - 90.0) <= 4.0, f"left flick turns +90 deg: {left}", failures)
+    expect(abs(gyro - 90.0) <= 4.0, f"gyro turns +90 deg alongside Flick Stick: {gyro}", failures)
+    expect(said(s["classic_restored"], '"in_joystickResponse" is:"1"'), "Classic mode restores cleanly", failures)
+    return {"right": right, "sweep": sweep, "left": left, "gyro": gyro}
+
+
+def check_copilot(steps: Steps, failures: list[str]) -> dict:
+    s = steps
+    both = s["both_active"]
+    expect(both["pads"][0]["active"] and not both["pads"][0]["copilot"] and both["pads"][0]["player"] == 0,
+           f"slot 0 is primary (player 1): {both['pads'][0]}", failures)
+    expect(not both["pads"][1]["active"] and both["pads"][1]["copilot"] and both["pads"][1]["player"] == 1,
+           f"slot 1 is co-pilot (player 2): {both['pads'][1]}", failures)
+    expect(both["family"] == "xbox", f"prompts anchor to primary family: {both['family']}", failures)
+
+    sim = s["simultaneous"]
+    sim_turn = round(turned(s, "both_active", "simultaneous"), 1)
+    expect("is the active controller" not in sim["since"], "simultaneous use causes zero handovers", failures)
+    expect(sim["pads"][0]["active"] and sim["pads"][1]["copilot"] and sim["family"] == "xbox",
+           "primary and co-pilot keep roles and prompts during simultaneous input", failures)
+    expect(sim["move"] == (0, 127) and sim["look"] == (127, 0),
+           f"merged move from primary + look from co-pilot: move={sim['move']} look={sim['look']}", failures)
+    expect(sim_turn < -40.0, f"co-pilot look stick actually turns the view: {sim_turn} deg", failures)
+
+    expect(s["both_hold"]["keys"] == ["JOY3"], f"both holding south: {s['both_hold']['keys']}", failures)
+    expect(s["primary_released"]["keys"] == ["JOY3"], f"logical-OR keeps button down while co-pilot holds: {s['primary_released']['keys']}", failures)
+    expect(s["both_released"]["keys"] == [], f"button releases once both let go: {s['both_released']['keys']}", failures)
+
+    fb = s["dual_feedback"]
+    expect(fb["pads"][0]["rumble"] > both["pads"][0]["rumble"] and fb["pads"][1]["rumble"] > both["pads"][1]["rumble"],
+           f"shots rumble both primary ({fb['pads'][0]['rumble']}) and co-pilot ({fb['pads'][1]['rumble']})", failures)
+    expect("co-pilot: enabled=yes" in fb["since"] and " copilot gamepad name=" in fb["since"],
+           "listControllers reports active co-pilot", failures)
+
+    lost_cp = s["copilot_lost"]
+    expect(lost_cp["pads"][0]["active"] and lost_cp["count"] == 1 and "disconnected during play" not in lost_cp["since"],
+           "losing co-pilot leaves primary active and never pauses", failures)
+    rejoined = s["copilot_rejoined"]
+    expect(rejoined["pads"][1]["copilot"] and rejoined["pads"][1]["player"] == 1,
+           f"reconnected pad rejoins co-pilot as player 2: {rejoined['pads'][1]}", failures)
+    promoted = s["primary_lost_promoted"]
+    expect(promoted["pads"][1]["active"] and not promoted["pads"][1]["copilot"] and promoted["pads"][1]["player"] == 0 and
+           promoted["family"] == "playstation" and "disconnected during play" not in promoted["since"],
+           f"losing primary promotes co-pilot seamlessly without pausing: {promoted['pads'][1]} family={promoted['family']}", failures)
+    return {"sim_turn_deg": sim_turn, "primary_rumble": fb["pads"][0]["rumble"], "copilot_rumble": fb["pads"][1]["rumble"]}
+
+
+def check_hdhaptics(steps: Steps, failures: list[str]) -> dict:
+    s = steps
+    ps5_idle, ps5_hd = s["ps5_idle"]["pads"][0], s["ps5_hd"]["pads"][0]
+    expect(ps5_hd["effect"] > ps5_idle["effect"] + 2 and ps5_hd["effect_bytes"] == 47,
+           f"DualSense HD haptics sends 47-byte HID VCM effects: {ps5_idle['effect']} -> {ps5_hd['effect']} ({ps5_hd['effect_bytes']}B)", failures)
+    expect(ps5_hd["rumble"] == ps5_idle["rumble"],
+           f"DualSense HD haptics bypasses legacy motor rumble: {ps5_idle['rumble']} -> {ps5_hd['rumble']}", failures)
+    expect("hdHaptics=yes (dualsense-hid)" in s["ps5_hd"]["since"],
+           "listControllers reports DualSense HD haptics active", failures)
+
+    sw_idle, sw_hd = s["switch_idle"]["pads"][1], s["switch_hd"]["pads"][1]
+    expect(sw_hd["effect"] > sw_idle["effect"] + 2 and sw_hd["effect_bytes"] == 10,
+           f"Switch Pro HD haptics sends 10-byte 0x10 LRA packets: {sw_idle['effect']} -> {sw_hd['effect']} ({sw_hd['effect_bytes']}B)", failures)
+    expect(sw_hd["rumble"] == sw_idle["rumble"],
+           f"Switch Pro HD haptics bypasses legacy motor rumble: {sw_idle['rumble']} -> {sw_hd['rumble']}", failures)
+    expect("hdHaptics=yes (switch-lra)" in s["switch_hd"]["since"],
+           "listControllers reports Switch LRA HD haptics active", failures)
+
+    xb_idle, xb_fb = s["xbox_idle"]["pads"][2], s["xbox_fallback"]["pads"][2]
+    expect(xb_fb["rumble"] > xb_idle["rumble"] and xb_fb["effect"] == 0,
+           f"Xbox falls back to standard rumble cleanly: rumble {xb_idle['rumble']} -> {xb_fb['rumble']}, effect={xb_fb['effect']}", failures)
+    expect("hdHaptics=no" in s["xbox_fallback"]["since"],
+           "listControllers reports hdHaptics=no on non-HD pad", failures)
+    return {"ps5_effects": ps5_hd["effect"] - ps5_idle["effect"],
+            "switch_effects": sw_hd["effect"] - sw_idle["effect"],
+            "xbox_rumble": xb_fb["rumble"] - xb_idle["rumble"]}
+
+
+CHECKS = {"flickstick": check_flickstick, "copilot": check_copilot, "hdhaptics": check_hdhaptics, "walker": check_walker, "keyboard": check_keyboard, "testpanel": check_testpanel, "menu": check_menu, "assist": check_assist, "layout": check_layout, "feedback": check_feedback, "gyro": check_gyro, "baseline": lambda steps, failures: {}, "handover": check_handover, "twins": check_twins, "pause": check_pause, "battery": check_battery, "turnrate": check_turnrate}
 
 
 def main() -> int:

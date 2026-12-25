@@ -970,6 +970,11 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-controller-aim-assist', controller_aim_assist_test, timeout: 30)
+  controller_haptics_test = executable(
+    'openq4-controller-haptics-test', files('tools/tests/native/ControllerHapticsTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-controller-haptics', controller_haptics_test, timeout: 30)
   presentation_pacing_test = executable(
     'openq4-presentation-pacing-test', files('tools/tests/native/PresentationPacingTest.cpp'),
     include_directories: root_include_dir, install: false,

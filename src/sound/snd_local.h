@@ -344,6 +344,12 @@ public:
 	virtual float			CurrentShakeAmplitude();
 	float					ShakeAmplitudeForPosition( const idVec3& listenerPosition );
 	float					CurrentRumbleAmplitude() const { return rumbleAmp; }
+	void					CurrentRumbleStereo( float& leftLow, float& leftHigh, float& rightLow, float& rightHigh ) const {
+		leftLow = rumbleLeftLow;
+		leftHigh = rumbleLeftHigh;
+		rightLow = rumbleRightLow;
+		rightHigh = rumbleRightHigh;
+	}
 	virtual int				GetSubtitles( soundSubtitle_t* cues, int capacity );
 
 	// where is the camera
@@ -423,6 +429,10 @@ public:
 	int					lastCushionTime;	// sound time of the last cushion update, 0 = none yet
 	float				shakeAmp;			// last calculated shake amplitude
 	float				rumbleAmp;			// last calculated controller rumble amplitude
+	float				rumbleLeftLow;		// PAD-10: stereo low/high-band rumble energy for HD haptics
+	float				rumbleLeftHigh;
+	float				rumbleRightLow;
+	float				rumbleRightHigh;
 
 	listener_t			listener;
 	idList<idSoundEmitterLocal*>	emitters;
