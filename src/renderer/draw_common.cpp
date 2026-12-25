@@ -2812,9 +2812,171 @@ static idImage *rbSSAOWorldDepthPending = NULL;
 static const viewDef_t *rbSSAOWorldDepthPendingView = NULL;
 static int rbSSAOWorldDepthPendingFrame = -1;
 static int rbSSAOWorldDepthPendingRect[4];
+static const viewDef_t *rbSSAOWorldDepthView = NULL;
 static int rbSSAOWorldDepthFrame = -1;
 static int rbSSAOWorldDepthWidth = 0;
 static int rbSSAOWorldDepthHeight = 0;
+
+// Specialized GLSL program cache for ssao.fs: each pass/method compiles with
+// compile-time SSAO_SPEC_* macros so dead branches and unused AO kernels are
+// eliminated, and active sampler uniforms are bound once at link time.
+struct rbSSAOSpecProgram_t {
+	int			specMode;
+	int			specMethod;
+	int			specAxis;
+	int			specScale;
+	int			specMultiply;
+	int			specDebug;
+	int			specPyramid;
+	int			specHighSamples;
+	int			generation;
+	bool		loaded;
+	bool		valid;
+	GLhandleARB	programObject;
+	GLhandleARB	vertexShader;
+	GLhandleARB	fragmentShader;
+	GLint		parmLocations[RB_SSAO_UNIFORM_COUNT];
+	GLint		textureLocations[5];
+};
+static const int RB_SSAO_MAX_SPEC_PROGRAMS = 64;
+static rbSSAOSpecProgram_t rbSSAOSpecPrograms[RB_SSAO_MAX_SPEC_PROGRAMS];
+static int rbSSAOSpecProgramCount = 0;
+static bool rbSSAOSourceCached = false;
+static int rbSSAOSourceGeneration = -1;
+static std::string rbSSAOVertexSource;
+static std::string rbSSAOFragmentSource;
+
+static void RB_FreeSSAOSpecializedPrograms( void ) {
+	const bool canDelete = glConfig.isInitialized && glDeleteObjectARB != NULL;
+	for ( int i = 0; i < rbSSAOSpecProgramCount; i++ ) {
+		rbSSAOSpecProgram_t &entry = rbSSAOSpecPrograms[i];
+		if ( canDelete && entry.generation == tr.glContextGeneration ) {
+			if ( entry.programObject != 0 ) {
+				if ( entry.vertexShader != 0 ) {
+					glDetachObjectARB( entry.programObject, entry.vertexShader );
+				}
+				if ( entry.fragmentShader != 0 ) {
+					glDetachObjectARB( entry.programObject, entry.fragmentShader );
+				}
+				glDeleteObjectARB( entry.programObject );
+			}
+			if ( entry.vertexShader != 0 ) {
+				glDeleteObjectARB( entry.vertexShader );
+			}
+			if ( entry.fragmentShader != 0 ) {
+				glDeleteObjectARB( entry.fragmentShader );
+			}
+		}
+	}
+	memset( rbSSAOSpecPrograms, 0, sizeof( rbSSAOSpecPrograms ) );
+	rbSSAOSpecProgramCount = 0;
+	rbSSAOSourceCached = false;
+	rbSSAOSourceGeneration = -1;
+	rbSSAOVertexSource.clear();
+	rbSSAOFragmentSource.clear();
+}
+
+static std::string RB_PrependGLSLDefines( const std::string &source, const std::string &defines ) {
+	if ( defines.empty() ) {
+		return source;
+	}
+	// Preserve any leading #version directive on line 1 (GLSL requires it first).
+	std::size_t pos = 0;
+	while ( pos < source.size() && ( source[pos] == ' ' || source[pos] == '\t' || source[pos] == '\r' || source[pos] == '\n' ) ) {
+		++pos;
+	}
+	if ( source.compare( pos, 8, "#version" ) == 0 ) {
+		std::size_t eol = source.find( '\n', pos );
+		if ( eol == std::string::npos ) {
+			return source + "\n" + defines;
+		}
+		return source.substr( 0, eol + 1 ) + defines + source.substr( eol + 1 );
+	}
+	return defines + source;
+}
+
+static const rbSSAOSpecProgram_t *RB_GetSSAOSpecializedProgram(
+		int specMode, int specMethod, int specAxis, int specScale, int specMultiply, int specDebug,
+		int specPyramid = 0, int specHighSamples = -1 ) {
+	if ( !glConfig.GLSLProgramAvailable ) {
+		return NULL;
+	}
+	if ( rbSSAOSourceGeneration != tr.glContextGeneration ) {
+		RB_FreeSSAOSpecializedPrograms();
+	}
+	for ( int i = 0; i < rbSSAOSpecProgramCount; i++ ) {
+		const rbSSAOSpecProgram_t &entry = rbSSAOSpecPrograms[i];
+		if ( entry.generation == tr.glContextGeneration
+				&& entry.specMode == specMode && entry.specMethod == specMethod
+				&& entry.specAxis == specAxis && entry.specScale == specScale
+				&& entry.specMultiply == specMultiply && entry.specDebug == specDebug
+				&& entry.specPyramid == specPyramid && entry.specHighSamples == specHighSamples ) {
+			return entry.valid ? &entry : NULL;
+		}
+	}
+	if ( rbSSAOSpecProgramCount >= RB_SSAO_MAX_SPEC_PROGRAMS ) {
+		return NULL;
+	}
+	if ( !rbSSAOSourceCached ) {
+		idStr vertexPath, fragmentPath;
+		if ( !R_FindGLSLSourcePair( rbSSAOStage.glslProgramName, vertexPath, fragmentPath,
+				rbSSAOVertexSource, rbSSAOFragmentSource ) ) {
+			return NULL;
+		}
+		rbSSAOSourceCached = true;
+		rbSSAOSourceGeneration = tr.glContextGeneration;
+	}
+	rbSSAOSpecProgram_t &entry = rbSSAOSpecPrograms[rbSSAOSpecProgramCount++];
+	memset( &entry, 0, sizeof( entry ) );
+	entry.specMode = specMode;
+	entry.specMethod = specMethod;
+	entry.specAxis = specAxis;
+	entry.specScale = specScale;
+	entry.specMultiply = specMultiply;
+	entry.specDebug = specDebug;
+	entry.specPyramid = specPyramid;
+	entry.specHighSamples = specHighSamples;
+	entry.generation = tr.glContextGeneration;
+	entry.loaded = true;
+	for ( int i = 0; i < RB_SSAO_UNIFORM_COUNT; i++ ) {
+		entry.parmLocations[i] = -1;
+	}
+	for ( int i = 0; i < 5; i++ ) {
+		entry.textureLocations[i] = -1;
+	}
+
+	idStr defines;
+	defines += va( "#define SSAO_SPEC_MODE %d\n", specMode );
+	defines += va( "#define SSAO_SPEC_METHOD %d\n", specMethod );
+	defines += va( "#define SSAO_SPEC_AXIS %d\n", specAxis );
+	defines += va( "#define SSAO_SPEC_SCALE %d\n", specScale );
+	defines += va( "#define SSAO_SPEC_MULTIPLY %d\n", specMultiply );
+	defines += va( "#define SSAO_SPEC_DEBUG %d\n", specDebug );
+	defines += va( "#define SSAO_SPEC_PYRAMID %d\n", specPyramid );
+	defines += va( "#define SSAO_SPEC_HIGH_SAMPLES %d\n", specHighSamples );
+	const std::string specializedFrag = RB_PrependGLSLDefines( rbSSAOFragmentSource, defines.c_str() );
+
+	if ( !RB_LinkGLSLProgram( va( "ssao.fs[m=%d,k=%d,a=%d,s=%d,x=%d,d=%d,p=%d,h=%d]",
+			specMode, specMethod, specAxis, specScale, specMultiply, specDebug, specPyramid, specHighSamples ),
+			rbSSAOVertexSource, specializedFrag,
+			entry.programObject, entry.vertexShader, entry.fragmentShader ) ) {
+		entry.valid = false;
+		return NULL;
+	}
+	for ( int i = 0; i < rbSSAOStage.numShaderParms; i++ ) {
+		entry.parmLocations[i] = glGetUniformLocationARB( entry.programObject, rbSSAOStage.shaderParmNames[i] );
+	}
+	glUseProgramObjectARB( entry.programObject );
+	for ( int i = 0; i < rbSSAOStage.numShaderTextures; i++ ) {
+		entry.textureLocations[i] = glGetUniformLocationARB( entry.programObject, rbSSAOStage.shaderTextureNames[i] );
+		if ( entry.textureLocations[i] >= 0 ) {
+			glUniform1iARB( entry.textureLocations[i], i );
+		}
+	}
+	glUseProgramObjectARB( 0 );
+	entry.valid = true;
+	return &entry;
+}
 
 /*
 Native PBR keeps SSAO off its direct light (PBR production readiness, Stage
@@ -2847,6 +3009,9 @@ static idRenderTexture *rbSSAOOcclusionRenderTexture = NULL;
 // The horizontal filter pass's output, the vertical pass's input.
 static idImage *rbSSAOFilterImage = NULL;
 static idRenderTexture *rbSSAOFilterRenderTexture = NULL;
+// Single-pass packed quarter-res linear-depth pyramid (RGBA16F) for distant AO taps.
+static idImage *rbSSAODepthQtrPackImage = NULL;
+static idRenderTexture *rbSSAODepthQtrPackRenderTexture = NULL;
 
 static idCVar r_glSSAOReferenceComposition( "r_glSSAOReferenceComposition", "0", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL SSAO validation reference: darken a resolved copy of the scene with the filtered occlusion instead of multiplying it into the scene target" );
@@ -2889,6 +3054,9 @@ static bool RB_SSAORequestedForCurrentView( void ) {
 		return false;
 	}
 	if ( !RB_IsMainScenePostProcessView() ) {
+		return false;
+	}
+	if ( backEnd.viewDef->obliqueNearPlane ) {
 		return false;
 	}
 	return r_ssaoRadius.GetFloat() > 0.0f && r_ssaoIntensity.GetFloat() > 0.0f;
@@ -2978,48 +3146,11 @@ write the factor alone into every sample of the scene target instead of
 reading a resolved copy of the scene.
 ==================
 */
-static void RB_DrawSSAOPass( float mode, idImage *sceneImage, idImage *depthImage, idImage *finalDepthImage,
-		idImage *classicDepthImage, idImage *fieldImage, int viewportWidth, int viewportHeight,
-		int textureWidth, int textureHeight, bool multiply = false, const GLfloat *halfInfo = NULL,
-		bool halfTarget = false, const GLfloat *blurAxis = NULL ) {
+static void RB_UploadSSAOUniforms( const GLint *parmLocs, float mode,
+		int depthTextureWidth, int depthTextureHeight, bool multiply,
+		const GLfloat *halfInfo, const GLfloat *blurAxis, bool sameDepth ) {
 	const GLfloat projX = backEnd.viewDef->projectionMatrix[0];
 	const GLfloat projY = backEnd.viewDef->projectionMatrix[5];
-	const int depthTextureWidth = depthImage->GetOpts().width;
-	const int depthTextureHeight = depthImage->GetOpts().height;
-
-	if ( halfTarget ) {
-		RB_BeginFullscreenPostProcessPass( 0, 0, viewportWidth, viewportHeight );
-	} else {
-		backEnd.currentScissor = backEnd.viewDef->scissor;
-
-		RB_BeginFullscreenPostProcessPass(
-			backEnd.viewDef->viewport.x1 + backEnd.viewDef->scissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.viewDef->scissor.y1,
-			backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1,
-			backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
-	}
-	if ( multiply ) {
-		GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
-	}
-
-	GL_SelectTexture( 0 );
-	// A multiplied pass never reads the scene; keep the target's image unbound.
-	( sceneImage != NULL && !multiply ? sceneImage : globalImages->whiteImage )->Bind();
-	RB_BindSSAODepthImage( 1, depthImage );
-	RB_BindSSAODepthImage( 2, finalDepthImage );
-	RB_BindSSAODepthImage( 3, classicDepthImage != NULL ? classicDepthImage : finalDepthImage );
-	GL_SelectTexture( 4 );
-	( fieldImage != NULL ? fieldImage : globalImages->whiteImage )->Bind();
-	GL_SelectTexture( 0 );
-
-	glUseProgramObjectARB( (GLhandleARB)rbSSAOStage.glslProgramObject );
-
-	for ( int i = 0; i < rbSSAOStage.numShaderTextures; i++ ) {
-		if ( rbSSAOStage.shaderTextureLocations[i] >= 0 ) {
-			glUniform1iARB( rbSSAOStage.shaderTextureLocations[i], i );
-		}
-	}
-
 	const GLfloat radius = r_ssaoRadius.GetFloat();
 	const GLfloat intensity = r_ssaoIntensity.GetFloat();
 	const GLfloat invTexSize[2] = {
@@ -3047,61 +3178,144 @@ static void RB_DrawSSAOPass( float mode, idImage *sceneImage, idImage *depthImag
 		rbSSAOFieldHeight > 0 ? 1.0f / static_cast<GLfloat>( rbSSAOFieldHeight ) : 0.0f
 	};
 
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_INV_TEX_SIZE] >= 0 ) {
-		glUniform2fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_INV_TEX_SIZE], 1, invTexSize );
+	if ( parmLocs[RB_SSAO_UNIFORM_INV_TEX_SIZE] >= 0 ) {
+		glUniform2fvARB( parmLocs[RB_SSAO_UNIFORM_INV_TEX_SIZE], 1, invTexSize );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_PROJECTION_INFO] >= 0 ) {
-		glUniform4fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_PROJECTION_INFO], 1, projectionInfo );
+	if ( parmLocs[RB_SSAO_UNIFORM_PROJECTION_INFO] >= 0 ) {
+		glUniform4fvARB( parmLocs[RB_SSAO_UNIFORM_PROJECTION_INFO], 1, projectionInfo );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_DEPTH_PROJECTION] >= 0 ) {
-		glUniform2fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_DEPTH_PROJECTION], 1, depthProjection );
+	if ( parmLocs[RB_SSAO_UNIFORM_DEPTH_PROJECTION] >= 0 ) {
+		glUniform2fvARB( parmLocs[RB_SSAO_UNIFORM_DEPTH_PROJECTION], 1, depthProjection );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_PROJECTION_SCALE] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_PROJECTION_SCALE], projectionScale );
+	if ( parmLocs[RB_SSAO_UNIFORM_PROJECTION_SCALE] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_PROJECTION_SCALE], projectionScale );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_RADIUS] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_RADIUS], radius );
+	if ( parmLocs[RB_SSAO_UNIFORM_RADIUS] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_RADIUS], radius );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_BIAS] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_BIAS], bias );
+	if ( parmLocs[RB_SSAO_UNIFORM_BIAS] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_BIAS], bias );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_INTENSITY] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_INTENSITY], intensity );
+	if ( parmLocs[RB_SSAO_UNIFORM_INTENSITY] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_INTENSITY], intensity );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_POWER] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_POWER], power );
+	if ( parmLocs[RB_SSAO_UNIFORM_POWER] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_POWER], power );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MAX_DISTANCE] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MAX_DISTANCE], maxDistance );
+	if ( parmLocs[RB_SSAO_UNIFORM_MAX_DISTANCE] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_MAX_DISTANCE], maxDistance );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_SAMPLE_COUNT] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_SAMPLE_COUNT], sampleCount );
+	if ( parmLocs[RB_SSAO_UNIFORM_SAMPLE_COUNT] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_SAMPLE_COUNT], sampleCount );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_DEBUG_VIEW] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_DEBUG_VIEW], debugView );
+	if ( parmLocs[RB_SSAO_UNIFORM_DEBUG_VIEW] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_DEBUG_VIEW], debugView );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MODE] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MODE], mode );
+	if ( parmLocs[RB_SSAO_UNIFORM_MODE] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_MODE], mode );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_FIELD_INV_SIZE] >= 0 ) {
-		glUniform2fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_FIELD_INV_SIZE], 1, fieldInvSize );
+	if ( parmLocs[RB_SSAO_UNIFORM_FIELD_INV_SIZE] >= 0 ) {
+		glUniform2fvARB( parmLocs[RB_SSAO_UNIFORM_FIELD_INV_SIZE], 1, fieldInvSize );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MULTIPLY] >= 0 ) {
-		glUniform1fARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_MULTIPLY], multiply ? 1.0f : 0.0f );
+	if ( parmLocs[RB_SSAO_UNIFORM_MULTIPLY] >= 0 ) {
+		glUniform1fARB( parmLocs[RB_SSAO_UNIFORM_MULTIPLY], multiply ? 1.0f : 0.0f );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_HALF_INFO] >= 0 ) {
+	if ( parmLocs[RB_SSAO_UNIFORM_HALF_INFO] >= 0 ) {
 		static const GLfloat noHalfInfo[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-		glUniform4fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_HALF_INFO], 1, halfInfo != NULL ? halfInfo : noHalfInfo );
+		glUniform4fvARB( parmLocs[RB_SSAO_UNIFORM_HALF_INFO], 1, halfInfo != NULL ? halfInfo : noHalfInfo );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_AO_INFO] >= 0 ) {
+	if ( parmLocs[RB_SSAO_UNIFORM_AO_INFO] >= 0 ) {
 		GLfloat aoInfo[4];
 		R_SSAOMethodInfo( backEnd.viewDef, aoInfo );
-		glUniform4fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_AO_INFO], 1, aoInfo );
+		aoInfo[3] = sameDepth ? 1.0f : 0.0f;
+		glUniform4fvARB( parmLocs[RB_SSAO_UNIFORM_AO_INFO], 1, aoInfo );
 	}
-	if ( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_BLUR_AXIS] >= 0 ) {
+	if ( parmLocs[RB_SSAO_UNIFORM_BLUR_AXIS] >= 0 ) {
 		static const GLfloat noBlurAxis[2] = { 0.0f, 0.0f };
-		glUniform2fvARB( rbSSAOStage.shaderParmLocations[RB_SSAO_UNIFORM_BLUR_AXIS], 1, blurAxis != NULL ? blurAxis : noBlurAxis );
+		glUniform2fvARB( parmLocs[RB_SSAO_UNIFORM_BLUR_AXIS], 1, blurAxis != NULL ? blurAxis : noBlurAxis );
 	}
+}
+
+static void RB_DrawSSAOPass( float mode, idImage *sceneImage, idImage *depthImage, idImage *finalDepthImage,
+		idImage *classicDepthImage, idImage *fieldImage, int viewportWidth, int viewportHeight,
+		int textureWidth, int textureHeight, bool multiply = false, const GLfloat *halfInfo = NULL,
+		bool halfTarget = false, const GLfloat *blurAxis = NULL ) {
+	const int depthTextureWidth = depthImage->GetOpts().width;
+	const int depthTextureHeight = depthImage->GetOpts().height;
+	const int modeInt = static_cast<int>( mode + 0.5f );
+	const int specScale = ( halfInfo != NULL && halfInfo[0] > 0.0f )
+		? ( ( halfInfo[2] / halfInfo[0] ) >= 1.5f ? 2 : 1 ) : 0;
+	const bool debug = r_ssaoDebug.GetBool();
+	const rbSSAOSpecProgram_t *spec = NULL;
+	if ( modeInt == 1 ) {
+		spec = RB_GetSSAOSpecializedProgram( 1, -1, -1, specScale, -1, -1 );
+	} else if ( modeInt == 2 ) {
+		spec = RB_GetSSAOSpecializedProgram( 2, -1, -1, 0, multiply ? 1 : 0, debug ? 1 : 0 );
+	} else if ( modeInt == 3 ) {
+		spec = RB_GetSSAOSpecializedProgram( 3, R_SSAOMethod(), -1, specScale, -1, -1 );
+	} else if ( modeInt == 4 ) {
+		spec = RB_GetSSAOSpecializedProgram( 4, -1, -1, specScale, multiply ? 1 : 0, debug ? 1 : 0 );
+	} else if ( modeInt == 5 ) {
+		const int axis = ( blurAxis != NULL && blurAxis[1] > 0.5f ) ? 1 : 0;
+		spec = RB_GetSSAOSpecializedProgram( 5, -1, axis, specScale, -1, -1 );
+	}
+
+	if ( halfTarget ) {
+		RB_BeginFullscreenPostProcessPass( 0, 0, viewportWidth, viewportHeight );
+	} else {
+		backEnd.currentScissor = backEnd.viewDef->scissor;
+
+		RB_BeginFullscreenPostProcessPass(
+			backEnd.viewDef->viewport.x1 + backEnd.viewDef->scissor.x1,
+			backEnd.viewDef->viewport.y1 + backEnd.viewDef->scissor.y1,
+			backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1,
+			backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
+	}
+	if ( multiply ) {
+		GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
+	}
+
+	const bool needsScene = ( modeInt == 0 || modeInt == 2 || modeInt == 4 ) && !multiply && !debug;
+	const bool needsDepth = ( modeInt == 0 || modeInt == 1 || modeInt == 3 || ( modeInt == 4 && specScale != 1 ) );
+	const bool needsFinalDepth = needsDepth && ( depthImage != finalDepthImage || modeInt == 1 );
+	const bool needsClassicDepth = ( modeInt == 1 );
+	const bool needsField = ( modeInt == 1 || modeInt == 2 || modeInt == 4 || modeInt == 5 );
+
+	if ( needsScene ) {
+		GL_SelectTexture( 0 );
+		( sceneImage != NULL ? sceneImage : globalImages->whiteImage )->Bind();
+	}
+	if ( needsDepth ) {
+		RB_BindSSAODepthImage( 1, depthImage );
+	}
+	if ( needsFinalDepth ) {
+		RB_BindSSAODepthImage( 2, finalDepthImage );
+	}
+	if ( needsClassicDepth ) {
+		RB_BindSSAODepthImage( 3, classicDepthImage != NULL ? classicDepthImage : finalDepthImage );
+	}
+	if ( needsField ) {
+		GL_SelectTexture( 4 );
+		( fieldImage != NULL ? fieldImage : globalImages->whiteImage )->Bind();
+	}
+	GL_SelectTexture( 0 );
+
+	const GLint *parmLocs = NULL;
+	if ( spec != NULL ) {
+		glUseProgramObjectARB( spec->programObject );
+		parmLocs = spec->parmLocations;
+	} else {
+		glUseProgramObjectARB( (GLhandleARB)rbSSAOStage.glslProgramObject );
+		for ( int i = 0; i < rbSSAOStage.numShaderTextures; i++ ) {
+			if ( rbSSAOStage.shaderTextureLocations[i] >= 0 ) {
+				glUniform1iARB( rbSSAOStage.shaderTextureLocations[i], i );
+			}
+		}
+		parmLocs = rbSSAOStage.shaderParmLocations;
+	}
+
+	RB_UploadSSAOUniforms( parmLocs, mode, depthTextureWidth, depthTextureHeight, multiply,
+		halfInfo, blurAxis, depthImage == finalDepthImage );
 
 	RB_DrawFullscreenPostProcessQuad( viewportWidth, viewportHeight, textureWidth, textureHeight );
 
@@ -3131,12 +3345,17 @@ static bool RB_EnsureSSAOFieldTarget( int width, int height ) {
 	if ( rbSSAOFieldImage == NULL ) {
 		return false;
 	}
+	if ( rbSSAOFieldRenderTexture != NULL
+			&& ( ( rbSSAOFieldRenderTexture->GetNumColorImages() > 0 ? rbSSAOFieldRenderTexture->GetColorImage( 0 ) : NULL ) != rbSSAOFieldImage
+				|| rbSSAOFieldRenderTexture->GetWidth() != width
+				|| rbSSAOFieldRenderTexture->GetHeight() != height ) ) {
+		tr.DestroyRenderTexture( rbSSAOFieldRenderTexture );
+		rbSSAOFieldRenderTexture = NULL;
+	}
 	if ( rbSSAOFieldRenderTexture == NULL ) {
 		rbSSAOFieldRenderTexture = tr.CreateRenderTexture( rbSSAOFieldImage, NULL );
-	} else if ( rbSSAOFieldRenderTexture->GetWidth() != width || rbSSAOFieldRenderTexture->GetHeight() != height ) {
-		tr.ResizeRenderTexture( rbSSAOFieldRenderTexture, width, height );
 	}
-	return rbSSAOFieldRenderTexture != NULL;
+	return rbSSAOFieldRenderTexture != NULL && rbSSAOFieldRenderTexture->GetDeviceHandle() != 0;
 }
 
 static bool RB_EnsureSSAOTarget( idImage *&image, idRenderTexture *&renderTexture, const char *name, int width, int height ) {
@@ -3156,12 +3375,17 @@ static bool RB_EnsureSSAOTarget( idImage *&image, idRenderTexture *&renderTextur
 	if ( image == NULL ) {
 		return false;
 	}
+	if ( renderTexture != NULL
+			&& ( ( renderTexture->GetNumColorImages() > 0 ? renderTexture->GetColorImage( 0 ) : NULL ) != image
+				|| renderTexture->GetWidth() != width
+				|| renderTexture->GetHeight() != height ) ) {
+		tr.DestroyRenderTexture( renderTexture );
+		renderTexture = NULL;
+	}
 	if ( renderTexture == NULL ) {
 		renderTexture = tr.CreateRenderTexture( image, NULL );
-	} else if ( renderTexture->GetWidth() != width || renderTexture->GetHeight() != height ) {
-		tr.ResizeRenderTexture( renderTexture, width, height );
 	}
-	return renderTexture != NULL;
+	return renderTexture != NULL && renderTexture->GetDeviceHandle() != 0;
 }
 
 /*
@@ -3182,10 +3406,11 @@ VK_Post_DrawSSAOOcclusion.
 static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage, int viewportWidth, int viewportHeight,
 		GLfloat halfInfo[4] ) {
 	const bool half = R_SSAOHalfResolution();
+	const bool filtered = R_SSAOFiltered();
 	const int targetWidth = half ? ( viewportWidth + 1 ) / 2 : viewportWidth;
 	const int targetHeight = half ? ( viewportHeight + 1 ) / 2 : viewportHeight;
 	if ( !RB_EnsureSSAOTarget( rbSSAOOcclusionImage, rbSSAOOcclusionRenderTexture, "_ssaoOcclusion", targetWidth, targetHeight )
-			|| !RB_EnsureSSAOTarget( rbSSAOFilterImage, rbSSAOFilterRenderTexture, "_ssaoOcclusionFilter", targetWidth, targetHeight ) ) {
+			|| ( filtered && !RB_EnsureSSAOTarget( rbSSAOFilterImage, rbSSAOFilterRenderTexture, "_ssaoOcclusionFilter", targetWidth, targetHeight ) ) ) {
 		return false;
 	}
 	halfInfo[0] = static_cast<GLfloat>( targetWidth );
@@ -3199,33 +3424,154 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 	const GLboolean scissorTest = glIsEnabled( GL_SCISSOR_TEST );
 	idRenderTexture *sceneTarget = backEnd.renderTexture;
 
+	const int specScale = half ? 2 : 1;
+	const int method = R_SSAOMethod();
+	const int specHighSamples = ( method == SSAO_METHOD_HBAO || method == SSAO_METHOD_GTAO )
+		? ( idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) >= 24 ? 1 : 0 ) : -1;
+	const int depthTextureWidth = depthImage->GetOpts().width;
+	const int depthTextureHeight = depthImage->GetOpts().height;
+	const bool sameDepth = ( depthImage == finalDepthImage );
+	const int pWidth = ( viewportWidth + 7 ) / 8;
+	const int pHeight = ( viewportHeight + 7 ) / 8;
+
+	const rbSSAOSpecProgram_t *packQtrSpec = NULL;
+	const rbSSAOSpecProgram_t *occSpecPyr = NULL;
+	bool usePyramid = r_ssaoDepthPyramid.GetBool() && method != SSAO_METHOD_REFERENCE
+		&& viewportWidth >= 64 && viewportHeight >= 64
+		&& depthTextureWidth == viewportWidth && depthTextureHeight == viewportHeight
+		&& RB_EnsureSSAOTarget( rbSSAODepthQtrPackImage, rbSSAODepthQtrPackRenderTexture,
+			"_ssaoDepthQtrPack", pWidth, pHeight );
+	if ( usePyramid ) {
+		packQtrSpec = RB_GetSSAOSpecializedProgram( 6, -1, -1, 0, -1, -1, 0, -1 );
+		occSpecPyr = RB_GetSSAOSpecializedProgram( 3, method, -1, specScale, -1, -1, 1, specHighSamples );
+		if ( packQtrSpec == NULL || occSpecPyr == NULL ) {
+			usePyramid = false;
+		}
+	}
+
 	bool occlusionOk = true;
 	backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
 	if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
 		occlusionOk = false;
 	} else {
+		// Batch Depth Pyramid (Mode 6) + Occlusion (Mode 3) + Filter H/V
+		// (Mode 5) inside a single fullscreen post-process state setup so we avoid
+		// repeating full texture-unit scrubs and matrix pushes across passes.
 		glViewport( 0, 0, targetWidth, targetHeight );
-		RB_DrawSSAOPass( 3.0f, NULL, depthImage, finalDepthImage, NULL, NULL,
-			targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true );
-		if ( R_SSAOFiltered() ) {
-			// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
-			static const GLfloat horizontal[2] = { 1.0f, 0.0f };
-			static const GLfloat vertical[2] = { 0.0f, 1.0f };
-			backEnd.renderTexture = rbSSAOFilterRenderTexture;
-			if ( !rbSSAOFilterRenderTexture->MakeCurrent() ) {
+		RB_BeginFullscreenPostProcessPass( 0, 0, targetWidth, targetHeight );
+
+		RB_BindSSAODepthImage( 1, depthImage );
+		if ( usePyramid ) {
+			bool packOk = false;
+			backEnd.renderTexture = rbSSAODepthQtrPackRenderTexture;
+			if ( rbSSAODepthQtrPackRenderTexture->MakeCurrent() ) {
+				glViewport( 0, 0, pWidth, pHeight );
+				glScissor( 0, 0, pWidth, pHeight );
+				GL_SelectTexture( 0 );
+				glUseProgramObjectARB( packQtrSpec->programObject );
+				const GLfloat pHalfInfo[4] = {
+					static_cast<GLfloat>( pWidth ), static_cast<GLfloat>( pHeight ),
+					static_cast<GLfloat>( viewportWidth ), static_cast<GLfloat>( viewportHeight )
+				};
+				RB_UploadSSAOUniforms( packQtrSpec->parmLocations, 6.0f, depthTextureWidth, depthTextureHeight,
+					false, pHalfInfo, NULL, sameDepth );
+				RB_DrawFullscreenPostProcessQuadUnitUV();
+				packOk = true;
+			}
+			backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
+			if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
 				occlusionOk = false;
 			} else {
-				RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOOcclusionImage,
-					targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, horizontal );
-				backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
-				if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
-					occlusionOk = false;
-				} else {
-					RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOFilterImage,
-						targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, vertical );
+				glViewport( 0, 0, targetWidth, targetHeight );
+				glScissor( 0, 0, targetWidth, targetHeight );
+			}
+			usePyramid = packOk && occlusionOk;
+		}
+
+		if ( occlusionOk ) {
+			const rbSSAOSpecProgram_t *occSpec = usePyramid ? occSpecPyr
+				: RB_GetSSAOSpecializedProgram( 3, method, -1, specScale, -1, -1, 0, specHighSamples );
+			GL_SelectTexture( 0 );
+			if ( usePyramid ) {
+				rbSSAODepthQtrPackImage->Bind();
+			} else {
+				globalImages->BindNull();
+			}
+			if ( !sameDepth || occSpec == NULL ) {
+				RB_BindSSAODepthImage( 2, finalDepthImage );
+			}
+			GL_SelectTexture( 0 );
+
+			const GLint *occLocs = NULL;
+			if ( occSpec != NULL ) {
+				glUseProgramObjectARB( occSpec->programObject );
+				occLocs = occSpec->parmLocations;
+			} else {
+				glUseProgramObjectARB( (GLhandleARB)rbSSAOStage.glslProgramObject );
+				for ( int i = 0; i < rbSSAOStage.numShaderTextures; i++ ) {
+					if ( rbSSAOStage.shaderTextureLocations[i] >= 0 ) {
+						glUniform1iARB( rbSSAOStage.shaderTextureLocations[i], i );
+					}
 				}
+				occLocs = rbSSAOStage.shaderParmLocations;
+			}
+			RB_UploadSSAOUniforms( occLocs, 3.0f, depthTextureWidth, depthTextureHeight, false,
+				halfInfo, NULL, sameDepth );
+			RB_DrawFullscreenPostProcessQuadUnitUV();
+		}
+
+		if ( filtered && occlusionOk ) {
+			// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
+			static const GLfloat axes[2][2] = { { 1.0f, 0.0f }, { 0.0f, 1.0f } };
+			const GLfloat maxDistance = r_ssaoMaxDistance.GetFloat();
+			for ( int axis = 0; axis < 2 && occlusionOk; axis++ ) {
+				idRenderTexture *dstTarget = ( axis == 0 ) ? rbSSAOFilterRenderTexture : rbSSAOOcclusionRenderTexture;
+				idImage *srcImage = ( axis == 0 ) ? rbSSAOOcclusionImage : rbSSAOFilterImage;
+				backEnd.renderTexture = dstTarget;
+				if ( !dstTarget->MakeCurrent() ) {
+					occlusionOk = false;
+					break;
+				}
+				GL_SelectTexture( 4 );
+				srcImage->Bind();
+				GL_SelectTexture( 0 );
+
+				const rbSSAOSpecProgram_t *fltSpec = RB_GetSSAOSpecializedProgram( 5, -1, axis, specScale, -1, -1 );
+				const GLint *fltLocs = NULL;
+				if ( fltSpec != NULL ) {
+					glUseProgramObjectARB( fltSpec->programObject );
+					fltLocs = fltSpec->parmLocations;
+				} else {
+					glUseProgramObjectARB( (GLhandleARB)rbSSAOStage.glslProgramObject );
+					for ( int i = 0; i < rbSSAOStage.numShaderTextures; i++ ) {
+						if ( rbSSAOStage.shaderTextureLocations[i] >= 0 ) {
+							glUniform1iARB( rbSSAOStage.shaderTextureLocations[i], i );
+						}
+					}
+					fltLocs = rbSSAOStage.shaderParmLocations;
+				}
+				if ( fltLocs[RB_SSAO_UNIFORM_MODE] >= 0 ) {
+					glUniform1fARB( fltLocs[RB_SSAO_UNIFORM_MODE], 5.0f );
+				}
+				if ( fltLocs[RB_SSAO_UNIFORM_MAX_DISTANCE] >= 0 ) {
+					glUniform1fARB( fltLocs[RB_SSAO_UNIFORM_MAX_DISTANCE], maxDistance );
+				}
+				if ( fltLocs[RB_SSAO_UNIFORM_HALF_INFO] >= 0 ) {
+					glUniform4fvARB( fltLocs[RB_SSAO_UNIFORM_HALF_INFO], 1, halfInfo );
+				}
+				if ( fltLocs[RB_SSAO_UNIFORM_BLUR_AXIS] >= 0 ) {
+					glUniform2fvARB( fltLocs[RB_SSAO_UNIFORM_BLUR_AXIS], 1, axes[axis] );
+				}
+				RB_DrawFullscreenPostProcessQuadUnitUV();
 			}
 		}
+
+		glUseProgramObjectARB( 0 );
+		for ( int unit = 4; unit >= 0; unit-- ) {
+			GL_SelectTexture( unit );
+			globalImages->BindNull();
+		}
+		RB_EndFullscreenPostProcessPass();
 	}
 
 	backEnd.renderTexture = sceneTarget;
@@ -3259,6 +3605,7 @@ static void RB_PrepareSSAOIndirectField( void ) {
 	rbSSAOFieldFrame = -1;
 	rbSSAOFieldView = NULL;
 	if ( rbSSAOIndirectView != backEnd.viewDef || rbSSAOWorldDepthFrame != backEnd.frameCount
+			|| rbSSAOWorldDepthView != backEnd.viewDef
 			|| rbSSAOWorldDepthImage == NULL || rbSSAOClassicDepthImage == NULL || backEnd.renderTexture == NULL ) {
 		return;
 	}
@@ -3270,7 +3617,8 @@ static void RB_PrepareSSAOIndirectField( void ) {
 	const int viewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 	if ( viewportWidth != rbSSAOWorldDepthWidth || viewportHeight != rbSSAOWorldDepthHeight
 			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[0] ) <= 0.00001f
-			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[5] ) <= 0.00001f ) {
+			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[5] ) <= 0.00001f
+			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[14] ) <= 0.00001f ) {
 		return;
 	}
 	RB_ResolveSSAOWorldDepth();
@@ -3364,7 +3712,8 @@ static void RB_STD_SSAO( void ) {
 
 	const GLfloat projX = backEnd.viewDef->projectionMatrix[0];
 	const GLfloat projY = backEnd.viewDef->projectionMatrix[5];
-	if ( idMath::Fabs( projX ) <= 0.00001f || idMath::Fabs( projY ) <= 0.00001f ) {
+	if ( idMath::Fabs( projX ) <= 0.00001f || idMath::Fabs( projY ) <= 0.00001f
+			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[14] ) <= 0.00001f ) {
 		return;
 	}
 
@@ -3398,6 +3747,7 @@ static void RB_STD_SSAO( void ) {
 	idImage *depthImage = NULL;
 	idImage *liveDepthImage = NULL;
 	if ( rbSSAOWorldDepthFrame == backEnd.frameCount
+		&& rbSSAOWorldDepthView == backEnd.viewDef
 		&& rbSSAOWorldDepthWidth == viewportWidth
 		&& rbSSAOWorldDepthHeight == viewportHeight
 		&& rbSSAOWorldDepthImage != NULL ) {
@@ -3639,7 +3989,8 @@ static void RB_STD_CelWorldOutline( void ) {
 
 	const GLfloat projX = backEnd.viewDef->projectionMatrix[0];
 	const GLfloat projY = backEnd.viewDef->projectionMatrix[5];
-	if ( idMath::Fabs( projX ) <= 0.00001f || idMath::Fabs( projY ) <= 0.00001f ) {
+	if ( idMath::Fabs( projX ) <= 0.00001f || idMath::Fabs( projY ) <= 0.00001f
+			|| idMath::Fabs( backEnd.viewDef->projectionMatrix[14] ) <= 0.00001f ) {
 		return;
 	}
 
@@ -9937,6 +10288,7 @@ static void RB_FreeBuiltinMaterialGLSLPrograms() {
 		&rbRVSpecialDepthStage, &rbRVSpecialBlurStage, &rbRVSpecialMedLabsStage, &rbRVSpecialALStage
 	};
 	for ( newShaderStage_t *stage : stages ) { RB_FreeGLSLProgram( stage ); }
+	RB_FreeSSAOSpecializedPrograms();
 }
 
 void R_ReloadGLSLPrograms_f( const idCmdArgs &args ) {
@@ -10017,16 +10369,33 @@ void RB_ShutdownScenePostProcess( void ) {
 	RB_ClearTemporalEntityHistory();
 	RB_DestroyPostProcessRenderTexture( rbMotionVectorRenderTexture );
 	RB_DestroyPostProcessRenderTexture( rbSSAOFieldRenderTexture );
+	rbSSAOFieldImage = NULL;
+	rbSSAOFieldView = NULL;
 	rbSSAOFieldFrame = -1;
+	rbSSAOFieldWidth = 0;
+	rbSSAOFieldHeight = 0;
 	RB_DestroyPostProcessRenderTexture( rbSSAOOcclusionRenderTexture );
 	rbSSAOOcclusionImage = NULL;
 	RB_DestroyPostProcessRenderTexture( rbSSAOFilterRenderTexture );
 	rbSSAOFilterImage = NULL;
+	RB_DestroyPostProcessRenderTexture( rbSSAODepthQtrPackRenderTexture );
+	rbSSAODepthQtrPackImage = NULL;
 	RB_DestroyPostProcessRenderTexture( rbSSAOWorldDepthRenderTexture );
 	rbSSAOWorldDepthTargetImage = NULL;
+	rbSSAOWorldDepthImage = NULL;
+	rbSSAOFinalDepthImage = NULL;
+	rbSSAOClassicDepthImage = NULL;
+	rbSSAOIndirectView = NULL;
 	rbSSAOWorldDepthPending = NULL;
 	rbSSAOWorldDepthPendingView = NULL;
 	rbSSAOWorldDepthPendingFrame = -1;
+	rbSSAOWorldDepthView = NULL;
+	rbSSAOWorldDepthFrame = -1;
+	rbSSAOWorldDepthWidth = 0;
+	rbSSAOWorldDepthHeight = 0;
+	rbSceneTargetDepthViewTarget = NULL;
+	rbSceneTargetDepthView = NULL;
+	rbSceneTargetDepthViewFrame = -1;
 	for ( int i = 0; i < RB_DOF_TARGET_COUNT; i++ ) {
 		RB_DestroyPostProcessRenderTexture( rbDofRenderTextures[i] );
 		rbDofImages[i] = NULL;
@@ -11173,14 +11542,138 @@ static bool RB_SSAOIndirectViewRequested( drawSurf_t **drawSurfs, int numDrawSur
 	return false;
 }
 
+static bool RB_SSAONonWorldDepthSurfFilter( const drawSurf_t *surf ) {
+	return !RB_SSAOWorldDepthSurfFilter( surf );
+}
+
 static void RB_ResetSSAOWorldDepthSnapshot( void ) {
 	rbSSAOWorldDepthPending = NULL;
+	rbSSAOWorldDepthView = NULL;
 	rbSSAOWorldDepthFrame = -1;
 	rbSSAOWorldDepthWidth = 0;
 	rbSSAOWorldDepthHeight = 0;
 	rbSSAOIndirectView = NULL;
 	rbSSAOFieldFrame = -1;
 	rbSSAOFieldView = NULL;
+}
+
+static bool RB_SSAOCanMergeDepthPrepass( drawSurf_t **drawSurfs, int numDrawSurfs ) {
+	if ( r_glSSAOReferenceSnapshot.GetBool() || !RB_SSAORequestedForCurrentView()
+			|| globalImages == NULL || backEnd.viewDef == NULL || !backEnd.viewDef->viewEntitys ) {
+		return false;
+	}
+	if ( RB_CelWorldOutlineEnabledForSSAO() ) {
+		return false;
+	}
+	if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_DEPTH, backEnd.viewDef ) ) {
+		return false;
+	}
+	// Multisampled scene targets keep their separate world-depth target
+	// (RB_EnsureSSAOWorldDepthTarget) unless another 3D view already used the
+	// scene depth in this frame, matching the benchmarked MSAA policy.
+	idRenderTexture *sceneTarget = backEnd.renderTexture;
+	idImage *sceneDepth = sceneTarget != NULL ? sceneTarget->GetDepthImage() : NULL;
+	const bool separateMsaaTarget = sceneDepth != NULL
+		&& sceneDepth->GetOpts().numMSAASamples > 1
+		&& !( rbSceneTargetDepthViewFrame == backEnd.frameCount
+			&& rbSceneTargetDepthViewTarget == sceneTarget
+			&& rbSceneTargetDepthView != backEnd.viewDef );
+	if ( separateMsaaTarget ) {
+		return false;
+	}
+	// Direct SS_SUBVIEW mirrors depend on sort order relative to walls behind
+	// them, so keep the separate depth-only snapshot whenever a view has one.
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = drawSurfs[i];
+		if ( surf != NULL && surf->material != NULL
+				&& surf->material->GetSort() == SS_SUBVIEW && surf->material->IsDrawn() ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void RB_RestoreDepthFillAfterCopy( void ) {
+	GL_SelectTexture( 0 );
+	globalImages->BindNull();
+	glScissor(
+		RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + backEnd.viewDef->scissor.x1,
+		RB_TileOffsetY() + backEnd.viewDef->viewport.y1 + backEnd.viewDef->scissor.y1,
+		backEnd.viewDef->scissor.x2 + 1 - backEnd.viewDef->scissor.x1,
+		backEnd.viewDef->scissor.y2 + 1 - backEnd.viewDef->scissor.y1 );
+	backEnd.currentScissor = backEnd.viewDef->scissor;
+	backEnd.glState.forceGlState = true;
+}
+
+static void RB_STD_FillDepthBufferWithSSAO( drawSurf_t **drawSurfs, int numDrawSurfs ) {
+	RB_ResetSSAOWorldDepthSnapshot();
+	const int viewportWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+	const int viewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+	idImage *worldDepthImage = RB_EnsureSSAODepthScratchImage( rbSSAOWorldDepthImage, "_ssaoWorldDepth", viewportWidth, viewportHeight );
+	if ( worldDepthImage == NULL ) {
+		RB_STD_FillDepthBuffer( drawSurfs, numDrawSurfs );
+		return;
+	}
+
+	RB_LogComment( "---------- RB_STD_FillDepthBufferWithSSAO ----------\n" );
+
+	int rendered = 0;
+	idImage *classicDepthImage = RB_SSAOIndirectViewRequested( drawSurfs, numDrawSurfs )
+		? RB_EnsureSSAODepthScratchImage( rbSSAOClassicDepthImage, "_ssaoClassicDepth", viewportWidth, viewportHeight ) : NULL;
+	if ( classicDepthImage != NULL ) {
+		rendered = RB_STD_FillDepthBufferFiltered( drawSurfs, numDrawSurfs, RB_SSAOClassicWorldDepthSurfFilter );
+		classicDepthImage->CopyDepthbuffer(
+			backEnd.viewDef->viewport.x1,
+			backEnd.viewDef->viewport.y1,
+			viewportWidth,
+			viewportHeight );
+		RB_RestoreDepthFillAfterCopy();
+		rendered += RB_STD_FillDepthBufferFiltered( drawSurfs, numDrawSurfs, RB_SSAONativePBRWorldDepthSurfFilter );
+	} else {
+		rendered = RB_STD_FillDepthBufferFiltered( drawSurfs, numDrawSurfs, RB_SSAOWorldDepthSurfFilter );
+	}
+
+	if ( rendered > 0 ) {
+		rbSSAOIndirectView = classicDepthImage != NULL ? backEnd.viewDef : NULL;
+		worldDepthImage->CopyDepthbuffer(
+			backEnd.viewDef->viewport.x1,
+			backEnd.viewDef->viewport.y1,
+			viewportWidth,
+			viewportHeight );
+		rbSSAOWorldDepthView = backEnd.viewDef;
+		rbSSAOWorldDepthFrame = backEnd.frameCount;
+		rbSSAOWorldDepthWidth = viewportWidth;
+		rbSSAOWorldDepthHeight = viewportHeight;
+		RB_RestoreDepthFillAfterCopy();
+	}
+
+	// Finish the depth prepass with the non-world surfaces (models, view weapon,
+	// sky/GUI masks) without re-drawing any world geometry or clearing depth.
+	RB_STD_FillDepthBufferFiltered( drawSurfs, numDrawSurfs, RB_SSAONonWorldDepthSurfFilter );
+}
+
+static void RB_RestoreViewStateWithoutClear( void ) {
+	glMatrixMode( GL_PROJECTION );
+	glLoadMatrixf( backEnd.viewDef->projectionMatrix );
+	glMatrixMode( GL_MODELVIEW );
+	glViewport( RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
+		RB_TileOffsetY() + backEnd.viewDef->viewport.y1,
+		backEnd.viewDef->viewport.x2 + 1 - backEnd.viewDef->viewport.x1,
+		backEnd.viewDef->viewport.y2 + 1 - backEnd.viewDef->viewport.y1 );
+	glScissor( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + backEnd.viewDef->scissor.x1,
+		RB_TileOffsetY() + backEnd.viewDef->viewport.y1 + backEnd.viewDef->scissor.y1,
+		backEnd.viewDef->scissor.x2 + 1 - backEnd.viewDef->scissor.x1,
+		backEnd.viewDef->scissor.y2 + 1 - backEnd.viewDef->scissor.y1 );
+	backEnd.currentScissor = backEnd.viewDef->scissor;
+	GL_State( GLS_DEFAULT );
+	if ( backEnd.viewDef->viewEntitys ) {
+		glEnable( GL_DEPTH_TEST );
+	} else {
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_STENCIL_TEST );
+	}
+	backEnd.glState.faceCulling = -1;
+	GL_Cull( CT_FRONT_SIDED );
 }
 
 /*
@@ -11332,6 +11825,7 @@ static void RB_CaptureSSAOWorldDepthImage( drawSurf_t **drawSurfs, int numDrawSu
 				viewportWidth,
 				viewportHeight );
 		}
+		rbSSAOWorldDepthView = backEnd.viewDef;
 		rbSSAOWorldDepthFrame = backEnd.frameCount;
 		rbSSAOWorldDepthWidth = viewportWidth;
 		rbSSAOWorldDepthHeight = viewportHeight;
@@ -11344,9 +11838,14 @@ static void RB_CaptureSSAOWorldDepthImage( drawSurf_t **drawSurfs, int numDrawSu
 
 	RB_RestoreAfterSSAOWorldDepthCapture();
 
-	// Restore the view to a clean depth/stencil buffer before the normal renderer
-	// either runs its full depth prepass or accepts the modern visible handoff.
-	RB_BeginDrawingView();
+	// Restore the view before the normal depth prepass. When the snapshot drew
+	// into its own worldTarget, sceneTarget's depth/stencil was never touched
+	// after the initial RB_BeginDrawingView clear, so avoid a redundant clear.
+	if ( worldTarget != NULL ) {
+		RB_RestoreViewStateWithoutClear();
+	} else {
+		RB_BeginDrawingView();
+	}
 }
 
 /*
@@ -19894,7 +20393,10 @@ void	RB_STD_DrawView( void ) {
 	// clear the z buffer, set the projection matrix, etc
 	RB_BeginDrawingView();
 	const idRenderTexture *viewDepthTarget = backEnd.renderTexture;
-	RB_CaptureSSAOWorldDepthImage( drawSurfs, numDrawSurfs );
+	const bool mergedSSAODepthPrepass = RB_SSAOCanMergeDepthPrepass( drawSurfs, numDrawSurfs );
+	if ( !mergedSSAODepthPrepass ) {
+		RB_CaptureSSAOWorldDepthImage( drawSurfs, numDrawSurfs );
+	}
 	RB_CaptureCelWorldDepthImage( drawSurfs, numDrawSurfs );
 
 	// decide how much overbrighting we are going to do
@@ -19904,6 +20406,8 @@ void	RB_STD_DrawView( void ) {
 	// subviews
 	if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_DEPTH, backEnd.viewDef ) ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_DEPTH );
+	} else if ( mergedSSAODepthPrepass ) {
+		RB_STD_FillDepthBufferWithSSAO( drawSurfs, numDrawSurfs );
 	} else {
 		RB_STD_FillDepthBuffer( drawSurfs, numDrawSurfs );
 	}

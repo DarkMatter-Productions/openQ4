@@ -1514,6 +1514,7 @@ enum ssaoMethod_t {
 };
 extern idCVar r_ssaoMethod;				// ssaoMethod_t
 extern idCVar r_ssaoMultiBounceAlbedo;	// GTAO: grey albedo classic surfaces bounce trapped light with, 0 off
+extern idCVar r_ssaoDepthPyramid;		// packed quarter-res linear-depth pyramid for distant AO taps
 int R_SSAOMethod();						// r_ssaoMethod clamped to ssaoMethod_t
 bool R_SSAOFiltered();					// the occlusion target takes the separable filter (not the reference)
 void R_SSAOMethodInfo( const struct viewDef_s *viewDef, float info[4] );	// ssao.fs aoInfo / post_ssao.frag methodInfo

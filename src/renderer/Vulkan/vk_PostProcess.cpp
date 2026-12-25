@@ -91,6 +91,7 @@ extern idCVar r_ssaoPower;
 extern idCVar r_ssaoMaxDistance;
 extern idCVar r_ssaoSamples;
 extern idCVar r_ssaoDebug;
+extern idCVar r_ssaoDepthPyramid;
 extern idCVar r_bloom;
 extern idCVar r_bloomThreshold;
 extern idCVar r_bloomSoftKnee;
@@ -296,6 +297,7 @@ typedef struct vkPostSceneState_s {
 
 	idImage *			ssaoWorldDepth;		// RB_CaptureSSAOWorldDepthImage
 	idImage *			ssaoWorldDepthActive;	// ssaoWorldDepth or directly sampled earlyWorldDepth
+	const viewDef_t *	ssaoWorldDepthView;
 	int					ssaoWorldDepthFrame;
 	int					ssaoWorldDepthWidth;
 	int					ssaoWorldDepthHeight;
@@ -320,6 +322,9 @@ typedef struct vkPostSceneState_s {
 	// The horizontal filter pass's output, the vertical pass's input
 	idImage *			ssaoFilter;
 	idRenderTexture *	ssaoFilterTarget;
+	// Single-pass packed quarter-res linear-depth pyramid (RGBA16F) for distant AO taps
+	idImage *			ssaoDepthQtrPack;
+	idRenderTexture *	ssaoDepthQtrPackTarget;
 
 	// The main view's world depth drawn single-sample before its portal-sky
 	// backdrop (VK_PostProcess_PortalSkyMask); its capture is ssaoWorldDepth.
@@ -711,6 +716,7 @@ void VK_PostProcess_Shutdown( void ) {
 	delete vkPostScene.ssaoFieldTarget;
 	delete vkPostScene.ssaoOcclusionTarget;
 	delete vkPostScene.ssaoFilterTarget;
+	delete vkPostScene.ssaoDepthQtrPackTarget;
 	delete vkPostScene.earlyWorldTarget;
 	delete vkTemporalMotionTarget;
 	vkTemporalMotionTarget = NULL;
@@ -724,6 +730,7 @@ void VK_PostProcess_Shutdown( void ) {
 	memset( &vkPostScene, 0, sizeof( vkPostScene ) );
 	vkPostScene.finalDepthFrame = -1;
 	vkPostScene.ssaoWorldDepthFrame = -1;
+	vkPostScene.ssaoWorldDepthView = NULL;
 	vkPostScene.celWorldDepthFrame = -1;
 	vkPostScene.ssaoClassicDepthFrame = -1;
 	vkPostScene.ssaoFieldFrame = -1;
@@ -1122,6 +1129,7 @@ static bool VK_Post_SSAORequested( const viewDef_t *viewDef ) {
 	}
 	return !r_skipPostProcess.GetBool() && r_ssao.GetBool()
 		&& VK_Post_IsMainSceneView( viewDef )
+		&& !viewDef->obliqueNearPlane
 		&& r_ssaoRadius.GetFloat() > 0.0f && r_ssaoIntensity.GetFloat() > 0.0f;
 }
 
@@ -1543,7 +1551,8 @@ static bool VK_Post_DrawTarget( VkPipeline pipeline, const VkDescriptorSet *imag
 
 static bool VK_Post_ProjectionUsable( const viewDef_t *viewDef ) {
 	return idMath::Fabs( viewDef->projectionMatrix[ 0 ] ) > 0.00001f
-		&& idMath::Fabs( viewDef->projectionMatrix[ 5 ] ) > 0.00001f;
+		&& idMath::Fabs( viewDef->projectionMatrix[ 5 ] ) > 0.00001f
+		&& idMath::Fabs( viewDef->projectionMatrix[ 14 ] ) > 0.00001f;
 }
 
 static void VK_Post_ProjectionInfo( const viewDef_t *viewDef, float out[ 4 ] ) {
@@ -1575,6 +1584,7 @@ int VK_PostProcess_WorldDepthCaptures( const viewDef_t *viewDef ) {
 	const bool earlyWorld = vkPostScene.earlyWorldView == viewDef
 		&& vkPostScene.earlyWorldFrame == backEnd.frameCount;
 	vkPostScene.ssaoWorldDepthFrame = -1;
+	vkPostScene.ssaoWorldDepthView = NULL;
 	vkPostScene.celWorldDepthFrame = -1;
 	vkPostScene.ssaoClassicDepthFrame = -1;
 	vkPostScene.ssaoFieldFrame = -1;
@@ -1605,6 +1615,7 @@ int VK_PostProcess_WorldDepthCaptures( const viewDef_t *viewDef ) {
 			common->Printf( "Vulkan: SSAO uses the portal-sky mask's world depth (no prepass snapshot)\n" );
 		}
 		vkPostScene.ssaoWorldDepthFrame = backEnd.frameCount;
+		vkPostScene.ssaoWorldDepthView = viewDef;
 		return 0;
 	}
 	return captures;
@@ -1651,6 +1662,7 @@ void VK_PostProcess_CaptureWorldDepth( const viewDef_t *viewDef, int fillPhase, 
 		vkGpuPhaseScope timing( VK_Exec_ActiveCmd(), VK_GPU_PHASE_SSAO_SNAPSHOT );
 		if ( VK_Post_CaptureDepth( image, viewDef ) ) {
 			vkPostScene.ssaoWorldDepthActive = image;
+			vkPostScene.ssaoWorldDepthView = viewDef;
 			vkPostScene.ssaoWorldDepthFrame = backEnd.frameCount;
 			vkPostScene.ssaoWorldDepthWidth = width;
 			vkPostScene.ssaoWorldDepthHeight = height;
@@ -1886,6 +1898,7 @@ bool VK_PostProcess_PortalSkyMask( const viewDef_t *portal ) {
 	vkPostScene.earlyWorldView = mainView;
 	vkPostScene.earlyWorldFrame = backEnd.frameCount;
 	vkPostScene.ssaoWorldDepthActive = capture;
+	vkPostScene.ssaoWorldDepthView = mainView;
 	vkPostScene.ssaoWorldDepthWidth = mainWidth;
 	vkPostScene.ssaoWorldDepthHeight = mainHeight;
 	const bool masked = VK_Post_DrawSkyMask( portal, capture );
@@ -1953,6 +1966,17 @@ static idCVar r_vkSSAOReferenceComposition( "r_vkSSAOReferenceComposition", "0",
 static bool VK_Post_EnsureColorTarget( idImage *&image, idRenderTexture *&target, const char *name,
 		int width, int height, textureFilter_t filter, const char *label );
 
+static VkPipeline VK_Post_SSAOSpecializedPipeline( VkShaderModule fragModule, int blend,
+		int specMode, int specMethod, int specScale, int specFlags ) {
+	vkPostSpecInfo_t spec;
+	spec.count = 4;
+	spec.values[ 0 ] = specMode;
+	spec.values[ 1 ] = specMethod;
+	spec.values[ 2 ] = specScale;
+	spec.values[ 3 ] = specFlags;
+	return VK_Exec_PostPipelineSpecialized( VK_POST_SSAO, vkPost.fullscreenVert, fragModule, blend, spec );
+}
+
 /*
 ====================
 VK_Post_DrawSSAOOcclusion
@@ -1969,59 +1993,108 @@ RB_DrawSSAOOcclusion.
 ====================
 */
 static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule fragModule, idImage *worldDepth,
-		idImage *finalDepth, int width, int height, vkPostSSAOBlock_t &block ) {
+		idImage *finalDepth, int width, int height, vkPostSSAOBlock_t &block, bool *outSceneRestored = NULL ) {
+	if ( outSceneRestored != NULL ) {
+		*outSceneRestored = true;
+	}
 	idRenderTexture *sceneTarget = VK_Exec_ActiveRenderTexture();
 	const int sceneFace = VK_Exec_ActiveCubeFace();
 	const bool half = R_SSAOHalfResolution();
+	const bool filtered = R_SSAOFiltered();
 	const int targetWidth = half ? ( width + 1 ) / 2 : width;
 	const int targetHeight = half ? ( height + 1 ) / 2 : height;
 	if ( !VK_Post_EnsureColorTarget( vkPostScene.ssaoOcclusion, vkPostScene.ssaoOcclusionTarget, "_vkSSAOOcclusion",
 			targetWidth, targetHeight, TF_NEAREST, "SSAO occlusion" )
-		|| !VK_Post_EnsureColorTarget( vkPostScene.ssaoFilter, vkPostScene.ssaoFilterTarget, "_vkSSAOOcclusionFilter",
-			targetWidth, targetHeight, TF_NEAREST, "SSAO occlusion filter" ) ) {
+		|| ( filtered && !VK_Post_EnsureColorTarget( vkPostScene.ssaoFilter, vkPostScene.ssaoFilterTarget, "_vkSSAOOcclusionFilter",
+			targetWidth, targetHeight, TF_NEAREST, "SSAO occlusion filter" ) ) ) {
 		vkPostFailReason = "the occlusion target could not be created";
 		return false;
 	}
 	VK_Post_FillSSAOBlock( block, viewDef, width, height, 3.0f, false );
+	block.methodInfo[ 3 ] = ( worldDepth == finalDepth ) ? 1.0f : 0.0f;
 	block.halfInfo[ 0 ] = (float)targetWidth;
 	block.halfInfo[ 1 ] = (float)targetHeight;
 	block.halfInfo[ 2 ] = (float)width;
 	block.halfInfo[ 3 ] = (float)height;
+	const int specScale = half ? 2 : 1;
+	const int specMethod = R_SSAOMethod();
+	const bool highSamples = idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) >= 24;
+	const bool depthRef = r_vkPostDepthTransitionReference.GetBool();
+	const VkDescriptorSet whiteDesc = VK_Post_Descriptor( globalImages->whiteImage );
+	const int pWidth = ( width + 7 ) / 8;
+	const int pHeight = ( height + 7 ) / 8;
+	bool usePyramid = r_ssaoDepthPyramid.GetBool() && specMethod != SSAO_METHOD_REFERENCE
+		&& width >= 64 && height >= 64
+		&& VK_Post_EnsureColorTarget( vkPostScene.ssaoDepthQtrPack, vkPostScene.ssaoDepthQtrPackTarget,
+			"_vkSSAODepthQtrPack", pWidth, pHeight, TF_NEAREST, "SSAO depth qtr pack" );
+	if ( usePyramid ) {
+		bool packOk = false;
+		if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoDepthQtrPackTarget, 0, depthRef,
+				false, false, false, 1.0f, NULL, NULL, true ) ) {
+			vkPostSSAOBlock_t packBlock = block;
+			packBlock.modeInfo[ 0 ] = 6.0f;
+			packBlock.halfInfo[ 0 ] = (float)pWidth;
+			packBlock.halfInfo[ 1 ] = (float)pHeight;
+			packBlock.halfInfo[ 2 ] = (float)width;
+			packBlock.halfInfo[ 3 ] = (float)height;
+			const VkDescriptorSet packSets[ 5 ] = {
+				whiteDesc, VK_Post_Descriptor( worldDepth ), whiteDesc, whiteDesc, whiteDesc
+			};
+			const int uniformOffset = VK_Exec_InteractionUniformAlloc( &packBlock, sizeof( packBlock ) );
+			const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule,
+					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 6, -1, 0, 0 );
+			packOk = VK_Post_DrawTarget( pipeline, packSets, 5, uniformOffset );
+		}
+		usePyramid = packOk;
+	}
+	const int sampleTierFlags = ( specMethod == SSAO_METHOD_HBAO || specMethod == SSAO_METHOD_GTAO )
+		? ( 128 | ( highSamples ? 256 : 0 ) ) : 0;
+	const int occlusionSpecFlags = ( r_vkSSAODeferredNormal.GetBool() ? 32 : 0 )
+		| ( usePyramid ? 64 : 0 ) | sampleTierFlags;
 	bool drawn = false;
-	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoOcclusionTarget, 0, r_vkPostDepthTransitionReference.GetBool() ) ) {
+	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoOcclusionTarget, 0, depthRef,
+			false, false, false, 1.0f, NULL, NULL, true ) ) {
 		const VkDescriptorSet sets[ 5 ] = {
-			VK_Post_Descriptor( globalImages->whiteImage ), VK_Post_Descriptor( worldDepth ),
-			VK_Post_Descriptor( finalDepth ), VK_Post_Descriptor( finalDepth ),
-			VK_Post_Descriptor( globalImages->whiteImage )
+			usePyramid ? VK_Post_Descriptor( vkPostScene.ssaoDepthQtrPack ) : whiteDesc,
+			VK_Post_Descriptor( worldDepth ),
+			VK_Post_Descriptor( finalDepth ),
+			whiteDesc,
+			whiteDesc
 		};
 		const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
-		const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule,
-				GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule,
+				GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 3, specMethod, specScale, occlusionSpecFlags );
 		drawn = VK_Post_DrawTarget( pipeline, sets, 5, uniformOffset );
 	}
 	// The separable tent: horizontally into the filter target, vertically back.
 	// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
-	for ( int axis = 0; axis < 2 && drawn && R_SSAOFiltered(); axis++ ) {
+	for ( int axis = 0; axis < 2 && drawn && filtered; axis++ ) {
 		idRenderTexture *target = axis == 0 ? vkPostScene.ssaoFilterTarget : vkPostScene.ssaoOcclusionTarget;
 		idImage *source = axis == 0 ? vkPostScene.ssaoOcclusion : vkPostScene.ssaoFilter;
 		drawn = false;
-		if ( VK_Exec_SetRenderTarget( target, 0, r_vkPostDepthTransitionReference.GetBool() ) ) {
+		if ( VK_Exec_SetRenderTarget( target, 0, depthRef,
+				false, false, false, 1.0f, NULL, NULL, true ) ) {
 			vkPostSSAOBlock_t filter = block;
 			filter.modeInfo[ 0 ] = 5.0f;
 			filter.params2[ 2 ] = axis == 0 ? 1.0f : 0.0f;
 			filter.params2[ 3 ] = axis == 0 ? 0.0f : 1.0f;
+			const VkDescriptorSet whiteDesc = VK_Post_Descriptor( globalImages->whiteImage );
 			const VkDescriptorSet sets[ 5 ] = {
-				VK_Post_Descriptor( globalImages->whiteImage ), VK_Post_Descriptor( worldDepth ),
-				VK_Post_Descriptor( finalDepth ), VK_Post_Descriptor( finalDepth ),
+				whiteDesc, whiteDesc, whiteDesc, whiteDesc,
 				VK_Post_Descriptor( source )
 			};
 			const int uniformOffset = VK_Exec_InteractionUniformAlloc( &filter, sizeof( filter ) );
-			const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule,
-					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+			const int filterSpecFlags = 1 | ( axis == 1 ? 2 : 0 );
+			const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule,
+					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 5, -1, specScale, filterSpecFlags );
 			drawn = VK_Post_DrawTarget( pipeline, sets, 5, uniformOffset );
 		}
 	}
-	if ( !VK_Exec_SetRenderTarget( sceneTarget, sceneFace ) || !drawn ) {
+	const bool restored = VK_Exec_SetRenderTarget( sceneTarget, sceneFace );
+	if ( outSceneRestored != NULL ) {
+		*outSceneRestored = restored;
+	}
+	if ( !restored || !drawn ) {
 		vkPostFailReason = "the occlusion pass failed";
 		return false;
 	}
@@ -2060,12 +2133,14 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	const bool composable = !r_vkSSAOReferenceComposition.GetBool() && color != NULL
 		&& ( color->GetOpts().format == FMT_RGBA8 || color->GetOpts().format == FMT_RGBA16F );
 	const bool multiply = composable && !debug;
-	// the world-only snapshot when the prepass took one at this size,
-	// otherwise the finished depth, like OpenGL's _currentDepth fallback
+	// the world-only snapshot when the prepass took one for this view at this
+	// size, otherwise the finished depth, like OpenGL's _currentDepth fallback
 	idImage *worldDepth = finalDepth;
 	idImage *capturedWorldDepth = vkPostScene.ssaoWorldDepthActive != NULL
 		? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth;
-	if ( vkPostScene.ssaoWorldDepthFrame == backEnd.frameCount && capturedWorldDepth != NULL
+	if ( vkPostScene.ssaoWorldDepthFrame == backEnd.frameCount
+			&& vkPostScene.ssaoWorldDepthView == viewDef
+			&& capturedWorldDepth != NULL
 			&& vkPostScene.ssaoWorldDepthWidth == width && vkPostScene.ssaoWorldDepthHeight == height ) {
 		worldDepth = capturedWorldDepth;
 	}
@@ -2081,20 +2156,29 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	}
 	vkGpuPhaseScope drawTiming(VK_Exec_ActiveCmd(),VK_GPU_PHASE_SSAO_DRAW);
 	const int blend = ( multiply ? GLS_SRCBLEND_DST_COLOR : GLS_SRCBLEND_ONE ) | GLS_DSTBLEND_ZERO;
+	const int composeSpecFlags = 4 | ( multiply ? 8 : 0 ) | ( debug ? 0 : 16 );
 	vkPostSSAOBlock_t block;
 	if ( !field ) {
 		// Classic views resolve the filtered occlusion target.
-		if ( VK_Post_DrawSSAOOcclusion( viewDef, fragModule, worldDepth, finalDepth, width, height, block ) ) {
+		bool sceneRestored = true;
+		if ( VK_Post_DrawSSAOOcclusion( viewDef, fragModule, worldDepth, finalDepth, width, height, block, &sceneRestored ) ) {
 			block.modeInfo[ 0 ] = 4.0f;
 			block.modeInfo[ 2 ] = multiply ? 1.0f : 0.0f;
+			const int specScale = R_SSAOHalfResolution() ? 2 : 1;
+			const VkDescriptorSet whiteDesc = VK_Post_Descriptor( globalImages->whiteImage );
 			const VkDescriptorSet sets[ 5 ] = {
-				VK_Post_Descriptor( scene ), VK_Post_Descriptor( worldDepth ),
-				VK_Post_Descriptor( finalDepth ), VK_Post_Descriptor( finalDepth ),
+				VK_Post_Descriptor( scene ),
+				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( worldDepth ),
+				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( finalDepth ),
+				whiteDesc,
 				VK_Post_Descriptor( vkPostScene.ssaoOcclusion )
 			};
 			const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
-			const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule, blend );
+			const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule, blend, 4, -1, specScale, composeSpecFlags );
 			return VK_Post_DrawSceneRect( viewDef, pipeline, sets, 5, uniformOffset );
+		}
+		if ( !sceneRestored ) {
+			return false;
 		}
 		static bool loggedUnfiltered = false;
 		if ( !loggedUnfiltered ) {
@@ -2106,13 +2190,20 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	// an occlusion target a classic view takes the unfiltered single pass.
 	VK_Post_FillSSAOBlock( block, viewDef, width, height, field ? 2.0f : 0.0f, field && vkPostScene.ssaoFieldFlip );
 	block.modeInfo[ 2 ] = multiply ? 1.0f : 0.0f;
+	block.methodInfo[ 3 ] = ( worldDepth == finalDepth ) ? 1.0f : 0.0f;
 
+	const VkDescriptorSet whiteDesc = VK_Post_Descriptor( globalImages->whiteImage );
 	const VkDescriptorSet sets[ 5 ] = {
-		VK_Post_Descriptor( scene ), VK_Post_Descriptor( worldDepth ), VK_Post_Descriptor( finalDepth ),
-		VK_Post_Descriptor( finalDepth ), VK_Post_Descriptor( field ? vkPostScene.ssaoField : globalImages->whiteImage )
+		VK_Post_Descriptor( scene ),
+		field ? whiteDesc : VK_Post_Descriptor( worldDepth ),
+		field ? whiteDesc : VK_Post_Descriptor( finalDepth ),
+		whiteDesc,
+		VK_Post_Descriptor( field ? vkPostScene.ssaoField : globalImages->whiteImage )
 	};
 	const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
-	const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule, blend );
+	const VkPipeline pipeline = field
+		? VK_Post_SSAOSpecializedPipeline( fragModule, blend, 2, -1, 0, composeSpecFlags )
+		: VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule, blend );
 	return VK_Post_DrawSceneRect( viewDef, pipeline, sets, 5, uniformOffset );
 }
 
@@ -2137,6 +2228,7 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	const int width = VK_Post_ViewWidth( viewDef );
 	const int height = VK_Post_ViewHeight( viewDef );
 	if ( vkPostScene.ssaoClassicDepthFrame != backEnd.frameCount || vkPostScene.ssaoWorldDepthFrame != backEnd.frameCount
+			|| vkPostScene.ssaoWorldDepthView != viewDef
 			|| vkPostScene.ssaoWorldDepthWidth != width || vkPostScene.ssaoWorldDepthHeight != height
 			|| width <= 0 || height <= 0 || !VK_Post_EnsureModules() || !VK_Post_ProjectionUsable( viewDef ) ) {
 		return false;
@@ -2149,8 +2241,10 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	idRenderTexture *sceneTarget = VK_Exec_ActiveRenderTexture();
 	const int sceneFace = VK_Exec_ActiveCubeFace();
 	const bool sceneLowerOrigin = VK_Exec_ActiveLowerOrigin();
+	const int fbWidth = VK_Exec_ActiveFramebufferWidth();
+	const int fbHeight = VK_Exec_ActiveFramebufferHeight();
 	if ( !VK_Post_EnsureColorTarget( vkPostScene.ssaoField, vkPostScene.ssaoFieldTarget, "_vkSSAOField",
-			VK_Exec_ActiveFramebufferWidth(), VK_Exec_ActiveFramebufferHeight(), TF_NEAREST, "SSAO field" ) ) {
+			fbWidth, fbHeight, TF_NEAREST, "SSAO field" ) ) {
 		return false;
 	}
 	// The field filters the same occlusion target the classic resolve does.
@@ -2160,8 +2254,14 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	if ( !VK_Post_DrawSSAOOcclusion( viewDef, fragModule, worldDepth, depth, width, height, block ) ) {
 		return false;
 	}
+	const bool fullTarget = viewDef->viewport.x1 == 0 && viewDef->viewport.y1 == 0
+		&& width == fbWidth && height == fbHeight
+		&& viewDef->scissor.x1 <= 0 && viewDef->scissor.y1 <= 0
+		&& viewDef->scissor.x2 >= width - 1 && viewDef->scissor.y2 >= height - 1;
+	static const float clearField[ 4 ] = { 1.0f, 1.0f, 0.0f, 1.0f };
 	bool drawn = false, fieldLowerOrigin = false;
-	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoFieldTarget, 0, r_vkPostDepthTransitionReference.GetBool() ) ) {
+	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoFieldTarget, 0, r_vkPostDepthTransitionReference.GetBool(),
+			false, !fullTarget, false, 1.0f, fullTarget ? NULL : clearField, NULL, fullTarget ) ) {
 		fieldLowerOrigin = VK_Exec_ActiveLowerOrigin();
 		block.modeInfo[ 0 ] = 1.0f;
 		const VkDescriptorSet sets[ 5 ] = {
@@ -2170,8 +2270,9 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 			VK_Post_Descriptor( vkPostScene.ssaoOcclusion )
 		};
 		const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
-		const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SSAO, vkPost.fullscreenVert, fragModule,
-				GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		const int specScale = R_SSAOHalfResolution() ? 2 : 1;
+		const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule,
+				GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 1, -1, specScale, 0 );
 		drawn = VK_Post_DrawSceneRect( viewDef, pipeline, sets, 5, uniformOffset );
 	}
 	if ( !VK_Exec_SetRenderTarget( sceneTarget, sceneFace ) || !drawn ) {

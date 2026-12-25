@@ -472,6 +472,8 @@ idCVar r_ssaoMethod( "r_ssaoMethod", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_IN
 	SSAO_METHOD_SSAO, SSAO_METHOD_COUNT - 1, idCmdSystem::ArgCompletion_Integer<SSAO_METHOD_SSAO, SSAO_METHOD_COUNT - 1> );
 idCVar r_ssaoMultiBounceAlbedo( "r_ssaoMultiBounceAlbedo", "0.3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT,
 	"GTAO: the grey albedo classic surfaces bounce the light their occluders trap with (native PBR uses its own albedo); 0 turns multi-bounce off", 0.0f, 1.0f );
+idCVar r_ssaoDepthPyramid( "r_ssaoDepthPyramid", "1", CVAR_RENDERER | CVAR_BOOL,
+	"use a packed quarter-res linear-depth pyramid for distant SSAO/HBAO/GTAO taps" );
 
 int R_SSAOMethod() {
 	return idMath::ClampInt( SSAO_METHOD_SSAO, SSAO_METHOD_COUNT - 1, r_ssaoMethod.GetInteger() );

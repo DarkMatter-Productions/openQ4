@@ -338,7 +338,7 @@ static const int VK_MAX_PROGRAM_PIPELINES = 512;
 static const int VK_MAX_BLEND_LIGHT_PIPELINES = 32;
 static const int VK_MAX_SPECIAL_PIPELINES = 128;
 static const int VK_MAX_TEMPORAL_RESOLVE_PIPELINES = 8;
-static const int VK_MAX_POST_PIPELINES = 128;
+static const int VK_MAX_POST_PIPELINES = 256;
 static const int VK_MAX_DESCRIPTOR_SETS = VK_MAX_IMAGES;
 // rvspecial_depth.fs linearizes the Raven controller's depth texture with
 // this historical near-plane convention.  The Vulkan path samples raw depth,
@@ -399,12 +399,13 @@ typedef struct vkGuiPipeline_s {
 
 // full-screen post passes and the extra geometry passes (vk_PostProcess.cpp,
 // vk_SceneEffects.cpp, vk_DebugTools.cpp), keyed by pass kind, blend state,
-// vertex layout, VK_EXTRA_PIPELINE_* flags and target
+// vertex layout, VK_EXTRA_PIPELINE_* flags, optional specialization constants and target
 typedef struct vkPostPipeline_s {
 	int				kind;
 	int				stateBits;
 	int				vertexLayout;
 	int				flags;
+	vkPostSpecInfo_t spec;
 	vkPipelineTarget_t target;
 	VkPipeline		pipeline;
 } vkPostPipeline_t;
@@ -2524,7 +2525,8 @@ static VkPipeline VK_Exec_CreatePipeline( VkShaderModule vertModule, VkShaderMod
 		VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 		bool alphaToCoverage = false,
 		VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL,
-		VkPipelineCache overrideCache = VK_NULL_HANDLE ) {
+		VkPipelineCache overrideCache = VK_NULL_HANDLE,
+		const vkPostSpecInfo_t *fragSpec = NULL ) {
 	const uint32_t colorCount = depthOnly ? 0 : target.colorCount;
 	VkPipelineShaderStageCreateInfo stages[ 2 ];
 	memset( stages, 0, sizeof( stages ) );
@@ -2536,10 +2538,31 @@ static VkPipeline VK_Exec_CreatePipeline( VkShaderModule vertModule, VkShaderMod
 	stages[ 1 ].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 	stages[ 1 ].module = fragModule;
 	stages[ 1 ].pName = "main";
+	// constant_id 15 is lowerOrigin; optional fragSpec constants occupy constant_id 0..3.
+	VkSpecializationMapEntry specEntries[ 5 ];
+	int32_t specData[ 5 ];
+	uint32_t specEntryCount = 0;
+	if ( fragSpec != NULL && fragSpec->count > 0 ) {
+		const int extraCount = idMath::ClampInt( 0, 4, fragSpec->count );
+		for ( int i = 0; i < extraCount; ++i ) {
+			specEntries[ specEntryCount ].constantID = (uint32_t)i;
+			specEntries[ specEntryCount ].offset = specEntryCount * (uint32_t)sizeof( int32_t );
+			specEntries[ specEntryCount ].size = sizeof( int32_t );
+			specData[ specEntryCount ] = fragSpec->values[ i ];
+			specEntryCount++;
+		}
+	}
 	const VkBool32 lowerOrigin = target.lowerOrigin ? VK_TRUE : VK_FALSE;
-	const VkSpecializationMapEntry originEntry = { 15, 0, sizeof( lowerOrigin ) };
-	const VkSpecializationInfo originInfo = { 1, &originEntry, sizeof( lowerOrigin ), &lowerOrigin };
-	stages[ 1 ].pSpecializationInfo = &originInfo;
+	specEntries[ specEntryCount ].constantID = 15;
+	specEntries[ specEntryCount ].offset = specEntryCount * (uint32_t)sizeof( int32_t );
+	specEntries[ specEntryCount ].size = sizeof( VkBool32 );
+	static_assert( sizeof( VkBool32 ) == sizeof( int32_t ), "VkBool32 must match int32_t specialization slot" );
+	memcpy( &specData[ specEntryCount ], &lowerOrigin, sizeof( lowerOrigin ) );
+	specEntryCount++;
+	const VkSpecializationInfo specInfo = {
+		specEntryCount, specEntries, specEntryCount * sizeof( int32_t ), specData
+	};
+	stages[ 1 ].pSpecializationInfo = &specInfo;
 
 	VkPipelineInputAssemblyStateCreateInfo inputAssembly;
 	memset( &inputAssembly, 0, sizeof( inputAssembly ) );
@@ -8336,7 +8359,7 @@ static void VK_Exec_TransitionActiveTargetToAttachments( void ) {
 
 bool VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace, bool samplePreviousDepth,
 		bool deferBeginScope, bool clearColor, bool clearDepth, float depthValue,
-		const float *colorValue, bool *outConsumedClear ) {
+		const float *colorValue, bool *outConsumedClear, bool discardColor ) {
 	if ( outConsumedClear != NULL ) {
 		*outConsumedClear = false;
 	}
@@ -8365,11 +8388,12 @@ bool VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace, bool
 		attachments.samples = VK_SAMPLE_COUNT_1_BIT;
 	}
 	const auto applyClearOverride = [&]() {
-		if ( !clearColor && !clearDepth ) {
+		if ( !clearColor && !clearDepth && !discardColor ) {
 			return;
 		}
 		vkExec.hasPendingLoadOverride = true;
-		vkExec.pendingColorLoadOp = clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+		vkExec.pendingColorLoadOp = clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR
+			: ( discardColor ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD );
 		vkExec.pendingDepthLoadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 		if ( clearColor && colorValue != NULL ) {
 			memcpy( vkExec.pendingClearColor, colorValue, sizeof( vkExec.pendingClearColor ) );
@@ -8381,7 +8405,7 @@ bool VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace, bool
 			vkExec.currentDepthClean = false;
 		}
 		if ( outConsumedClear != NULL ) {
-			*outConsumedClear = true;
+			*outConsumedClear = clearColor || clearDepth;
 		}
 	};
 	// A target object can gain attachments or have its images reallocated
@@ -14357,16 +14381,37 @@ layout: single-sampler sets 0-5, the dynamic uniform slice on set 6 and the
 (vkExtraVertexLayout_t), VK_EXTRA_PIPELINE_* flags and current target.
 ====================
 */
-VkPipeline VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
-		VkShaderModule fragModule, int stateBits, int vertexLayout, int flags ) {
+static bool VK_Exec_PostSpecMatch( const vkPostSpecInfo_t &a, const vkPostSpecInfo_t &b ) {
+	if ( a.count != b.count ) {
+		return false;
+	}
+	for ( int i = 0; i < a.count; ++i ) {
+		if ( a.values[ i ] != b.values[ i ] ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static VkPipeline VK_Exec_ExtraPipelineInternal( int kind, VkShaderModule vertModule,
+		VkShaderModule fragModule, int stateBits, int vertexLayout, int flags,
+		const vkPostSpecInfo_t *fragSpec ) {
 	if ( vertModule == VK_NULL_HANDLE || fragModule == VK_NULL_HANDLE ) {
 		return VK_NULL_HANDLE;
+	}
+	vkPostSpecInfo_t normSpec = {};
+	if ( fragSpec != NULL && fragSpec->count > 0 ) {
+		normSpec.count = idMath::ClampInt( 0, 4, fragSpec->count );
+		for ( int i = 0; i < normSpec.count; ++i ) {
+			normSpec.values[ i ] = fragSpec->values[ i ];
+		}
 	}
 	const vkPipelineTarget_t target = VK_Exec_CurrentPipelineTarget();
 	for ( int i = 0; i < vkExec.numPostPipelines; ++i ) {
 		const vkPostPipeline_t &entry = vkExec.postPipelines[i];
 		if ( entry.kind == kind && entry.stateBits == stateBits
 				&& entry.vertexLayout == vertexLayout && entry.flags == flags
+				&& VK_Exec_PostSpecMatch( entry.spec, normSpec )
 				&& VK_Exec_PipelineTargetsMatch( entry.target, target ) ) {
 			return entry.pipeline;
 		}
@@ -14475,7 +14520,8 @@ VkPipeline VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
 	const VkPipeline pipeline = VK_Exec_CreatePipeline( vertModule, fragModule,
 		&vertexInput, stateBits, pipelineLayout,
 		false, ( flags & VK_EXTRA_PIPELINE_COLOR_OFF ) != 0, target, false,
-		topology, ( flags & VK_EXTRA_PIPELINE_ALPHA_TO_COVERAGE ) != 0 );
+		topology, ( flags & VK_EXTRA_PIPELINE_ALPHA_TO_COVERAGE ) != 0,
+		VK_POLYGON_MODE_FILL, VK_NULL_HANDLE, normSpec.count > 0 ? &normSpec : NULL );
 	if ( pipeline == VK_NULL_HANDLE ) {
 		return VK_NULL_HANDLE;
 	}
@@ -14484,17 +14530,30 @@ VkPipeline VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
 	entry.stateBits = stateBits;
 	entry.vertexLayout = vertexLayout;
 	entry.flags = flags;
+	entry.spec = normSpec;
 	entry.target = target;
 	entry.pipeline = pipeline;
 	return pipeline;
+}
+
+VkPipeline VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
+		VkShaderModule fragModule, int stateBits, int vertexLayout, int flags ) {
+	return VK_Exec_ExtraPipelineInternal( kind, vertModule, fragModule, stateBits,
+		vertexLayout, flags, NULL );
 }
 
 // full-screen passes: no vertex input, the vertex shader emits one covering
 // triangle
 VkPipeline VK_Exec_PostPipeline( int kind, VkShaderModule vertModule,
 		VkShaderModule fragModule, int stateBits ) {
-	return VK_Exec_ExtraPipeline( kind, vertModule, fragModule, stateBits,
-		VK_EXTRA_VERTEX_NONE, 0 );
+	return VK_Exec_ExtraPipelineInternal( kind, vertModule, fragModule, stateBits,
+		VK_EXTRA_VERTEX_NONE, 0, NULL );
+}
+
+VkPipeline VK_Exec_PostPipelineSpecialized( int kind, VkShaderModule vertModule,
+		VkShaderModule fragModule, int stateBits, const vkPostSpecInfo_t &spec ) {
+	return VK_Exec_ExtraPipelineInternal( kind, vertModule, fragModule, stateBits,
+		VK_EXTRA_VERTEX_NONE, 0, &spec );
 }
 
 VkPipelineLayout VK_Exec_PostCompositePipelineLayout( void ) {
