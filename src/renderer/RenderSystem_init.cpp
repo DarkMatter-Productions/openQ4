@@ -7458,6 +7458,14 @@ void idRenderSystemLocal::Clear( void ) {
 	postProcessSMAAQuality.Set( 0.0f, 0.10f, 8.0f, 2.0f );
 	deltaTime = 0.0f;
 	lastRenderTimeMsec = 0;
+	lastDeltaTimeFrame = -1;
+	activeViewSlot = 0;
+	uiViewportOverride[0] = uiViewportOverride[1] = uiViewportOverride[2] = uiViewportOverride[3] = 0;
+	uiViewportOverrideActive = false;
+	scenePresentViewport[0] = scenePresentViewport[1] = scenePresentViewport[2] = scenePresentViewport[3] = 0;
+	scenePresentViewportActive = false;
+	splitscreenActive = false;
+	splitscreenSeatCount = 1;
 	viewportOffset[0] = 0;
 	viewportOffset[1] = 0;
 	tiledViewport[0] = 0;
@@ -7564,6 +7572,14 @@ void idRenderSystemLocal::Init( void ) {
 	ambientLightVector[3] = 1.0f;
 	deltaTime = 0.0f;
 	lastRenderTimeMsec = 0;
+	lastDeltaTimeFrame = -1;
+	activeViewSlot = 0;
+	uiViewportOverride[0] = uiViewportOverride[1] = uiViewportOverride[2] = uiViewportOverride[3] = 0;
+	uiViewportOverrideActive = false;
+	scenePresentViewport[0] = scenePresentViewport[1] = scenePresentViewport[2] = scenePresentViewport[3] = 0;
+	scenePresentViewportActive = false;
+	splitscreenActive = false;
+	splitscreenSeatCount = 1;
 
 	memset( &backEnd, 0, sizeof( backEnd ) );
 

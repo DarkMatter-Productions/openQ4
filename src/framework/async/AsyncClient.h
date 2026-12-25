@@ -111,6 +111,9 @@ public:
 	// connection must deliver a fresh packet within net_resumeProbe ms.
 	void				ApplicationResumed( int suspendedMs );
 	int					GetLocalClientNum( void ) const;
+	int					GetLocalSeatClients( int outClients[4] ) const;
+	bool				IsLocalSeatClient( int slot ) const;
+	bool				UpdateSeatUserInfoKey( int seatIndex, const char *key, const char *value );
 	const netadr_t&		GetServerAddress( void ) const { return serverAddress; }
 	int					GetPrediction( void ) const;
 	int					GetTimeSinceLastPacket( void ) const;
@@ -132,6 +135,7 @@ public:
 
 	void				RunFrame( bool allowBlocking = true );
 	void				SendReliableGameMessage( const idBitMsg &msg );
+	void				SendReliableGameMessageForClient( int targetClientNum, const idBitMsg &msg );
 	bool				SendVoiceMessage( const idBitMsg &msg );
 
 	void				SendVersionCheck( bool fromMenu = false );
@@ -153,6 +157,8 @@ private:
 	int					clientId;					// client identification
 	int					clientDataChecksum;			// checksum of the data used by the client
 	int					clientNum;					// client number on server
+	int					localSeatClients[4];		// openQ4 MP-25: client slots owned by local seats 0..3
+	int					numLocalSeats;				// openQ4 MP-25: active local seat count (1..4)
 	clientState_t		clientState;				// client state
 	int					clientPrediction;			// how far the client predicts ahead
 	int					clientPredictTime;			// prediction time used to send user commands
@@ -234,6 +240,9 @@ private:
 	void				ClearPendingPackets( void );
 	void				DuplicateUsercmds( int frame, int time );
 	void				SendUserInfoToServer( void );
+	void				SendSeatUserInfoToServer( int seatIndex, const idDict &info );
+	void				SendGuestUserInfosToServer( void );
+	void				ApplyLocalSeatsToGame( void );
 	void				SendEmptyToServer( bool force = false, bool mapLoad = false );
 	void				SendPingResponseToServer( int time );
 	void				SendUsercmdsToServer( void );

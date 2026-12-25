@@ -6957,7 +6957,10 @@ void idEntity::ClientSendRequestEvent( int eventId, const idBitMsg *msg ) const 
 		outMsg.WriteBits( 0, idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
 	}
 
-	networkSystem->ClientSendReliableMessage( outMsg );
+	const int routeClient = ( entityNumber >= 0 && entityNumber < MAX_CLIENTS )
+		? entityNumber
+		: gameLocal.ActiveViewClientNum();
+	networkSystem->ClientSendReliableMessageForClient( routeClient, outMsg );
 }
 
 /*

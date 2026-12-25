@@ -78,6 +78,7 @@ private:
 	// showing the hit that just landed rather than freezing on stale numbers.
 	static const int		MAX_NUMBERS = 32;
 	static const int		MAX_NUMBER_TEXT = 8;
+	static const int		MAX_SEATS = 4;
 
 	typedef struct damageNumber_s {
 		int					startTime;
@@ -89,8 +90,8 @@ private:
 
 	void					ColorForHit( int damage, int weapon, idVec4 &color );
 
-	damageNumber_t			numbers[ MAX_NUMBERS ];
-	int						nextNumber;
+	damageNumber_t			numbers[ MAX_SEATS ][ MAX_NUMBERS ];
+	int						nextNumber[ MAX_SEATS ];
 	// private stream: gameLocal.random drives client side prediction and must
 	// not be perturbed by a cosmetic effect
 	idRandom				random;

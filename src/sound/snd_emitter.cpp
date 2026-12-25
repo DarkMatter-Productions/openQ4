@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "snd_local.h"
+#include "MultiListener.h"
 #include "SoundDialogue.h"
 #include "SoundRadioFilter.h"
 #include "../framework/declLipSync.h"
@@ -900,21 +901,70 @@ void idSoundChannel::UpdateVolume( int currentTime )
 		return;
 	}
 
-	bool emitterIsListener = ( emitter->emitterId == soundWorld->listener.id );
+	const bool global = ( parms.soundShaderFlags & SSF_GLOBAL ) != 0;
+	const bool isPrivate = ( parms.soundShaderFlags & SSF_PRIVATE_SOUND ) != 0;
+	const bool isAntiPrivate = ( parms.soundShaderFlags & SSF_ANTI_PRIVATE_SOUND ) != 0;
+	bool emitterIsListener = false;
+	float multiListenerDirectMeters = emitter->directDistance;
+	chosenListenerIndex = 0;
+	listenerCentered = false;
 
-	// if it is a private sound, set the volume to zero unless we match the listener.id
-	if( parms.soundShaderFlags & SSF_PRIVATE_SOUND )
+	if( soundWorld->numListeners > 1 )
 	{
-		if( !emitterIsListener )
+		openq4::SoundListenerSample samples[openq4::MAX_SOUND_LISTENERS];
+		const int count = Min( soundWorld->numListeners, openq4::MAX_SOUND_LISTENERS );
+		for( int i = 0; i < count; ++i )
+		{
+			const idSoundWorldLocal::splitListener_t& sl = soundWorld->listeners[i];
+			samples[i].pos[0] = sl.state.pos.x;
+			samples[i].pos[1] = sl.state.pos.y;
+			samples[i].pos[2] = sl.state.pos.z;
+			for( int r = 0; r < 3; ++r )
+			{
+				samples[i].axis[r][0] = sl.state.axis[r].x;
+				samples[i].axis[r][1] = sl.state.axis[r].y;
+				samples[i].axis[r][2] = sl.state.axis[r].z;
+			}
+			samples[i].id = sl.state.id;
+			samples[i].area = sl.state.area;
+			samples[i].seatIndex = sl.seatIndex;
+			samples[i].valid = ( sl.state.area != -1 );
+		}
+		const float emitPos[3] = { emitter->origin.x, emitter->origin.y, emitter->origin.z };
+		const openq4::MultiListenerResult res = openq4::ResolveMultiListenerEuclidean(
+			samples, count, emitPos, emitter->emitterId, isPrivate, isAntiPrivate, global );
+		if( !res.audible )
 		{
 			return;
 		}
+		chosenListenerIndex = res.chosenIndex;
+		// Own emitter sounds without anti-private play centered for the owning local seat.
+		const bool matchesChosenOwner = ( !isAntiPrivate && emitter->emitterId != 0
+			&& chosenListenerIndex >= 0 && chosenListenerIndex < count
+			&& soundWorld->listeners[chosenListenerIndex].state.id == emitter->emitterId );
+		emitterIsListener = !res.spatialize || matchesChosenOwner;
+		listenerCentered = emitterIsListener;
+		multiListenerDirectMeters = res.effectiveDistance * DOOM_TO_METERS;
 	}
-	if( parms.soundShaderFlags & SSF_ANTI_PRIVATE_SOUND )
+	else
 	{
-		if( emitterIsListener )
+		emitterIsListener = ( emitter->emitterId == soundWorld->listener.id );
+		listenerCentered = emitterIsListener;
+
+		// if it is a private sound, set the volume to zero unless we match the listener.id
+		if( isPrivate )
 		{
-			return;
+			if( !emitterIsListener )
+			{
+				return;
+			}
+		}
+		if( isAntiPrivate )
+		{
+			if( emitterIsListener )
+			{
+				return;
+			}
 		}
 	}
 
@@ -937,13 +987,13 @@ void idSoundChannel::UpdateVolume( int currentTime )
 		volumeScale *= soundWorld->soundClassFade[parms.soundClass].GetVolume( currentTime );
 	}
 
-	bool global = ( parms.soundShaderFlags & SSF_GLOBAL ) != 0;
-
 	// attenuation
 	if( !global && !emitterIsListener )
 	{
 		const bool noOcclusion = ( parms.soundShaderFlags & SSF_NO_OCCLUSION ) != 0 || !s_useOcclusion.GetBool();
-		const float distance = noOcclusion ? emitter->directDistance : emitter->spatializedDistance;
+		const float distance = ( soundWorld->numListeners > 1 && chosenListenerIndex != emitter->chosenListenerIndex )
+			? multiListenerDirectMeters
+			: ( noOcclusion ? emitter->directDistance : emitter->spatializedDistance );
 		SoundWorldApplyDistanceFalloff( volumeScale, distance, parms.minDistance, parms.maxDistance );
 
 		// OpenQ4 keeps the SDK's SSF_IS_VO name for bit 13; retail uses the same bit to bypass
@@ -1057,7 +1107,12 @@ void idSoundChannel::UpdateHardware( float volumeAdd, int currentTime )
 
 	bool global = ( parms.soundShaderFlags & SSF_GLOBAL ) != 0;
 	bool omni = ( parms.soundShaderFlags & SSF_OMNIDIRECTIONAL ) != 0;
-	bool emitterIsListener = ( emitter->emitterId == soundWorld->listener.id );
+	const bool multiListener = ( soundWorld->numListeners > 1 );
+	const int activeIdx = ( multiListener && chosenListenerIndex >= 0 && chosenListenerIndex < soundWorld->numListeners )
+		? chosenListenerIndex : 0;
+	const listener_t& activeListener = multiListener ? soundWorld->listeners[activeIdx].state : soundWorld->listener;
+	const bool activeUnderwater = multiListener ? soundWorld->listeners[activeIdx].underwater : soundWorld->underwaterActive;
+	bool emitterIsListener = multiListener ? listenerCentered : ( emitter->emitterId == soundWorld->listener.id );
 
 	int startOffset = 0;
 	bool issueStart = false;
@@ -1087,8 +1142,10 @@ void idSoundChannel::UpdateHardware( float volumeAdd, int currentTime )
 	}
 	else
 	{
-		const idMat3& listenerAxis = soundWorld->listener.axis;
-		const idVec3 delta = emitter->spatializedOrigin - soundWorld->listener.pos;
+		const idMat3& listenerAxis = activeListener.axis;
+		const idVec3& srcOrigin = ( !multiListener || activeIdx == emitter->chosenListenerIndex )
+			? emitter->spatializedOrigin : emitter->origin;
+		const idVec3 delta = srcOrigin - activeListener.pos;
 		hardwareVoice->SetPosition( idVec3( delta * listenerAxis[0], delta * listenerAxis[1], delta * listenerAxis[2] ) );
 		if( ( parms.soundShaderFlags & SSF_USEDOPPLER ) != 0 )
 		{
@@ -1122,7 +1179,7 @@ void idSoundChannel::UpdateHardware( float volumeAdd, int currentTime )
 	// audio read as a large hall. Suppress only liquid-related wet sends; ordinary portal
 	// occlusion, room acoustics, global announcements, UI and music retain their authored mix.
 	const bool liquidAcoustics = !global &&
-		( soundWorld->underwaterActive ||
+		( activeUnderwater ||
 		  ( emitter->crossesLiquidBoundary && ( parms.soundShaderFlags & SSF_NO_OCCLUSION ) == 0 ) );
 	hardwareVoice->SetWetLevel( wetLevel * ( liquidAcoustics ? 0.125f : 1.0f ) );
 	hardwareVoice->SetDryLevel( dryLevel );
@@ -1416,7 +1473,64 @@ void idSoundEmitterLocal::Update( int currentTime )
 		return;
 	}
 
-	directDistance = ( soundWorld->listener.pos - origin ).LengthFast() * DOOM_TO_METERS;
+	const bool multiListener = ( soundWorld->numListeners > 1 );
+	chosenListenerIndex = 0;
+	bool anyValidListener = ( soundWorld->listener.area != -1 );
+	bool emitterMatchesAnyListener = ( emitterId == soundWorld->listener.id );
+	if( multiListener )
+	{
+		anyValidListener = false;
+		emitterMatchesAnyListener = false;
+		float bestDistSqr = 1.0e30f;
+		int bestIdx = -1;
+		for( int i = 0; i < soundWorld->numListeners && i < openq4::MAX_SOUND_LISTENERS; ++i )
+		{
+			const listener_t& cand = soundWorld->listeners[i].state;
+			if( cand.area == -1 )
+			{
+				continue;
+			}
+			anyValidListener = true;
+			if( emitterId != 0 && cand.id == emitterId )
+			{
+				emitterMatchesAnyListener = true;
+				// Prefer non-owning listeners for spatialized/anti-private portal trace
+				// so sibling seats hear occluded 3rd-person sounds cleanly.
+				continue;
+			}
+			const float distSqr = ( cand.pos - origin ).LengthSqr();
+			if( bestIdx < 0 || distSqr < bestDistSqr )
+			{
+				bestDistSqr = distSqr;
+				bestIdx = i;
+			}
+		}
+		if( bestIdx >= 0 )
+		{
+			chosenListenerIndex = bestIdx;
+		}
+		else
+		{
+			// Only the owning listener is valid (or all invalid); select first valid.
+			for( int i = 0; i < soundWorld->numListeners && i < openq4::MAX_SOUND_LISTENERS; ++i )
+			{
+				if( soundWorld->listeners[i].state.area != -1 )
+				{
+					chosenListenerIndex = i;
+					break;
+				}
+			}
+		}
+	}
+
+	const listener_t& primaryListener = multiListener
+		? soundWorld->listeners[chosenListenerIndex].state
+		: soundWorld->listener;
+	const bool primaryUnderwater = multiListener
+		? soundWorld->listeners[chosenListenerIndex].underwater
+		: soundWorld->underwaterActive;
+
+	directDistance = ( primaryListener.pos - origin ).LengthFast() * DOOM_TO_METERS;
 
 	spatializedDistance = directDistance;
 	spatializedOrigin = origin;
@@ -1433,9 +1547,9 @@ void idSoundEmitterLocal::Update( int currentTime )
 	{
 		return;
 	}
-	if( soundWorld->listener.area == -1 )
+	if( !anyValidListener )
 	{
-		// listener is outside the world
+		// all listeners are outside the world
 		return;
 	}
 	if( soundSystemLocal.muted || soundWorld != soundSystemLocal.currentSoundWorld )
@@ -1449,11 +1563,15 @@ void idSoundEmitterLocal::Update( int currentTime )
 	// EAX occlusion follows the blocking portals between emitter and listener.
 	bool globalOcclusion = false;
 	float occlusionDistance = 0.0f;
-	if( emitterId != soundWorld->listener.id )
+	if( !emitterMatchesAnyListener || multiListener )
 	{
 		for( int i = 0; i < channels.Num(); i++ )
 		{
 			idSoundChannel* chan = channels[i];
+			if( emitterMatchesAnyListener && ( chan->parms.soundShaderFlags & SSF_PRIVATE_SOUND ) != 0 )
+			{
+				continue;
+			}
 			const bool occludes = ( chan->parms.soundShaderFlags & SSF_NO_OCCLUSION ) == 0;
 			if( occludes && occlusionDistance < chan->parms.maxDistance )
 			{
@@ -1472,10 +1590,10 @@ void idSoundEmitterLocal::Update( int currentTime )
 			}
 		}
 	}
-	if( maxDistanceValid && directDistance >= maxDistance )
+	if( !emitterMatchesAnyListener && maxDistanceValid && directDistance >= maxDistance )
 	{
-		// Too far away to hear any positional channel. maxDistance only counts those, and
-		// a global channel on the same emitter plays at any distance, so it still updates.
+		// Too far away from the nearest valid listener to hear any positional channel.
+		// A global channel on the same emitter plays at any distance, so it still updates.
 		for( int j = 0; j < channels.Num(); j++ )
 		{
 			if( ( channels[j]->parms.soundShaderFlags & SSF_GLOBAL ) != 0 )
@@ -1544,11 +1662,11 @@ void idSoundEmitterLocal::Update( int currentTime )
 			if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )
 			{
 				if( soundInArea >= 0 && soundInArea < numAreas &&
-					soundWorld->listener.area >= 0 && soundWorld->listener.area < numAreas &&
-					soundInArea != soundWorld->listener.area )
+					primaryListener.area >= 0 && primaryListener.area < numAreas &&
+					soundInArea != primaryListener.area )
 				{
 					spatializedDistance = Max( maxDistance, occlusionDistance ) * METERS_TO_DOOM;
-					soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this );
+					soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this, &primaryListener );
 					spatializedDistance *= DOOM_TO_METERS;
 					if( !useOcclusion )
 					{
@@ -1579,7 +1697,7 @@ void idSoundEmitterLocal::Update( int currentTime )
 					cachedLiquidSubmerged = emitterSubmerged;
 					cachedLiquidValid = true;
 				}
-				crossesLiquidBoundary = ( emitterSubmerged != soundWorld->underwaterActive );
+				crossesLiquidBoundary = ( emitterSubmerged != primaryUnderwater );
 			}
 			else
 			{

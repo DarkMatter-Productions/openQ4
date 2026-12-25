@@ -298,7 +298,8 @@ int VK_Exec_InteractionUniformAlloc( const void *data, int bytes );
 static bool VK_TemporalPresentation_DrawPendingSceneSpatial(
 	const viewDef_t *viewDef, idImage *sceneImage, vkImageEntry_t *sceneEntry,
 	idImage *depthImage, vkImageEntry_t *depthEntry,
-	const VkViewport *outputViewport = NULL );
+	const VkViewport *outputViewport = NULL,
+	const int *presentViewport = NULL );
 struct vkSceneScaleState_s;
 static bool VK_WindowView_Begin( const viewDef_t *viewDef, struct vkSceneScaleState_s &state );
 static void VK_WindowView_End( struct vkSceneScaleState_s &state );
@@ -934,9 +935,9 @@ typedef struct vkGuiExecutor_s {
 	unsigned int		temporalHistoryGenerationSeen;
 	int				temporalCaptureInvalidatedFrame;
 	int				temporalSceneCompositeInvalidatedFrame;
-	// the game's history ping-pong: two images, or two per eye in VR (VR-05)
-	idRenderTexture *	temporalHistoryTargets[ 4 ];
-	unsigned long long temporalHistoryStorageGenerations[ 4 ];
+	// the game's history ping-pong: two images per slot, up to 8 slots (VR-05 / MP-25)
+	idRenderTexture *	temporalHistoryTargets[ 16 ];
+	unsigned long long temporalHistoryStorageGenerations[ 16 ];
 	const viewDef_t *	pendingSpecialEffectsView;
 	int					pendingSpecialEffectsMask;
 	specialEffectsState_t pendingSpecialEffects;
@@ -981,7 +982,7 @@ typedef struct vkGuiExecutor_s {
 } vkGuiExecutor_t;
 
 static vkGuiExecutor_t vkExec;
-// VR-05: the waiting eye's direct temporal history (VK_TemporalPresentation_SelectDirectHistorySlot)
+// VR-05 / MP-25: per-slot direct temporal history (VK_TemporalPresentation_SelectDirectHistorySlot)
 typedef struct vkDirectHistorySlot_s {
 	idImage *			images[ 2 ];
 	idRenderTexture *	renderTextures[ 2 ];
@@ -995,7 +996,8 @@ typedef struct vkDirectHistorySlot_s {
 	bool				valid;
 	bool				allocationWarned;
 } vkDirectHistorySlot_t;
-static vkDirectHistorySlot_t vkDirectHistoryStoredSlot = { { NULL, NULL }, { NULL, NULL }, { 0, 0 }, 0, 0, 0, -1, 0, 0, false, false };
+static vkDirectHistorySlot_t vkDirectHistorySlots[ MAX_TEMPORAL_HISTORY_SLOTS ];
+static bool vkDirectHistorySlotsInitialized = false;
 static int vkDirectHistoryActiveSlot = 0;
 
 // Native PBR preparation may allocate image sets but never bind them. Retain
@@ -7013,16 +7015,24 @@ void VK_GuiExecutor_Shutdown( void ) {
 			vkExec.temporalDirectHistoryRenderTextures[i] = NULL;
 		}
 		vkExec.temporalDirectHistoryImages[i] = NULL;
-		// the waiting VR eye's history
-		delete vkDirectHistoryStoredSlot.renderTextures[i];
-		vkDirectHistoryStoredSlot.renderTextures[i] = NULL;
-		vkDirectHistoryStoredSlot.images[i] = NULL;
-		vkDirectHistoryStoredSlot.storageGenerations[i] = 0;
 	}
-	vkDirectHistoryStoredSlot.width = vkDirectHistoryStoredSlot.height = 0;
-	vkDirectHistoryStoredSlot.readIndex = 0;
-	vkDirectHistoryStoredSlot.frame = -1;
-	vkDirectHistoryStoredSlot.valid = false;
+	for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		for ( int i = 0; i < 2; ++i ) {
+			delete vkDirectHistorySlots[s].renderTextures[i];
+			vkDirectHistorySlots[s].renderTextures[i] = NULL;
+			vkDirectHistorySlots[s].images[i] = NULL;
+			vkDirectHistorySlots[s].storageGenerations[i] = 0;
+		}
+		vkDirectHistorySlots[s].width = vkDirectHistorySlots[s].height = 0;
+		vkDirectHistorySlots[s].readIndex = 0;
+		vkDirectHistorySlots[s].frame = -1;
+		vkDirectHistorySlots[s].generation = 0;
+		vkDirectHistorySlots[s].viewIdentity = 0;
+		vkDirectHistorySlots[s].valid = false;
+		vkDirectHistorySlots[s].allocationWarned = false;
+	}
+	vkDirectHistoryActiveSlot = 0;
+	vkDirectHistorySlotsInitialized = false;
 	if ( vkExec.temporalSceneRenderTexture != NULL ) {
 		if ( backEnd.renderTexture == vkExec.temporalSceneRenderTexture ) {
 			backEnd.renderTexture = NULL;
@@ -8615,11 +8625,13 @@ bool VK_Exec_SharedInteractionTargetReady( void ) {
 }
 
 void VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthValue,
-		const float colorValue[ 4 ] ) {
+		const float colorValue[ 4 ], const int *presentViewport ) {
 	if ( !VK_GuiExecutor_BeginFrame() ) {
 		return;
 	}
-	if ( r_vkLazyRenderPass.GetBool() && !vkExec.mainScopeOpen && ( clearColor || clearDepth ) ) {
+	const bool subRectClear = ( presentViewport != NULL && vkExec.activeRenderTexture == NULL
+		&& presentViewport[ 2 ] > 0 && presentViewport[ 3 ] > 0 );
+	if ( !subRectClear && r_vkLazyRenderPass.GetBool() && !vkExec.mainScopeOpen && ( clearColor || clearDepth ) ) {
 		const bool canClearColor = clearColor && vkExec.activePipelineTarget.colorCount > 0 && colorValue != NULL;
 		const bool canClearDepth = clearDepth && vkExec.activeDepthAttachmentView != VK_NULL_HANDLE;
 		if ( canClearColor || canClearDepth ) {
@@ -8669,7 +8681,23 @@ void VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthVal
 
 	VkClearRect rect;
 	memset( &rect, 0, sizeof( rect ) );
-	rect.rect.extent = vkExec.activeExtent;
+	if ( subRectClear ) {
+		const int maxW = (int)vkExec.activeExtent.width;
+		const int maxH = (int)vkExec.activeExtent.height;
+		const int cx = idMath::ClampInt( 0, maxW, presentViewport[ 0 ] );
+		const int cy = idMath::ClampInt( 0, maxH, presentViewport[ 1 ] );
+		const int cw = idMath::ClampInt( 0, maxW - cx, presentViewport[ 2 ] );
+		const int ch = idMath::ClampInt( 0, maxH - cy, presentViewport[ 3 ] );
+		if ( cw <= 0 || ch <= 0 ) {
+			return;
+		}
+		rect.rect.offset.x = cx;
+		rect.rect.offset.y = cy;
+		rect.rect.extent.width = (uint32_t)cw;
+		rect.rect.extent.height = (uint32_t)ch;
+	} else {
+		rect.rect.extent = vkExec.activeExtent;
+	}
 	rect.layerCount = 1;
 	vkCmdClearAttachments( vkExec.cmd, (uint32_t)attachmentCount, attachments, 1, &rect );
 	VK_Exec_PassTraceNoteClear();
@@ -8821,6 +8849,7 @@ static bool VK_TemporalPresentation_HDRCaptureInFrame( const viewDef_t *view ) {
 	return R_SubmittedTakingScreenshot()
 		&& ( VK_PostProcess_HDRSceneRequested() || VK_HDRScene_PreviewRequested( view ) )
 		&& view != NULL
+		&& !view->splitscreenActive
 		&& view->viewport.x1 >= 0 && view->viewport.y1 >= 0
 		&& view->viewport.x2 >= view->viewport.x1 && view->viewport.y2 >= view->viewport.y1
 		&& view->viewport.x2 < (int)VK_Exec_DefaultExtent().width
@@ -9400,24 +9429,46 @@ template<typename T> static void VK_SwapDirectHistoryValue( T &a, T &b ) {
 }
 
 static void VK_TemporalPresentation_SelectDirectHistorySlot( int slot ) {
-	slot = slot == 1 ? 1 : 0;
+	if ( !vkDirectHistorySlotsInitialized ) {
+		memset( vkDirectHistorySlots, 0, sizeof( vkDirectHistorySlots ) );
+		for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+			vkDirectHistorySlots[s].frame = -1;
+		}
+		vkDirectHistorySlotsInitialized = true;
+	}
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
 	if ( slot == vkDirectHistoryActiveSlot ) {
 		return;
 	}
-	vkDirectHistorySlot_t &other = vkDirectHistoryStoredSlot;
+	vkDirectHistorySlot_t &cur = vkDirectHistorySlots[ vkDirectHistoryActiveSlot ];
 	for ( int i = 0; i < 2; ++i ) {
-		VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryImages[i], other.images[i] );
-		VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryRenderTextures[i], other.renderTextures[i] );
-		VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryStorageGenerations[i], other.storageGenerations[i] );
+		cur.images[i] = vkExec.temporalDirectHistoryImages[i];
+		cur.renderTextures[i] = vkExec.temporalDirectHistoryRenderTextures[i];
+		cur.storageGenerations[i] = vkExec.temporalDirectHistoryStorageGenerations[i];
 	}
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryWidth, other.width );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryHeight, other.height );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryReadIndex, other.readIndex );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryFrame, other.frame );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryGeneration, other.generation );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryViewIdentity, other.viewIdentity );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryValid, other.valid );
-	VK_SwapDirectHistoryValue( vkExec.temporalDirectHistoryAllocationWarned, other.allocationWarned );
+	cur.width = vkExec.temporalDirectHistoryWidth;
+	cur.height = vkExec.temporalDirectHistoryHeight;
+	cur.readIndex = vkExec.temporalDirectHistoryReadIndex;
+	cur.frame = vkExec.temporalDirectHistoryFrame;
+	cur.generation = vkExec.temporalDirectHistoryGeneration;
+	cur.viewIdentity = vkExec.temporalDirectHistoryViewIdentity;
+	cur.valid = vkExec.temporalDirectHistoryValid;
+	cur.allocationWarned = vkExec.temporalDirectHistoryAllocationWarned;
+
+	vkDirectHistorySlot_t &next = vkDirectHistorySlots[ slot ];
+	for ( int i = 0; i < 2; ++i ) {
+		vkExec.temporalDirectHistoryImages[i] = next.images[i];
+		vkExec.temporalDirectHistoryRenderTextures[i] = next.renderTextures[i];
+		vkExec.temporalDirectHistoryStorageGenerations[i] = next.storageGenerations[i];
+	}
+	vkExec.temporalDirectHistoryWidth = next.width;
+	vkExec.temporalDirectHistoryHeight = next.height;
+	vkExec.temporalDirectHistoryReadIndex = next.readIndex;
+	vkExec.temporalDirectHistoryFrame = next.frame;
+	vkExec.temporalDirectHistoryGeneration = next.generation;
+	vkExec.temporalDirectHistoryViewIdentity = next.viewIdentity;
+	vkExec.temporalDirectHistoryValid = next.valid;
+	vkExec.temporalDirectHistoryAllocationWarned = next.allocationWarned;
 	vkDirectHistoryActiveSlot = slot;
 }
 
@@ -9687,11 +9738,13 @@ static bool VK_TemporalPresentation_CompositePendingScene( void ) {
 	// shared invalidation generation rather than silently bypassing ownership.
 	const bool temporalPresented = !tiled
 		&& VK_TemporalPresentation_ResolvePendingSceneTemporal( sceneRoot );
+	const int *presentVp = ( !tiled && sceneRoot != NULL && sceneRoot->hasPresentViewport )
+		? sceneRoot->presentViewport : NULL;
 	const bool presented = temporalPresented
 		|| VK_TemporalPresentation_DrawPendingSceneSpatial( sceneRoot,
 			sampledTarget->GetColorImage( 0 ), sceneColor,
 			depthReady ? sampledTarget->GetDepthImage() : NULL,
-			depthReady ? sceneDepth : NULL, tiled ? &tileViewport : NULL );
+			depthReady ? sceneDepth : NULL, tiled ? &tileViewport : NULL, presentVp );
 	if ( presented ) {
 		vkExec.temporalScenePendingComposite = false;
 		vkExec.temporalSceneTiled = false;
@@ -9757,8 +9810,15 @@ static bool VK_TemporalPresentation_CompositePendingScene( void ) {
 	region.srcOffsets[1].z = 1;
 	region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	region.dstSubresource.layerCount = 1;
-	region.dstOffsets[1].x = static_cast<int32_t>( VK_Exec_DefaultExtent().width );
-	region.dstOffsets[1].y = static_cast<int32_t>( VK_Exec_DefaultExtent().height );
+	if ( presentVp != NULL && presentVp[ 2 ] > 0 && presentVp[ 3 ] > 0 ) {
+		region.dstOffsets[0].x = presentVp[ 0 ];
+		region.dstOffsets[0].y = presentVp[ 1 ];
+		region.dstOffsets[1].x = presentVp[ 0 ] + presentVp[ 2 ];
+		region.dstOffsets[1].y = presentVp[ 1 ] + presentVp[ 3 ];
+	} else {
+		region.dstOffsets[1].x = static_cast<int32_t>( VK_Exec_DefaultExtent().width );
+		region.dstOffsets[1].y = static_cast<int32_t>( VK_Exec_DefaultExtent().height );
+	}
 	region.dstOffsets[1].z = 1;
 	vkCmdBlitImage( vkExec.cmd, sceneColor->image,
 		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -10605,7 +10665,17 @@ static bool VK_Exec_CaptureSmokeSceneColor( const viewDef_t *viewDef ) {
 	opts.numLevels = 1;
 	opts.numMSAASamples = 0;
 	opts.isPersistant = true;
-	vkExec.smokeSceneColorImage = globalImages->ScratchImage( "_smokeSceneColor", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	static int smokeBank0W = 0, smokeBank0H = 0;
+	int smokeBank = 0;
+	if ( !viewDef->splitscreenActive || viewDef->temporalHistorySlot == 0 ) {
+		smokeBank0W = dstW;
+		smokeBank0H = dstH;
+	} else if ( dstW != smokeBank0W || dstH != smokeBank0H ) {
+		smokeBank = 1;
+	}
+	vkExec.smokeSceneColorImage = globalImages->ScratchImage(
+		smokeBank == 0 ? "_smokeSceneColor" : "_smokeSceneColor_b1",
+		&opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
 	if ( vkExec.smokeSceneColorImage == NULL ) {
 		return false;
 	}
@@ -15275,7 +15345,8 @@ static bool VK_TemporalPresentation_DrawResolve(
 		idImage *depthImage, vkImageEntry_t *depthEntry,
 		idImage *historyImage, vkImageEntry_t *historyEntry,
 		const vkTemporalResolveBlock_t &block, idImage *velocityImage = NULL,
-		const VkViewport *outputViewport = NULL ) {
+		const VkViewport *outputViewport = NULL,
+		const int *presentViewport = NULL ) {
 	if ( sceneImage == NULL || sceneEntry == NULL
 			|| ( !vkExec.frameOpen && !VK_GuiExecutor_BeginFrame() ) ) {
 		return false;
@@ -15364,13 +15435,28 @@ static bool VK_TemporalPresentation_DrawResolve(
 	viewport.width = (float)vkExec.activeExtent.width;
 	viewport.height = (float)vkExec.activeExtent.height;
 	viewport.maxDepth = 1.0f;
-	if ( outputViewport != NULL ) {
-		// a tile of a larger-than-window capture: the whole capture, offset
-		viewport = *outputViewport;
-	}
 	VkRect2D scissor;
 	memset( &scissor, 0, sizeof( scissor ) );
 	scissor.extent = vkExec.activeExtent;
+	if ( outputViewport != NULL ) {
+		// a tile of a larger-than-window capture: the whole capture, offset
+		viewport = *outputViewport;
+	} else if ( destination == NULL && presentViewport != NULL
+			&& presentViewport[ 2 ] > 0 && presentViewport[ 3 ] > 0 ) {
+		// openQ4 (MP-25): present into the active splitscreen seat's sub-rect
+		viewport.x = (float)presentViewport[ 0 ];
+		viewport.y = (float)presentViewport[ 1 ];
+		viewport.width = (float)presentViewport[ 2 ];
+		viewport.height = (float)presentViewport[ 3 ];
+		const int maxW = (int)vkExec.activeExtent.width;
+		const int maxH = (int)vkExec.activeExtent.height;
+		const int sx = idMath::ClampInt( 0, maxW, presentViewport[ 0 ] );
+		const int sy = idMath::ClampInt( 0, maxH, presentViewport[ 1 ] );
+		scissor.offset.x = sx;
+		scissor.offset.y = sy;
+		scissor.extent.width = (uint32_t)idMath::ClampInt( 0, maxW - sx, presentViewport[ 2 ] );
+		scissor.extent.height = (uint32_t)idMath::ClampInt( 0, maxH - sy, presentViewport[ 3 ] );
+	}
 	vkCmdSetViewport( vkExec.cmd, 0, 1, &viewport );
 	vkCmdSetScissor( vkExec.cmd, 0, 1, &scissor );
 	vkExec.boundScissorValid = false;
@@ -15405,7 +15491,8 @@ static bool VK_TemporalPresentation_DrawResolve(
 // with r_resolutionScaleMode 2 (sharpened by sharpness) or 3 (nearest),
 // scene_scale.frag. Writes top-down rows. Callers own the admission decision.
 static bool VK_TemporalPresentation_PresentScaledImage( idImage *sceneImage,
-		vkImageEntry_t *sceneEntry, int mode, float sharpness ) {
+		vkImageEntry_t *sceneEntry, int mode, float sharpness,
+		const int *presentViewport = NULL ) {
 	if ( sceneImage == NULL || sceneEntry == NULL || ( mode != 2 && mode != 3 )
 			|| sceneEntry->samples != VK_SAMPLE_COUNT_1_BIT
 			|| ( sceneEntry->usage & VK_IMAGE_USAGE_SAMPLED_BIT ) == 0
@@ -15443,6 +15530,20 @@ static bool VK_TemporalPresentation_PresentScaledImage( idImage *sceneImage,
 	VkRect2D scissor;
 	memset( &scissor, 0, sizeof( scissor ) );
 	scissor.extent = vkExec.activeExtent;
+	if ( presentViewport != NULL && presentViewport[ 2 ] > 0 && presentViewport[ 3 ] > 0 ) {
+		viewport.x = (float)presentViewport[ 0 ];
+		viewport.y = (float)presentViewport[ 1 ];
+		viewport.width = (float)presentViewport[ 2 ];
+		viewport.height = (float)presentViewport[ 3 ];
+		const int maxW = (int)vkExec.activeExtent.width;
+		const int maxH = (int)vkExec.activeExtent.height;
+		const int sx = idMath::ClampInt( 0, maxW, presentViewport[ 0 ] );
+		const int sy = idMath::ClampInt( 0, maxH, presentViewport[ 1 ] );
+		scissor.offset.x = sx;
+		scissor.offset.y = sy;
+		scissor.extent.width = (uint32_t)idMath::ClampInt( 0, maxW - sx, presentViewport[ 2 ] );
+		scissor.extent.height = (uint32_t)idMath::ClampInt( 0, maxH - sy, presentViewport[ 3 ] );
+	}
 	vkCmdSetViewport( vkExec.cmd, 0, 1, &viewport );
 	vkCmdSetScissor( vkExec.cmd, 0, 1, &scissor );
 	vkExec.boundScissorValid = false;
@@ -15510,10 +15611,11 @@ bool VK_GuiExecutor_PresentScaledScene( const presentScaledSceneCommand_t &comma
 			sceneImage, sceneEntry ) ) {
 		return false;
 	}
+	const int *presentVp = command.hasPresentViewport ? command.presentViewport : NULL;
 	if ( sceneEntry->width == command.sceneWidth
 			&& sceneEntry->height == command.sceneHeight
 			&& VK_TemporalPresentation_PresentScaledImage( sceneImage, sceneEntry,
-				command.mode, command.sharpness ) ) {
+				command.mode, command.sharpness, presentVp ) ) {
 		return true;
 	}
 	resolveTemporalPresentationCommand_t spatial;
@@ -15523,18 +15625,19 @@ bool VK_GuiExecutor_PresentScaledScene( const presentScaledSceneCommand_t &comma
 	VK_TemporalPresentation_FillResolveBlock( spatial,
 		sceneEntry->width, sceneEntry->height, false, false, false, 0, block );
 	return VK_TemporalPresentation_DrawResolve( NULL, sceneImage, sceneEntry,
-		NULL, NULL, NULL, NULL, block );
+		NULL, NULL, NULL, NULL, block, NULL, NULL, presentVp );
 }
 
 static bool VK_TemporalPresentation_DrawPendingSceneSpatial(
 		const viewDef_t *viewDef, idImage *sceneImage,
 		vkImageEntry_t *sceneEntry, idImage *depthImage,
-		vkImageEntry_t *depthEntry, const VkViewport *outputViewport ) {
+		vkImageEntry_t *depthEntry, const VkViewport *outputViewport,
+		const int *presentViewport ) {
 	if ( viewDef == NULL || sceneImage == NULL || sceneEntry == NULL ) {
 		return false;
 	}
 	// A capture tile is never upscaled: its scene is the capture's own size.
-	if ( outputViewport == NULL
+	if ( outputViewport == NULL && presentViewport == NULL
 			&& VK_TemporalPresentation_DrawScaledScene( viewDef, sceneImage, sceneEntry ) ) {
 		return true;
 	}
@@ -15554,7 +15657,7 @@ static bool VK_TemporalPresentation_DrawPendingSceneSpatial(
 		block.sceneOutputExtent[3] = idMath::Fabs( outputViewport->height );
 	}
 	return VK_TemporalPresentation_DrawResolve( NULL, sceneImage, sceneEntry,
-		depthImage, depthEntry, NULL, NULL, block, NULL, outputViewport );
+		depthImage, depthEntry, NULL, NULL, block, NULL, outputViewport, presentViewport );
 }
 
 static bool VK_TemporalPresentation_DrawResolvedColorToSwap(
@@ -15583,8 +15686,9 @@ static bool VK_TemporalPresentation_DrawResolvedColorToSwap(
 		block.motionParams[3] = (float)( (int)( block.motionParams[3] + 0.5f ) | 16 );
 		block.reactiveRect1[0] = sharpness;
 	}
+	const int *presentVp = command.hasPresentViewport ? command.presentViewport : NULL;
 	return VK_TemporalPresentation_DrawResolve( NULL,
-		resolvedImage, resolvedEntry, NULL, NULL, NULL, NULL, block );
+		resolvedImage, resolvedEntry, NULL, NULL, NULL, NULL, block, NULL, NULL, presentVp );
 }
 
 /*
@@ -15656,8 +15760,9 @@ static bool VK_WindowView_EnsureTargets( int width, int height, int samples ) {
 static bool VK_WindowView_Begin( const viewDef_t *viewDef, vkSceneScaleState_t &state ) {
 	state.windowMultisample = false;
 	const int samples = r_multiSamples.GetInteger();
-	// A VR eye or virtual screen standing in for the window keeps one sample.
+	// A VR eye, splitscreen seat, or virtual screen standing in for the window keeps one sample.
 	if ( !r_vkWindowViewMultisample.GetBool() || samples <= 1 || viewDef == NULL
+			|| viewDef->splitscreenActive
 			|| !vkExec.frameOpen || state.active || vkExecVROutputActive || vkExec.windowless
 			|| backEnd.renderTexture != NULL || vkExec.activeRenderTexture != NULL
 			|| vkExec.temporalScenePendingComposite ) {
@@ -15815,11 +15920,15 @@ static void VK_WindowView_End( vkSceneScaleState_t &state ) {
 }
 
 static bool VK_TemporalPresentation_BlitColorToSwap(
-		vkImageEntry_t *sourceEntry, int width, int height ) {
+		vkImageEntry_t *sourceEntry, int width, int height,
+		const int *presentViewport = NULL ) {
+	const bool hasSubRect = ( presentViewport != NULL && presentViewport[ 2 ] > 0 && presentViewport[ 3 ] > 0 );
+	const int expectedW = hasSubRect ? presentViewport[ 2 ] : (int)VK_Exec_DefaultExtent().width;
+	const int expectedH = hasSubRect ? presentViewport[ 3 ] : (int)VK_Exec_DefaultExtent().height;
 	if ( sourceEntry == NULL || sourceEntry->samples != VK_SAMPLE_COUNT_1_BIT
 			|| ( sourceEntry->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT ) == 0
-			|| width != (int)VK_Exec_DefaultExtent().width
-			|| height != (int)VK_Exec_DefaultExtent().height
+			|| width != expectedW
+			|| height != expectedH
 			|| !VK_Exec_SetRenderTarget( NULL ) ) {
 		return false;
 	}
@@ -15842,8 +15951,10 @@ static bool VK_TemporalPresentation_BlitColorToSwap(
 	region.srcOffsets[1].z = 1;
 	region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	region.dstSubresource.layerCount = 1;
-	region.dstOffsets[1].x = width;
-	region.dstOffsets[1].y = height;
+	region.dstOffsets[0].x = hasSubRect ? presentViewport[ 0 ] : 0;
+	region.dstOffsets[0].y = hasSubRect ? presentViewport[ 1 ] : 0;
+	region.dstOffsets[1].x = region.dstOffsets[0].x + width;
+	region.dstOffsets[1].y = region.dstOffsets[0].y + height;
 	region.dstOffsets[1].z = 1;
 	vkCmdBlitImage( vkExec.cmd, sourceEntry->image,
 		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -15954,8 +16065,9 @@ static bool VK_TemporalPresentation_ResolveTargetsRecorded(
 
 	const int sceneWidth = sceneEntry->width;
 	const int sceneHeight = sceneEntry->height;
-	const int outputWidth = (int)VK_Exec_DefaultExtent().width;
-	const int outputHeight = (int)VK_Exec_DefaultExtent().height;
+	const int *presentVp = command.hasPresentViewport ? command.presentViewport : NULL;
+	const int outputWidth = command.hasPresentViewport ? command.presentViewport[ 2 ] : (int)VK_Exec_DefaultExtent().width;
+	const int outputHeight = command.hasPresentViewport ? command.presentViewport[ 3 ] : (int)VK_Exec_DefaultExtent().height;
 	const bool presentationMatches = command.presentation.frameNumber
 			== backEnd.frameCount
 		&& command.presentation.outputWidth == outputWidth
@@ -16015,7 +16127,7 @@ static bool VK_TemporalPresentation_ResolveTargetsRecorded(
 			sceneHeight, false, depthReady, true, 0, spatialBlock );
 		return VK_TemporalPresentation_DrawResolve( NULL, sceneImage,
 			sceneEntry, depthReady ? depthImage : NULL,
-			depthReady ? depthEntry : NULL, NULL, NULL, spatialBlock );
+			depthReady ? depthEntry : NULL, NULL, NULL, spatialBlock, NULL, NULL, presentVp );
 	}
 
 	bool velocityComplete = false;
@@ -16058,7 +16170,7 @@ static bool VK_TemporalPresentation_ResolveTargetsRecorded(
 			sceneHeight, false, depthReady, true, 0, spatialBlock );
 		return VK_TemporalPresentation_DrawResolve( NULL, sceneImage,
 			sceneEntry, depthReady ? depthImage : NULL,
-			depthReady ? depthEntry : NULL, NULL, NULL, spatialBlock );
+			depthReady ? depthEntry : NULL, NULL, NULL, spatialBlock, NULL, NULL, presentVp );
 	}
 
 	// Model transforms and color history now describe the same completed draw.
@@ -16081,7 +16193,7 @@ static bool VK_TemporalPresentation_ResolveTargetsRecorded(
 			sceneEntry, depthReady ? depthImage : NULL,
 			depthReady ? depthEntry : NULL,
 			historyValid ? historyReadImage : NULL,
-			historyValid ? historyReadEntry : NULL, debugBlock, velocityImage );
+			historyValid ? historyReadEntry : NULL, debugBlock, velocityImage, NULL, presentVp );
 		if ( presented && historyAdvanced != NULL ) {
 			*historyAdvanced = true;
 		}
@@ -16091,7 +16203,7 @@ static bool VK_TemporalPresentation_ResolveTargetsRecorded(
 		command, historyWriteImage, historyWriteEntry,
 		outputWidth, outputHeight )
 		|| VK_TemporalPresentation_BlitColorToSwap(
-			historyWriteEntry, outputWidth, outputHeight );
+			historyWriteEntry, outputWidth, outputHeight, presentVp );
 	if ( presented && historyAdvanced != NULL ) {
 		*historyAdvanced = true;
 	}

@@ -166,8 +166,8 @@ void rvTeamInfo::ServerFrame( void ) {
 	nextSendTime = gameLocal.time + MP_TEAMINFO_SEND_MSEC;
 
 	for ( int recipient = 0; recipient < Min( gameLocal.numClients, MAX_CLIENTS ); recipient++ ) {
-		if ( recipient == gameLocal.localClientNum || botManager.IsBot( recipient ) ) {
-			// the host reads the players directly; a bot has no HUD
+		if ( gameLocal.IsLocalSeatClient( recipient ) || botManager.IsBot( recipient ) ) {
+			// local listen seats read the players directly; a bot has no HUD
 			continue;
 		}
 		idEntity *recipientEnt = gameLocal.entities[ recipient ];
@@ -220,6 +220,7 @@ ammunition trailer is read when it is there; an older server sends none.
 ================
 */
 void rvTeamInfo::ClientReceive( const idBitMsg &msg ) {
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	const int count = msg.ReadByte();
 	int slots[ 256 ];
 	int read = 0;
@@ -241,8 +242,8 @@ void rvTeamInfo::ClientReceive( const idBitMsg &msg ) {
 		if ( !valid ) {
 			continue;
 		}
-		entries[ entry.clientNum ] = entry;
-		received[ entry.clientNum ] = ( gameLocal.realClientTime != 0 ) ? gameLocal.realClientTime : 1;
+		entries[ seat ][ entry.clientNum ] = entry;
+		received[ seat ][ entry.clientNum ] = ( gameLocal.realClientTime != 0 ) ? gameLocal.realClientTime : 1;
 	}
 	if ( msg.GetRemainingReadBits() < read * 8 ) {
 		return;
@@ -250,7 +251,7 @@ void rvTeamInfo::ClientReceive( const idBitMsg &msg ) {
 	for ( int i = 0; i < read; i++ ) {
 		const int ammo = MPTeamInfoUnpackAmmo( msg.ReadByte() );
 		if ( slots[ i ] >= 0 ) {
-			entries[ slots[ i ] ].ammo = ammo;
+			entries[ seat ][ slots[ i ] ].ammo = ammo;
 		}
 	}
 }
@@ -261,16 +262,17 @@ rvTeamInfo::Resolve
 ================
 */
 void rvTeamInfo::Resolve( const idPlayer *player, mpTeamInfoEntry_t &entry ) const {
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	if ( UsesRecord( player ) ) {
-		entry = entries[ player->entityNumber ];
+		entry = entries[ seat ][ player->entityNumber ];
 		return;
 	}
 	TeamInfoFromEntity( player, entry );
 	// openQ4: what the snapshot cannot say, a fresh record can
 	const int clientNum = player->entityNumber;
 	if ( entry.ammo == MP_TEAMINFO_AMMO_UNKNOWN && entry.health > 0 && gameLocal.isClient && !gameLocal.IsServerDemoPlaying() &&
-		 clientNum >= 0 && clientNum < MAX_CLIENTS && MPTeamInfoFresh( received[ clientNum ], gameLocal.realClientTime ) ) {
-		entry.ammo = entries[ clientNum ].ammo;
+		 clientNum >= 0 && clientNum < MAX_CLIENTS && MPTeamInfoFresh( received[ seat ][ clientNum ], gameLocal.realClientTime ) ) {
+		entry.ammo = entries[ seat ][ clientNum ].ammo;
 	}
 }
 
@@ -286,9 +288,10 @@ uses them whole, so a player across the map reads current.
 ================
 */
 bool rvTeamInfo::UsesRecord( const idPlayer *player ) const {
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	const int clientNum = player->entityNumber;
 	const idPlayer *local = gameLocal.GetLocalPlayer();
 	return gameLocal.isClient && !gameLocal.IsServerDemoPlaying() && local != NULL && player != local &&
 		( local->wantSpectate || player->team == local->team ) &&
-		clientNum >= 0 && clientNum < MAX_CLIENTS && MPTeamInfoFresh( received[ clientNum ], gameLocal.realClientTime );
+		clientNum >= 0 && clientNum < MAX_CLIENTS && MPTeamInfoFresh( received[ seat ][ clientNum ], gameLocal.realClientTime );
 }

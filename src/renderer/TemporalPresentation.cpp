@@ -194,7 +194,9 @@ static int R_TemporalPresentation_VREye( void ) {
 }
 
 int R_TemporalPresentation_HistorySlot( void ) {
-	return R_TemporalPresentation_VREye() == 1 ? 1 : 0;
+	const int seatSlot = idMath::ClampInt( 0, 3, tr.activeViewSlot );
+	const int eyeOffset = ( R_TemporalPresentation_VREye() == 1 ) ? 1 : 0;
+	return idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, seatSlot * 2 + eyeOffset );
 }
 
 // REN-09 moved the froxel leaf out of the presentation tail: it scatters the
@@ -462,6 +464,16 @@ unsigned long long R_TemporalPresentation_ViewIdentity(
 	if ( vrEye >= 0 ) {
 		identity = TemporalHistoryCore_MixIdentity( identity, 0x56520000u | static_cast<unsigned int>( vrEye ) );
 	}
+	// openQ4 (MP-25): isolate each splitscreen seat's camera history & dimensions
+	if ( tr.splitscreenActive || tr.activeViewSlot > 0 ) {
+		const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+		const int viewHeight = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+		identity = TemporalHistoryCore_MixIdentity( identity,
+			0x53500000u | static_cast<unsigned int>( idMath::ClampInt( 0, 3, tr.activeViewSlot ) ) );
+		identity = TemporalHistoryCore_MixIdentity( identity,
+			( static_cast<unsigned int>( Max( 0, viewWidth ) ) << 16 )
+				| static_cast<unsigned int>( Max( 0, viewHeight ) & 0xFFFF ) );
+	}
 
 	const viewDef_t *cursor = viewDef;
 	int depth = 0;
@@ -530,7 +542,12 @@ static void R_TemporalPresentation_BuildCameraState(
 	const bool usesPresentationExtent = !viewDef->isSubview
 		|| ( viewDef->superView != NULL
 			&& viewDef->viewport.Equals( viewDef->superView->viewport ) );
-	if ( usesPresentationExtent && rg_temporalPresentationInitialized ) {
+	if ( tr.scenePresentViewportActive && tr.scenePresentViewport[2] > 0 && tr.scenePresentViewport[3] > 0 ) {
+		camera.outputWidth = tr.scenePresentViewport[2];
+		camera.outputHeight = tr.scenePresentViewport[3];
+		camera.sceneWidth = viewWidth;
+		camera.sceneHeight = viewHeight;
+	} else if ( usesPresentationExtent && rg_temporalPresentationInitialized ) {
 		camera.outputWidth = R_TemporalPresentation_CurrentFrame().nativeWidth;
 		camera.outputHeight = R_TemporalPresentation_CurrentFrame().nativeHeight;
 		camera.sceneWidth = R_TemporalPresentation_CurrentFrame().sceneWidth;
@@ -596,10 +613,10 @@ void R_TemporalPresentation_PrepareView( viewDef_t *viewDef ) {
 		- viewDef->viewport.x1 + 1;
 	const int projectionHeight = viewDef->viewport.y2
 		- viewDef->viewport.y1 + 1;
-	const int sceneWidth = R_TemporalPresentation_CurrentFrame().sceneWidth > 0
-		? R_TemporalPresentation_CurrentFrame().sceneWidth : projectionWidth;
-	const int sceneHeight = R_TemporalPresentation_CurrentFrame().sceneHeight > 0
-		? R_TemporalPresentation_CurrentFrame().sceneHeight : projectionHeight;
+	const int sceneWidth = ( tr.scenePresentViewportActive || R_TemporalPresentation_CurrentFrame().sceneWidth <= 0 )
+		? projectionWidth : R_TemporalPresentation_CurrentFrame().sceneWidth;
+	const int sceneHeight = ( tr.scenePresentViewportActive || R_TemporalPresentation_CurrentFrame().sceneHeight <= 0 )
+		? projectionHeight : R_TemporalPresentation_CurrentFrame().sceneHeight;
 	// R_SetupProjection divides these values by its current front-end viewport.
 	// Scale the sample so the final offset remains one render-target subpixel
 	// whether the target is selected by a front-end crop or by a backend FBO.
@@ -666,20 +683,27 @@ void R_TemporalPresentation_PrepareView( viewDef_t *viewDef ) {
 			|| viewDef->temporalHistoryResetReason
 				== TEMPORAL_HISTORY_RESET_EXPLICIT_CUT );
 	if ( rootCut ) {
-		// In a stereo VR frame both eyes experience the same root cut; bump the
-		// shared generation and wipe prior-frame history once so the second eye
-		// does not wipe the first eye's freshly recorded slot for this frame.
-		if ( rg_temporalRootCutFrame != tr.frameCount ) {
-			const char *reason = R_TemporalPresentation_HistoryResetReasonName(
-				viewDef->temporalHistoryResetReason );
-			R_TemporalPresentation_InvalidateHistory( reason );
-			rg_temporalRootCutFrame = tr.frameCount;
+		if ( tr.splitscreenActive ) {
+			// openQ4 (MP-25): reset only this seat's camera history on respawn/
+			// teleport/zoom cut so sibling seats keep their temporal history intact.
+			viewDef->temporalHistoryValid = false;
+			memset( slot, 0, sizeof( *slot ) );
+		} else {
+			// In a stereo VR frame both eyes experience the same root cut; bump the
+			// shared generation and wipe prior-frame history once so the second eye
+			// does not wipe the first eye's freshly recorded slot for this frame.
+			if ( rg_temporalRootCutFrame != tr.frameCount ) {
+				const char *reason = R_TemporalPresentation_HistoryResetReasonName(
+					viewDef->temporalHistoryResetReason );
+				R_TemporalPresentation_InvalidateHistory( reason );
+				rg_temporalRootCutFrame = tr.frameCount;
+			}
+			viewDef->temporalHistoryGeneration = rg_temporalHistoryGeneration;
+			current.historyGeneration = rg_temporalHistoryGeneration;
+			viewDef->temporalHistoryValid = false;
+			slot = R_TemporalPresentation_FindViewHistory(
+				viewDef->temporalViewIdentity, true );
 		}
-		viewDef->temporalHistoryGeneration = rg_temporalHistoryGeneration;
-		current.historyGeneration = rg_temporalHistoryGeneration;
-		viewDef->temporalHistoryValid = false;
-		slot = R_TemporalPresentation_FindViewHistory(
-			viewDef->temporalViewIdentity, true );
 	}
 
 	slot->valid = true;

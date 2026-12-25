@@ -344,6 +344,14 @@ idSoundWorldLocal::idSoundWorldLocal()
 	listener.pos.Zero();
 	listener.id = -1;
 	listener.area = 0;
+	numListeners = 1;
+	for( int i = 0; i < openq4::MAX_SOUND_LISTENERS; i++ )
+	{
+		listeners[i].state = listener;
+		listeners[i].seatIndex = i;
+		listeners[i].underwater = false;
+		seatRumbleAmp[i] = 0.0f;
+	}
 
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
@@ -534,6 +542,57 @@ void idSoundWorldLocal::PlaceListener( const idVec3& origin, const idMat3& axis,
 	{
 		listener.area = 0;
 	}
+
+	numListeners = 1;
+	listeners[0].state = listener;
+	listeners[0].seatIndex = 0;
+	listeners[0].underwater = underwaterActive;
+}
+
+/*
+========================
+idSoundWorldLocal::PlaceListeners
+========================
+*/
+void idSoundWorldLocal::PlaceListeners( const listenerDesc_t* list, int count )
+{
+	if( list == NULL || count <= 0 )
+	{
+		return;
+	}
+
+	const int clamped = idMath::ClampInt( 1, openq4::MAX_SOUND_LISTENERS, count );
+	if( writeDemo )
+	{
+		writeDemo->WriteInt( DS_SOUND );
+		writeDemo->WriteInt( SCMD_PLACE_LISTENER );
+		writeDemo->WriteVec3( list[0].origin );
+		writeDemo->WriteMat3( list[0].axis );
+		writeDemo->WriteInt( list[0].listenerId );
+	}
+
+	if( s_lockListener.GetBool() )
+	{
+		return;
+	}
+
+	bool allUnderwater = true;
+	for( int i = 0; i < clamped; ++i )
+	{
+		listeners[i].state.pos = list[i].origin;
+		listeners[i].state.axis = list[i].axis;
+		listeners[i].state.id = list[i].listenerId;
+		listeners[i].state.area = renderWorld != NULL ? renderWorld->PointInArea( list[i].origin ) : 0;
+		listeners[i].seatIndex = idMath::ClampInt( 0, openq4::MAX_SOUND_LISTENERS - 1, list[i].seatIndex );
+		listeners[i].underwater = list[i].underwater;
+		if( !list[i].underwater )
+		{
+			allUnderwater = false;
+		}
+	}
+	numListeners = clamped;
+	listener = listeners[0].state;
+	underwaterActive = allUnderwater;
 }
 
 /*
@@ -888,6 +947,10 @@ void idSoundWorldLocal::Update()
 	// ------------------
 	shakeAmp = accumulatedShakeAmp;
 	rumbleAmp = 0.0f;
+	for( int s = 0; s < openq4::MAX_SOUND_LISTENERS; ++s )
+	{
+		seatRumbleAmp[s] = 0.0f;
+	}
 
 	idStr showVoiceTable;
 	bool showVoices = s_showVoices.GetBool();
@@ -944,7 +1007,6 @@ void idSoundWorldLocal::Update()
 		const float flaggedRumble = ( ( chan->parms.soundShaderFlags & SSF_CAUSE_RUMBLE ) != 0 ) ? ( 0.35f * channelAmplitude ) : 0.0f;
 		const float channelRumble = shakeRumble > flaggedRumble ? shakeRumble : flaggedRumble;
 		rumbleAmp += channelRumble;
-
 		// PAD-10: stereo low/high-band sound energy for DualSense/Switch HD haptics.
 		if( channelRumble > 0.0f )
 		{
@@ -979,6 +1041,32 @@ void idSoundWorldLocal::Update()
 			rumbleLeftHigh += highBand * leftWeight;
 			rumbleRightLow += lowBand * rightWeight;
 			rumbleRightHigh += highBand * rightWeight;
+		}
+		if( numListeners > 1 )
+		{
+			if( ( chan->parms.soundShaderFlags & SSF_GLOBAL ) != 0 )
+			{
+				for( int s = 0; s < numListeners; ++s )
+				{
+					const int seatIdx = listeners[s].seatIndex;
+					if( seatIdx >= 0 && seatIdx < openq4::MAX_SOUND_LISTENERS )
+					{
+						seatRumbleAmp[seatIdx] += channelRumble;
+					}
+				}
+			}
+			else if( chan->chosenListenerIndex >= 0 && chan->chosenListenerIndex < numListeners )
+			{
+				const int seatIdx = listeners[chan->chosenListenerIndex].seatIndex;
+				if( seatIdx >= 0 && seatIdx < openq4::MAX_SOUND_LISTENERS )
+				{
+					seatRumbleAmp[seatIdx] += channelRumble;
+				}
+			}
+		}
+		else
+		{
+			seatRumbleAmp[0] += channelRumble;
 		}
 	}
 	soundSystemLocal.hardware.EndDeferredUpdates();
@@ -1114,6 +1202,10 @@ void idSoundWorldLocal::ClearAllSoundEmitters()
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
 	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
+	for( int s = 0; s < openq4::MAX_SOUND_LISTENERS; ++s )
+	{
+		seatRumbleAmp[s] = 0.0f;
+	}
 	ForgetSubtitleTails( -1 );
 	for( int i = 0; i < emitters.Num(); i++ )
 	{
@@ -1141,6 +1233,10 @@ void idSoundWorldLocal::StopAllSounds()
 	shakeAmp = 0.0f;
 	rumbleAmp = 0.0f;
 	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
+	for( int s = 0; s < openq4::MAX_SOUND_LISTENERS; ++s )
+	{
+		seatRumbleAmp[s] = 0.0f;
+	}
 	ForgetSubtitleTails( -1 );
 	for( int i = 0; i < emitters.Num(); i++ )
 	{
@@ -1161,6 +1257,10 @@ void idSoundWorldLocal::StopAllSounds()
 void idSoundWorldLocal::InvalidatePortalAreaCaches()
 {
 	listener.area = 0;
+	for( int i = 0; i < openq4::MAX_SOUND_LISTENERS; ++i )
+	{
+		listeners[i].state.area = 0;
+	}
 	for( int i = 0; i < emitters.Num(); i++ )
 	{
 		idSoundEmitterLocal* emitter = emitters[i];
@@ -1318,8 +1418,9 @@ static bool SoundPortalBlocksAudio( const exitPortal_t& portal )
 	return ( portal.blockingBits & ( PS_BLOCK_VIEW | PS_BLOCK_AIR ) ) != 0;
 }
 
-void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTrace_t* prevStack, const int soundArea, const float dist, const int occludingPortals, const idVec3& soundOrigin, idSoundEmitterLocal* def )
+void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTrace_t* prevStack, const int soundArea, const float dist, const int occludingPortals, const idVec3& soundOrigin, idSoundEmitterLocal* def, const listener_t* targetListener )
 {
+	const listener_t& activeListener = ( targetListener != NULL ) ? *targetListener : listener;
 
 	if( dist >= def->spatializedDistance )
 	{
@@ -1327,9 +1428,9 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		return;
 	}
 
-	if( soundArea == listener.area )
+	if( soundArea == activeListener.area )
 	{
-		float fullDist = dist + ( soundOrigin - listener.pos ).LengthFast();
+		float fullDist = dist + ( soundOrigin - activeListener.pos ).LengthFast();
 		if( fullDist < def->spatializedDistance )
 		{
 			def->spatializedDistance = fullDist;
@@ -1352,7 +1453,7 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 	// step of the reciprocal square root never overshoots), so the bound must stay
 	// below 0.99825 of that distance; 0.997 keeps a margin for float rounding.
 	const float doorDistanceAdd = s_doorDistanceAdd.GetFloat();
-	const idVec3 dirToListener = listener.pos - soundOrigin;
+	const idVec3 dirToListener = activeListener.pos - soundOrigin;
 	const float minRemaining = ( doorDistanceAdd >= 0.0f ) ? ( dirToListener.LengthFast() * 0.997f ) : 0.0f;
 	if( doorDistanceAdd >= 0.0f && dist + minRemaining >= def->spatializedDistance )
 	{
@@ -1468,7 +1569,7 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		float tlenLength = tlen.LengthFast();
 
 		const int childOccludingPortals = occludingPortals + ( portalBlocksAudio ? 1 : 0 );
-		ResolveOrigin( stackDepth + 1, &newStack, otherArea, dist + tlenLength + occlusionDistance, childOccludingPortals, source, def );
+		ResolveOrigin( stackDepth + 1, &newStack, otherArea, dist + tlenLength + occlusionDistance, childOccludingPortals, source, def, targetListener );
 	}
 }
 
@@ -2606,9 +2707,17 @@ bool idSoundWorldLocal::ReadSoundState( idFile* savefile, idDemoFile* demoFile )
 	SetSlowmoSpeed( restoredSlowmoSpeed );
 	enviroSuitActive = restoredEnviroSuitActive;
 	listener = restoredListener;
+	numListeners = 1;
+	listeners[0].state = restoredListener;
+	listeners[0].seatIndex = 0;
+	listeners[0].underwater = underwaterActive;
 	shakeAmp = restoredShakeAmp;
 	rumbleAmp = 0.0f;
 	rumbleLeftLow = rumbleLeftHigh = rumbleRightLow = rumbleRightHigh = 0.0f;
+	for( int s = 0; s < openq4::MAX_SOUND_LISTENERS; ++s )
+	{
+		seatRumbleAmp[s] = 0.0f;
+	}
 	return true;
 }
 

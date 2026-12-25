@@ -592,6 +592,25 @@ void			Sys_PulseJoystickRumbleDirected( float strength, float direction, int dur
 // kind: -1 = follow held weapon feel, 0 = light shot, 1 = heavy shot, 2 = beam, 3 = hit.
 void			Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional );
 void			Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec );
+// openQ4 (MP-25): seat-indexed input, haptics, player LEDs, and UI button events
+// for up to 4 local splitscreen players. Seat 0 aliases the legacy single-player path.
+void			Sys_SyncControllerSeatLeds( void );
+int				Sys_PollSeatKeyboardInputEvents( int seat );
+int				Sys_ReturnSeatKeyboardInputEvent( int seat, const int n, int &ch, bool &state );
+void			Sys_EndSeatKeyboardInputEvents( int seat );
+int				Sys_PollSeatJoystickInputEvents( int seat );
+int				Sys_ReturnSeatJoystickInputEvent( int seat, const int n, int &axis, int &value );
+void			Sys_EndSeatJoystickInputEvents( int seat );
+bool			Sys_GetSeatJoystickAxisState( int seat, int axis, int &value );
+bool			Sys_GetSeatGyroLook( int seat, float &yaw, float &pitch, bool consume );
+bool			Sys_SetSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec );
+bool			Sys_SetSeatJoystickTriggerRumble( int seat, float left, float right, int durationMsec );
+void			Sys_SetSeatControllerPlayerState( int seat, int weaponFeel, int health, int team );
+void			Sys_UpdateSeatJoystickRumble( int seat, float soundLowFrequency, float soundHighFrequency, int soundDurationMsec );
+void			Sys_PulseSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec );
+void			Sys_PulseSeatJoystickTriggerRumble( int seat, float strength, int durationMsec );
+void			Sys_PulseSeatJoystickRumbleDirected( int seat, float strength, float direction, int durationMsec );
+bool			Sys_PopSeatUIKeyEvent( int &seat, int &key, bool &down );
 // openQ4 VR: delivers a tracked-controller button exactly like a gamepad
 // button, to the event queue (menus, console) and the key poll queue (usercmd
 // bindings); mouse buttons are the menu pointer's clicks and take the mouse's
@@ -889,6 +908,11 @@ public:
 	virtual void			ControllerTriggerPulse( float strength, int durationMsec ) = 0;
 	virtual void			ControllerDirectionalPulse( float strength, float direction, int durationMsec ) = 0;
 	virtual void			ControllerSetPlayerState( int weaponFeel, int health, int team ) = 0;
+	// openQ4 (MP-25, GAME_API_VERSION 69): seat-addressed haptics & LEDs (seat 0 = primary).
+	virtual void			ControllerRumblePulseForSeat( int seat, float lowFrequency, float highFrequency, int durationMsec ) = 0;
+	virtual void			ControllerTriggerPulseForSeat( int seat, float strength, int durationMsec ) = 0;
+	virtual void			ControllerDirectionalPulseForSeat( int seat, float strength, float direction, int durationMsec ) = 0;
+	virtual void			ControllerSetPlayerStateForSeat( int seat, int weaponFeel, int health, int team ) = 0;
 };
 
 extern idSys *				sys;

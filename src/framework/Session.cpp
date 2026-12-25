@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "NativeInputDispatch.h"
 #include "Session_local.h"
+#include "SplitscreenSystem.h"
 #include "NativeInputPublications.h"
 #include "ArenaCampaign.h"
 #include "async/RetailNetDemo.h"
@@ -11337,6 +11338,226 @@ void idSessionLocal::PacifierUpdate() {
 
 /*
 ===============
+idSessionLocal::DrawSplitscreenSeatOverlay
+
+Draws per-seat pause menu and controller disconnect banners strictly inside the
+active seat's UIViewportOverride so sibling viewports remain completely clear.
+===============
+*/
+void idSessionLocal::DrawSplitscreenSeatOverlay( int seatIndex ) {
+	if ( splitscreen == NULL || renderSystem == NULL || seatIndex < 0 || seatIndex >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	const bool menuOpen = splitscreen->IsSeatMenuOpen( seatIndex );
+	const char *notice = splitscreen->GetSeatNotice( seatIndex );
+	const bool hasNotice = ( notice != NULL && notice[0] != '\0' );
+	if ( !menuOpen && !hasNotice ) {
+		return;
+	}
+
+	const bool prevUI2D = renderSystem->GetUseUIViewportFor2D();
+	renderSystem->SetUseUIViewportFor2D( true );
+	const idMaterial *whiteMat = declManager->FindMaterial( "_white" );
+	const idMaterial *charMat = declManager->FindMaterial( "fonts/english/bigchars" );
+	const idLangDict *lang = common->GetLanguageDict();
+
+	if ( hasNotice ) {
+		const float bx = 48.0f, by = 18.0f, bw = 544.0f, bh = 30.0f;
+		renderSystem->SetColor4( 0.08f, 0.05f, 0.03f, 0.88f );
+		renderSystem->DrawStretchPic( bx, by, bw, bh, 0, 0, 1, 1, whiteMat );
+		renderSystem->SetColor4( 0.96f, 0.56f, 0.14f, 0.95f );
+		renderSystem->DrawStretchPic( bx, by, bw, 2.0f, 0, 0, 1, 1, whiteMat );
+		renderSystem->DrawStretchPic( bx, by + bh - 2.0f, bw, 2.0f, 0, 0, 1, 1, whiteMat );
+		const int textLen = static_cast<int>( strlen( notice ) );
+		const int tx = Max( 56, 320 - ( textLen * SMALLCHAR_WIDTH ) / 2 );
+		renderSystem->DrawSmallStringExt( tx, static_cast<int>( by ) + 7, notice, idVec4( 1.0f, 0.82f, 0.45f, 1.0f ), true, charMat );
+	}
+
+	if ( menuOpen ) {
+		// Translucent scrim over this seat only.
+		renderSystem->SetColor4( 0.02f, 0.03f, 0.02f, 0.62f );
+		renderSystem->DrawStretchPic( 0.0f, 0.0f, 640.0f, 480.0f, 0, 0, 1, 1, whiteMat );
+
+		const float px = 150.0f, py = 112.0f, pw = 340.0f, ph = 246.0f;
+		renderSystem->SetColor4( 0.04f, 0.055f, 0.038f, 0.94f );
+		renderSystem->DrawStretchPic( px, py, pw, ph, 0, 0, 1, 1, whiteMat );
+		// Olive tactical border + amber top accent.
+		renderSystem->SetColor4( 0.52f, 0.58f, 0.28f, 0.85f );
+		renderSystem->DrawStretchPic( px, py, pw, 2.0f, 0, 0, 1, 1, whiteMat );
+		renderSystem->DrawStretchPic( px, py + ph - 2.0f, pw, 2.0f, 0, 0, 1, 1, whiteMat );
+		renderSystem->DrawStretchPic( px, py, 2.0f, ph, 0, 0, 1, 1, whiteMat );
+		renderSystem->DrawStretchPic( px + pw - 2.0f, py, 2.0f, ph, 0, 0, 1, 1, whiteMat );
+		renderSystem->SetColor4( 0.96f, 0.56f, 0.14f, 0.95f );
+		renderSystem->DrawStretchPic( px, py, 84.0f, 3.0f, 0, 0, 1, 1, whiteMat );
+
+		const idStr title = va( lang->GetString( "#str_234413" ), seatIndex + 1 );
+		renderSystem->DrawSmallStringExt( static_cast<int>( px ) + 18, static_cast<int>( py ) + 16,
+			title.c_str(), idVec4( 0.98f, 0.65f, 0.20f, 1.0f ), true, charMat );
+
+		const openq4::SplitscreenProfileValues prof = splitscreen->GetResolvedProfile( seatIndex );
+		const char *rows[5] = {
+			lang->GetString( "#str_234414" ),
+			lang->GetString( "#str_234415" ),
+			lang->GetString( "#str_234416" ),
+			lang->GetString( prof.invertLook ? "#str_234417" : "#str_234418" ),
+			lang->GetString( "#str_234419" )
+		};
+		const int sel = idMath::ClampInt( 0, 4, splitSeatMenuSelection[seatIndex] );
+		for ( int r = 0; r < 5; ++r ) {
+			const float ry = py + 52.0f + r * 32.0f;
+			if ( r == sel ) {
+				renderSystem->SetColor4( 0.96f, 0.56f, 0.14f, 0.28f );
+				renderSystem->DrawStretchPic( px + 12.0f, ry, pw - 24.0f, 26.0f, 0, 0, 1, 1, whiteMat );
+				renderSystem->SetColor4( 0.96f, 0.56f, 0.14f, 0.95f );
+				renderSystem->DrawStretchPic( px + 12.0f, ry, 4.0f, 26.0f, 0, 0, 1, 1, whiteMat );
+			} else {
+				renderSystem->SetColor4( 0.18f, 0.22f, 0.12f, 0.35f );
+				renderSystem->DrawStretchPic( px + 12.0f, ry, pw - 24.0f, 26.0f, 0, 0, 1, 1, whiteMat );
+			}
+			const idVec4 rowColor = ( r == sel ) ? idVec4( 1.0f, 0.92f, 0.72f, 1.0f ) : idVec4( 0.80f, 0.84f, 0.72f, 0.92f );
+			renderSystem->DrawSmallStringExt( static_cast<int>( px ) + 24, static_cast<int>( ry ) + 5,
+				rows[r], rowColor, true, charMat );
+		}
+
+		const char *footer = lang->GetString( "#str_234420" );
+		renderSystem->DrawSmallStringExt( static_cast<int>( px ) + 18, static_cast<int>( py + ph ) - 24,
+			footer, idVec4( 0.65f, 0.70f, 0.54f, 0.88f ), true, charMat );
+	}
+
+	renderSystem->SetColor( colorWhite );
+	renderSystem->SetUseUIViewportFor2D( prevUI2D );
+}
+
+/*
+===============
+idSessionLocal::DrawSplitscreenGame
+===============
+*/
+bool idSessionLocal::DrawSplitscreenGame( int presentationTime ) {
+	if ( !idAsyncNetwork::IsActive() || splitscreen == NULL || !splitscreen->IsActive()
+			|| game == NULL || renderSystem == NULL ) {
+		return false;
+	}
+
+	const int screenW = Max( 1, renderSystem->GetScreenWidth() );
+	const int screenH = Max( 1, renderSystem->GetScreenHeight() );
+	const openq4::SplitscreenLayout layout = splitscreen->ComputeLayout( screenW, screenH );
+	if ( layout.seatCount <= 0 ) {
+		return false;
+	}
+
+	// Publish all active seats' audio listeners once per frame (MP-25 D4).
+	if ( soundSystem != NULL ) {
+		idSoundWorld *gameSoundWorld = soundSystem->GetSoundWorldFromId( SOUNDWORLD_GAME );
+		if ( gameSoundWorld != NULL ) {
+			idSoundWorld::listenerDesc_t listeners[openq4::MAX_SPLITSCREEN_SEATS];
+			int listenerCount = 0;
+			const int activeSeats = splitscreen->ActiveSeatCount();
+			for ( int s = 0; s < activeSeats && listenerCount < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+				const int clientNum = splitscreen->ClientNumForSeat( s );
+				if ( clientNum < 0 ) {
+					continue;
+				}
+				idVec3 org;
+				idMat3 axis;
+				int listenerId = 0;
+				bool underwater = false;
+				if ( game->GetPlayerListener( clientNum, org, axis, listenerId, underwater ) ) {
+					idSoundWorld::listenerDesc_t &dst = listeners[listenerCount++];
+					dst.origin = org;
+					dst.axis = axis;
+					dst.listenerId = listenerId;
+					dst.seatIndex = s;
+					dst.underwater = underwater;
+				}
+			}
+			if ( listenerCount > 0 ) {
+				gameSoundWorld->PlaceListeners( listeners, listenerCount );
+			}
+		}
+	}
+
+	// Clear the entire backbuffer once before rendering individual seat viewports.
+	renderSystem->SetUIViewportOverride( 0, 0, 0, 0 );
+	renderSystem->SetScenePresentViewport( 0, 0, 0, 0 );
+	renderSystem->BindRenderTexture( NULL, NULL );
+	renderSystem->ClearRenderTarget( true, true, 1.0f, 0.0f, 0.0f, 0.0f );
+
+	renderSystem->SetSplitscreenActive( true, layout.seatCount );
+	bool anyDrew = false;
+
+	for ( int i = 0; i < layout.seatCount; ++i ) {
+		const openq4::SplitViewportRect &rect = layout.rects[i];
+		const int clientNum = splitscreen->ClientNumForSeat( rect.seatIndex );
+		if ( clientNum < 0 || rect.pw <= 0 || rect.ph <= 0 ) {
+			continue;
+		}
+
+		renderSystem->SetActiveViewSlot( rect.seatIndex );
+		renderSystem->SetUIViewportOverride( rect.uiX, rect.uiY, rect.uiW, rect.uiH );
+		renderSystem->SetScenePresentViewport( rect.uiX, rect.uiY, rect.uiW, rect.uiH );
+
+		idGame::splitscreenView_t sv;
+		memset( &sv, 0, sizeof( sv ) );
+		sv.seatIndex = rect.seatIndex;
+		sv.clientNum = clientNum;
+		sv.activeSeats = layout.seatCount;
+		sv.vx = rect.vx;
+		sv.vy = rect.vy;
+		sv.vw = rect.vw;
+		sv.vh = rect.vh;
+		sv.px = rect.px;
+		sv.py = rect.py;
+		sv.pw = rect.pw;
+		sv.ph = rect.ph;
+		sv.uiX = rect.uiX;
+		sv.uiY = rect.uiY;
+		sv.uiW = rect.uiW;
+		sv.uiH = rect.uiH;
+		sv.aspectRatio = rect.aspectRatio;
+		sv.hudScale = rect.hudScale;
+		game->SetActiveSplitscreenView( &sv );
+
+		const bool seatMenuOpen = splitscreen->IsSeatMenuOpen( rect.seatIndex );
+		if ( game->Draw( clientNum, seatMenuOpen ) ) {
+			anyDrew = true;
+		}
+		DrawSplitscreenSeatOverlay( rect.seatIndex );
+	}
+
+	game->SetActiveSplitscreenView( NULL );
+	renderSystem->SetUIViewportOverride( 0, 0, 0, 0 );
+	renderSystem->SetScenePresentViewport( 0, 0, 0, 0 );
+	renderSystem->SetActiveViewSlot( 0 );
+	renderSystem->SetSplitscreenActive( false, 1 );
+
+	// Draw crisp matte dark viewport dividers over the seam boundaries.
+	if ( anyDrew && splitscreen->DrawDividersEnabled() && layout.dividerCount > 0 ) {
+		const bool prevUI2D = renderSystem->GetUseUIViewportFor2D();
+		renderSystem->SetUseUIViewportFor2D( false );
+		const idMaterial *whiteMat = declManager->FindMaterial( "_white" );
+		const float invW = 640.0f / static_cast<float>( screenW );
+		const float invH = 480.0f / static_cast<float>( screenH );
+		renderSystem->SetColor4( 0.04f, 0.045f, 0.055f, 0.96f );
+		for ( int d = 0; d < layout.dividerCount; ++d ) {
+			const openq4::SplitDividerLine &div = layout.dividers[d];
+			renderSystem->DrawStretchPic(
+				static_cast<float>( div.x ) * invW,
+				static_cast<float>( div.y ) * invH,
+				static_cast<float>( div.w ) * invW,
+				static_cast<float>( div.h ) * invH,
+				0.0f, 0.0f, 1.0f, 1.0f, whiteMat );
+		}
+		renderSystem->SetColor( colorWhite );
+		renderSystem->SetUseUIViewportFor2D( prevUI2D );
+	}
+
+	(void)presentationTime;
+	return anyDrew;
+}
+
+/*
+===============
 idSessionLocal::Draw
 ===============
 */
@@ -11433,7 +11654,9 @@ void idSessionLocal::Draw() {
 				// the menu is a panel in the off hand, not a screen in a void (VR-09).
 				( guiActive != guiTakeNotes && mapSpawned && vrSystem != NULL && vrSystem->IsActive() ) ) {
 			if ( mapSpawned && !com_skipGameDraw.GetBool() && GetLocalClientNum() >= 0 ) {
-				bool gameDraw = game->Draw( GetLocalClientNum() );
+				bool gameDraw = ( idAsyncNetwork::IsActive() && splitscreen != NULL && splitscreen->IsActive() )
+					? DrawSplitscreenGame( presentationTime )
+					: game->Draw( GetLocalClientNum() );
 				if ( !gameDraw ) {
 					renderSystem->SetColor( colorBlack );
 					renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 0, 1, 1, declManager->FindMaterial( "_white" ) );
@@ -11494,7 +11717,13 @@ void idSessionLocal::Draw() {
 		if ( !com_skipGameDraw.GetBool() && GetLocalClientNum() >= 0 ) {
 			// draw the game view
 			int	start = Sys_Milliseconds();
-			gameDraw = game->Draw( GetLocalClientNum() );
+			const bool drawSplitscreen = ( idAsyncNetwork::IsActive() && splitscreen != NULL && splitscreen->IsActive() );
+			if ( drawSplitscreen ) {
+				gameDraw = DrawSplitscreenGame( presentationTime );
+			}
+			if ( !drawSplitscreen ) {
+				gameDraw = game->Draw( GetLocalClientNum() );
+			}
 			int end = Sys_Milliseconds();
 			time_gameDraw += ( end - start );	// note time used for com_speeds
 		}

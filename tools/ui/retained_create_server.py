@@ -214,6 +214,11 @@ SETTINGS = (
     ("hordedifficulty", "createHordeDifficulty", "#str_233985", "choice", 0, 3, None),
     ("hordelives", "createHordeLives", "#str_233855", "slider", 1, 9, None),
     ("hordeawakening", "createHordeAwakening", "#str_41425", "toggle", 0, 1, None),
+    # Multiplayer splitscreen (MP-25): local seats, layout, and server guest policy.
+    ("splitseats", "createSplitSeats", "#str_234402", "choice", 1, 4, None),
+    ("splitlayout", "createSplitLayout", "#str_234404", "choice", 0, 2, None),
+    ("allowsplitscreen", "createAllowSplitscreen", "#str_234406", "toggle", 0, 1, None),
+    ("splitmaxguests", "createSplitMaxGuests", "#str_234407", "choice", 0, 3, None),
 )
 # The section headings inside the tabs (section 5's upper-case Lowpixel at
 # text.heading): each heading's id and its key. A heading takes no focus.
@@ -238,7 +243,8 @@ CREATE_TABS = (
                               "create-roundtime", "create-hordewaves", "create-hordestartwave", "create-hordedifficulty",
                               "create-hordelives", "create-hordeawakening",
                               "head-players", "create-maxplayers", "create-minplayers", "create-bots",
-                              "create-botskill", "create-autojoin", "create-ownerautojoin",
+                              "create-botskill", "create-splitseats", "create-splitlayout",
+                              "create-autojoin", "create-ownerautojoin",
                               "head-start", "create-warmup", "create-ready", "create-readyshare",
                               "create-countdown", "head-after", "create-reviewtime", "create-maprotation", "create-mapcycle",
                               "create-mapqueue", "create-mappick", "create-announce")),
@@ -253,7 +259,8 @@ CREATE_TABS = (
                                   "create-vampiric", "create-frenzy", "create-weaponarena", "create-powerups", "head-tuning",
                                   "create-weaponrespawn", "create-selfdamage", "create-knockback", "create-falldamage")),
     ("server", "#str_231007", ("head-server", "create-name", "create-motd", "create-lan", "create-dedicated", "head-access",
-                               "create-usepass", "create-password", "create-peraddress", "create-inactivity", "head-admin",
+                               "create-usepass", "create-password", "create-peraddress",
+                               "create-allowsplitscreen", "create-splitmaxguests", "create-inactivity", "head-admin",
                                "create-rconpassword", "create-adminpassword", "create-refpassword", "create-banlist",
                                "head-voting", "create-voting", "create-votepercent", "create-votelimit", "create-spectatorvote",
                                "head-network", "create-tickrate", "create-rate", "create-pure", "create-servermods",
@@ -299,6 +306,10 @@ CHOICES = {
     "peraddress": ("#str_233837", (0, 1, 2, 4)),
     # Horde's monster difficulty: Easy, Normal, Hard, Nightmare (si_hordeDifficulty).
     "hordedifficulty": ("#str_233986", (0, 1, 2, 3)),
+    # Multiplayer splitscreen (MP-25).
+    "splitseats": ("#str_234403", (1, 2, 3, 4)),
+    "splitlayout": ("#str_234405", (0, 1, 2)),
+    "splitmaxguests": ("#str_234408", (0, 1, 2, 3)),
 }
 # The game types each row serves, by index: the limit row's three, Tourney's
 # round limit, and the team modes in which Auto Balance and Team Damage apply

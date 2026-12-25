@@ -539,8 +539,11 @@ struct idRemasteredHud::Impl {
 };
 
 namespace {
-// When the multiplayer document last presented, in presentation time.
-int chatPresentedTime=-100000;
+// When the multiplayer document last presented per splitscreen view slot, in presentation time.
+int chatPresentedTime[4] = { -100000, -100000, -100000, -100000 };
+int ActiveHudViewSlot() {
+	return ( renderSystem != NULL ) ? idMath::ClampInt( 0, 3, renderSystem->GetActiveViewSlot() ) : 0;
+}
 }
 idRemasteredHud::idRemasteredHud(const char* document) : impl(std::make_unique<Impl>()) {
 	impl->document=document;
@@ -562,7 +565,7 @@ bool idRemasteredHud::Enabled() {
 bool idRemasteredHud::PresentsChat() {
 	// A second without a frame of it (a load, a failed document, a mod's own
 	// HUD) hands chat back to the stock surfaces.
-	return Enabled() && common->GetPresentationTime()-chatPresentedTime<1000;
+	return Enabled() && common->GetPresentationTime()-chatPresentedTime[ActiveHudViewSlot()]<1000;
 }
 void idRemasteredHud::Rejoin() {
 	impl->joined=false;
@@ -719,7 +722,7 @@ bool idRemasteredHud::Draw(const idUserInterfaceLocal& legacy,int time) {
 	idStr drawn;
 	if (impl->gui->GetPresentationValue("__retained::drawSucceeded",drawn) && drawn=="1") {
 		impl->failures=0;
-		if (impl->chat) chatPresentedTime=common->GetPresentationTime();
+		if (impl->chat) chatPresentedTime[ActiveHudViewSlot()]=common->GetPresentationTime();
 		// Width/height/visibility readbacks only change when presentation
 		// relays out. A scrolling bitmap alone cannot change these metrics.
 		idStr layoutChanged;
@@ -1099,10 +1102,36 @@ void idUserInterfaceLocal::PublishLegacyPickup() {
 	SetStateInt("oq4_pick_newest",slot);
 }
 
+int idUserInterfaceLocal::ActiveRemasteredSlot() const {
+	return ( renderSystem != NULL ) ? idMath::ClampInt( 0, MAX_REMASTERED_SLOTS - 1, renderSystem->GetActiveViewSlot() ) : 0;
+}
+
+idRemasteredHud* idUserInterfaceLocal::ActiveRemasteredHud() const {
+	return remasteredSlots[ActiveRemasteredSlot()];
+}
+
+bool idUserInterfaceLocal::AnyRemasteredHud() const {
+	for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+		if ( remasteredSlots[s] != NULL ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void idUserInterfaceLocal::ClearRemasteredHuds() {
+	for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+		delete remasteredSlots[s];
+		remasteredSlots[s] = NULL;
+	}
+}
+
 bool idUserInterfaceLocal::DrawRemasteredHud(int drawTime) {
 	const char* document=ResolveHudRoute().document;
-	if (!document || !idRemasteredHud::Enabled()) { delete remastered; remastered=nullptr; return false; }
+	const int slot=ActiveRemasteredSlot();
+	if (!document || !idRemasteredHud::Enabled()) { ClearRemasteredHuds(); return false; }
 	delete essentialHud; essentialHud=nullptr;
+	idRemasteredHud*& remastered=remasteredSlots[slot];
 	if (!remastered) remastered=new idRemasteredHud(document);
 	if (remastered->Failed() || !remastered->Draw(*this,drawTime)) return false;
 	// The stock windows keep evaluating unseen, so their scripts, timers and
@@ -1130,6 +1159,7 @@ void idUserInterfaceLocal::DrawEssentialHud(int drawTime) {
 bool idUserInterfaceLocal::RemasteredActive() const {
 	// Answers before the first draw too, so a caller never pairs the stock
 	// gauges with the Remastered layout for a frame.
+	idRemasteredHud* remastered=ActiveRemasteredHud();
 	if (!idRemasteredHud::Enabled() || (remastered && remastered->Failed())) return false;
 	return hudRoute.resolved ? hudRoute.document!=nullptr : idRemasteredHud::DocumentFor(source.c_str())!=nullptr;
 }
@@ -1182,10 +1212,15 @@ void idUserInterfaceManagerLocal::BuildHudText(const char* text,float scale,floa
 }
 
 idRetainedHud* idUserInterfaceManagerLocal::GeneratedHud(const char* source) {
-	int index=generatedHudNames.FindIndex(source);
+	const int slot = ( renderSystem != NULL ) ? idMath::ClampInt( 0, 3, renderSystem->GetActiveViewSlot() ) : 0;
+	idStr key( source );
+	if ( slot > 0 ) {
+		key.Append( va( "#seat%d", slot ) );
+	}
+	int index=generatedHudNames.FindIndex(key.c_str());
 	if (index<0) {
-		if (generatedHuds.Num()>=16) return nullptr;
-		index=generatedHudNames.Append(source); generatedHuds.Append(new idRetainedHud);
+		if (generatedHuds.Num()>=64) return nullptr;
+		index=generatedHudNames.Append(key.c_str()); generatedHuds.Append(new idRetainedHud);
 	}
 	return generatedHuds[index];
 }

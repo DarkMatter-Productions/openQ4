@@ -650,8 +650,9 @@ idStr rvHordeGameState::HudWaveText( void ) const {
 		// singular (languages that write "Monsters: 1" use the same label)
 		text += "  |  ";
 		text += va( common->GetLocalizedString( monstersAlive == 1 ? "#str_41411" : "#str_41413" ), va( "%d", monstersAlive ) );
-		if ( gameLocal.serverInfo.GetInt( "si_hordeLives" ) > 1 && gameLocal.localClientNum >= 0 && gameLocal.localClientNum < MAX_CLIENTS ) {
-			const int myLives = lives[ gameLocal.localClientNum ];
+		const int viewClient = gameLocal.ActiveViewClientNum();
+		if ( gameLocal.serverInfo.GetInt( "si_hordeLives" ) > 1 && viewClient >= 0 && viewClient < MAX_CLIENTS ) {
+			const int myLives = lives[ viewClient ];
 			if ( myLives > 0 ) {
 				text += "  |  ";
 				text += va( common->GetLocalizedString( myLives == 1 ? "#str_41460" : "#str_41459" ), va( "%d", myLives ) );
@@ -7056,7 +7057,7 @@ void rvHordeGameState::ReceiveState( const idBitMsg& msg ) {
 
 	UnpackState( msg );
 
-	if ( gameLocal.localClientNum >= 0 ) {
+	if ( gameLocal.HasAnyLocalSeat() ) {
 		GameStateChanged();
 	}
 

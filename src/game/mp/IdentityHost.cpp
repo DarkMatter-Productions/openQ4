@@ -281,19 +281,25 @@ void idMultiplayerGame::IdentitySendChallenge( int clientNum ) {
 	}
 	identityAsked[ clientNum ] = true;
 	const unsigned int connection = static_cast<unsigned int>( matchConnectionId[ clientNum ] );
-	if ( clientNum == gameLocal.localClientNum ) {
+	if ( gameLocal.IsLocalSeatClient( clientNum ) ) {
 		unsigned char seed[ MP_ID_SEED_BYTES ], nonce[ MP_ID_NONCE_BYTES ];
 		unsigned char publicKey[ MP_ID_PUBLIC_KEY_BYTES ], signature[ MP_ID_SIGNATURE_BYTES ];
 		if ( !IdentityLoadSeed( seed, true ) || !sys->SecureRandomBytes( nonce, sizeof( nonce ) ) ) {
 			idCrypto::SecureWipe( seed, sizeof( seed ) );
 			return;
 		}
+		const int seatIdx = gameLocal.SeatIndexForClient( clientNum );
+		if ( seatIdx > 0 ) {
+			seed[ 0 ] ^= static_cast<unsigned char>( 0xA0u + seatIdx );
+		}
 		MPIdSignProof( seed, identityServerId, nonce, clientNum, connection, publicKey, signature );
 		idCrypto::SecureWipe( seed, sizeof( seed ) );
 		if ( MPIdVerifyProof( identityServerId, nonce, clientNum, connection, publicKey, signature ) ) {
 			char fingerprint[ MP_ID_FINGERPRINT_TEXT_BYTES ];
 			MPIdFingerprint( publicKey, fingerprint );
-			idStr::Copynz( identityLocalFingerprint, fingerprint, sizeof( identityLocalFingerprint ) );
+			if ( seatIdx == 0 ) {
+				idStr::Copynz( identityLocalFingerprint, fingerprint, sizeof( identityLocalFingerprint ) );
+			}
 			IdentityProved( clientNum, fingerprint );
 		}
 		return;
@@ -361,7 +367,7 @@ void idMultiplayerGame::IdentityServerFrame( void ) {
 		}
 		// a game older than MP-17 has no ghost command: telling it a code would only puzzle its player
 		if ( keepsPlaces && !identityGhostTold[ i ] && !waiting && identityGhost[ i ][ 0 ] != '\0' &&
-			 identityFingerprint[ i ][ 0 ] == '\0' && i != gameLocal.localClientNum && !botManager.IsBot( i ) &&
+			 identityFingerprint[ i ][ 0 ] == '\0' && !gameLocal.IsLocalSeatClient( i ) && !botManager.IsBot( i ) &&
 			 gameLocal.entities[ i ] != NULL && gameLocal.userInfo[ i ].FindKey( "ui_identity" ) != NULL ) {
 			IdentityTellGhost( i );
 		}
@@ -839,7 +845,7 @@ void idMultiplayerGame::ClientReceiveIdentityChallenge( const idBitMsg &msg ) {
 	msg.ReadData( nonce, sizeof( nonce ) );
 	const int slot = msg.ReadByte();
 	const unsigned int connection = static_cast<unsigned int>( msg.ReadLong() );
-	if ( slot != gameLocal.localClientNum || !ui_identity.GetBool() ) {
+	if ( !gameLocal.IsLocalSeatClient( slot ) || !ui_identity.GetBool() ) {
 		return;
 	}
 	unsigned char seed[ MP_ID_SEED_BYTES ];
@@ -847,10 +853,18 @@ void idMultiplayerGame::ClientReceiveIdentityChallenge( const idBitMsg &msg ) {
 		idCrypto::SecureWipe( seed, sizeof( seed ) );
 		return;
 	}
+	const int seatIdx = gameLocal.SeatIndexForClient( slot );
+	if ( seatIdx > 0 ) {
+		seed[ 0 ] ^= static_cast<unsigned char>( 0xA0u + seatIdx );
+	}
 	unsigned char publicKey[ MP_ID_PUBLIC_KEY_BYTES ], signature[ MP_ID_SIGNATURE_BYTES ];
 	MPIdSignProof( seed, serverId, nonce, slot, connection, publicKey, signature );
 	idCrypto::SecureWipe( seed, sizeof( seed ) );
-	MPIdFingerprint( publicKey, identityLocalFingerprint );
+	char fingerprint[ MP_ID_FINGERPRINT_TEXT_BYTES ];
+	MPIdFingerprint( publicKey, fingerprint );
+	if ( seatIdx == 0 ) {
+		idStr::Copynz( identityLocalFingerprint, fingerprint, sizeof( identityLocalFingerprint ) );
+	}
 
 	idBitMsg	outMsg;
 	byte		msgBuf[ 1 + MP_ID_PROOF_BITS / 8 + 8 ];
@@ -860,8 +874,8 @@ void idMultiplayerGame::ClientReceiveIdentityChallenge( const idBitMsg &msg ) {
 	outMsg.WriteByte( MP_ID_MSG_PROOF );
 	outMsg.WriteData( publicKey, sizeof( publicKey ) );
 	outMsg.WriteData( signature, sizeof( signature ) );
-	networkSystem->ClientSendReliableMessage( outMsg );
-	common->DPrintf( "identity: answered the server's challenge as %s\n", identityLocalFingerprint );
+	networkSystem->ClientSendReliableMessageForClient( slot, outMsg );
+	common->DPrintf( "identity: answered the server's challenge for slot %d as %s\n", slot, fingerprint );
 }
 
 /*

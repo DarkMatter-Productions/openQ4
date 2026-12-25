@@ -1333,6 +1333,52 @@ static float rbHDRLastTargetExposure = 1.0f;
 static float rbHDRLastAdaptationTime = -1.0f;
 static bool rbHDRExposureInitialized = false;
 static int rbHDRExposureUpdatedFrame = -1;
+// openQ4 (MP-25): per-seat HDR exposure slots in splitscreen
+struct rbHDRExposureSlot_t {
+	float adaptedExposure;
+	float lastAverageLuminance;
+	float lastTargetExposure;
+	float lastAdaptationTime;
+	bool initialized;
+	int updatedFrame;
+};
+static rbHDRExposureSlot_t rbHDRExposureSlots[MAX_TEMPORAL_HISTORY_SLOTS];
+static bool rbHDRExposureSlotsInitialized = false;
+static int rbHDRExposureActiveSlot = 0;
+
+static void RB_SelectHDRExposureSlot( int slot ) {
+	if ( !rbHDRExposureSlotsInitialized ) {
+		for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+			rbHDRExposureSlots[s].adaptedExposure = 1.0f;
+			rbHDRExposureSlots[s].lastAverageLuminance = 1.0f;
+			rbHDRExposureSlots[s].lastTargetExposure = 1.0f;
+			rbHDRExposureSlots[s].lastAdaptationTime = -1.0f;
+			rbHDRExposureSlots[s].initialized = false;
+			rbHDRExposureSlots[s].updatedFrame = -1;
+		}
+		rbHDRExposureSlotsInitialized = true;
+	}
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
+	if ( slot == rbHDRExposureActiveSlot ) {
+		return;
+	}
+	rbHDRExposureSlot_t &cur = rbHDRExposureSlots[rbHDRExposureActiveSlot];
+	cur.adaptedExposure = rbHDRAdaptedExposure;
+	cur.lastAverageLuminance = rbHDRLastAverageLuminance;
+	cur.lastTargetExposure = rbHDRLastTargetExposure;
+	cur.lastAdaptationTime = rbHDRLastAdaptationTime;
+	cur.initialized = rbHDRExposureInitialized;
+	cur.updatedFrame = rbHDRExposureUpdatedFrame;
+
+	const rbHDRExposureSlot_t &next = rbHDRExposureSlots[slot];
+	rbHDRAdaptedExposure = next.adaptedExposure;
+	rbHDRLastAverageLuminance = next.lastAverageLuminance;
+	rbHDRLastTargetExposure = next.lastTargetExposure;
+	rbHDRLastAdaptationTime = next.lastAdaptationTime;
+	rbHDRExposureInitialized = next.initialized;
+	rbHDRExposureUpdatedFrame = next.updatedFrame;
+	rbHDRExposureActiveSlot = slot;
+}
 
 static void RB_ClearTemporalDepthStamps( void ) {
 	memset( rbTemporalDepthStamps, 0, sizeof( rbTemporalDepthStamps ) );
@@ -2235,6 +2281,23 @@ static void RB_CaptureCurrentDepthImage( int viewportWidth, int viewportHeight )
 	backEnd.currentDepthCopied = true;
 }
 
+// openQ4 (MP-25): 3P splitscreen (1+2) mixes two tile widths in one frame
+// (full-width Seat 0 vs half-width Seats 1-2). Keeping two lazy scratch banks
+// keyed on size mismatch with Seat 0 allocates zero extra targets in 1P/2P/4P
+// while eliminating per-frame ScratchImage/ResizeRenderTexture thrash in 3P.
+static const int RB_POST_SCRATCH_BANKS = 2;
+static int rbPostBank0Width = 0;
+static int rbPostBank0Height = 0;
+
+static int RB_PostScratchBank( const viewDef_t *viewDef, int width, int height ) {
+	if ( viewDef == NULL || !viewDef->splitscreenActive || viewDef->temporalHistorySlot == 0 ) {
+		rbPostBank0Width = width;
+		rbPostBank0Height = height;
+		return 0;
+	}
+	return ( width != rbPostBank0Width || height != rbPostBank0Height ) ? 1 : 0;
+}
+
 static idImage *RB_EnsureSceneRenderTargetPreserveDepthImage( int viewportWidth, int viewportHeight ) {
 	if ( globalImages == NULL || viewportWidth <= 0 || viewportHeight <= 0 ) {
 		return NULL;
@@ -2249,7 +2312,9 @@ static idImage *RB_EnsureSceneRenderTargetPreserveDepthImage( int viewportWidth,
 	opts.numMSAASamples = 0;
 	opts.isPersistant = true;
 
-	rbSceneRenderTargetPreserveDepthImage = globalImages->ScratchImage( "_scenePreserveDepth", &opts, TF_NEAREST, TR_CLAMP, TD_DEPTH );
+	const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
+	rbSceneRenderTargetPreserveDepthImage = globalImages->ScratchImage(
+		bank == 0 ? "_scenePreserveDepth" : "_scenePreserveDepth_b1", &opts, TF_NEAREST, TR_CLAMP, TD_DEPTH );
 	return rbSceneRenderTargetPreserveDepthImage;
 }
 
@@ -3004,14 +3069,14 @@ with that pixel's view depth and depth slope, as Vulkan's
 VK_Post_DrawSSAOOcclusion draws it. The classic resolve and native PBR's
 field filter it.
 */
-static idImage *rbSSAOOcclusionImage = NULL;
-static idRenderTexture *rbSSAOOcclusionRenderTexture = NULL;
+static idImage *rbSSAOOcclusionImage[RB_POST_SCRATCH_BANKS];
+static idRenderTexture *rbSSAOOcclusionRenderTexture[RB_POST_SCRATCH_BANKS];
 // The horizontal filter pass's output, the vertical pass's input.
-static idImage *rbSSAOFilterImage = NULL;
-static idRenderTexture *rbSSAOFilterRenderTexture = NULL;
+static idImage *rbSSAOFilterImage[RB_POST_SCRATCH_BANKS];
+static idRenderTexture *rbSSAOFilterRenderTexture[RB_POST_SCRATCH_BANKS];
 // Single-pass packed quarter-res linear-depth pyramid (RGBA16F) for distant AO taps.
-static idImage *rbSSAODepthQtrPackImage = NULL;
-static idRenderTexture *rbSSAODepthQtrPackRenderTexture = NULL;
+static idImage *rbSSAODepthQtrPackImage[RB_POST_SCRATCH_BANKS];
+static idRenderTexture *rbSSAODepthQtrPackRenderTexture[RB_POST_SCRATCH_BANKS];
 
 static idCVar r_glSSAOReferenceComposition( "r_glSSAOReferenceComposition", "0", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL SSAO validation reference: darken a resolved copy of the scene with the filtered occlusion instead of multiplying it into the scene target" );
@@ -3076,7 +3141,14 @@ static idImage *RB_EnsureSSAODepthScratchImage( idImage *&image, const char *nam
 	opts.numMSAASamples = 0;
 	opts.isPersistant = true;
 
-	image = globalImages->ScratchImage( name, &opts, TF_NEAREST, TR_CLAMP, TD_DEPTH );
+	const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
+	char bankedName[64];
+	if ( bank == 0 ) {
+		idStr::Copynz( bankedName, name, sizeof( bankedName ) );
+	} else {
+		idStr::snPrintf( bankedName, sizeof( bankedName ), "%s_b%d", name, bank );
+	}
+	image = globalImages->ScratchImage( bankedName, &opts, TF_NEAREST, TR_CLAMP, TD_DEPTH );
 	return image;
 }
 
@@ -3405,12 +3477,15 @@ VK_Post_DrawSSAOOcclusion.
 */
 static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage, int viewportWidth, int viewportHeight,
 		GLfloat halfInfo[4] ) {
+	const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
 	const bool half = R_SSAOHalfResolution();
 	const bool filtered = R_SSAOFiltered();
 	const int targetWidth = half ? ( viewportWidth + 1 ) / 2 : viewportWidth;
 	const int targetHeight = half ? ( viewportHeight + 1 ) / 2 : viewportHeight;
-	if ( !RB_EnsureSSAOTarget( rbSSAOOcclusionImage, rbSSAOOcclusionRenderTexture, "_ssaoOcclusion", targetWidth, targetHeight )
-			|| ( filtered && !RB_EnsureSSAOTarget( rbSSAOFilterImage, rbSSAOFilterRenderTexture, "_ssaoOcclusionFilter", targetWidth, targetHeight ) ) ) {
+	if ( !RB_EnsureSSAOTarget( rbSSAOOcclusionImage[bank], rbSSAOOcclusionRenderTexture[bank],
+				bank == 0 ? "_ssaoOcclusion" : "_ssaoOcclusion_b1", targetWidth, targetHeight )
+			|| ( filtered && !RB_EnsureSSAOTarget( rbSSAOFilterImage[bank], rbSSAOFilterRenderTexture[bank],
+				bank == 0 ? "_ssaoOcclusionFilter" : "_ssaoOcclusionFilter_b1", targetWidth, targetHeight ) ) ) {
 		return false;
 	}
 	halfInfo[0] = static_cast<GLfloat>( targetWidth );
@@ -3439,8 +3514,8 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 	bool usePyramid = r_ssaoDepthPyramid.GetBool() && method != SSAO_METHOD_REFERENCE
 		&& viewportWidth >= 64 && viewportHeight >= 64
 		&& depthTextureWidth == viewportWidth && depthTextureHeight == viewportHeight
-		&& RB_EnsureSSAOTarget( rbSSAODepthQtrPackImage, rbSSAODepthQtrPackRenderTexture,
-			"_ssaoDepthQtrPack", pWidth, pHeight );
+		&& RB_EnsureSSAOTarget( rbSSAODepthQtrPackImage[bank], rbSSAODepthQtrPackRenderTexture[bank],
+			bank == 0 ? "_ssaoDepthQtrPack" : "_ssaoDepthQtrPack_b1", pWidth, pHeight );
 	if ( usePyramid ) {
 		packQtrSpec = RB_GetSSAOSpecializedProgram( 6, -1, -1, 0, -1, -1, 0, -1 );
 		occSpecPyr = RB_GetSSAOSpecializedProgram( 3, method, -1, specScale, -1, -1, 1, specHighSamples );
@@ -3450,8 +3525,8 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 	}
 
 	bool occlusionOk = true;
-	backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
-	if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
+	backEnd.renderTexture = rbSSAOOcclusionRenderTexture[bank];
+	if ( !rbSSAOOcclusionRenderTexture[bank]->MakeCurrent() ) {
 		occlusionOk = false;
 	} else {
 		// Batch Depth Pyramid (Mode 6) + Occlusion (Mode 3) + Filter H/V
@@ -3463,8 +3538,8 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 		RB_BindSSAODepthImage( 1, depthImage );
 		if ( usePyramid ) {
 			bool packOk = false;
-			backEnd.renderTexture = rbSSAODepthQtrPackRenderTexture;
-			if ( rbSSAODepthQtrPackRenderTexture->MakeCurrent() ) {
+			backEnd.renderTexture = rbSSAODepthQtrPackRenderTexture[bank];
+			if ( rbSSAODepthQtrPackRenderTexture[bank]->MakeCurrent() ) {
 				glViewport( 0, 0, pWidth, pHeight );
 				glScissor( 0, 0, pWidth, pHeight );
 				GL_SelectTexture( 0 );
@@ -3478,8 +3553,8 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 				RB_DrawFullscreenPostProcessQuadUnitUV();
 				packOk = true;
 			}
-			backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
-			if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
+			backEnd.renderTexture = rbSSAOOcclusionRenderTexture[bank];
+			if ( !rbSSAOOcclusionRenderTexture[bank]->MakeCurrent() ) {
 				occlusionOk = false;
 			} else {
 				glViewport( 0, 0, targetWidth, targetHeight );
@@ -3493,7 +3568,7 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 				: RB_GetSSAOSpecializedProgram( 3, method, -1, specScale, -1, -1, 0, specHighSamples );
 			GL_SelectTexture( 0 );
 			if ( usePyramid ) {
-				rbSSAODepthQtrPackImage->Bind();
+				rbSSAODepthQtrPackImage[bank]->Bind();
 			} else {
 				globalImages->BindNull();
 			}
@@ -3525,8 +3600,8 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 			static const GLfloat axes[2][2] = { { 1.0f, 0.0f }, { 0.0f, 1.0f } };
 			const GLfloat maxDistance = r_ssaoMaxDistance.GetFloat();
 			for ( int axis = 0; axis < 2 && occlusionOk; axis++ ) {
-				idRenderTexture *dstTarget = ( axis == 0 ) ? rbSSAOFilterRenderTexture : rbSSAOOcclusionRenderTexture;
-				idImage *srcImage = ( axis == 0 ) ? rbSSAOOcclusionImage : rbSSAOFilterImage;
+				idRenderTexture *dstTarget = ( axis == 0 ) ? rbSSAOFilterRenderTexture[bank] : rbSSAOOcclusionRenderTexture[bank];
+				idImage *srcImage = ( axis == 0 ) ? rbSSAOOcclusionImage[bank] : rbSSAOFilterImage[bank];
 				backEnd.renderTexture = dstTarget;
 				if ( !dstTarget->MakeCurrent() ) {
 					occlusionOk = false;
@@ -3662,7 +3737,8 @@ static void RB_PrepareSSAOIndirectField( void ) {
 		rbSSAOFieldWidth = targetWidth;
 		rbSSAOFieldHeight = targetHeight;
 
-		RB_DrawSSAOPass( 1.0f, NULL, rbSSAOWorldDepthImage, finalDepthImage, rbSSAOClassicDepthImage, rbSSAOOcclusionImage,
+		const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
+		RB_DrawSSAOPass( 1.0f, NULL, rbSSAOWorldDepthImage, finalDepthImage, rbSSAOClassicDepthImage, rbSSAOOcclusionImage[bank],
 			viewportWidth, viewportHeight, rbSSAOWorldDepthImage->GetOpts().width, rbSSAOWorldDepthImage->GetOpts().height,
 			false, halfInfo );
 	}
@@ -3801,7 +3877,8 @@ static void RB_STD_SSAO( void ) {
 
 	GLfloat halfInfo[4];
 	if ( RB_DrawSSAOOcclusion( depthImage, finalDepthImage, viewportWidth, viewportHeight, halfInfo ) ) {
-		RB_DrawSSAOPass( 4.0f, sceneImage, depthImage, finalDepthImage, NULL, rbSSAOOcclusionImage,
+		const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
+		RB_DrawSSAOPass( 4.0f, sceneImage, depthImage, finalDepthImage, NULL, rbSSAOOcclusionImage[bank],
 			viewportWidth, viewportHeight, depthImage->GetOpts().width, depthImage->GetOpts().height,
 			multiply, halfInfo );
 		static bool logged = false;
@@ -3873,6 +3950,7 @@ static bool rbCelOutlineStageInitialized = false;
 static idImage *rbCelWorldDepthImage = NULL;
 static idImage *rbCelSceneDepthImage = NULL;
 static int rbCelWorldDepthFrame = -1;
+static const viewDef_t *rbCelWorldDepthView = NULL;
 static int rbCelWorldDepthWidth = 0;
 static int rbCelWorldDepthHeight = 0;
 
@@ -3965,7 +4043,9 @@ static void RB_STD_CelWorldOutline( void ) {
 	if ( !RB_CelWorldOutlineRequestedForCurrentView() ) {
 		return;
 	}
-	if ( rbCelWorldDepthFrame != backEnd.frameCount || rbCelWorldDepthImage == NULL ) {
+	if ( rbCelWorldDepthFrame != backEnd.frameCount
+			|| rbCelWorldDepthView != backEnd.viewDef
+			|| rbCelWorldDepthImage == NULL ) {
 		// No world was drawn this view, so there is nothing to ink.
 		return;
 	}
@@ -4217,53 +4297,127 @@ typedef struct rbTemporalSlotState_s {
 	idRenderTexture *	writeTarget;
 	bool				needsReprime;
 	unsigned int		rejectedGeneration;
+	rbTemporalSlotState_s() {
+		backendImages[0] = backendImages[1] = NULL;
+		backendTargets[0] = backendTargets[1] = NULL;
+		backendWidth = backendHeight = 0;
+		backendReadIndex = 0;
+		backendFrame = -1;
+		backendContextGeneration = -1;
+		backendGeneration = 0;
+		backendViewIdentity = 0;
+		backendValid = false;
+		entityGeneration = 0;
+		entityViewIdentity = 0;
+		entityFrame = -1;
+		writeFrame = -1;
+		writeTarget = NULL;
+		needsReprime = false;
+		rejectedGeneration = 0;
+	}
 } rbTemporalSlotState_t;
 
-static rbTemporalSlotState_t rbTemporalStoredSlot = { { NULL, NULL }, { NULL, NULL }, 0, 0, 0, -1, -1, 0, 0, false,
-	idList<rbMotionBlurEntityHistory_t>(), 0, 0, -1, -1, NULL, false, 0 };
+static rbTemporalSlotState_t rbTemporalSlots[MAX_TEMPORAL_HISTORY_SLOTS];
 static int rbTemporalActiveSlot = 0;
 
-static void RB_InvalidateStoredTemporalHistory( void ) {
-	rbTemporalStoredSlot.backendValid = false;
-	rbTemporalStoredSlot.backendFrame = -1;
-}
+typedef struct rbMotionBlurSlotState_s {
+	rbMotionBlurViewState_t history;
+	bool historyValid;
+	idList<rbMotionBlurEntityHistory_t> entityHistory;
+	motionBlurShutterState_t shutter;
+	rbMotionBlurSlotState_s() {
+		memset( &history, 0, sizeof( history ) );
+		historyValid = false;
+		shutter.valid = false;
+		shutter.smoothedFrameMsec = 0.0f;
+	}
+} rbMotionBlurSlotState_t;
+static rbMotionBlurSlotState_t rbMotionBlurSlots[MAX_TEMPORAL_HISTORY_SLOTS];
+static int rbMotionBlurActiveSlot = 0;
 
-template<typename T> static void RB_SwapTemporalValue( T &a, T &b ) {
-	const T saved = a;
-	a = b;
-	b = saved;
+static void RB_InvalidateStoredTemporalHistory( void ) {
+	for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		if ( s == rbTemporalActiveSlot ) {
+			continue;
+		}
+		rbTemporalSlots[s].backendValid = false;
+		rbTemporalSlots[s].backendFrame = -1;
+	}
 }
 
 static void RB_SelectTemporalHistorySlot( int slot ) {
-	slot = slot == 1 ? 1 : 0;
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
 	if ( slot == rbTemporalActiveSlot ) {
 		return;
 	}
-	rbTemporalSlotState_t &other = rbTemporalStoredSlot;
+	rbTemporalSlotState_t &cur = rbTemporalSlots[rbTemporalActiveSlot];
 	for ( int i = 0; i < 2; i++ ) {
-		RB_SwapTemporalValue( rbBackendTemporalHistoryImages[i], other.backendImages[i] );
-		RB_SwapTemporalValue( rbBackendTemporalHistoryTargets[i], other.backendTargets[i] );
+		cur.backendImages[i] = rbBackendTemporalHistoryImages[i];
+		cur.backendTargets[i] = rbBackendTemporalHistoryTargets[i];
 	}
-	RB_SwapTemporalValue( rbBackendTemporalHistoryWidth, other.backendWidth );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryHeight, other.backendHeight );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryReadIndex, other.backendReadIndex );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryFrame, other.backendFrame );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryContextGeneration, other.backendContextGeneration );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryGeneration, other.backendGeneration );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryViewIdentity, other.backendViewIdentity );
-	RB_SwapTemporalValue( rbBackendTemporalHistoryValid, other.backendValid );
-	rbTemporalEntityHistory.Swap( other.entityHistory );
-	RB_SwapTemporalValue( rbTemporalEntityHistoryGeneration, other.entityGeneration );
-	RB_SwapTemporalValue( rbTemporalEntityHistoryViewIdentity, other.entityViewIdentity );
-	RB_SwapTemporalValue( rbTemporalEntityHistoryFrame, other.entityFrame );
-	RB_SwapTemporalValue( rbTemporalResolveHistoryWriteFrame, other.writeFrame );
-	RB_SwapTemporalValue( rbTemporalResolveHistoryWriteTarget, other.writeTarget );
-	RB_SwapTemporalValue( rbTemporalResolveNeedsReprime, other.needsReprime );
-	RB_SwapTemporalValue( rbTemporalResolveRejectedGeneration, other.rejectedGeneration );
+	cur.backendWidth = rbBackendTemporalHistoryWidth;
+	cur.backendHeight = rbBackendTemporalHistoryHeight;
+	cur.backendReadIndex = rbBackendTemporalHistoryReadIndex;
+	cur.backendFrame = rbBackendTemporalHistoryFrame;
+	cur.backendContextGeneration = rbBackendTemporalHistoryContextGeneration;
+	cur.backendGeneration = rbBackendTemporalHistoryGeneration;
+	cur.backendViewIdentity = rbBackendTemporalHistoryViewIdentity;
+	cur.backendValid = rbBackendTemporalHistoryValid;
+	cur.entityHistory.Swap( rbTemporalEntityHistory );
+	cur.entityGeneration = rbTemporalEntityHistoryGeneration;
+	cur.entityViewIdentity = rbTemporalEntityHistoryViewIdentity;
+	cur.entityFrame = rbTemporalEntityHistoryFrame;
+	cur.writeFrame = rbTemporalResolveHistoryWriteFrame;
+	cur.writeTarget = rbTemporalResolveHistoryWriteTarget;
+	cur.needsReprime = rbTemporalResolveNeedsReprime;
+	cur.rejectedGeneration = rbTemporalResolveRejectedGeneration;
+
+	rbTemporalSlotState_t &next = rbTemporalSlots[slot];
+	for ( int i = 0; i < 2; i++ ) {
+		rbBackendTemporalHistoryImages[i] = next.backendImages[i];
+		rbBackendTemporalHistoryTargets[i] = next.backendTargets[i];
+		next.backendImages[i] = NULL;
+		next.backendTargets[i] = NULL;
+	}
+	rbBackendTemporalHistoryWidth = next.backendWidth;
+	rbBackendTemporalHistoryHeight = next.backendHeight;
+	rbBackendTemporalHistoryReadIndex = next.backendReadIndex;
+	rbBackendTemporalHistoryFrame = next.backendFrame;
+	rbBackendTemporalHistoryContextGeneration = next.backendContextGeneration;
+	rbBackendTemporalHistoryGeneration = next.backendGeneration;
+	rbBackendTemporalHistoryViewIdentity = next.backendViewIdentity;
+	rbBackendTemporalHistoryValid = next.backendValid;
+	rbTemporalEntityHistory.Swap( next.entityHistory );
+	rbTemporalEntityHistoryGeneration = next.entityGeneration;
+	rbTemporalEntityHistoryViewIdentity = next.entityViewIdentity;
+	rbTemporalEntityHistoryFrame = next.entityFrame;
+	rbTemporalResolveHistoryWriteFrame = next.writeFrame;
+	rbTemporalResolveHistoryWriteTarget = next.writeTarget;
+	rbTemporalResolveNeedsReprime = next.needsReprime;
+	rbTemporalResolveRejectedGeneration = next.rejectedGeneration;
 	rbTemporalActiveSlot = slot;
 }
 
 static motionBlurShutterState_t rbMotionBlurShutter = { false, 0.0f };
+
+static void RB_SelectMotionBlurSlot( int slot ) {
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
+	if ( slot == rbMotionBlurActiveSlot ) {
+		return;
+	}
+	rbMotionBlurSlotState_t &cur = rbMotionBlurSlots[rbMotionBlurActiveSlot];
+	cur.history = rbMotionBlurHistory;
+	cur.historyValid = rbMotionBlurHistoryValid;
+	cur.entityHistory.Swap( rbMotionBlurEntityHistory );
+	cur.shutter = rbMotionBlurShutter;
+
+	rbMotionBlurSlotState_t &next = rbMotionBlurSlots[slot];
+	rbMotionBlurHistory = next.history;
+	rbMotionBlurHistoryValid = next.historyValid;
+	rbMotionBlurEntityHistory.Swap( next.entityHistory );
+	rbMotionBlurShutter = next.shutter;
+	rbMotionBlurActiveSlot = slot;
+}
 
 static void RB_ResetMotionBlurHistory( void ) {
 	rbMotionBlurHistoryValid = false;
@@ -4913,6 +5067,7 @@ static void RB_STD_MotionBlur( void ) {
 	}
 	stats.mainViews++;
 	stats.lastFrame = backEnd.frameCount;
+	RB_SelectMotionBlurSlot( ( backEnd.viewDef != NULL && backEnd.viewDef->splitscreenActive ) ? backEnd.viewDef->temporalHistorySlot : 0 );
 
 	if ( !r_motionBlurDebug.GetBool() &&
 		( r_motionBlurStrength.GetFloat() <= 0.0f || r_motionBlurMaxPixels.GetFloat() <= 0.0f || r_motionBlurSamples.GetInteger() <= 0 ) ) {
@@ -5472,10 +5627,12 @@ static void RB_STD_DepthOfField( void ) {
 	idImage *focusImage = NULL;
 	if ( settings.autoFocus ) {
 		const float elapsed = R_DepthOfField_FocusElapsed( rbDofFocusMsec );
-		const float blend = DepthOfFieldCore_FocusBlend( R_DepthOfField_FocusSpeed(), elapsed );
+		const bool allowTemporalFocus = rbDofFocusValid && !backEnd.viewDef->splitscreenActive;
+		const float blend = allowTemporalFocus
+			? DepthOfFieldCore_FocusBlend( R_DepthOfField_FocusSpeed(), elapsed ) : 1.0f;
 		const int next = rbDofFocusCurrent == RB_DOF_FOCUS0 ? RB_DOF_FOCUS1 : RB_DOF_FOCUS0;
 		DepthOfFieldCore_FillBlock( block, settings, DOF_PASS_FOCUS, viewportWidth, viewportHeight,
-			depthProjection, sceneUVScale, depthUVScale, blend, rbDofFocusValid );
+			depthProjection, sceneUVScale, depthUVScale, blend, allowTemporalFocus );
 		RB_DrawDepthOfFieldPass( next, block, NULL, depthImage, rbDofImages[rbDofFocusCurrent], NULL );
 		rbDofFocusCurrent = next;
 		rbDofFocusValid = true;
@@ -5585,10 +5742,10 @@ static newShaderStage_t rbBloomBlurStage;
 static newShaderStage_t rbHDRLuminanceStage;
 static newShaderStage_t rbBloomCompositeStage;
 static bool rbBloomStagesInitialized = false;
-static idImage *rbBloomImages[RB_BLOOM_MAX_LEVELS][2];
-static idRenderTexture *rbBloomRenderTextures[RB_BLOOM_MAX_LEVELS][2];
-static idImage *rbHDRExposureImages[RB_HDR_EXPOSURE_MAX_LEVELS];
-static idRenderTexture *rbHDRExposureRenderTextures[RB_HDR_EXPOSURE_MAX_LEVELS];
+static idImage *rbBloomImages[RB_POST_SCRATCH_BANKS][RB_BLOOM_MAX_LEVELS][2];
+static idRenderTexture *rbBloomRenderTextures[RB_POST_SCRATCH_BANKS][RB_BLOOM_MAX_LEVELS][2];
+static idImage *rbHDRExposureImages[RB_POST_SCRATCH_BANKS][RB_HDR_EXPOSURE_MAX_LEVELS];
+static idRenderTexture *rbHDRExposureRenderTextures[RB_POST_SCRATCH_BANKS][RB_HDR_EXPOSURE_MAX_LEVELS];
 static int rbHDRExposureLevelCount = 0;
 static idImage *rbColorGradeLutImage = NULL;
 static filmicColorGradeParams_t rbColorGradeLutParams = {};
@@ -5767,7 +5924,7 @@ static void RB_GetBloomLevelSize( int viewportWidth, int viewportHeight, int lev
 	}
 }
 
-static bool RB_EnsureBloomRenderTextures( int viewportWidth, int viewportHeight, int levelCount ) {
+static bool RB_EnsureBloomRenderTextures( int viewportWidth, int viewportHeight, int levelCount, int bank ) {
 	for ( int level = 0; level < levelCount; level++ ) {
 		int bloomWidth = 0;
 		int bloomHeight = 0;
@@ -5782,18 +5939,24 @@ static bool RB_EnsureBloomRenderTextures( int viewportWidth, int viewportHeight,
 			opts.numLevels = 1;
 			opts.isPersistant = true;
 
-			rbBloomImages[level][ping] = globalImages->ScratchImage( va( "_bloomL%dP%d", level, ping ), &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
-			if ( rbBloomImages[level][ping] == NULL ) {
+			char targetName[32];
+			if ( bank == 0 ) {
+				idStr::snPrintf( targetName, sizeof( targetName ), "_bloomL%dP%d", level, ping );
+			} else {
+				idStr::snPrintf( targetName, sizeof( targetName ), "_bloomL%dP%d_b%d", level, ping, bank );
+			}
+			rbBloomImages[bank][level][ping] = globalImages->ScratchImage( targetName, &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+			if ( rbBloomImages[bank][level][ping] == NULL ) {
 				return false;
 			}
 
-			if ( rbBloomRenderTextures[level][ping] == NULL ) {
-				rbBloomRenderTextures[level][ping] = tr.CreateRenderTexture( rbBloomImages[level][ping], NULL );
-			} else if ( rbBloomRenderTextures[level][ping]->GetWidth() != bloomWidth || rbBloomRenderTextures[level][ping]->GetHeight() != bloomHeight ) {
-				tr.ResizeRenderTexture( rbBloomRenderTextures[level][ping], bloomWidth, bloomHeight );
+			if ( rbBloomRenderTextures[bank][level][ping] == NULL ) {
+				rbBloomRenderTextures[bank][level][ping] = tr.CreateRenderTexture( rbBloomImages[bank][level][ping], NULL );
+			} else if ( rbBloomRenderTextures[bank][level][ping]->GetWidth() != bloomWidth || rbBloomRenderTextures[bank][level][ping]->GetHeight() != bloomHeight ) {
+				tr.ResizeRenderTexture( rbBloomRenderTextures[bank][level][ping], bloomWidth, bloomHeight );
 			}
 
-			if ( rbBloomRenderTextures[level][ping] == NULL ) {
+			if ( rbBloomRenderTextures[bank][level][ping] == NULL ) {
 				return false;
 			}
 		}
@@ -5831,7 +5994,7 @@ static void RB_RestorePostProcessTarget( idRenderTexture *renderTexture, int vie
 	backEnd.currentScissor = backEnd.viewDef->scissor;
 }
 
-static bool RB_EnsureHDRExposureRenderTextures( int viewportWidth, int viewportHeight ) {
+static bool RB_EnsureHDRExposureRenderTextures( int viewportWidth, int viewportHeight, int bank ) {
 	rbHDRExposureLevelCount = 0;
 
 	int levelWidth = Max( 1, ( viewportWidth + 1 ) / 2 );
@@ -5847,18 +6010,24 @@ static bool RB_EnsureHDRExposureRenderTextures( int viewportWidth, int viewportH
 		opts.isPersistant = true;
 
 		const int level = rbHDRExposureLevelCount;
-		rbHDRExposureImages[level] = globalImages->ScratchImage( va( "_hdrLum%d", level ), &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
-		if ( rbHDRExposureImages[level] == NULL ) {
+		char targetName[32];
+		if ( bank == 0 ) {
+			idStr::snPrintf( targetName, sizeof( targetName ), "_hdrLum%d", level );
+		} else {
+			idStr::snPrintf( targetName, sizeof( targetName ), "_hdrLum%d_b%d", level, bank );
+		}
+		rbHDRExposureImages[bank][level] = globalImages->ScratchImage( targetName, &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+		if ( rbHDRExposureImages[bank][level] == NULL ) {
 			return false;
 		}
 
-		if ( rbHDRExposureRenderTextures[level] == NULL ) {
-			rbHDRExposureRenderTextures[level] = tr.CreateRenderTexture( rbHDRExposureImages[level], NULL );
-		} else if ( rbHDRExposureRenderTextures[level]->GetWidth() != levelWidth || rbHDRExposureRenderTextures[level]->GetHeight() != levelHeight ) {
-			tr.ResizeRenderTexture( rbHDRExposureRenderTextures[level], levelWidth, levelHeight );
+		if ( rbHDRExposureRenderTextures[bank][level] == NULL ) {
+			rbHDRExposureRenderTextures[bank][level] = tr.CreateRenderTexture( rbHDRExposureImages[bank][level], NULL );
+		} else if ( rbHDRExposureRenderTextures[bank][level]->GetWidth() != levelWidth || rbHDRExposureRenderTextures[bank][level]->GetHeight() != levelHeight ) {
+			tr.ResizeRenderTexture( rbHDRExposureRenderTextures[bank][level], levelWidth, levelHeight );
 		}
 
-		if ( rbHDRExposureRenderTextures[level] == NULL ) {
+		if ( rbHDRExposureRenderTextures[bank][level] == NULL ) {
 			return false;
 		}
 
@@ -5875,6 +6044,8 @@ static bool RB_EnsureHDRExposureRenderTextures( int viewportWidth, int viewportH
 }
 
 static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, int viewportHeight ) {
+	const bool splitscreenView = ( backEnd.viewDef != NULL && backEnd.viewDef->splitscreenActive );
+	RB_SelectHDRExposureSlot( splitscreenView ? backEnd.viewDef->temporalHistorySlot : 0 );
 	if ( !RB_HDRAutoExposureEnabled() ) {
 		rbHDRLastAverageLuminance = 1.0f;
 		rbHDRLastTargetExposure = 1.0f;
@@ -5892,8 +6063,9 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 		return rbHDRExposureInitialized ? rbHDRAdaptedExposure : 1.0f;
 	}
 
+	const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
 	RB_InitBloomStages();
-	if ( !R_ValidateGLSLProgram( &rbHDRLuminanceStage ) || !RB_EnsureHDRExposureRenderTextures( viewportWidth, viewportHeight ) ) {
+	if ( !R_ValidateGLSLProgram( &rbHDRLuminanceStage ) || !RB_EnsureHDRExposureRenderTextures( viewportWidth, viewportHeight, bank ) ) {
 		return rbHDRExposureInitialized ? rbHDRAdaptedExposure : 1.0f;
 	}
 	rbHDRExposureUpdatedFrame = backEnd.frameCount;
@@ -5905,14 +6077,14 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 	bool sourceIsColor = true;
 
 	for ( int level = 0; level < rbHDRExposureLevelCount; level++ ) {
-		const int levelWidth = rbHDRExposureRenderTextures[level]->GetWidth();
-		const int levelHeight = rbHDRExposureRenderTextures[level]->GetHeight();
+		const int levelWidth = rbHDRExposureRenderTextures[bank][level]->GetWidth();
+		const int levelHeight = rbHDRExposureRenderTextures[bank][level]->GetHeight();
 		const GLfloat invTexSize[2] = {
 			1.0f / static_cast<GLfloat>( Max( 1, sourceWidth ) ),
 			1.0f / static_cast<GLfloat>( Max( 1, sourceHeight ) )
 		};
 
-		RB_BindPostProcessRenderTexture( rbHDRExposureRenderTextures[level], levelWidth, levelHeight );
+		RB_BindPostProcessRenderTexture( rbHDRExposureRenderTextures[bank][level], levelWidth, levelHeight );
 		RB_BeginFullscreenPostProcessPass( 0, 0, levelWidth, levelHeight );
 		GL_SelectTexture( 0 );
 		sourceImage->Bind();
@@ -5932,7 +6104,7 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 		glUseProgramObjectARB( 0 );
 		RB_EndFullscreenPostProcessPass();
 
-		sourceImage = rbHDRExposureImages[level];
+		sourceImage = rbHDRExposureImages[bank][level];
 		sourceWidth = levelWidth;
 		sourceHeight = levelHeight;
 		sourceIsColor = false;
@@ -5943,7 +6115,7 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 	const bool asyncReadbackSupported = glConfig.pixelBufferObjectAvailable
 		&& glGenBuffersARB != NULL && glBindBufferARB != NULL && glBufferDataARB != NULL
 		&& glMapBufferARB != NULL && glUnmapBufferARB != NULL;
-	bool hdrAsyncReadbackActive = r_hdrAutoExposureAsync.GetBool() && asyncReadbackSupported;
+	bool hdrAsyncReadbackActive = !splitscreenView && r_hdrAutoExposureAsync.GetBool() && asyncReadbackSupported;
 	if ( hdrAsyncReadbackActive ) {
 		// queue this frame's 1x1 luminance read into a pixel-pack buffer and
 		// consume the previous frame's sample; exposure adaptation is a slow
@@ -6148,11 +6320,12 @@ static void RB_STD_Bloom( void ) {
 	bool bloomEnabled = false;
 
 	if ( bloomRequested ) {
+		const int bank = RB_PostScratchBank( backEnd.viewDef, viewportWidth, viewportHeight );
 		RB_InitBloomStages();
 		if ( R_ValidateGLSLProgram( &rbBloomExtractStage ) &&
 			R_ValidateGLSLProgram( &rbBloomDownsampleStage ) &&
 			R_ValidateGLSLProgram( &rbBloomBlurStage ) &&
-			RB_EnsureBloomRenderTextures( viewportWidth, viewportHeight, bloomLevelCount ) ) {
+			RB_EnsureBloomRenderTextures( viewportWidth, viewportHeight, bloomLevelCount, bank ) ) {
 			float weightSum = 0.0f;
 			for ( int level = 0; level < bloomLevelCount; level++ ) {
 				weightSum += RB_BLOOM_BASE_WEIGHTS[level];
@@ -6166,9 +6339,9 @@ static void RB_STD_Bloom( void ) {
 				int bloomHeight = 0;
 				RB_GetBloomLevelSize( viewportWidth, viewportHeight, level, bloomWidth, bloomHeight );
 
-				idImage *sourceImage = ( level == 0 ) ? sceneImage : rbBloomImages[level - 1][0];
-				const int sourceWidth = ( level == 0 ) ? textureWidth : rbBloomRenderTextures[level - 1][0]->GetWidth();
-				const int sourceHeight = ( level == 0 ) ? textureHeight : rbBloomRenderTextures[level - 1][0]->GetHeight();
+				idImage *sourceImage = ( level == 0 ) ? sceneImage : rbBloomImages[bank][level - 1][0];
+				const int sourceWidth = ( level == 0 ) ? textureWidth : rbBloomRenderTextures[bank][level - 1][0]->GetWidth();
+				const int sourceHeight = ( level == 0 ) ? textureHeight : rbBloomRenderTextures[bank][level - 1][0]->GetHeight();
 				const GLfloat sourceInvTexSize[2] = {
 					1.0f / static_cast<GLfloat>( Max( 1, sourceWidth ) ),
 					1.0f / static_cast<GLfloat>( Max( 1, sourceHeight ) )
@@ -6179,7 +6352,7 @@ static void RB_STD_Bloom( void ) {
 				};
 				const GLfloat blurRadiusForLevel = bloomRadius * ( 1.0f + static_cast<GLfloat>( level ) * 0.65f );
 
-				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[level][0], bloomWidth, bloomHeight );
+				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[bank][level][0], bloomWidth, bloomHeight );
 				RB_BeginFullscreenPostProcessPass( 0, 0, bloomWidth, bloomHeight );
 				GL_SelectTexture( 0 );
 				sourceImage->Bind();
@@ -6213,10 +6386,10 @@ static void RB_STD_Bloom( void ) {
 				glUseProgramObjectARB( 0 );
 				RB_EndFullscreenPostProcessPass();
 
-				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[level][1], bloomWidth, bloomHeight );
+				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[bank][level][1], bloomWidth, bloomHeight );
 				RB_BeginFullscreenPostProcessPass( 0, 0, bloomWidth, bloomHeight );
 				GL_SelectTexture( 0 );
-				rbBloomImages[level][0]->Bind();
+				rbBloomImages[bank][level][0]->Bind();
 				glUseProgramObjectARB( (GLhandleARB)rbBloomBlurStage.glslProgramObject );
 				if ( rbBloomBlurStage.shaderTextureLocations[0] >= 0 ) {
 					glUniform1iARB( rbBloomBlurStage.shaderTextureLocations[0], 0 );
@@ -6235,10 +6408,10 @@ static void RB_STD_Bloom( void ) {
 				glUseProgramObjectARB( 0 );
 				RB_EndFullscreenPostProcessPass();
 
-				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[level][0], bloomWidth, bloomHeight );
+				RB_BindPostProcessRenderTexture( rbBloomRenderTextures[bank][level][0], bloomWidth, bloomHeight );
 				RB_BeginFullscreenPostProcessPass( 0, 0, bloomWidth, bloomHeight );
 				GL_SelectTexture( 0 );
-				rbBloomImages[level][1]->Bind();
+				rbBloomImages[bank][level][1]->Bind();
 				glUseProgramObjectARB( (GLhandleARB)rbBloomBlurStage.glslProgramObject );
 				if ( rbBloomBlurStage.shaderTextureLocations[0] >= 0 ) {
 					glUniform1iARB( rbBloomBlurStage.shaderTextureLocations[0], 0 );
@@ -6257,7 +6430,7 @@ static void RB_STD_Bloom( void ) {
 				glUseProgramObjectARB( 0 );
 				RB_EndFullscreenPostProcessPass();
 
-				bloomImages[level] = rbBloomImages[level][0];
+				bloomImages[level] = rbBloomImages[bank][level][0];
 				bloomWeights[level] = RB_BLOOM_BASE_WEIGHTS[level] / weightSum;
 			}
 
@@ -7363,10 +7536,27 @@ static void RB_DrawFullscreenPostProcessQuadOffsetScaled( int viewportWidth,
 	glEnd();
 }
 
-static bool RB_BindTemporalDestination( idRenderTexture *target, int width, int height ) {
+static void RB_ResolvePresentViewportGL( int width, int height, const int *presentViewport,
+		int &outX, int &outY, int &outW, int &outH ) {
+	if ( presentViewport != NULL && presentViewport[2] > 0 && presentViewport[3] > 0 ) {
+		outX = presentViewport[0];
+		outY = glConfig.vidHeight - ( presentViewport[1] + presentViewport[3] );
+		outW = presentViewport[2];
+		outH = presentViewport[3];
+	} else {
+		outX = 0;
+		outY = 0;
+		outW = width;
+		outH = height;
+	}
+}
+
+static bool RB_BindTemporalDestination( idRenderTexture *target, int width, int height,
+		const int *presentViewport = NULL ) {
 	if ( width <= 0 || height <= 0 ) {
 		return false;
 	}
+	int vpX = 0, vpY = 0, vpW = width, vpH = height;
 	if ( target != NULL ) {
 		if ( !target->MakeCurrent() ) {
 			return false;
@@ -7376,30 +7566,33 @@ static bool RB_BindTemporalDestination( idRenderTexture *target, int width, int 
 		idRenderTexture::BindNull();
 		backEnd.renderTexture = NULL;
 		R_SetDefaultDrawAndReadBuffers();
+		RB_ResolvePresentViewportGL( width, height, presentViewport, vpX, vpY, vpW, vpH );
 	}
 	backEnd.feedbackRenderTexture = NULL;
-	glViewport( 0, 0, width, height );
-	glScissor( 0, 0, width, height );
-	backEnd.currentScissor.x1 = 0;
-	backEnd.currentScissor.y1 = 0;
-	backEnd.currentScissor.x2 = width - 1;
-	backEnd.currentScissor.y2 = height - 1;
+	glViewport( vpX, vpY, vpW, vpH );
+	glScissor( vpX, vpY, vpW, vpH );
+	backEnd.currentScissor.x1 = vpX;
+	backEnd.currentScissor.y1 = vpY;
+	backEnd.currentScissor.x2 = vpX + vpW - 1;
+	backEnd.currentScissor.y2 = vpY + vpH - 1;
 	return true;
 }
 
 static bool RB_PresentTemporalSpatialFallback( idImage *sceneImage,
 		int outputWidth, int outputHeight, const idVec2 &jitterPixels,
 		idImage *depthImage = NULL, bool preserveFarDepth = false,
-		float sharpness = 0.0f ) {
-	if ( sceneImage == NULL || !RB_BindTemporalDestination( NULL, outputWidth, outputHeight ) ) {
+		float sharpness = 0.0f, const int *presentViewport = NULL ) {
+	if ( sceneImage == NULL || !RB_BindTemporalDestination( NULL, outputWidth, outputHeight, presentViewport ) ) {
 		return false;
 	}
 
+	int vpX = 0, vpY = 0, vpW = outputWidth, vpH = outputHeight;
+	RB_ResolvePresentViewportGL( outputWidth, outputHeight, presentViewport, vpX, vpY, vpW, vpH );
 	const bool discardFar = preserveFarDepth && depthImage != NULL;
 	const bool programPresent = ( discardFar || sharpness > 0.0f )
 		&& RB_EnsureSceneDepthAwarePresentProgram();
 	const bool depthAware = discardFar && programPresent;
-	RB_BeginFullscreenPostProcessPass( 0, 0, outputWidth, outputHeight );
+	RB_BeginFullscreenPostProcessPass( vpX, vpY, vpW, vpH );
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	GL_TexEnv( GL_MODULATE );
@@ -7460,18 +7653,21 @@ texel. A sharpen program that will not bind leaves the plain bilinear upscale.
 ====================
 */
 bool RB_PresentScaledScene( const presentScaledSceneCommand_t &command ) {
+	const int *presentVp = command.hasPresentViewport ? command.presentViewport : NULL;
 	idImage *sceneImage = RB_TemporalColorImage( command.sceneColorTarget );
 	if ( sceneImage == NULL || command.sceneWidth <= 0 || command.sceneHeight <= 0
 			|| sceneImage->GetOpts().numMSAASamples > 1
 			|| sceneImage->GetOpts().width < command.sceneWidth
 			|| sceneImage->GetOpts().height < command.sceneHeight
-			|| !RB_BindTemporalDestination( NULL, command.outputWidth, command.outputHeight ) ) {
+			|| !RB_BindTemporalDestination( NULL, command.outputWidth, command.outputHeight, presentVp ) ) {
 		return false;
 	}
 
+	int vpX = 0, vpY = 0, vpW = command.outputWidth, vpH = command.outputHeight;
+	RB_ResolvePresentViewportGL( command.outputWidth, command.outputHeight, presentVp, vpX, vpY, vpW, vpH );
 	const int textureWidth = sceneImage->GetOpts().width;
 	const int textureHeight = sceneImage->GetOpts().height;
-	RB_BeginFullscreenPostProcessPass( 0, 0, command.outputWidth, command.outputHeight );
+	RB_BeginFullscreenPostProcessPass( vpX, vpY, vpW, vpH );
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	GL_TexEnv( GL_MODULATE );
@@ -7628,20 +7824,25 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	const int sceneHeight = command.presentation.sceneHeight;
 	const int outputWidth = command.presentation.outputWidth;
 	const int outputHeight = command.presentation.outputHeight;
+	const int *presentVp = ( destination == NULL && command.hasPresentViewport ) ? command.presentViewport : NULL;
 	const viewDef_t *viewDef = command.viewDef;
 	if ( viewDef == NULL || sceneImage == NULL || !RB_EnsureTemporalResolveProgram()
 			|| glConfig.maxTextureImageUnits < 4
-			|| !RB_BindTemporalDestination( destination, outputWidth, outputHeight ) ) {
+			|| !RB_BindTemporalDestination( destination, outputWidth, outputHeight, presentVp ) ) {
 		return false;
 	}
 
+	int vpX = 0, vpY = 0, vpW = outputWidth, vpH = outputHeight;
+	if ( destination == NULL ) {
+		RB_ResolvePresentViewportGL( outputWidth, outputHeight, presentVp, vpX, vpY, vpW, vpH );
+	}
 	const bool depthValid = depthImage != NULL;
 	const bool cameraValid = useHistory && depthValid
 		&& viewDef->temporalPreviousProjectionValid;
 	idImage *decalMaskImage = ( glConfig.maxTextureImageUnits >= 5 )
 		? RB_ActiveDecalSurfaceMaskImage( viewDef ) : NULL;
 	const bool decalMaskValid = decalMaskImage != NULL;
-	RB_BeginFullscreenPostProcessPass( 0, 0, outputWidth, outputHeight );
+	RB_BeginFullscreenPostProcessPass( vpX, vpY, vpW, vpH );
 	GL_SelectTexture( 0 ); sceneImage->Bind();
 	GL_SelectTexture( 1 ); ( depthValid ? depthImage : globalImages->whiteImage )->Bind();
 	GL_SelectTexture( 2 ); ( useHistory && historyImage != NULL ? historyImage : globalImages->blackImage )->Bind();
@@ -7773,16 +7974,17 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 		spatialJitter.Set( appliedJitter[0] * static_cast<float>( Max( 1, outputWidth ) ),
 			appliedJitter[1] * static_cast<float>( Max( 1, outputHeight ) ) );
 	}
+	const int *presentVp = command.hasPresentViewport ? command.presentViewport : NULL;
 	if ( command.viewDef == NULL || sceneWidth <= 0 || sceneHeight <= 0
 			|| outputWidth <= 0 || outputHeight <= 0
 			|| command.presentation.frameNumber != backEnd.frameCount
-			|| outputWidth != glConfig.vidWidth || outputHeight != glConfig.vidHeight
+			|| ( !command.hasPresentViewport && ( outputWidth != glConfig.vidWidth || outputHeight != glConfig.vidHeight ) )
 			|| !RB_TemporalColorTargetMatches( command.sceneColorTarget, sceneWidth, sceneHeight ) ) {
 		RB_RejectTemporalHistoryWrite( command );
 		record.outcome = TEMPORAL_RESOLVE_FALLBACK;
 		record.reason = "invalid command or scene target";
 		return sceneImage != NULL
-			? RB_PresentTemporalSpatialFallback( sceneImage, outputWidth, outputHeight, spatialJitter )
+			? RB_PresentTemporalSpatialFallback( sceneImage, outputWidth, outputHeight, spatialJitter, NULL, false, 0.0f, presentVp )
 			: false;
 	}
 	idImage *depthImage = command.sceneDepthTarget != NULL
@@ -7809,7 +8011,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 			return true;
 		}
 		return RB_PresentTemporalSpatialFallback( sceneImage,
-			outputWidth, outputHeight, spatialJitter, depthImage, preserveFarDepth );
+			outputWidth, outputHeight, spatialJitter, depthImage, preserveFarDepth, 0.0f, presentVp );
 	}
 
 	// History is eligible only when this exact scene-depth target was populated
@@ -7822,7 +8024,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 		record.outcome = TEMPORAL_RESOLVE_FALLBACK;
 		record.reason = "scene depth not current";
 		return RB_PresentTemporalSpatialFallback( sceneImage,
-			outputWidth, outputHeight, spatialJitter, depthImage, preserveFarDepth );
+			outputWidth, outputHeight, spatialJitter, depthImage, preserveFarDepth, 0.0f, presentVp );
 	}
 	if ( !command.presentation.temporalAARequested ) {
 		RB_ClearTemporalEntityHistory();
@@ -7835,7 +8037,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 		}
 		return RB_PresentTemporalSpatialFallback( sceneImage,
 			outputWidth, outputHeight, spatialJitter,
-			depthImage, preserveFarDepth );
+			depthImage, preserveFarDepth, 0.0f, presentVp );
 	}
 
 	bool canWriteHistory = RB_TemporalColorTargetMatches(
@@ -7883,7 +8085,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 		}
 		return RB_PresentTemporalSpatialFallback( sceneImage,
 			outputWidth, outputHeight, spatialJitter,
-			depthImage, preserveFarDepth );
+			depthImage, preserveFarDepth, 0.0f, presentVp );
 	}
 
 	const bool transformHistoryMatches = useHistory
@@ -7945,7 +8147,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 		record.reason = "resolve pass failed";
 		return RB_PresentTemporalSpatialFallback( sceneImage,
 			outputWidth, outputHeight, spatialJitter,
-			depthImage, preserveFarDepth );
+			depthImage, preserveFarDepth, 0.0f, presentVp );
 	}
 	rbTemporalResolveHistoryWriteFrame = backEnd.frameCount;
 	rbTemporalResolveHistoryWriteTarget = command.historyWriteTarget;
@@ -7964,7 +8166,7 @@ static bool RB_ResolveTemporalPresentationRecorded( const resolveTemporalPresent
 	}
 	return RB_PresentTemporalSpatialFallback( historyWriteImage,
 		outputWidth, outputHeight, idVec2( 0.0f, 0.0f ),
-		depthImage, preserveFarDepth, R_TemporalPresentation_PresentSharpness() );
+		depthImage, preserveFarDepth, R_TemporalPresentation_PresentSharpness(), presentVp );
 }
 
 bool RB_ResolveTemporalPresentation( const resolveTemporalPresentationCommand_t &command ) {
@@ -7983,30 +8185,35 @@ bool RB_ResolveTemporalPresentation( const resolveTemporalPresentationCommand_t 
 
 static void RB_ResetBackendTemporalHistory( bool destroyResources ) {
 	if ( destroyResources ) {
-		// the waiting eye's history goes too
-		rbTemporalSlotState_t &other = rbTemporalStoredSlot;
-		for ( int i = 0; i < 2; i++ ) {
-			if ( other.backendTargets[i] != NULL ) {
-				tr.DestroyRenderTexture( other.backendTargets[i] );
-				other.backendTargets[i] = NULL;
+		// all waiting temporal history slots go too (VR eyes & splitscreen seats)
+		for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+			if ( s == rbTemporalActiveSlot ) {
+				continue;
 			}
-			other.backendImages[i] = NULL;
+			rbTemporalSlotState_t &other = rbTemporalSlots[s];
+			for ( int i = 0; i < 2; i++ ) {
+				if ( other.backendTargets[i] != NULL ) {
+					tr.DestroyRenderTexture( other.backendTargets[i] );
+					other.backendTargets[i] = NULL;
+				}
+				other.backendImages[i] = NULL;
+			}
+			other.backendWidth = other.backendHeight = 0;
+			other.backendReadIndex = 0;
+			other.backendFrame = -1;
+			other.backendContextGeneration = -1;
+			other.backendGeneration = 0;
+			other.backendViewIdentity = 0;
+			other.backendValid = false;
+			other.entityHistory.Clear();
+			other.entityGeneration = 0;
+			other.entityViewIdentity = 0;
+			other.entityFrame = -1;
+			other.writeFrame = -1;
+			other.writeTarget = NULL;
+			other.needsReprime = false;
+			other.rejectedGeneration = 0;
 		}
-		other.backendWidth = other.backendHeight = 0;
-		other.backendReadIndex = 0;
-		other.backendFrame = -1;
-		other.backendContextGeneration = -1;
-		other.backendGeneration = 0;
-		other.backendViewIdentity = 0;
-		other.backendValid = false;
-		other.entityHistory.Clear();
-		other.entityGeneration = 0;
-		other.entityViewIdentity = 0;
-		other.entityFrame = -1;
-		other.writeFrame = -1;
-		other.writeTarget = NULL;
-		other.needsReprime = false;
-		other.rejectedGeneration = 0;
 	}
 	rbBackendTemporalHistoryReadIndex = 0;
 	rbBackendTemporalHistoryFrame = -1;
@@ -8106,9 +8313,12 @@ static bool RB_PresentBackendTemporalSpatialScene( void ) {
 	idImage *depthImage = backEnd.renderTexture->GetDepthImage();
 	const bool preserveFarDepth =
 		RB_ShouldPreserveSceneRenderTargetFarDepth( backEnd.viewDef );
+	const int *presentVp = backEnd.viewDef->hasPresentViewport ? backEnd.viewDef->presentViewport : NULL;
+	const int outW = backEnd.viewDef->hasPresentViewport ? backEnd.viewDef->presentViewport[2] : Max( 1, glConfig.vidWidth );
+	const int outH = backEnd.viewDef->hasPresentViewport ? backEnd.viewDef->presentViewport[3] : Max( 1, glConfig.vidHeight );
 	return RB_PresentTemporalSpatialFallback( sceneImage,
-		Max( 1, glConfig.vidWidth ), Max( 1, glConfig.vidHeight ),
-		backEnd.viewDef->temporalJitterPixels, depthImage, preserveFarDepth );
+		outW, outH,
+		backEnd.viewDef->temporalJitterPixels, depthImage, preserveFarDepth, 0.0f, presentVp );
 }
 
 static bool RB_PresentBackendTemporalScene( void ) {
@@ -8128,13 +8338,14 @@ static bool RB_PresentBackendTemporalScene( void ) {
 	const bool captureFrame = tr.takingScreenshot
 		|| backEnd.viewDef->temporalCaptureFrame
 		|| frame.captureFrozen || frame.captureForcedNative;
-	const int outputWidth = frame.nativeWidth;
-	const int outputHeight = frame.nativeHeight;
+	const bool hasPresentVp = backEnd.viewDef->hasPresentViewport;
+	const int outputWidth = hasPresentVp ? backEnd.viewDef->presentViewport[2] : frame.nativeWidth;
+	const int outputHeight = hasPresentVp ? backEnd.viewDef->presentViewport[3] : frame.nativeHeight;
 	const int sceneWidth = backEnd.renderTexture->GetWidth();
 	const int sceneHeight = backEnd.renderTexture->GetHeight();
 	if ( frame.frameNumber != backEnd.frameCount
-			|| outputWidth != glConfig.vidWidth || outputHeight != glConfig.vidHeight
-			|| sceneWidth != frame.sceneWidth || sceneHeight != frame.sceneHeight ) {
+			|| ( !hasPresentVp && ( outputWidth != glConfig.vidWidth || outputHeight != glConfig.vidHeight
+				|| sceneWidth != frame.sceneWidth || sceneHeight != frame.sceneHeight ) ) ) {
 		RB_ResetBackendTemporalHistory( false );
 		RB_ClearTemporalEntityHistory();
 		return RB_PresentBackendTemporalSpatialScene();
@@ -8160,6 +8371,12 @@ static bool RB_PresentBackendTemporalScene( void ) {
 		command.presentation.effectiveScalePercent = frame.effectiveScalePercent;
 		command.presentation.historyGeneration = generation;
 		command.advancedScreenSpace = frame.advancedScreenSpace;
+		command.hasPresentViewport = hasPresentVp;
+		if ( hasPresentVp ) {
+			for ( int i = 0; i < 4; ++i ) {
+				command.presentViewport[i] = backEnd.viewDef->presentViewport[i];
+			}
+		}
 		idImage *sceneImage = RB_TemporalColorImage( backEnd.renderTexture );
 		idImage *depthImage = backEnd.renderTexture->GetDepthImage();
 		const bool preserveFarDepth =
@@ -8216,6 +8433,12 @@ static bool RB_PresentBackendTemporalScene( void ) {
 	command.reactiveScale = frame.temporalReactiveScale;
 	command.debugMode = frame.temporalDebugMode;
 	command.advancedScreenSpace = frame.advancedScreenSpace;
+	command.hasPresentViewport = hasPresentVp;
+	if ( hasPresentVp ) {
+		for ( int i = 0; i < 4; ++i ) {
+			command.presentViewport[i] = backEnd.viewDef->presentViewport[i];
+		}
+	}
 
 	bool presented = RB_ResolveTemporalPresentation( command );
 	if ( captureFrame ) {
@@ -10374,12 +10597,14 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbSSAOFieldFrame = -1;
 	rbSSAOFieldWidth = 0;
 	rbSSAOFieldHeight = 0;
-	RB_DestroyPostProcessRenderTexture( rbSSAOOcclusionRenderTexture );
-	rbSSAOOcclusionImage = NULL;
-	RB_DestroyPostProcessRenderTexture( rbSSAOFilterRenderTexture );
-	rbSSAOFilterImage = NULL;
-	RB_DestroyPostProcessRenderTexture( rbSSAODepthQtrPackRenderTexture );
-	rbSSAODepthQtrPackImage = NULL;
+	for ( int bank = 0; bank < RB_POST_SCRATCH_BANKS; ++bank ) {
+		RB_DestroyPostProcessRenderTexture( rbSSAOOcclusionRenderTexture[bank] );
+		rbSSAOOcclusionImage[bank] = NULL;
+		RB_DestroyPostProcessRenderTexture( rbSSAOFilterRenderTexture[bank] );
+		rbSSAOFilterImage[bank] = NULL;
+		RB_DestroyPostProcessRenderTexture( rbSSAODepthQtrPackRenderTexture[bank] );
+		rbSSAODepthQtrPackImage[bank] = NULL;
+	}
 	RB_DestroyPostProcessRenderTexture( rbSSAOWorldDepthRenderTexture );
 	rbSSAOWorldDepthTargetImage = NULL;
 	rbSSAOWorldDepthImage = NULL;
@@ -10410,16 +10635,20 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbMotionVectorDrewSurface = false;
 	rbMotionVectorMissedSurface = false;
 
-	for ( int level = 0; level < RB_BLOOM_MAX_LEVELS; level++ ) {
-		for ( int ping = 0; ping < 2; ping++ ) {
-			RB_DestroyPostProcessRenderTexture( rbBloomRenderTextures[level][ping] );
-			rbBloomImages[level][ping] = NULL;
+	for ( int bank = 0; bank < RB_POST_SCRATCH_BANKS; ++bank ) {
+		for ( int level = 0; level < RB_BLOOM_MAX_LEVELS; level++ ) {
+			for ( int ping = 0; ping < 2; ping++ ) {
+				RB_DestroyPostProcessRenderTexture( rbBloomRenderTextures[bank][level][ping] );
+				rbBloomImages[bank][level][ping] = NULL;
+			}
+		}
+		for ( int level = 0; level < RB_HDR_EXPOSURE_MAX_LEVELS; level++ ) {
+			RB_DestroyPostProcessRenderTexture( rbHDRExposureRenderTextures[bank][level] );
+			rbHDRExposureImages[bank][level] = NULL;
 		}
 	}
-	for ( int level = 0; level < RB_HDR_EXPOSURE_MAX_LEVELS; level++ ) {
-		RB_DestroyPostProcessRenderTexture( rbHDRExposureRenderTextures[level] );
-		rbHDRExposureImages[level] = NULL;
-	}
+	rbPostBank0Width = 0;
+	rbPostBank0Height = 0;
 	rbHDRExposureLevelCount = 0;
 	rbColorGradeLutImage = NULL;
 	rbColorGradeLutValid = false;
@@ -10430,6 +10659,13 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbHDRLastAdaptationTime = -1.0f;
 	rbHDRExposureInitialized = false;
 	rbHDRExposureUpdatedFrame = -1;
+	rbHDRExposureSlotsInitialized = false;
+	rbHDRExposureActiveSlot = 0;
+	for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		rbMotionBlurSlots[s].entityHistory.Clear();
+		rbMotionBlurSlots[s].historyValid = false;
+	}
+	rbMotionBlurActiveSlot = 0;
 	if ( rbHDRExposureReadbackPBOs[0] != 0 || rbHDRExposureReadbackPBOs[1] != 0 ) {
 		if ( glConfig.isInitialized && rbHDRExposureReadbackContextGeneration == tr.glContextGeneration && glDeleteBuffersARB != NULL ) {
 			glDeleteBuffersARB( 2, rbHDRExposureReadbackPBOs );
@@ -11890,6 +12126,7 @@ belongs entirely to the cel mode.
 */
 static void RB_CaptureCelWorldDepthImage( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	rbCelWorldDepthFrame = -1;
+	rbCelWorldDepthView = NULL;
 	rbCelWorldDepthWidth = 0;
 	rbCelWorldDepthHeight = 0;
 
@@ -11917,6 +12154,7 @@ static void RB_CaptureCelWorldDepthImage( drawSurf_t **drawSurfs, int numDrawSur
 			viewportWidth,
 			viewportHeight );
 		rbCelWorldDepthFrame = backEnd.frameCount;
+		rbCelWorldDepthView = backEnd.viewDef;
 		rbCelWorldDepthWidth = viewportWidth;
 		rbCelWorldDepthHeight = viewportHeight;
 	} else {

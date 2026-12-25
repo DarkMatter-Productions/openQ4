@@ -86,8 +86,8 @@ void rvItemTimers::Clear( void ) {
 	memset( respawnTotal, 0, sizeof( respawnTotal ) );
 	nextSendTime = 0;
 	memset( clientRows, 0, sizeof( clientRows ) );
-	clientRowCount = 0;
-	clientReceived = 0;
+	memset( clientRowCount, 0, sizeof( clientRowCount ) );
+	memset( clientReceived, 0, sizeof( clientReceived ) );
 }
 
 /*
@@ -361,7 +361,7 @@ void rvItemTimers::ServerFrame( void ) {
 
 	bool sent = false;
 	for ( int recipient = 0; recipient < Min( gameLocal.numClients, MAX_CLIENTS ); recipient++ ) {
-		if ( recipient == gameLocal.localClientNum || botManager.IsBot( recipient ) ) {
+		if ( gameLocal.IsLocalSeatClient( recipient ) || botManager.IsBot( recipient ) ) {
 			continue;
 		}
 		idEntity *ent = gameLocal.entities[ recipient ];
@@ -427,14 +427,15 @@ rvItemTimers::ClientReceive
 ================
 */
 void rvItemTimers::ClientReceive( const idBitMsg &msg ) {
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	const int now = ( gameLocal.realClientTime != 0 ) ? gameLocal.realClientTime : 1;
 	const int count = msg.ReadByte();
 	// openQ4: what the last list said, to measure each countdown against the
 	// whole respawn (the HUD's progress); a fresh list still holds the old one.
 	itemTimerRow_t previous[ MP_ITEMTIMERS_MAX_ROWS ];
-	const int previousCount = ( clientReceived != 0 && now - clientReceived >= 0 && now - clientReceived <= MP_ITEMTIMERS_FRESH_MSEC )
-		? clientRowCount : 0;
-	memcpy( previous, clientRows, sizeof( previous ) );
+	const int previousCount = ( clientReceived[ seat ] != 0 && now - clientReceived[ seat ] >= 0 && now - clientReceived[ seat ] <= MP_ITEMTIMERS_FRESH_MSEC )
+		? clientRowCount[ seat ] : 0;
+	memcpy( previous, clientRows[ seat ], sizeof( previous ) );
 	int kept = 0;
 	for ( int i = 0; i < count; i++ ) {
 		if ( msg.GetRemainingReadBits() < 4 * 8 ) {
@@ -447,7 +448,7 @@ void rvItemTimers::ClientReceive( const idBitMsg &msg ) {
 			 entityNumber < 0 || entityNumber >= MAX_GENTITIES ) {
 			continue;
 		}
-		itemTimerRow_t &row = clientRows[ kept++ ];
+		itemTimerRow_t &row = clientRows[ seat ][ kept++ ];
 		row.kind = kind;
 		row.entityNumber = entityNumber;
 		row.state = state;
@@ -479,8 +480,8 @@ void rvItemTimers::ClientReceive( const idBitMsg &msg ) {
 			}
 		}
 	}
-	clientRowCount = kept;
-	clientReceived = now;
+	clientRowCount[ seat ] = kept;
+	clientReceived[ seat ] = now;
 }
 
 /*
@@ -493,13 +494,14 @@ int rvItemTimers::GetRows( itemTimerRow_t *rows, int maxRows ) const {
 		return 0;
 	}
 	if ( gameLocal.isClient ) {
+		const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 		const int now = gameLocal.realClientTime;
-		if ( clientReceived == 0 || now - clientReceived < 0 || now - clientReceived > MP_ITEMTIMERS_FRESH_MSEC ) {
+		if ( clientReceived[ seat ] == 0 || now - clientReceived[ seat ] < 0 || now - clientReceived[ seat ] > MP_ITEMTIMERS_FRESH_MSEC ) {
 			return 0;
 		}
-		const int count = Min( clientRowCount, maxRows );
+		const int count = Min( clientRowCount[ seat ], maxRows );
 		for ( int i = 0; i < count; i++ ) {
-			rows[ i ] = clientRows[ i ];
+			rows[ i ] = clientRows[ seat ][ i ];
 		}
 		return count;
 	}

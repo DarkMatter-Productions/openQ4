@@ -413,6 +413,9 @@ enum {
 	GAME_UNRELIABLE_MESSAGE_ITEMTIMERS,
 	// openQ4: Quake III Arena style floating score plums (mp/ScorePlums.h)
 	GAME_UNRELIABLE_MESSAGE_SCOREPLUM,
+	// openQ4 (MP-25): multi-seat snapshot routing wrapper for seat-targeted unreliables.
+	// Never emitted in 1-seat snapshots (preserves wire parity for single-seat clients).
+	GAME_UNRELIABLE_MESSAGE_SEAT_TARGET,
 
 	GAME_UNRELIABLE_MESSAGE_COUNT
 };
@@ -540,7 +543,8 @@ private:
 
 // openQ4: the network protocol minor whose snapshot layout this game writes, and the older
 // openQ4 layouts it still reads from a multiview demo (idGameLocal::IsDemoProtocolCompatible)
-const int GAME_SNAPSHOT_PROTOCOL			= 43;
+const int GAME_SNAPSHOT_PROTOCOL			= 44;
+const int GAME_SNAPSHOT_PROTOCOL_243		= 43;
 const int GAME_SNAPSHOT_PROTOCOL_242		= 42;
 const int GAME_SNAPSHOT_PROTOCOL_LEGACY		= 41;
 // openQ4 MP-22: retail Quake 4 1.4.2 (network protocol 2.85), whose network demos
@@ -637,16 +641,19 @@ struct rvmGameRender_t {
 	bool temporalHistoryValid;
 	int videoRestartCount;
 	int postAAWarningState;
-	// openQ4 VR-05: each VR eye keeps its own temporal history. The fields above
-	// belong to temporalHistorySlot (1 = the right eye); the other slot's wait
-	// here (idGameLocal::SelectTemporalHistorySlot).
+	// openQ4 VR-05 / MP-25: up to 8 temporal history slots (4 splitscreen seats x 2 VR eyes).
+	// The active slot lives in temporalHistory* fields above; inactive slots wait here.
+	static const int MAX_TEMPORAL_HISTORY_SLOTS = 8;
+	struct temporalHistorySlot_t {
+		idRenderTexture* rt[2];
+		int width;
+		int height;
+		int readIndex;
+		unsigned int generation;
+		bool valid;
+	};
 	int temporalHistorySlot;
-	idRenderTexture* storedTemporalHistoryRT[2];
-	int storedTemporalHistoryWidth;
-	int storedTemporalHistoryHeight;
-	int storedTemporalHistoryReadIndex;
-	unsigned int storedTemporalHistoryGeneration;
-	bool storedTemporalHistoryValid;
+	temporalHistorySlot_t storedTemporalHistorySlots[MAX_TEMPORAL_HISTORY_SLOTS];
 };
 // jmarshall end
 
@@ -800,6 +807,16 @@ public:
 	bool					isListenServer;			
 	bool					isTVClient;
 	int						localClientNum;			// number of the local client. MP: -1 on a dedicated, MAX_CLIENTS when playing a server demo
+	// openQ4 (MP-25): up to 4 simultaneous local splitscreen seats (multiplayer only).
+	static const int		MAX_LOCAL_SEATS = 4;
+	int						localSeatClients[MAX_LOCAL_SEATS];
+	int						numLocalSeats;
+	uint32_t				localSeatMask;
+	int						hostClientNum;
+	int						activeSplitSeat;		// scoped during Draw / per-seat HUD & menu ops (-1 = none)
+	int						activeSplitClientNum;	// scoped during Draw / per-seat HUD & menu ops (-1 = none)
+	bool					activeSplitViewValid;
+	idGame::splitscreenView_t activeSplitView;
 	idLinkList<idEntity>	snapshotEntities;		// entities from the last snapshot
 	int						realClientTime;			// real client time
 	int						clientSnapshotTime;		// openQ4: game time of the last snapshot read, the server's clock as this client has it
@@ -899,7 +916,7 @@ public:
 	virtual void			RepeaterClientBegin( int clientNum );
 	virtual void			RepeaterClientDisconnect( int clientNum );
 	virtual void			RepeaterWriteInitialReliableMessages( int clientNum );
-	virtual void			WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *entityStates[MAX_GENTITIES], int PVS[ENTITY_PVS_SIZE], idMsgQueue &unreliable, int sequence, idBitMsg &msg, int transmitEntity, int transmitEntity2, int instance, bool doPVS, const idBounds &pvs_bounds, int lastSnapshotFrame, bool pvsExemptAllPlayers = false, int pvsExemptTeam = TEAM_NONE, bool writeEntityInstances = false );
+	virtual void			WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *entityStates[MAX_GENTITIES], int PVS[ENTITY_PVS_SIZE], idMsgQueue &unreliable, int sequence, idBitMsg &msg, int transmitEntity, int transmitEntity2, int instance, bool doPVS, const idBounds &pvs_bounds, int lastSnapshotFrame, bool pvsExemptAllPlayers = false, int pvsExemptTeam = TEAM_NONE, bool writeEntityInstances = false, uint32_t transmitPlayerStateMask = 0, const idBounds *extraPvsBounds = NULL, int numExtraPvsBounds = 0 );
 	bool					SnapshotExemptFromPVS( const idEntity *ent, bool exemptAllPlayers, int exemptTeam ) const;
 
 // jmarshall: what SP Item.cpp reads an item's modelindex from (bot_itemtable)
@@ -1197,6 +1214,53 @@ public:
 	int						GetClientNumByName( const char *name ) const;
 
 	idPlayer *				GetLocalPlayer() const;
+	// openQ4 (MP-25): classified local-seat predicates (Per-Seat / Any-Local-Seat / Host-Only).
+	bool					IsLocalSeatClient( int clientNum ) const {
+		if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+			return false;
+		}
+		if ( numLocalSeats > 0 ) {
+			return ( localSeatMask & ( 1u << clientNum ) ) != 0;
+		}
+		return clientNum == localClientNum;
+	}
+	int						SeatIndexForClient( int clientNum ) const {
+		if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+			return -1;
+		}
+		for ( int i = 0; i < numLocalSeats && i < MAX_LOCAL_SEATS; ++i ) {
+			if ( localSeatClients[i] == clientNum ) {
+				return i;
+			}
+		}
+		return ( clientNum == localClientNum ) ? 0 : -1;
+	}
+	bool					HasAnyLocalSeat( void ) const {
+		return numLocalSeats > 0 || ( localClientNum >= 0 && localClientNum < MAX_CLIENTS );
+	}
+	bool					IsHostClient( int clientNum ) const {
+		return isListenServer && clientNum >= 0 && clientNum == hostClientNum;
+	}
+	bool					IsSplitscreenActive( void ) const {
+		return isMultiplayer && numLocalSeats > 1;
+	}
+	int						ActiveViewSeatIndex( void ) const {
+		return ( activeSplitSeat >= 0 && activeSplitSeat < MAX_LOCAL_SEATS ) ? activeSplitSeat : 0;
+	}
+	int						ActiveViewClientNum( void ) const {
+		return ( activeSplitClientNum >= 0 && activeSplitClientNum < MAX_CLIENTS ) ? activeSplitClientNum : localClientNum;
+	}
+	idPlayer *				GetHostPlayer( void ) const;
+	void					CalcFovForAspect( float base_fov, float aspectRatio, float &fov_x, float &fov_y ) const;
+	void					RefreshPlayerVisibilityForViewer( idPlayer *viewer );
+	// idGame MP-25 overrides
+	virtual void			SetLocalClients( const int *clientNums, int numClients, int hostClient ) override;
+	virtual void			SetActiveSplitscreenView( const idGame::splitscreenView_t *view ) override;
+	virtual void			ThrottleUserInfoForClient( int clientNum ) override;
+	virtual void			ServerWriteMultiSeatSnapshot( int primaryClientNum, const int *seatClients, int numSeats, int sequence, idBitMsg &msg, dword *clientInPVS, int numPVSClients, int lastSnapshotFrame ) override;
+	virtual escReply_t		HandleESCForSeat( int seatIndex, idUserInterface **gui ) override;
+	virtual const char *	HandleGuiCommandsForSeat( int seatIndex, const char *menuCommand ) override;
+	virtual bool			GetPlayerListener( int clientNum, idVec3 &origin, idMat3 &axis, int &listenerId, bool &underwater ) override;
 	
 // RAVEN BEGIN
 // jshepard: update player data after main menu close

@@ -411,6 +411,7 @@ ID_INLINE bool R_SpaceWindsReflected( const viewEntity_t *space ) {
 
 
 const int	MAX_CLIP_PLANES	= 1;				// we may expand this to six for some subview issues
+const int	MAX_TEMPORAL_HISTORY_SLOTS = 8;		// 4 splitscreen seats x 2 VR eyes
 
 // viewDefs are allocated on the frame temporary stack memory
 typedef struct viewDef_s {
@@ -451,6 +452,11 @@ typedef struct viewDef_s {
 	// latched when the view was built so the back end reads it on any thread.
 	renderViewDepthOfField_t depthOfFieldRequest;
 	bool				temporalPreviousProjectionValid;
+	// openQ4 (MP-25): latched per-view splitscreen presentation context so the
+	// backend never races front-end tr state across r_renderThread.
+	bool				splitscreenActive;
+	bool				hasPresentViewport;
+	int					presentViewport[4];
 
 	idRenderWorldLocal *renderWorld;
 	int					renderFlags;
@@ -677,6 +683,8 @@ typedef struct {
 
 	float clearDepthValue;
 	idVec4 clearColorValue;
+	bool hasPresentViewport;
+	int presentViewport[4];
 } renderClearBufferCommand_t;
 
 typedef struct {
@@ -703,6 +711,8 @@ typedef struct {
 	float				reactiveScale;
 	int				debugMode;
 	advancedScreenSpaceConfig_t advancedScreenSpace;
+	bool			hasPresentViewport;
+	int				presentViewport[4];
 } resolveTemporalPresentationCommand_t;
 
 // openQ4: the game's finished scene at the below-native scene extent, drawn
@@ -717,6 +727,8 @@ typedef struct {
 	int				outputHeight;
 	int				mode;			// 2 sharpened, 3 nearest-neighbour
 	float			sharpness;		// r_resolutionScaleSharpness, mode 2 only
+	bool			hasPresentViewport;
+	int				presentViewport[4];
 } presentScaledSceneCommand_t;
 
 typedef struct {
@@ -1153,6 +1165,13 @@ public:
 	virtual void			GetVRFrameResult( renderVRFrameResult_t &result ) const;
 	virtual bool			PresentScaledScene( idRenderTexture *sceneColorTarget );
 	virtual void			BeginLowLatencyFrame( void );
+	virtual void			SetActiveViewSlot( int slot );
+	virtual int				GetActiveViewSlot( void ) const;
+	virtual void			SetUIViewportOverride( int x, int y, int width, int height );
+	virtual bool			GetUIViewportOverride( int &x, int &y, int &width, int &height ) const;
+	virtual void			SetScenePresentViewport( int x, int y, int width, int height );
+	virtual bool			GetScenePresentViewport( int &x, int &y, int &width, int &height ) const;
+	virtual void			SetSplitscreenActive( bool active, int seatCount );
 public:
 	// internal functions
 							idRenderSystemLocal( void );
@@ -1192,6 +1211,7 @@ public:
 	idVec4					postProcessSMAAQuality;	// x = edge mode, y = threshold, z = search steps, w = local contrast
 	float					deltaTime;		// seconds since the previous top-level RenderScene call
 	int						lastRenderTimeMsec;	// host milliseconds of the previous top-level RenderScene call
+	int						lastDeltaTimeFrame;	// frameCount when deltaTime was last computed (shared across splitscreen seats)
 
 	int						viewportOffset[2];	// for doing larger-than-window tiled renderings
 	int						tiledViewport[2];
@@ -1293,6 +1313,14 @@ public:
 	idList<class idGuiModel *>	demoLayerGuiModels;
 	idList<idRenderTexture*> pendingRenderTextureDeletes;
 	bool					useUIViewportFor2D;
+	// openQ4 (MP-25): splitscreen multi-viewport isolation state (reset each BeginFrame).
+	int						activeViewSlot;
+	int						uiViewportOverride[4];
+	bool					uiViewportOverrideActive;
+	int						scenePresentViewport[4];
+	bool					scenePresentViewportActive;
+	bool					splitscreenActive;
+	int						splitscreenSeatCount;
 
 	// openQ4: underwater view state, published by the game each frame and consumed by the GL
 	// post-process pass. Not part of any render command, because the pass runs on the back buffer

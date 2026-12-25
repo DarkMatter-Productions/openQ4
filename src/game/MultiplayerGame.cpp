@@ -1319,8 +1319,13 @@ idMultiplayerGame::idMultiplayerGame() {
 	voteStartTime = 0;
 	voteLength = 0;
 	votePacked = false;
-	hudTransmitSelf = -1;
-	hudTransmitOther = -2;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		hudTransmitSelf[ s ] = -1;
+		hudTransmitOther[ s ] = -2;
+		rankTextPlayer[ s ] = NULL;
+		clientOptionsGui[ s ] = NULL;
+		clientOptionsTime[ s ] = 0;
+	}
 	ResetRemasteredHudAnnouncements();
 	ResetArenaCampaignCeremonyState();
 	mapWeaponMask = 0;
@@ -1355,7 +1360,9 @@ idMultiplayerGame::idMultiplayerGame() {
 	gameState = NULL;
 	currentSoundOverride = false;
 
-	rankTextPlayer = NULL;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		rankTextPlayer[ s ] = NULL;
+	}
 
 	privatePlayers = 0;
 
@@ -3576,6 +3583,14 @@ void idMultiplayerGame::SendChangedMatchViews( bool force ) {
 					ProjectClientMatchControlMenu( true );
 				}
 			}
+			continue;
+		}
+		// openQ4 (MP-25): a multiplexed remote splitscreen client shares one clientMatchView
+		// on its primary connection; sending full MATCH_VIEW payloads per guest multiplies
+		// reliable join/churn traffic up to 4x for identical state.
+		const int transportSlot = networkSystem->ServerGetClientTransportOwner( clientNum );
+		if ( transportSlot >= 0 && transportSlot != clientNum ) {
+			matchViewSentRevision[ clientNum ] = matchViewRevision;
 			continue;
 		}
 		// The initial reliable state includes one complete view. Until the
@@ -11179,7 +11194,9 @@ void idMultiplayerGame::ShutdownMapResources( void ) {
 	mainGui = NULL;
 	msgmodeGui = NULL;
 	arenaPauseGui = NULL;
-	clientOptionsGui = NULL;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		clientOptionsGui[ s ] = NULL;
+	}
 	currentMenu = 0;
 	bCurrentMenuMsg = false;
 	nextMenu = 0;
@@ -11577,14 +11594,16 @@ void idMultiplayerGame::Clear() {
 	retainedAdminMaps.Clear();
 		
 	pingUpdateTime = 0;
-	remasteredKills.Clear();
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		remasteredKills[ s ].Clear();
+		hudTransmitSelf[ s ] = -1;
+		hudTransmitOther[ s ] = -2;
+	}
 	remasteredChat.Clear();
 	remasteredChatLog.Clear();
 	remasteredChatOpen = false;
 	remasteredChatEntry.Clear();
 	remasteredChatCaret = -1;
-	hudTransmitSelf = -1;
-	hudTransmitOther = -2;
 	ResetRemasteredHudAnnouncements();
 	// A board left scrolling must not keep the engine scrolling it. The
 	// constructor clears too, before the engine has handed the game its systems.
@@ -11684,8 +11703,10 @@ void idMultiplayerGame::Clear() {
 	scorePlums.Clear();
 	rvHitSounds::Clear();
 	cosmeticForcedModels = -1;
-	clientOptionsGui = NULL;
-	clientOptionsTime = 0;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		clientOptionsGui[ s ] = NULL;
+		clientOptionsTime[ s ] = 0;
+	}
 	locations.Clear();
 	teamInfo.Clear();
 	itemTimers.Clear();
@@ -11736,7 +11757,9 @@ void idMultiplayerGame::Clear() {
 
 	ClearAnnouncerSounds();
 
-	rankTextPlayer = NULL;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		rankTextPlayer[ s ] = NULL;
+	}
 
 	for ( i = 0; i < MAX_CTF_FLAGS; i++ ) {
 		flagEntities[ i ] = NULL;
@@ -12080,10 +12103,22 @@ void idMultiplayerGame::SendDeathMessage( idPlayer* attacker, idPlayer* victim, 
 		
 		gameLocal.ServerSendInstanceReliableMessage( victim, -1, outMsg );	
 
-		if( gameLocal.isListenServer && gameLocal.GetLocalPlayer() && victim && gameLocal.GetLocalPlayer()->GetInstance() == victim->GetInstance() )
+		if( gameLocal.isListenServer && victim != NULL )
 		{
-			// This is for listen servers, which won't get to ClientProcessReliableMessage
-			ReceiveDeathMessage( attacker, attacker ? playerState[ attacker->entityNumber ].fragCount : -1, victim, victim ? playerState[ victim->entityNumber ].fragCount : -1, methodOfDeath, quadKill );
+			bool anyLocalInInstance = false;
+			const int seatCount = Max( 1, gameLocal.numLocalSeats );
+			for ( int s = 0; s < seatCount && s < idGameLocal::MAX_LOCAL_SEATS; ++s ) {
+				const int seatClient = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.localSeatClients[ s ] : gameLocal.localClientNum;
+				idPlayer *seatPlayer = gameLocal.GetClientByNum( seatClient );
+				if ( seatPlayer != NULL && seatPlayer->GetInstance() == victim->GetInstance() ) {
+					anyLocalInInstance = true;
+					break;
+				}
+			}
+			if ( anyLocalInInstance ) {
+				// This is for listen servers, which won't get to ClientProcessReliableMessage
+				ReceiveDeathMessage( attacker, attacker ? playerState[ attacker->entityNumber ].fragCount : -1, victim, victim ? playerState[ victim->entityNumber ].fragCount : -1, methodOfDeath, quadKill );
+			}
 		}
 	}
 }
@@ -12094,8 +12129,6 @@ idMultiplayerGame::ReceiveDeathMessage
 ================
 */
 void idMultiplayerGame::ReceiveDeathMessage( idPlayer *attacker, int attackerScore, idPlayer *victim, int victimScore, int methodOfDeath, bool quadKill ) {
-	idUserInterface *hud = gameLocal.GetLocalPlayer() ? gameLocal.GetLocalPlayer()->hud : NULL;
-
 	// openQ4: a server reported this death to its stream when it scored it
 	if ( !gameLocal.isServer ) {
 		liveEvents.Kill( attacker, victim, methodOfDeath, quadKill );
@@ -12154,12 +12187,22 @@ void idMultiplayerGame::ReceiveDeathMessage( idPlayer *attacker, int attackerSco
 										(victim ? gameLocal.userInfo[ victim->entityNumber ].GetString( "ui_name" ) : "") );
 	}
 
-	if( hud ) {
-		hud->SetStateString ( "deathinfo", message );
+	const int localSeatCount = Max( 1, gameLocal.numLocalSeats );
+	for ( int s = 0; s < localSeatCount && s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		idPlayer *localPlayer = ( gameLocal.numLocalSeats > 0 )
+			? gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] )
+			: gameLocal.GetLocalPlayer();
+		idUserInterface *seatHud = localPlayer ? localPlayer->hud : NULL;
+		if ( !seatHud ) {
+			continue;
+		}
+		if ( victim != NULL && localPlayer->GetInstance() != victim->GetInstance() ) {
+			continue;
+		}
+		seatHud->SetStateString ( "deathinfo", message );
 		// openQ4: the same line as fields for the Remastered kill feed's own
 		// plates (ui-visual-design.md 14.9): names, weapon, kind and teams;
 		// UpdateHud publishes the queue with the stock timing.
-		idPlayer *localPlayer = gameLocal.GetLocalPlayer();
 		idStr attackerName( attacker ? gameLocal.userInfo[ attacker->entityNumber ].GetString( "ui_name" ) : "" );
 		idStr victimName( victim ? gameLocal.userInfo[ victim->entityNumber ].GetString( "ui_name" ) : "" );
 		if ( gameLocal.IsTeamGame() ) {
@@ -12185,12 +12228,12 @@ void idMultiplayerGame::ReceiveDeathMessage( idPlayer *attacker, int attackerSco
 		line.SetBool( "youAttacker", localPlayer && attacker == localPlayer && !selfKill );
 		line.SetBool( "youVictim", localPlayer && victim == localPlayer );
 		line.SetBool( "teamkill", gameLocal.IsTeamGame() && attacker && victim && attacker != victim && attacker->team == victim->team );
-		remasteredKills.Add( line, gameLocal.realClientTime, gameLocal.gameType == GAME_TOURNEY ? 2 : 4 );
+		remasteredKills[ s ].Add( line, gameLocal.realClientTime, gameLocal.gameType == GAME_TOURNEY ? 2 : 4 );
 		// The stock interface's Remastered layout draws the kill feed in
 		// mphud.gui from these fields, so the player HUD's own lines (hud.gui,
 		// whose window tree saves keep) stay empty until Classic returns.
-		if ( !hud->GetStateBool( "oq4_hudRemastered" ) ) {
-			hud->HandleNamedEvent ( "addDeathLine" );
+		if ( !seatHud->GetStateBool( "oq4_hudRemastered" ) ) {
+			seatHud->HandleNamedEvent ( "addDeathLine" );
 		}
 	}
 
@@ -12211,39 +12254,38 @@ void idMultiplayerGame::ReceiveDeathMessage( idPlayer *attacker, int attackerSco
 					(attacker ? gameLocal.userInfo[ attacker->entityNumber ].GetString( "ui_name" ) : "world") );
 	gameLocal.Printf( "\n" );
 
-	// display message on hud
-	if( attacker && victim && (gameLocal.GetLocalPlayer() == attacker || gameLocal.GetLocalPlayer() == victim) && attacker != victim && methodOfDeath < MAX_WEAPONS ) {
-		if( gameLocal.GetLocalPlayer() == attacker ) {
-// RAVEN BEGIN
-// rhummer: Added lang entries for "You fragged %s" and "You were fragged by %s"
-			(gameLocal.GetLocalPlayer())->GUIFragNotice( va( common->GetLocalizedString( "#str_107295" ), gameLocal.userInfo[ victim->entityNumber ].GetString( "ui_name" ) ) );
-		} else {
-			(gameLocal.GetLocalPlayer())->GUIFragNotice( va( common->GetLocalizedString( "#str_107296" ), gameLocal.userInfo[ attacker->entityNumber ].GetString( "ui_name" ) ) );
-// RAVEN END
+	// display message on hud for each affected local seat
+	for ( int s = 0; s < localSeatCount && s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		idPlayer *seatPlayer = ( gameLocal.numLocalSeats > 0 )
+			? gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] )
+			: gameLocal.GetLocalPlayer();
+		if ( seatPlayer == NULL ) {
+			continue;
 		}
-
-		if( ( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) &&
-			!ScoringSuppressed() && gameState != NULL &&
-			( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH ) ) {
-			// print rank text next time after we update scores
-
-			// stash the scores on the client so we can print accurate rank info
-			if( gameLocal.isClient ) {
-				if( victim ) {
-					playerState[ victim->entityNumber ].fragCount = victimScore;
-				}
-
-				if( attacker ) {
-					playerState[ attacker->entityNumber ].fragCount = attackerScore;
-				}
+		if( attacker && victim && ( seatPlayer == attacker || seatPlayer == victim ) && attacker != victim && methodOfDeath < MAX_WEAPONS ) {
+			if( seatPlayer == attacker ) {
+				seatPlayer->GUIFragNotice( va( common->GetLocalizedString( "#str_107295" ), gameLocal.userInfo[ victim->entityNumber ].GetString( "ui_name" ) ) );
+			} else {
+				seatPlayer->GUIFragNotice( va( common->GetLocalizedString( "#str_107296" ), gameLocal.userInfo[ attacker->entityNumber ].GetString( "ui_name" ) ) );
 			}
 
-			if( victim && (gameLocal.GetLocalPlayer() == victim || (gameLocal.GetLocalPlayer()->spectating && gameLocal.GetLocalPlayer()->spectator == victim->entityNumber)) ) {
-				rankTextPlayer = victim;
-			}
-			
-			if( attacker && (gameLocal.GetLocalPlayer() == attacker || (gameLocal.GetLocalPlayer()->spectating && gameLocal.GetLocalPlayer()->spectator == attacker->entityNumber)) ) {
-				rankTextPlayer = attacker;
+			if( ( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) &&
+				!ScoringSuppressed() && gameState != NULL &&
+				( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH ) ) {
+				if( gameLocal.isClient ) {
+					if( victim ) {
+						playerState[ victim->entityNumber ].fragCount = victimScore;
+					}
+					if( attacker ) {
+						playerState[ attacker->entityNumber ].fragCount = attackerScore;
+					}
+				}
+				if( victim && ( seatPlayer == victim || ( seatPlayer->spectating && seatPlayer->spectator == victim->entityNumber ) ) ) {
+					rankTextPlayer[ s ] = victim;
+				}
+				if( attacker && ( seatPlayer == attacker || ( seatPlayer->spectating && seatPlayer->spectator == attacker->entityNumber ) ) ) {
+					rankTextPlayer[ s ] = attacker;
+				}
 			}
 		}
 	}
@@ -16437,21 +16479,29 @@ void idMultiplayerGame::CommonRun( void ) {
 	
 	}
 
-	if ( rankTextPlayer ) {
+	{
 		const bool liveMatch = !ScoringSuppressed() && gameState != NULL &&
 			( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH );
-		idPlayer *local = gameLocal.GetLocalPlayer();
-		if ( liveMatch && local != NULL ) {
-			bool tied = false;
-			int rank = GetPlayerRank( rankTextPlayer, tied );
-			const int score = playerState[ rankTextPlayer->entityNumber ].fragCount;
-			const idStr rankText = GetPlayerRankText( rank, tied, score );
-			local->GUIMainNotice( rankText.c_str() );
-			if ( local->mphud ) {
-				OQ4_PublishRankNotice( local->mphud, rankText.c_str(), rank, tied, score );
+		const int seatCount = Max( 1, gameLocal.numLocalSeats );
+		for ( int s = 0; s < seatCount && s < MAX_LOCAL_HUD_SEATS; ++s ) {
+			if ( !rankTextPlayer[ s ] ) {
+				continue;
 			}
+			idPlayer *local = ( gameLocal.numLocalSeats > 0 )
+				? gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] )
+				: gameLocal.GetLocalPlayer();
+			if ( liveMatch && local != NULL ) {
+				bool tied = false;
+				int rank = GetPlayerRank( rankTextPlayer[ s ], tied );
+				const int score = playerState[ rankTextPlayer[ s ]->entityNumber ].fragCount;
+				const idStr rankText = GetPlayerRankText( rank, tied, score );
+				local->GUIMainNotice( rankText.c_str() );
+				if ( local->mphud ) {
+					OQ4_PublishRankNotice( local->mphud, rankText.c_str(), rank, tied, score );
+				}
+			}
+			rankTextPlayer[ s ] = NULL;
 		}
-		rankTextPlayer = NULL;
 	}
 
 	PlayAnnouncerSounds();
@@ -24795,6 +24845,26 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 		clientNum = ENTITYNUM_NONE;
 	}
 
+	// openQ4 (MP-25): scope activeSplitClientNum / activeSplitSeat for the
+	// entire Draw pass so GetLocalPlayer(), per-seat HUDs, hit markers,
+	// damage numbers, score plums, item timers, and team overlays target this
+	// exact seat without leaking across sibling viewports.
+	struct ScopedSplitSeatGuard {
+		int prevClient;
+		int prevSeat;
+		ScopedSplitSeatGuard( int client ) : prevClient( gameLocal.activeSplitClientNum ), prevSeat( gameLocal.activeSplitSeat ) {
+			if ( client >= 0 && client < MAX_CLIENTS ) {
+				gameLocal.activeSplitClientNum = client;
+				const int seatIdx = gameLocal.SeatIndexForClient( client );
+				gameLocal.activeSplitSeat = ( seatIdx >= 0 ) ? seatIdx : 0;
+			}
+		}
+		~ScopedSplitSeatGuard() {
+			gameLocal.activeSplitClientNum = prevClient;
+			gameLocal.activeSplitSeat = prevSeat;
+		}
+	} splitSeatGuard( clientNum );
+
 	player = viewPlayer = static_cast<idPlayer *>( gameLocal.entities[ clientNum ] );
 
 	if ( player == NULL ) {
@@ -24813,6 +24883,10 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 		}
 	}
 
+	if ( gameLocal.IsSplitscreenActive() ) {
+		gameLocal.RefreshPlayerVisibilityForViewer( viewPlayer );
+	}
+
 	gameLocal.PreparePlayerSceneForRender( viewPlayer );
 	if ( !viewPlayer->GetRenderView() ) {
 		gameLocal.EndPresentationSceneForRender();
@@ -24828,8 +24902,10 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 	viewPlayer->playerView.RenderPlayerView( hud );
 	gameLocal.EndPresentationSceneForRender();
 
+	const bool drawPrimaryOverlays = !gameLocal.IsSplitscreenActive() || player->IsPrimaryLocalClient();
+
 	// allow force scoreboard to overwrite a fullscreen menu
-	if ( currentMenu ) { 
+	if ( currentMenu && drawPrimaryOverlays ) { 
 #if 0
 		// uncomment this if you want to track when players are in a menu
 		if ( !bCurrentMenuMsg ) {
@@ -24902,12 +24978,14 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 	}
 
 	// Last, so it covers the scoreboard and the stat summary as well as the world.
-	DrawArenaCampaignCeremonyFade();
+	if ( drawPrimaryOverlays ) {
+		DrawArenaCampaignCeremonyFade();
 
 // RAVEN BEGIN
 // bdube: debugging HUD
-	gameDebug.DrawHud();
+		gameDebug.DrawHud();
 // RAVEN END
+	}
 	return true;
 }
 
@@ -25481,16 +25559,18 @@ idMultiplayerGame::ResetRemasteredHudAnnouncements
 ================
 */
 void idMultiplayerGame::ResetRemasteredHudAnnouncements( void ) {
-	for ( int flag = 0; flag < 3; flag++ ) {
-		hudFlagStates[ flag ] = -1;
+	for ( int s = 0; s < MAX_LOCAL_HUD_SEATS; ++s ) {
+		for ( int flag = 0; flag < 3; flag++ ) {
+			hudFlagStates[ s ][ flag ] = -1;
+		}
+		hudClockWarn[ s ] = -1;
+		hudMatchState[ s ] = -1;
+		hudRespawn[ s ] = -1;
+		hudPublishGui[ s ] = NULL;
+		hudPublishRealTime[ s ] = 0;
+		hudPublishTime[ s ] = 0;
 	}
-	hudClockWarn = -1;
-	hudMatchState = -1;
-	hudRespawn = -1;
 	hudZoneScoresValid = false;
-	hudPublishGui = NULL;
-	hudPublishRealTime = 0;
-	hudPublishTime = 0;
 	hudZoneScores[ 0 ] = hudZoneScores[ 1 ] = 0;
 	hudZonePulseTime = 0;
 	remasteredScoreboardScroll = 0;
@@ -25769,12 +25849,13 @@ as any of them changes on screen.
 ================
 */
 void idMultiplayerGame::PublishClientOptions( idUserInterface *_mphud, idPlayer *localPlayer ) {
+	const int seat = idMath::ClampInt( 0, MAX_LOCAL_HUD_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	const int now = gameLocal.realClientTime;
-	if ( _mphud == clientOptionsGui && now - clientOptionsTime >= 0 && now - clientOptionsTime < 100 ) {
+	if ( _mphud == clientOptionsGui[ seat ] && now - clientOptionsTime[ seat ] >= 0 && now - clientOptionsTime[ seat ] < 100 ) {
 		return;
 	}
-	clientOptionsGui = _mphud;
-	clientOptionsTime = now;
+	clientOptionsGui[ seat ] = _mphud;
+	clientOptionsTime[ seat ] = now;
 
 	// Ammunition beside the crosshair: the weapon in hand, when it uses any.
 	idStr ammo;
@@ -25905,18 +25986,19 @@ void idMultiplayerGame::PublishRemasteredChat( idUserInterface *_mphud, int now 
 }
 
 void idMultiplayerGame::PublishRemasteredHud( idUserInterface *_mphud, idPlayer *localPlayer ) {
+	const int seat = idMath::ClampInt( 0, MAX_LOCAL_HUD_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	const int now = gameLocal.realClientTime;
 	// openQ4: Classic reads none of these keys, in either interface. When the
 	// layout returns, the edge-triggered announcements start over.
 	if ( !_mphud->GetStateBool( "oq4_hudRemastered", "1" ) ) {
-		if ( hudPublishGui != NULL ) {
-			hudPublishGui = NULL;
+		if ( hudPublishGui[ seat ] != NULL ) {
+			hudPublishGui[ seat ] = NULL;
 			for ( int flag = 0; flag < 3; flag++ ) {
-				hudFlagStates[ flag ] = -1;
+				hudFlagStates[ seat ][ flag ] = -1;
 			}
-			hudClockWarn = -1;
-			hudMatchState = -1;
-			hudRespawn = -1;
+			hudClockWarn[ seat ] = -1;
+			hudMatchState[ seat ] = -1;
+			hudRespawn[ seat ] = -1;
 		}
 		return;
 	}
@@ -25925,17 +26007,17 @@ void idMultiplayerGame::PublishRemasteredHud( idUserInterface *_mphud, idPlayer 
 	// say so: at 240 Hz that was three frames in four. The open chat input
 	// follows the keyboard, so it still publishes every frame.
 	const bool chatting = currentMenu == 2 && msgmodeGui != NULL;
-	if ( _mphud == hudPublishGui && now == hudPublishRealTime && gameLocal.time == hudPublishTime && !chatting ) {
+	if ( _mphud == hudPublishGui[ seat ] && now == hudPublishRealTime[ seat ] && gameLocal.time == hudPublishTime[ seat ] && !chatting ) {
 		return;
 	}
-	hudPublishGui = _mphud;
-	hudPublishRealTime = now;
-	hudPublishTime = gameLocal.time;
+	hudPublishGui[ seat ] = _mphud;
+	hudPublishRealTime[ seat ] = now;
+	hudPublishTime[ seat ] = gameLocal.time;
 	const bool tourney = gameLocal.gameType == GAME_TOURNEY;
 	const bool teamGame = gameLocal.IsTeamGame();
 	const mpGameState_t state = gameState->GetMPGameState();
 
-	remasteredKills.Publish( _mphud, "oq4_feed", now, 2000, 1000, 3100, tourney ? 2 : 4, "oq4_feed" );
+	remasteredKills[ seat ].Publish( _mphud, "oq4_feed", now, 2000, 1000, 3100, tourney ? 2 : 4, "oq4_feed" );
 	PublishRemasteredChat( _mphud, now );
 
 	_mphud->SetStateBool( "oq4_team_game", teamGame );
@@ -26062,8 +26144,8 @@ void idMultiplayerGame::PublishRemasteredHud( idUserInterface *_mphud, idPlayer 
 		_mphud->SetStateInt( va( "oq4_flag%d_state", flag ), flagState );
 		_mphud->SetStateString( va( "oq4_flag%d_carrier", flag ), carrierName.c_str() );
 		_mphud->SetStateInt( va( "oq4_flag%d_carrier_team", flag ), carrierTeam );
-		if ( flagState != hudFlagStates[ flag ] ) {
-			hudFlagStates[ flag ] = flagState;
+		if ( flagState != hudFlagStates[ seat ][ flag ] ) {
+			hudFlagStates[ seat ][ flag ] = flagState;
 			flagsChanged = true;
 		}
 	}
@@ -26195,20 +26277,20 @@ void idMultiplayerGame::PublishRemasteredHud( idUserInterface *_mphud, idPlayer 
 	if ( flagsChanged ) {
 		_mphud->HandleNamedEvent( "oq4_flags" );
 	}
-	if ( clockWarn != hudClockWarn ) {
-		hudClockWarn = clockWarn;
+	if ( clockWarn != hudClockWarn[ seat ] ) {
+		hudClockWarn[ seat ] = clockWarn;
 		_mphud->HandleNamedEvent( "oq4_clockWarn" );
 	}
-	if ( hudState != hudMatchState ) {
-		hudMatchState = hudState;
+	if ( hudState != hudMatchState[ seat ] ) {
+		hudMatchState[ seat ] = hudState;
 		_mphud->HandleNamedEvent( "oq4_state" );
 	}
 	// The prompt fades in when it appears, not when the countdown gives way
 	// to the control.
-	if ( ( respawn > 0 ) != ( hudRespawn > 0 ) ) {
+	if ( ( respawn > 0 ) != ( hudRespawn[ seat ] > 0 ) ) {
 		_mphud->HandleNamedEvent( "oq4_respawn" );
 	}
-	hudRespawn = respawn;
+	hudRespawn[ seat ] = respawn;
 }
 
 /*
@@ -26817,19 +26899,23 @@ void idMultiplayerGame::CenterPrint( int to, const char *strId, centerPrintParm_
 		}
 	}
 
-	// a listen server never receives its own reliable messages, so show it here
+	// a listen server never receives its own reliable messages, so show it to
+	// every matching local splitscreen seat directly.
 	if ( gameLocal.isClient ) {
-		return;
-	}
-
-	idPlayer *local = gameLocal.GetLocalPlayer();
-	if ( local == NULL || ( to != -1 && to != local->entityNumber ) ) {
 		return;
 	}
 
 	const char *localized = common->GetLocalizedString( strId );
 	const idStr notice = MPFormatLocalizedTemplate( localized, MPFormatCenterPrintParm( type1, parm1 ), MPFormatCenterPrintParm( type2, parm2 ) );
-	local->GUIMainNotice( notice.c_str(), persist );
+	const int seatCount = Max( 1, gameLocal.numLocalSeats );
+	for ( int s = 0; s < seatCount && s < idGameLocal::MAX_LOCAL_SEATS; ++s ) {
+		const int seatClient = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.localSeatClients[ s ] : gameLocal.localClientNum;
+		idPlayer *local = gameLocal.GetClientByNum( seatClient );
+		if ( local == NULL || ( to != -1 && to != local->entityNumber ) ) {
+			continue;
+		}
+		local->GUIMainNotice( notice.c_str(), persist );
+	}
 }
 
 /*
@@ -27053,8 +27139,7 @@ void idMultiplayerGame::PrintMessageEvent( int to, msg_evt_t evt, int parm1, int
 		gameLocal.Warning( "Ignoring message event %d with invalid parameters %d %d", (int)evt, parm1, parm2 );
 		return;
 	}
-	idPlayer *p = gameLocal.GetLocalPlayer();
-	if ( to == -1 || ( p && to == p->entityNumber ) ) {
+	if ( to == -1 || gameLocal.IsLocalSeatClient( to ) ) {
 		switch ( evt ) {
 		case MSG_SUICIDE:
 			assert( parm1 >= 0 );
@@ -27072,7 +27157,7 @@ void idMultiplayerGame::PrintMessageEvent( int to, msg_evt_t evt, int parm1, int
 			assert( parm1 >= 0 && parm2 >= 0 );
 			AddChatLine( common->GetLocalizedString( "#str_104290" ), gameLocal.userInfo[ parm1 ].GetString( "ui_name" ), gameLocal.userInfo[ parm2 ].GetString( "ui_name" ) );
 			// openQ4: the two players it happened to hear it called
-			if ( parm1 == gameLocal.localClientNum || parm2 == gameLocal.localClientNum ) {
+			if ( gameLocal.IsLocalSeatClient( parm1 ) || gameLocal.IsLocalSeatClient( parm2 ) ) {
 				ScheduleAnnouncerSound( AS_TELEFRAG, gameLocal.time );
 			}
 			break;
@@ -28292,15 +28377,16 @@ void idMultiplayerGame::SendReady( bool isReady ) {
 		return;
 	}
 
+	const int activeClient = gameLocal.ActiveViewClientNum();
 	if ( gameLocal.isClient ) {
 		idBitMsg outMsg;
 		byte msgBuf[ 32 ];
 		outMsg.Init( msgBuf, sizeof( msgBuf ) );
 		outMsg.WriteByte( GAME_RELIABLE_MESSAGE_READY );
 		outMsg.WriteByte( isReady ? 1 : 0 );
-		networkSystem->ClientSendReliableMessage( outMsg );
-	} else {
-		gameLocal.mpGame.ServerSetPlayerReady( gameLocal.localClientNum, isReady );
+		networkSystem->ClientSendReliableMessageForClient( activeClient, outMsg );
+	} else if ( activeClient >= 0 && activeClient < MAX_CLIENTS ) {
+		gameLocal.mpGame.ServerSetPlayerReady( activeClient, isReady );
 	}
 }
 
@@ -29114,7 +29200,7 @@ void idMultiplayerGame::CastVote( int clientNum, bool castVote ) {
 		outMsg.Init( msgBuf, sizeof( msgBuf ) );
 		outMsg.WriteByte( GAME_RELIABLE_MESSAGE_CASTVOTE );
 		outMsg.WriteByte( castVote );
-		networkSystem->ClientSendReliableMessage( outMsg );
+		networkSystem->ClientSendReliableMessageForClient( clientNum, outMsg );
 		return;
 	}
 
@@ -30046,6 +30132,20 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
  	outMsg.WriteString( prefixed_text );
  	outMsg.WriteString( "" );
 
+	bool printedLocal = false;
+	uint32_t sentTransportMask = 0;
+	auto sendChatOnce = [&]( int recipient ) {
+		const int transportSlot = networkSystem->ServerGetClientTransportOwner( recipient );
+		if ( transportSlot >= 0 && transportSlot < MAX_CLIENTS ) {
+			if ( ( sentTransportMask & ( 1u << transportSlot ) ) != 0 ) {
+				return;
+			}
+			sentTransportMask |= ( 1u << transportSlot );
+			networkSystem->ServerSendReliableMessage( transportSlot, outMsg );
+		} else {
+			networkSystem->ServerSendReliableMessage( recipient, outMsg );
+		}
+	};
 	for ( i = 0; i < gameLocal.numClients; i++ ) {
 		ent = gameLocal.entities[ i ]; 
 		if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
@@ -30055,10 +30155,13 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 		switch( send_to ) {
 			case 0:
 				if ( !p || !to->IsPlayerMuted( p ) ) {
-					if ( i == gameLocal.localClientNum ) {
-						AddChatLine( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() );
+					if ( gameLocal.IsLocalSeatClient( i ) ) {
+						if ( !printedLocal ) {
+							AddChatLine( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() );
+							printedLocal = true;
+						}
 					} else {
-						networkSystem->ServerSendReliableMessage( i, outMsg );
+						sendChatOnce( i );
 					}
 				}
 				break;
@@ -30068,10 +30171,13 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 				// eliminated participant, who could pass a spectator's line on to its team
 				if ( !p || ( to->spectating && ( to->wantSpectate || gameLocal.gameType == GAME_TOURNEY ) &&
 					!to->IsPlayerMuted( p ) ) ) {
-					if ( i == gameLocal.localClientNum ) {
-						AddChatLine( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() );
+					if ( gameLocal.IsLocalSeatClient( i ) ) {
+						if ( !printedLocal ) {
+							AddChatLine( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() );
+							printedLocal = true;
+						}
 					} else {
-						networkSystem->ServerSendReliableMessage( i, outMsg );
+						sendChatOnce( i );
 					}
 				}
 				break;
@@ -30084,20 +30190,26 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 							managedRecipient ) || to->IsPlayerMuted( p ) ) {
 						break;
 					}
-					if ( i == gameLocal.localClientNum ) {
-						PrintChatLine( va( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() ), true );
+					if ( gameLocal.IsLocalSeatClient( i ) ) {
+						if ( !printedLocal ) {
+							PrintChatLine( va( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() ), true );
+							printedLocal = true;
+						}
 					} else {
-						networkSystem->ServerSendReliableMessage( i, outMsg );
+						sendChatOnce( i );
 					}
 				} else if ( !p || ( to->team == p->team && !to->IsPlayerMuted( p ) ) ) {
 					// the whole team, an eliminated member included: it used to hear
 					// nothing of its team, its own line included. Someone who left
 					// for the spectators keeps a stale team and is not on it.
 					if ( !to->wantSpectate ) {
-						if ( i == gameLocal.localClientNum ) {
-							PrintChatLine( va( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() ), true );
+						if ( gameLocal.IsLocalSeatClient( i ) ) {
+							if ( !printedLocal ) {
+								PrintChatLine( va( "%s^0: %s\n", suffixed_name.c_str(), prefixed_text.c_str() ), true );
+								printedLocal = true;
+							}
 						} else {
-							networkSystem->ServerSendReliableMessage( i, outMsg );
+							sendChatOnce( i );
 						}
 					}
 				}
@@ -30153,40 +30265,54 @@ idMultiplayerGame::ToggleSpectate
 ================
 */
 void idMultiplayerGame::ToggleSpectate( void ) {
-	// The Arena campaign is single-player: the roster, the sides and the seat
-	// count are all authored, and a mid-match side switch or a jump to
-	// spectator would leave the ceremony without its subject.  Refuse the
-	// request outright rather than letting it half-apply.
 	if ( IsArenaCampaignMatch() ) {
 		return;
 	}
-
- 	bool spectating;
-	assert( gameLocal.isClient || gameLocal.localClientNum == 0 );
-
- 	spectating = ( idStr::Icmp( cvarSystem->GetCVarString( "ui_spectate" ), "Spectate" ) == 0 );
- 	const mpGameState_t liveState = gameLocal.mpGame.GetGameState() != NULL ?
- 		gameLocal.mpGame.GetGameState()->GetMPGameState() : INACTIVE;
- 	const bool livePlay = liveState == GAMEON || liveState == SUDDENDEATH;
- 	const int spectatorLock = gameLocal.serverInfo.GetInt( "si_spectatorLock" );
- 	if ( spectating ) {
- 		// openQ4 MP-12: si_spectatorLock and Sudden Death keep spectators out of live play
- 		if ( liveState == SUDDENDEATH || ( livePlay && spectatorLock >= 1 ) ) {
- 			gameLocal.mpGame.AddChatLine( "%s", common->GetLocalizedString( "#str_42776" ) );
- 			return;
- 		}
- 		// always allow toggling to play
- 		cvarSystem->SetCVarString( "ui_spectate", "Play" );
- 	} else {
- 		// only allow toggling to spectate if spectators are enabled and not locked in play.
- 		if ( !gameLocal.serverInfo.GetBool( "si_spectators" ) ) {
+	assert( gameLocal.isClient || gameLocal.HasAnyLocalSeat() );
+	const int activeClient = gameLocal.ActiveViewClientNum();
+	const bool isPrimarySeat = ( activeClient == gameLocal.localClientNum );
+	bool spectating = isPrimarySeat
+		? ( idStr::Icmp( cvarSystem->GetCVarString( "ui_spectate" ), "Spectate" ) == 0 )
+		: ( activeClient >= 0 && activeClient < MAX_CLIENTS &&
+			idStr::Icmp( gameLocal.userInfo[ activeClient ].GetString( "ui_spectate" ), "Spectate" ) == 0 );
+	const mpGameState_t liveState = gameLocal.mpGame.GetGameState() != NULL ?
+		gameLocal.mpGame.GetGameState()->GetMPGameState() : INACTIVE;
+	const bool livePlay = liveState == GAMEON || liveState == SUDDENDEATH;
+	const int spectatorLock = gameLocal.serverInfo.GetInt( "si_spectatorLock" );
+	const char *nextMode = NULL;
+	if ( spectating ) {
+		if ( liveState == SUDDENDEATH || ( livePlay && spectatorLock >= 1 ) ) {
+			gameLocal.mpGame.AddChatLine( "%s", common->GetLocalizedString( "#str_42776" ) );
+			return;
+		}
+		nextMode = "Play";
+	} else {
+		if ( !gameLocal.serverInfo.GetBool( "si_spectators" ) ) {
 			gameLocal.mpGame.AddChatLine( "%s", common->GetLocalizedString( "#str_106747" ) );
- 		} else if ( livePlay && spectatorLock >= 2 ) {
+		} else if ( livePlay && spectatorLock >= 2 ) {
 			gameLocal.mpGame.AddChatLine( "%s", common->GetLocalizedString( "#str_234152" ) );
- 		} else {
- 			cvarSystem->SetCVarString( "ui_spectate", "Spectate" );
-   		}
-   	}
+		} else {
+			nextMode = "Spectate";
+		}
+	}
+	if ( nextMode == NULL ) {
+		return;
+	}
+	if ( isPrimarySeat ) {
+		cvarSystem->SetCVarString( "ui_spectate", nextMode );
+	} else if ( activeClient >= 0 && activeClient < MAX_CLIENTS ) {
+		idDict updated = gameLocal.userInfo[ activeClient ];
+		updated.Set( "ui_spectate", nextMode );
+		if ( !gameLocal.isClient ) {
+			gameLocal.SetUserInfo( activeClient, updated, false );
+			idPlayer *seatPlayer = gameLocal.GetClientByNum( activeClient );
+			if ( seatPlayer != NULL ) {
+				seatPlayer->UserInfoChanged();
+			}
+		} else {
+			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatSpectate %d %s\n", gameLocal.ActiveViewSeatIndex(), nextMode ) );
+		}
+	}
 }
 
 /*
@@ -30196,7 +30322,7 @@ idMultiplayerGame::ToggleReady
 */
 void idMultiplayerGame::ToggleReady( void ) {
 	bool ready;
-	assert( gameLocal.isClient || gameLocal.localClientNum == 0 );
+	assert( gameLocal.isClient || gameLocal.HasAnyLocalSeat() );
 
 	if ( lastReadyToggleTime == -1 ) {
 		lastReadyToggleTime = gameLocal.time;
@@ -30230,18 +30356,29 @@ void idMultiplayerGame::ToggleTeam( void ) {
 		return;
 	}
 
-	bool team;
-	assert( gameLocal.isClient || gameLocal.localClientNum == 0 );
-	
-	// RAVEN BEGIN
-	// ddynerman: new multiplayer teams
-	team = ( idStr::Icmp( cvarSystem->GetCVarString( "ui_team" ), "Marine" ) == 0 );
-	if ( team ) {
-		cvarSystem->SetCVarString( "ui_team", "Strogg" );
-	} else {
-		cvarSystem->SetCVarString( "ui_team", "Marine" );
+	assert( gameLocal.isClient || gameLocal.HasAnyLocalSeat() );
+	const int activeClient = gameLocal.ActiveViewClientNum();
+	const bool isPrimarySeat = ( activeClient == gameLocal.localClientNum );
+	const char *curTeam = isPrimarySeat
+		? cvarSystem->GetCVarString( "ui_team" )
+		: ( ( activeClient >= 0 && activeClient < MAX_CLIENTS ) ? gameLocal.userInfo[ activeClient ].GetString( "ui_team" ) : "Marine" );
+	const char *nextTeam = ( idStr::Icmp( curTeam, "Marine" ) == 0 ) ? "Strogg" : "Marine";
+
+	if ( isPrimarySeat ) {
+		cvarSystem->SetCVarString( "ui_team", nextTeam );
+	} else if ( activeClient >= 0 && activeClient < MAX_CLIENTS ) {
+		idDict updated = gameLocal.userInfo[ activeClient ];
+		updated.Set( "ui_team", nextTeam );
+		if ( !gameLocal.isClient ) {
+			gameLocal.SetUserInfo( activeClient, updated, false );
+			idPlayer *seatPlayer = gameLocal.GetClientByNum( activeClient );
+			if ( seatPlayer != NULL ) {
+				seatPlayer->UserInfoChanged();
+			}
+		} else {
+			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatTeam %d %s\n", gameLocal.ActiveViewSeatIndex(), nextTeam ) );
+		}
 	}
-	// RAVEN END
 }
 
 /*
@@ -30437,7 +30574,7 @@ void idMultiplayerGame::VoiceChat( const idCmdArgs &args, bool team ) {
 	outMsg.WriteByte( GAME_RELIABLE_MESSAGE_VCHAT );
 	outMsg.WriteLong( index );
 	outMsg.WriteBits( team ? 1 : 0, 1 );
-	networkSystem->ClientSendReliableMessage( outMsg );
+	networkSystem->ClientSendReliableMessageForClient( gameLocal.ActiveViewClientNum(), outMsg );
 }
 
 /*
@@ -30525,7 +30662,7 @@ void idMultiplayerGame::ClientVoiceMute( int muteClient, bool mute ) {
 		outMsg.WriteByte( muteClient );
 		outMsg.WriteByte( mute ? 1 : 0 ); // 1 for mute, 0 for unmute
 		outMsg.WriteLong( gameLocal.GetSpawnId( gameLocal.entities[ muteClient ] ) );
-		networkSystem->ClientSendReliableMessage( outMsg );
+		networkSystem->ClientSendReliableMessageForClient( gameLocal.ActiveViewClientNum(), outMsg );
 	}
 
 	// display some niceties

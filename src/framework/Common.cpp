@@ -57,6 +57,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Updater.h"
 #include "VRConfigProfile.h"
 #include "VRSystemLocal.h"
+#include "SplitscreenSystem.h"
 #include "openq4_build_id_generated.h"
 #include "DurableFile.h"
 #include "SettingsPersistence.h"
@@ -86,7 +87,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <SDL3/SDL_locale.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_cpuinfo.h>
-#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE && !TARGET_OS_VISION )
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
 #include <SDL3/SDL_system.h>	// SDL_IsTablet
 #endif
 // The refresh of the display the game window is on, 0 when unknown (sdl3_backend.cpp).
@@ -9760,6 +9761,7 @@ void idCommonLocal::InitGame( void ) {
 
 	// init the user command input code
 	usercmdGen->Init();
+	splitscreen->Init();
 
 	PrintLoadingMessage( common->GetLanguageDict()->GetString( "#str_104346" ) );
 
@@ -9930,7 +9932,8 @@ void idCommonLocal::ShutdownGame( bool reloading ) {
 	// shut down async networking
 	idAsyncNetwork::Shutdown();
 
-	// shut down the user command input code
+	// shut down splitscreen & user command input code
+	splitscreen->Shutdown();
 	usercmdGen->Shutdown();
 
 	// shut down the event loop

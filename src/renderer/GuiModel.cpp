@@ -905,11 +905,12 @@ void idGuiModel::EmitFullScreen( void ) {
 			( tr.activeRenderTexture == NULL );
 
 		if ( useUIViewport ) {
-			// Constrain fullscreen 2D UI to the configured UI viewport.
-			const int viewportX = glConfig.uiViewportX;
-			const int viewportY = glConfig.uiViewportY;
-			const int viewportWidth = glConfig.uiViewportWidth;
-			const int viewportHeight = glConfig.uiViewportHeight;
+			// Constrain fullscreen 2D UI to the active splitscreen seat override
+			// when set, otherwise the configured UI viewport.
+			const int viewportX = tr.uiViewportOverrideActive ? tr.uiViewportOverride[0] : glConfig.uiViewportX;
+			const int viewportY = tr.uiViewportOverrideActive ? tr.uiViewportOverride[1] : glConfig.uiViewportY;
+			const int viewportWidth = tr.uiViewportOverrideActive ? tr.uiViewportOverride[2] : glConfig.uiViewportWidth;
+			const int viewportHeight = tr.uiViewportOverrideActive ? tr.uiViewportOverride[3] : glConfig.uiViewportHeight;
 			const int bottomY = glConfig.vidHeight - ( viewportY + viewportHeight );
 
 			viewDef->viewport.x1 = viewportX;

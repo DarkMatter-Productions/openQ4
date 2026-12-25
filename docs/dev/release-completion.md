@@ -16,6 +16,43 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Multiplayer splitscreen (MP-25), 25 December 2026
+
+- **Up to 4 local players in multiplayer (listen, dedicated, and Horde mode):**
+  Players can host or join multiplayer matches with 2, 3, or 4 local seats on one
+  screen using keyboard+mouse plus up to 3 controllers or up to 4 controllers
+  (SDL3 multi-gamepad instance routing with per-seat bindings, sensitivity, aim
+  assist, rumble, and PAD-08 player LEDs). Single-player campaign, *The Awakening*,
+  and SP Arena remain strictly single-view.
+- **Layouts, Retained per-seat HUD/menus, and D3 Stock UI guard:**
+  Automatic or manual 2P horizontal, 2P vertical, 3P (`1+2`), and 4P (`2×2`)
+  layouts with aspect-corrected FOV and crisp 2px dividers; independent Retained
+  HUDs, hit markers, item timers, and per-seat pause/settings menus that inhibit
+  only the seat opening them while other seats keep playing; Create Server
+  splitscreen options and 30 localized strings (`#str_234400`–`#str_234429`)
+  across all 12 language tables; Stock UI (`ui_retained 0`) refuses splitscreen
+  cleanly with a localized notice.
+- **D4 multi-listener audio, multiplexed Protocol 2.44 dedicated transport, and multi-seat MVD:**
+  Nearest-seat multi-listener spatialization prevents shared world sound doubling
+  while routing private hit tones, pickups, and announcer cues per seat. Remote
+  and dedicated servers multiplex all seats over one UDP connection (`ASYNC_PROTOCOL_MINOR = 44`,
+  `GAME_API_VERSION = 69`, `RENDER_API_VERSION = 45`, union-PVS snapshots,
+  per-seat usercmds, atomic D2 server policies
+  `si_allowSplitscreen` / `si_splitscreenMaxGuests` / `net_serverMaxClientsPerAddress`,
+  and legacy demo backwards compatibility for 43/42/41/85). Seats can spectate
+  independently, and multi-view demos record/replay multi-seat layouts (`mvd_splitPlayback`).
+- **Verification (Windows x64 OpenGL & Vulkan; physical multi-controller and Linux/Steam Deck checks open in `docs/dev/mp-human-qualification.md`):**
+  10/10 native unit tests, 9/9 Python contract/UI/security/localization gates,
+  18/18 live OpenGL and Vulkan listen/dedicated/D2/D3/MVD smokes
+  (`tools/tests/mp_splitscreen_smoke.py`) with automated per-tile luminance and
+  visual verification, MP-08 impaired 4P dedicated smoke (4 seats + 4 bots at
+  40 ms latency / 15 ms jitter / 3% drop: 0 overflows, 30 snapshots/s,
+  8.5–14.1 KB/s out), `mp_round_remote_smoke.py` non-regression, and measured
+  1P–4P frame times on RTX 4060 Laptop (GL `6.07 / 6.88 / 12.07 / 17.04 ms`;
+  VK `4.79 / 6.39 / 9.67 / 15.16 ms`, with 3P cut 46.9% on GL and 67.0% on VK
+  via 2-bank scratch pooling and Vulkan resize park/swap caching). See
+  [engineering record](splitscreen.md) and [player guide](../user/splitscreen.md).
+
 ## SSAO / HBAO / GTAO optimization & robustness round, 25 December 2026
 
 - **Substantial GPU speedup and cross-backend robustness hardening across SSAO (`r_ssaoMethod 0`), HBAO (`1`), and GTAO (`2`) on both Vulkan and OpenGL.**
@@ -109,7 +146,6 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   - **Director & drops (`src/game/mp/HordeDirector.h`, `tools/tests/native/HordeDirectorTest.cpp`, `docs/user/horde.md`):** appended `monster_teleport_dropper` (unlock wave 7, cost 4, `aas48`, balanced targeting, tailored drop profile) to `monsterTypes[]` and `monsterDropProfiles[]` while preserving all existing type indices (`0..18`).
   - **Arena AI & spawner pod lifecycle (`src/game/ai/Monster_TeleportDropper.cpp`, `src/game/Projectile.h/.cpp`, `src/game/spawner.h/.cpp`, `src/game/mp/Horde.h/.cpp`, `src/game/MultiplayerGame.h/.cpp`):** kept single-player combat and `ai_combat_parity_contract` invariants unchanged while disabling `AITACTICAL_HIDE` flee loops in Horde, scaling `action_dropSpawners_maxRange` (`300 -> 450`), and enabling close-quarters leap-bites while pods/reinforcements are active or capped; enabled `syncPhysics` on `rvSpawnerProjectile` in multiplayer so clients see real bouncing pod trajectories and resting floor positions instead of dead-reckoned straight lines; detached exploded/fizzled pods immediately in `rvSpawnerProjectile::Think` so destroyed pods calling `PutToRest()` can never spawn reinforcements; broadcast `fx_spawning` (`effects/monsters/teleport2.fx`) in multiplayer; added transient `rvSpawner::hordeOwner`, pause timer shifting, lava/slime rejection, and AAS/hull fallback; adopted pod-spawned Strogg Marines and Grunts as Horde-tuned auxiliary monsters capped strictly inside the 32-monster MP-08 snapshot budget (`HORDE_MAX_AUX_ALIVE = 12` and global `MaxSafeAliveForBudget()` guard in both `CanSpawnAuxiliary` and `RunDirector`); precached `spawner_teleport_dropper` and `projectile_teleportDropper_spawner`; and swept lingering pods/spawners on wave clear (`RoundEnd`), `KillAllMonsters`, and full resets.
   - **Verification:** `HordeDirectorTest` (expanded with Teleport Dropper stock availability, wave-7 featured debut, and 15-wave run assertions), `openq4-horde-swarm`, `openq4-horde-snapshot` (`cap=32`), `openq4-horde-radar`, `ai_combat_parity_contract.py`, `mp_match_polish_contract.py`, `repository_path_portability.py`, and `roadmap_index_contract.py` all pass; live dedicated-server + remote-client Wave 7–8 Horde smoke (`mp_horde_smoke.py --map mp/q4dm1 --start-wave 7 --waves 2 --seed 1 --client`) passed with `0` failures (`15 of 20` stock types fielded, `20` max client replicas, `monster_teleport_dropper` spawning on waves 7–8, launching pods that teleported in auxiliary Strogg Marines and Grunts, landing `3` leap-bite hits, ragdolling cleanly on the client, and winning cleanly) plus 1280×720 in-game capture verification of live Teleport Droppers, jump-pad flight, settled pods, teleport flashes, and summoned Strogg Marines.
-
 ## Apple mobile non-hardware completion (IOS-02..IOS-06), 25 December 2026
 
 - **Compile, touch, exit-blackbox, and mobile SYSTEM CHECK fixes (IOS-02, IOS-03):**

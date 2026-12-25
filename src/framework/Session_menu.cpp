@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "NativeInputDispatch.h"
 #include "Session_local.h"
+#include "SplitscreenSystem.h"
 #include "UserStorage.h"
 #include "VRConfigProfile.h"
 #include "SessionPresetCheck.h"
@@ -6601,10 +6602,17 @@ void idSessionLocal::GuiFrameEvents() {
 
 	// stop generating move and button commands when a local console or menu is active
 	// running here so SP, async networking and no game all go through it
+	bool globalInhibit = false;
 	if ( console->Active() || guiActive || guiTest || RetainedUI_IsOpen() || guiLoadingHold != NULL ) {
+		globalInhibit = true;
 		usercmdGen->InhibitUsercmd( INHIBIT_SESSION, true );
 	} else {
 		usercmdGen->InhibitUsercmd( INHIBIT_SESSION, false );
+	}
+	if ( splitscreen != NULL && splitscreen->IsActive() ) {
+		for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+			usercmdGen->InhibitUsercmdForSeat( s, INHIBIT_SESSION, globalInhibit || splitscreen->IsSeatMenuOpen( s ) );
+		}
 	}
 	if ( RetainedUI_IsOpen() ) {
 		RetainedUI_FrameInput();
@@ -6624,6 +6632,7 @@ void idSessionLocal::GuiFrameEvents() {
 	UpdateRetainedSettingsPage();
 	PrefetchRetainedNextPages();
 	UpdateControllerNotices();
+	ProcessSplitscreenSeatEvents();
 	// VR's question, notices and setup (Session_vr.cpp)
 	Session_UpdateVR();
 	UpdateControllerTestPanel();
@@ -7408,6 +7417,11 @@ static const retainedCreateSetting_t RETAINED_CREATE_SETTINGS[] = {
 	{ "createHordeDifficulty",	"hordedifficulty",	"si_hordeDifficulty",	0, 3,	false },
 	{ "createHordeLives",	"hordelives",	"si_hordeLives",			1, 9,	false },
 	{ "createHordeAwakening",	"hordeawakening",	"si_hordeAwakening",	0, 1,	true },
+	// Multiplayer splitscreen (MP-25): local seats, layout, and server guest policy.
+	{ "createSplitSeats",		"splitseats",		"split_seats",				1, 4,	false },
+	{ "createSplitLayout",		"splitlayout",		"split_layout",				0, 2,	false },
+	{ "createAllowSplitscreen",	"allowsplitscreen",	"si_allowSplitscreen",		0, 1,	true },
+	{ "createSplitMaxGuests",	"splitmaxguests",	"si_splitscreenMaxGuests",	0, 3,	false },
 };
 // The competitive profile each game type plays under the match type's
 // Competitive (the game's MPRecommendedMatchProfileForGameType, by the names
@@ -10944,6 +10958,9 @@ static int Session_RetainedCreateDefaultValue( const retainedCreateSetting_t &se
 		{ "hordestartwave",	1 },
 		{ "hordedifficulty",	1 },
 		{ "hordelives",		1 },
+		{ "splitseats",		1 },
+		{ "allowsplitscreen",	1 },
+		{ "splitmaxguests",	3 },
 	};
 	for ( int i = 0; i < static_cast<int>( sizeof( defaults ) / sizeof( defaults[ 0 ] ) ); ++i ) {
 		if ( !idStr::Icmp( setting.state, defaults[ i ].state ) ) {
@@ -12905,6 +12922,97 @@ void idSessionLocal::UpdateControllerNotices() {
 		ui_controllerNotice.SetInteger( 0 );
 		hudNoticeUntil = 0;
 	}
+	// openQ4 (MP-25): track per-seat controller disconnect notices independently
+	// so disconnecting Player 2's controller shows a localized reconnect banner
+	// strictly inside Player 2's viewport without interrupting sibling seats.
+	if ( splitscreen != NULL ) {
+		static bool prevStockRefusal = false;
+		const bool stockRefusal = ( splitscreen->DesiredSeatCount() > 1 && !cvarSystem->GetCVarBool( "ui_retained" ) );
+		if ( stockRefusal && !prevStockRefusal ) {
+			common->Warning( "%s\n", common->GetLanguageDict()->GetString( "#str_234400" ) );
+			PushRetainedNotice( "#str_234400", RETAINED_NOTICE_NEW_CONTROLLER, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
+		prevStockRefusal = stockRefusal;
+
+		if ( splitscreen->IsActive() && mapSpawned ) {
+			const int activeSeats = splitscreen->ActiveSeatCount();
+			for ( int s = 0; s < activeSeats; ++s ) {
+				const openq4::SplitscreenSeat &seat = splitscreen->Table().Seat( s );
+				if ( seat.disconnected ) {
+					splitscreen->SetSeatNotice( s, va( common->GetLanguageDict()->GetString( "#str_234421" ), s + 1 ) );
+				} else if ( splitscreen->GetSeatNotice( s )[0] != '\0' ) {
+					splitscreen->SetSeatNotice( s, "" );
+				}
+			}
+		}
+	}
+#endif
+}
+
+/*
+===============
+idSessionLocal::ProcessSplitscreenSeatEvents
+
+openQ4 (MP-25 Stage 4): routes secondary seats' Start/Pause/D-pad UI events
+strictly to that seat's own overlay menu so Player 2..4 can adjust settings,
+switch teams or spectate without pausing or stealing focus from sibling seats.
+===============
+*/
+void idSessionLocal::ProcessSplitscreenSeatEvents() {
+#ifndef ID_DEDICATED
+	if ( !idAsyncNetwork::IsActive() || splitscreen == NULL || !splitscreen->IsActive() || !mapSpawned ) {
+		return;
+	}
+	int seat = 0;
+	int key = 0;
+	bool down = false;
+	while ( Sys_PopSeatUIKeyEvent( seat, key, down ) ) {
+		if ( !down || seat < 1 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+			continue;
+		}
+		// SDL3 gamepad mapping (sdl3_backend.cpp): START=K_JOY7, DPAD_UP=K_JOY9,
+		// DPAD_DOWN=K_JOY10, EAST=K_JOY4, SOUTH=K_JOY3.
+		if ( key == K_JOY7 || key == K_ESCAPE ) {
+			const bool nextOpen = !splitscreen->IsSeatMenuOpen( seat );
+			splitscreen->SetSeatMenuOpen( seat, nextOpen );
+			splitSeatMenuSelection[seat] = 0;
+			continue;
+		}
+		if ( !splitscreen->IsSeatMenuOpen( seat ) ) {
+			continue;
+		}
+		static const int kMenuRows = 5;
+		if ( key == K_JOY9 || key == K_UPARROW ) {
+			splitSeatMenuSelection[seat] = ( splitSeatMenuSelection[seat] + kMenuRows - 1 ) % kMenuRows;
+		} else if ( key == K_JOY10 || key == K_DOWNARROW ) {
+			splitSeatMenuSelection[seat] = ( splitSeatMenuSelection[seat] + 1 ) % kMenuRows;
+		} else if ( key == K_JOY4 || key == K_BACKSPACE ) {
+			splitscreen->SetSeatMenuOpen( seat, false );
+		} else if ( key == K_JOY3 || key == K_ENTER || key == K_KP_ENTER ) {
+			switch ( splitSeatMenuSelection[seat] ) {
+				case 0: // Resume
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 1: // Spectate / Join
+					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatSpectate %d\n", seat ) );
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 2: // Switch Team
+					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatTeam %d\n", seat ) );
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 3: { // Toggle Invert Look for this seat only
+					const openq4::SplitscreenProfileValues prof = splitscreen->GetResolvedProfile( seat );
+					cvarSystem->SetCVarInteger( va( "split_p%d_invertLook", seat + 1 ), prof.invertLook ? 0 : 1, CVAR_ARCHIVE );
+					break;
+				}
+				case 4: // Close Menu
+				default:
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+			}
+		}
+	}
 #endif
 }
 
@@ -13001,6 +13109,9 @@ void idSessionLocal::UpdateOnScreenKeyboard() {
 	if ( !wanted ) {
 		if ( oskOwner != NULL ) {
 			oskOwner = NULL;
+			if ( splitscreen != NULL ) {
+				splitscreen->SetActiveOskSeat( -1 );
+			}
 			if ( guiOnScreenKeyboard != NULL ) {
 				guiOnScreenKeyboard->Activate( false, time );
 			}

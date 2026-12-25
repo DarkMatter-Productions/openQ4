@@ -542,7 +542,7 @@ chooses what its own view shows.
 ==================
 */
 static float FiringFeedbackScale( const idPlayer *player ) {
-	if ( gameLocal.isMultiplayer && player != gameLocal.GetLocalPlayer() ) {
+	if ( gameLocal.isMultiplayer && ( player == NULL || !player->IsLocalClient() ) ) {
 		return 1.0f;
 	}
 	return idMath::ClampFloat( 0.0f, 1.0f, g_viewKick.GetFloat() );
@@ -993,12 +993,14 @@ int idPlayerView::LiquidAtEye( const renderView_t *view ) const {
 		liquidContents = gameLocal.LiquidContentsAtPoint( view->vieworg, player );
 	}
 
-	idSoundWorld *gameSoundWorld = soundSystem->GetSoundWorldFromId( SOUNDWORLD_GAME );
-	if ( gameSoundWorld ) {
-		gameSoundWorld->SetUnderwater( liquidContents != 0 );
-		// Lets the sound world work out which emitters have to shout through the surface to be
-		// heard. Liquid lives in the collision world, which only the game can reach.
-		gameSoundWorld->SetLiquidTest( OpenQ4_SoundPointInLiquid );
+	if ( !gameLocal.IsSplitscreenActive() ) {
+		idSoundWorld *gameSoundWorld = soundSystem->GetSoundWorldFromId( SOUNDWORLD_GAME );
+		if ( gameSoundWorld ) {
+			gameSoundWorld->SetUnderwater( liquidContents != 0 );
+			// Lets the sound world work out which emitters have to shout through the surface to be
+			// heard. Liquid lives in the collision world, which only the game can reach.
+			gameSoundWorld->SetLiquidTest( OpenQ4_SoundPointInLiquid );
+		}
 	}
 
 	return liquidContents;
@@ -1505,13 +1507,18 @@ void idPlayerView::RenderPlayerView( idUserInterface *hud, bool menuPaused ) {
 	bool guiRendered = false;
 
 // openQ4 BEGIN
+	const bool splitscreenActive = gameLocal.IsSplitscreenActive();
 	// a headset presents first-person gameplay in stereo (and places the listener at the tracked head)
 	vrFrameState_t vrFrame;
 	float vrTrackingYaw = 0.0f;
-	const bool vrStereo = player->GetVRView( vrFrame, vrTrackingYaw ) && vrFrame.stereo;
-	if ( !vrStereo || !vrFrame.head.valid ) {
+	const bool vrStereo = !splitscreenActive && player->GetVRView( vrFrame, vrTrackingYaw ) && vrFrame.stereo;
+	if ( !splitscreenActive && ( !vrStereo || !vrFrame.head.valid ) ) {
 		// place the sound origin for the player
 		soundSystem->PlaceListener( view->vieworg, view->viewaxis, player->entityNumber + 1, gameLocal.time, "Undefined" );
+	}
+	// Reset underwater shader state before evaluating this seat's eye so sibling seats never inherit liquid tint.
+	if ( splitscreenActive ) {
+		renderSystem->SetUnderwaterView( 0.0f, vec3_origin, 0.0f );
 	}
 	// the eye that is under water is the tracked head, wherever the body's own eye is
 	renderView_t liquidView = *view;
@@ -1531,7 +1538,7 @@ void idPlayerView::RenderPlayerView( idUserInterface *hud, bool menuPaused ) {
 	}
 
 	// a stereoscopic display: one 3D pass per eye, the 2D over both
-	if ( StereoView( hud, view, eyeLiquidContents ) ) {
+	if ( !splitscreenActive && StereoView( hud, view, eyeLiquidContents ) ) {
 		pauseSceneValid = false;
 		if ( net_clientLagOMeter.GetBool() && gameLocal.isClient && !( gameLocal.GetDemoState() == DEMO_PLAYING && ( gameLocal.IsServerDemoPlaying() || gameLocal.IsTimeDemo() ) ) ) {
 			gameLocal.lagometer.Draw();

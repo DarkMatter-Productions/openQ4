@@ -1288,7 +1288,7 @@ def validate_protocol_2_42() -> None:
     channel = read("src/framework/async/MsgChannel.cpp")
     server = read("src/framework/async/AsyncServer.cpp")
     client = read("src/framework/async/AsyncClient.cpp")
-    require(header, "const int ASYNC_PROTOCOL_MINOR\t\t= 43;", "protocol number")
+    require(header, "const int ASYNC_PROTOCOL_MINOR\t\t= 44;", "protocol number")
 
     process = function_body(channel, "bool idMsgChannel::Process(", "channel receive")
     tag_test = "if ( msg.ReadUShort() != Net_PacketTag( key, sequence ) ) {"
@@ -1331,10 +1331,13 @@ def validate_protocol_2_42() -> None:
     player = (GAME_LIBS_ROOT / "src/game/Player.cpp").read_text(encoding="utf-8", errors="replace")
     physics = (GAME_LIBS_ROOT / "src/game/physics/Physics_Player.cpp").read_text(encoding="utf-8", errors="replace")
     projectile = (GAME_LIBS_ROOT / "src/game/Projectile.cpp").read_text(encoding="utf-8", errors="replace")
-    require(game_header, "const int GAME_SNAPSHOT_PROTOCOL\t\t\t= 43;", "the game's snapshot layout number")
+    require(game_header, "const int GAME_SNAPSHOT_PROTOCOL\t\t\t= 44;", "the game's snapshot layout number")
+    require(game_header, "const int GAME_SNAPSHOT_PROTOCOL_243\t\t= 43;", "the 0.16.0 demo protocol number")
     require(game_header, "const int GAME_SNAPSHOT_PROTOCOL_242\t\t= 42;", "the 0.15.0 demo protocol number")
     require(game_header, "( serverDemo && demo_protocol == GAME_SNAPSHOT_PROTOCOL_LEGACY ) || demo_protocol == GAME_SNAPSHOT_PROTOCOL_RETAIL",
             "the older layout is read only from a demo recorded with it")
+    require(function_body(network, "bool idGameLocal::IsDemoProtocolCompatible(", "demo protocol"),
+            "( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_243 )", "2.43 demos stay playable")
     require(function_body(network, "bool idGameLocal::IsDemoProtocolCompatible(", "demo protocol"),
             "( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_242 )", "2.42 demos stay playable")
     require(function_body(network, "bool idGameLocal::IsDemoProtocolCompatible(", "demo protocol"),

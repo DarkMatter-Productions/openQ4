@@ -327,6 +327,7 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 	"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
+	"createSplitSeats","createSplitLayout","createAllowSplitscreen","createSplitMaxGuests",
 	"createCycleBounds","createCyclePreset","createCycleStepEnabled","createCycleStepGameType","createCycleStepPreset","createCycleStepScoreLimit","createCycleStepTimeLimit","createCycleStepMinPlayers","createCycleStepMaxPlayers",
 	"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 	"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage","storageScreenshotMode","storageVideoMode",
@@ -6198,9 +6199,10 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// The password rows follow Use password, as the stock popup's do; Set
 	// password dims and hides its text while Use password is off.
 	const auto usepass = bounds("create-usepass"), password = bounds("create-password"), rcon = bounds("create-rconpassword");
-	// ACCESS: Require Password, its Join Password, connections per address and
-	// the idle timeout; ADMINISTRATION's heading (22 u) then the remote console password.
-	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+(4*24+22)*u,1),
+	// ACCESS: Require Password, its Join Password, connections per address,
+	// splitscreen guest policy (allow/max guests) and the idle timeout;
+	// ADMINISTRATION's heading (22 u) then the remote console password.
+	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+(6*24+22)*u,1),
 		"the join password follows Require Password, and the remote console password leads ADMINISTRATION");
 	Check(runtime.GetControlState("create-password") == ControlState::Disabled && text("create-password-viewport","display") == "none" &&
 		runtime.GetControlState("create-rconpassword") != ControlState::Disabled,"without Use password, Set password is locked and its text hidden");

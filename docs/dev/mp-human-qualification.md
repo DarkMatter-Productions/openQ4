@@ -1,6 +1,6 @@
 # Multiplayer human qualification checklists
 
-These are the MP-01, MP-04, MP-06, MP-07, MP-08 and MP-09 gates that need a
+These are the MP-01, MP-04, MP-06, MP-07, MP-08, MP-09 and MP-25 gates that need a
 person at the controls or physical hardware. Automated fixtures may never
 synthesize keyboard, mouse or controller input, so these steps cannot be run
 by an agent. Everything else under those items has executable or loopback
@@ -140,6 +140,31 @@ Host `+set si_gameType DM +spawnServer mp/q4dm1` alone, then `addbot <name> 1`
 | 9.2 | An experienced player plays one skill-5 bot. | The match is hard: the bot punishes standing still and straight runs, but strafing and cover make it beatable. |
 | 9.3 | Same player plays skill 3. | It feels like a competent regular, clearly between 1 and 5. |
 | 9.4 | For each match, write down the final score, and whether the bot felt fair (no wall-hacks, no instant perfect turns). | Notes are attached to the report; any unfair behaviour is described concretely. |
+
+## MP-25: multiplayer splitscreen by hand
+
+Host a multiplayer listen server from **Multiplayer -> Create Server** with
+`Local Splitscreen` set to 2, 3 or 4 seats (or run
+`+set split_seats 4 +set ui_retained 1 +set bot_minPlayers 4 +spawnServer mp/q4dm1`),
+and repeat steps 25.4 and 25.6 joined to a dedicated server with
+`si_allowSplitscreen 1` and `si_splitscreenMaxGuests 3`.
+
+Automated smokes (`tools/tests/mp_splitscreen_smoke.py`) already verify 2P, 3P
+and 4P listen-server and dedicated-server gameplay, D2 policy refusals, D3
+Stock UI refusal, per-seat pause inhibition, independent spectating, multi-seat
+MVD recording/playback, impaired 4P dedicated stability, and rendered non-black
+tiles on OpenGL and Vulkan (see [the splitscreen engineering record](splitscreen.md)).
+What remains here is real multi-controller feel, hot-plugging, listening across
+seats, Horde mode play and Linux/Steam Deck runs.
+
+| # | Do this | Pass when |
+| --- | --- | --- |
+| 25.1 | Connect two to four physical controllers (or keyboard+mouse for Seat 0 plus 1-3 controllers). Join seats in the lobby and verify player LEDs (where the hardware supports PAD-08 LEDs). | Every seat controls only its own character with independent bindings, sensitivity and aim assist; LEDs distinguish seats cleanly. |
+| 25.2 | Unplug Seat 1's controller mid-match, wait two seconds, then reconnect it. | The match continues cleanly; Seat 1's character stops moving on disconnect and immediately resumes under the same seat and profile on reconnect. |
+| 25.3 | While all seats are moving, open Seat 1's pause menu (`Start`), toggle a setting or switch to **Spectate**, then close it. | Seat 1's menu stays confined to Seat 1's tile, inhibits only Seat 1's gameplay input, and Seats 0, 2 and 3 keep playing uninterrupted; Seat 1 spectates independently while others fight. |
+| 25.4 | Play a 2P horizontal, 2P vertical, 3P (`1+2`) and 4P (`2x2`) match on 16:9, 21:9 and 4:3, plus once on OpenGL and once on Vulkan, and open PAD-05 on-screen keyboard chat from Seat 1. | Every tile's HUD, crosshair, kill feed, hit markers and dividers are readable with no clipping; chat enters and submits cleanly for the active seat. |
+| 25.5 | Listening check (D4): stand Seat 0 beside a loud looping emitter or firing bot while Seat 1 stands across the map; then swap places. Trigger private sounds (hit tones, item pickups, announcer). | Shared world sounds attenuate smoothly from the nearest listener without doubling or phase artifacts; private hit/pickup/announcer sounds fire cleanly for the owning seat. |
+| 25.6 | Play a 2P or 4P **Horde mode** match through at least two waves, and repeat a 4P match on Linux and on Steam Deck (built-in controls as Seat 0 plus docked external controllers). | Wave HUD, tactical radar, boss bar, respawns/rallies and splitscreen layouts hold steady frame pacing and full controls across platforms. |
 
 Report results against the roadmap item. A failing step reopens or extends
 that item with the observed behaviour. A passing step closes only that

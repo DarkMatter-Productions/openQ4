@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "sys_local.h"
 #include "HostMobileServices.h"
 #include "../framework/KeyInput.h"
+#include "../framework/Splitscreen.h"
 
 const char * sysLanguageNames[] = {
 	"english", "spanish", "italian", "german", "french", "russian",
@@ -61,65 +62,83 @@ idCVar in_joystickRumbleLog( "in_joystickRumbleLog", "0", CVAR_SYSTEM | CVAR_BOO
 
 static const float SYS_RUMBLE_STOP_THRESHOLD = 0.01f;
 
-static float	sysRumbleSoundLow = 0.0f;
-static float	sysRumbleSoundHigh = 0.0f;
-static int		sysRumbleSoundDuration = 0;
-static float	sysRumblePulseLow = 0.0f;
-static float	sysRumblePulseHigh = 0.0f;
-static int		sysRumblePulseEnd = 0;
+struct sysSeatRumbleMixer_t {
+	float	soundLow = 0.0f;
+	float	soundHigh = 0.0f;
+	int		soundDuration = 0;
+	float	pulseLow = 0.0f;
+	float	pulseHigh = 0.0f;
+	int		pulseEnd = 0;
+};
+static sysSeatRumbleMixer_t sysSeatRumble[openq4::MAX_SPLITSCREEN_SEATS];
 
 static float Sys_ClampRumble( float value ) {
 	// NaN compares false and becomes 0
 	return value > 0.0f ? ( value < 1.0f ? value : 1.0f ) : 0.0f;
 }
 
-static void Sys_SendMixedJoystickRumble( const char *reason ) {
+static void Sys_SendMixedSeatJoystickRumble( int seat, const char *reason ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	sysSeatRumbleMixer_t &m = sysSeatRumble[seat];
 	const int now = Sys_Milliseconds();
-	const bool pulseActive = now < sysRumblePulseEnd;
+	const bool pulseActive = now < m.pulseEnd;
 
-	float low = sysRumbleSoundLow;
-	float high = sysRumbleSoundHigh;
-	int duration = sysRumbleSoundDuration;
+	float low = m.soundLow;
+	float high = m.soundHigh;
+	int duration = m.soundDuration;
 	if ( pulseActive ) {
-		if ( sysRumblePulseLow > low ) {
-			low = sysRumblePulseLow;
+		if ( m.pulseLow > low ) {
+			low = m.pulseLow;
 		}
-		if ( sysRumblePulseHigh > high ) {
-			high = sysRumblePulseHigh;
+		if ( m.pulseHigh > high ) {
+			high = m.pulseHigh;
 		}
 		// While the pulse is the stronger, it ends at its own time even if the
 		// next frame is late; the next update sends the sound's level again.
-		if ( low > sysRumbleSoundLow || high > sysRumbleSoundHigh ) {
-			duration = sysRumblePulseEnd - now;
+		if ( low > m.soundLow || high > m.soundHigh ) {
+			duration = m.pulseEnd - now;
 		}
 	}
 
 	if ( ( low <= SYS_RUMBLE_STOP_THRESHOLD && high <= SYS_RUMBLE_STOP_THRESHOLD ) || duration <= 0 ) {
-		Sys_SetJoystickRumble( 0.0f, 0.0f, 0 );
+		Sys_SetSeatJoystickRumble( seat, 0.0f, 0.0f, 0 );
 		return;
 	}
 
-	const bool sent = Sys_SetJoystickRumble( low, high, duration );
+	const bool sent = Sys_SetSeatJoystickRumble( seat, low, high, duration );
 	if ( reason != NULL && in_joystickRumbleLog.GetBool() ) {
 		const char *outcome = "sent";
 		if ( !sent ) {
 			outcome = ( !cvarSystem->GetCVarBool( "in_joystick" ) || !cvarSystem->GetCVarBool( "in_joystickRumble" ) ) ?
 				"not sent, rumble is off" : "not sent, no controller";
 		}
-		common->Printf( "rumble: %s low %.2f high %.2f for %d ms (sound %.2f/%.2f), %s\n",
-			reason, low, high, duration, sysRumbleSoundLow, sysRumbleSoundHigh, outcome );
+		common->Printf( "rumble[seat %d]: %s low %.2f high %.2f for %d ms (sound %.2f/%.2f), %s\n",
+			seat, reason, low, high, duration, m.soundLow, m.soundHigh, outcome );
 	}
 }
 
-void Sys_UpdateJoystickRumble( float soundLowFrequency, float soundHighFrequency, int soundDurationMsec ) {
-	sysRumbleSoundLow = Sys_ClampRumble( soundLowFrequency );
-	sysRumbleSoundHigh = Sys_ClampRumble( soundHighFrequency );
-	sysRumbleSoundDuration = soundDurationMsec > 0 ? soundDurationMsec : 0;
-	if ( sysRumbleSoundDuration == 0 ) {
-		sysRumbleSoundLow = sysRumbleSoundHigh = 0.0f;
+void Sys_UpdateSeatJoystickRumble( int seat, float soundLowFrequency, float soundHighFrequency, int soundDurationMsec ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
 	}
-	Sys_SetHDHapticSound( sysRumbleSoundLow, sysRumbleSoundHigh, sysRumbleSoundLow, sysRumbleSoundHigh, sysRumbleSoundDuration );
-	Sys_SendMixedJoystickRumble( NULL );
+	sysSeatRumbleMixer_t &m = sysSeatRumble[seat];
+	m.soundLow = Sys_ClampRumble( soundLowFrequency );
+	m.soundHigh = Sys_ClampRumble( soundHighFrequency );
+	m.soundDuration = soundDurationMsec > 0 ? soundDurationMsec : 0;
+	if ( m.soundDuration == 0 ) {
+		m.soundLow = m.soundHigh = 0.0f;
+	}
+	Sys_SendMixedSeatJoystickRumble( seat, NULL );
+}
+
+void Sys_UpdateJoystickRumble( float soundLowFrequency, float soundHighFrequency, int soundDurationMsec ) {
+	const float low = Sys_ClampRumble( soundLowFrequency );
+	const float high = Sys_ClampRumble( soundHighFrequency );
+	const int dur = soundDurationMsec > 0 ? soundDurationMsec : 0;
+	Sys_SetHDHapticSound( dur > 0 ? low : 0.0f, dur > 0 ? high : 0.0f, dur > 0 ? low : 0.0f, dur > 0 ? high : 0.0f, dur );
+	Sys_UpdateSeatJoystickRumble( 0, low, high, dur );
 }
 
 void Sys_UpdateJoystickRumbleStereo( float leftLow, float leftHigh, float rightLow, float rightHigh, int soundDurationMsec ) {
@@ -127,45 +146,52 @@ void Sys_UpdateJoystickRumbleStereo( float leftLow, float leftHigh, float rightL
 	const float lh = Sys_ClampRumble( leftHigh );
 	const float rl = Sys_ClampRumble( rightLow );
 	const float rh = Sys_ClampRumble( rightHigh );
-	sysRumbleSoundLow = ll > rl ? ll : rl;
-	sysRumbleSoundHigh = lh > rh ? lh : rh;
-	sysRumbleSoundDuration = soundDurationMsec > 0 ? soundDurationMsec : 0;
-	if ( sysRumbleSoundDuration == 0 ) {
-		sysRumbleSoundLow = sysRumbleSoundHigh = 0.0f;
+	const float low = ll > rl ? ll : rl;
+	const float high = lh > rh ? lh : rh;
+	const int dur = soundDurationMsec > 0 ? soundDurationMsec : 0;
+	if ( dur == 0 ) {
 		Sys_SetHDHapticSound( 0.0f, 0.0f, 0.0f, 0.0f, 0 );
 	} else {
-		Sys_SetHDHapticSound( ll, lh, rl, rh, sysRumbleSoundDuration );
+		Sys_SetHDHapticSound( ll, lh, rl, rh, dur );
 	}
-	Sys_SendMixedJoystickRumble( NULL );
+	Sys_UpdateSeatJoystickRumble( 0, low, high, dur );
 }
 
-static void Sys_PulseJoystickRumbleInternal( float lowFrequency, float highFrequency, int durationMsec, bool emitHD ) {
+static void Sys_PulseSeatJoystickRumbleInternal( int seat, float lowFrequency, float highFrequency, int durationMsec, bool emitHD ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
 	const float low = Sys_ClampRumble( lowFrequency );
 	const float high = Sys_ClampRumble( highFrequency );
 	if ( durationMsec <= 0 || ( low <= SYS_RUMBLE_STOP_THRESHOLD && high <= SYS_RUMBLE_STOP_THRESHOLD ) ) {
 		return;
 	}
 	const int clampedDuration = durationMsec < 2000 ? durationMsec : 2000;
-	if ( emitHD ) {
+	if ( emitHD && seat == 0 ) {
 		Sys_TriggerHDHapticPulse( -1, low > high ? low : high, 0.0f, clampedDuration, false );
 	}
+	sysSeatRumbleMixer_t &m = sysSeatRumble[seat];
 	// a pulse over one still running takes the stronger of each and the later end
 	const int now = Sys_Milliseconds();
 	const int end = now + clampedDuration;
-	if ( now < sysRumblePulseEnd ) {
-		sysRumblePulseLow = low > sysRumblePulseLow ? low : sysRumblePulseLow;
-		sysRumblePulseHigh = high > sysRumblePulseHigh ? high : sysRumblePulseHigh;
-		sysRumblePulseEnd = end > sysRumblePulseEnd ? end : sysRumblePulseEnd;
+	if ( now < m.pulseEnd ) {
+		m.pulseLow = low > m.pulseLow ? low : m.pulseLow;
+		m.pulseHigh = high > m.pulseHigh ? high : m.pulseHigh;
+		m.pulseEnd = end > m.pulseEnd ? end : m.pulseEnd;
 	} else {
-		sysRumblePulseLow = low;
-		sysRumblePulseHigh = high;
-		sysRumblePulseEnd = end;
+		m.pulseLow = low;
+		m.pulseHigh = high;
+		m.pulseEnd = end;
 	}
-	Sys_SendMixedJoystickRumble( "pulse" );
+	Sys_SendMixedSeatJoystickRumble( seat, "pulse" );
+}
+
+void Sys_PulseSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec ) {
+	Sys_PulseSeatJoystickRumbleInternal( seat, lowFrequency, highFrequency, durationMsec, seat == 0 );
 }
 
 void Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durationMsec ) {
-	Sys_PulseJoystickRumbleInternal( lowFrequency, highFrequency, durationMsec, true );
+	Sys_PulseSeatJoystickRumbleInternal( 0, lowFrequency, highFrequency, durationMsec, true );
 }
 
 /*
@@ -180,16 +206,10 @@ idCVar in_joystickDirectionalRumble( "in_joystickDirectionalRumble", "1", CVAR_S
 
 /*
 ==============
-Sys_PulseJoystickRumbleDirected
-
-A hit felt from its side. The heavy low-frequency motor sits in the left grip
-and the light high-frequency one in the right, so a hit from the left keeps
-the left motor whole and quiets the right, and the other way round. A hit
-from straight ahead or behind, or with in_joystickDirectionalRumble off,
-rumbles both alike, as every hit did before.
+Sys_PulseSeatJoystickRumbleDirected
 ==============
 */
-void Sys_PulseJoystickRumbleDirected( float strength, float direction, int durationMsec ) {
+void Sys_PulseSeatJoystickRumbleDirected( int seat, float strength, float direction, int durationMsec ) {
 	const float clampedStrength = Sys_ClampRumble( strength );
 	float low = clampedStrength;
 	float high = clampedStrength;
@@ -202,37 +222,44 @@ void Sys_PulseJoystickRumbleDirected( float strength, float direction, int durat
 			high *= 1.0f + 0.75f * side;
 		}
 	}
-	if ( durationMsec > 0 && clampedStrength > SYS_RUMBLE_STOP_THRESHOLD ) {
+	if ( seat == 0 && durationMsec > 0 && clampedStrength > SYS_RUMBLE_STOP_THRESHOLD ) {
 		Sys_TriggerHDHapticPulse( 3, clampedStrength, directional ? direction : 0.0f,
 			durationMsec < 2000 ? durationMsec : 2000, directional );
 	}
-	Sys_PulseJoystickRumbleInternal( low, high, durationMsec, false );
+	Sys_PulseSeatJoystickRumbleInternal( seat, low, high, durationMsec, false );
+}
+
+void Sys_PulseJoystickRumbleDirected( float strength, float direction, int durationMsec ) {
+	Sys_PulseSeatJoystickRumbleDirected( 0, strength, direction, durationMsec );
 }
 
 /*
 ==============
-Sys_PulseJoystickTriggerRumble
-
-A shot in the trigger that fired it: whichever trigger is bound to attack, so
-a player who fires with the left trigger feels it there. Controllers without
-trigger motors, and in_joystickTriggerRumble off, do nothing.
+Sys_PulseSeatJoystickTriggerRumble
 ==============
 */
-void Sys_PulseJoystickTriggerRumble( float strength, int durationMsec ) {
+void Sys_PulseSeatJoystickTriggerRumble( int seat, float strength, int durationMsec ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
 	const float level = Sys_ClampRumble( strength );
 	if ( durationMsec <= 0 || level <= SYS_RUMBLE_STOP_THRESHOLD ) {
 		return;
 	}
-	const bool left = idStr::Icmp( idKeyInput::GetBinding( K_JOY16 ), "_attack" ) == 0;
-	const bool right = idStr::Icmp( idKeyInput::GetBinding( K_JOY15 ), "_attack" ) == 0;
+	const bool left = ( seat == 0 ) ? ( idStr::Icmp( idKeyInput::GetBinding( K_JOY16 ), "_attack" ) == 0 ) : false;
+	const bool right = ( seat == 0 ) ? ( idStr::Icmp( idKeyInput::GetBinding( K_JOY15 ), "_attack" ) == 0 ) : true;
 	if ( !left && !right ) {
 		return;
 	}
-	const bool sent = Sys_SetJoystickTriggerRumble( left ? level : 0.0f, right ? level : 0.0f, durationMsec < 2000 ? durationMsec : 2000 );
+	const bool sent = Sys_SetSeatJoystickTriggerRumble( seat, left ? level : 0.0f, right ? level : 0.0f, durationMsec < 2000 ? durationMsec : 2000 );
 	if ( in_joystickRumbleLog.GetBool() ) {
-		common->Printf( "rumble: trigger %s%s %.2f for %d ms, %s\n", left ? "left" : "", right ? "right" : "", level, durationMsec,
+		common->Printf( "rumble[seat %d]: trigger %s%s %.2f for %d ms, %s\n", seat, left ? "left" : "", right ? "right" : "", level, durationMsec,
 			sent ? "sent" : "not sent" );
 	}
+}
+
+void Sys_PulseJoystickTriggerRumble( float strength, int durationMsec ) {
+	Sys_PulseSeatJoystickTriggerRumble( 0, strength, durationMsec );
 }
 
 // engine-owned window state; written by the platform window layer, read by

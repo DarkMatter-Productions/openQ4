@@ -247,6 +247,12 @@ public:
 	// otherwise the index unchanged and openQ4's own count.
 	virtual int				RetailDemoDeclIndex( int declType, int retailIndex ) const;
 	virtual int				RetailDemoDeclCount( int declType ) const;
+	// openQ4 (MP-25, GAME_API_VERSION 69): seat-addressed reliable and voice sends
+	// so splitscreen guests route messages under their own clientNum, plus transport
+	// owner lookup so shared world/instance/match reliables send once per connection.
+	virtual void			ClientSendReliableMessageForClient( int clientNum, const idBitMsg &msg );
+	virtual bool			ClientSendVoiceForClient( int clientNum, const idBitMsg &msg );
+	virtual int				ServerGetClientTransportOwner( int clientNum ) const;
 };
 
 extern idNetworkSystem *	networkSystem;

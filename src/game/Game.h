@@ -408,6 +408,55 @@ public:
 	virtual void				ClientReceiveVoice( const idBitMsg &msg ) {}
 	// Engine calls this only after the save payload and sidecars are committed.
 	virtual void NotifySaveGameComplete() {}
+
+	// openQ4 (MP-25, GAME_API_VERSION 68): multiplayer splitscreen multi-seat
+	// registration, per-seat viewport context, routed menus, multiplexed remote
+	// snapshots, and per-seat audio listeners.
+	struct splitscreenView_t {
+		int		seatIndex;
+		int		clientNum;
+		int		activeSeats;
+		int		vx, vy, vw, vh;
+		int		px, py, pw, ph;
+		int		uiX, uiY, uiW, uiH;
+		float	aspectRatio;
+		float	hudScale;
+	};
+	virtual void				SetLocalClients( const int *clientNums, int numClients, int hostClientNum ) {
+		if ( clientNums != NULL && numClients > 0 ) {
+			SetLocalClient( clientNums[0] );
+		} else {
+			SetLocalClient( -1 );
+		}
+		(void)hostClientNum;
+	}
+	virtual void				SetActiveSplitscreenView( const splitscreenView_t *view ) { (void)view; }
+	virtual void				ThrottleUserInfoForClient( int clientNum ) {
+		if ( clientNum == 0 ) {
+			ThrottleUserInfo();
+		}
+	}
+	virtual void				ServerWriteMultiSeatSnapshot( int primaryClientNum, const int *seatClients, int numSeats, int sequence, idBitMsg &msg, dword *clientInPVS, int numPVSClients, int lastSnapshotFrame ) {
+		(void)seatClients;
+		(void)numSeats;
+		ServerWriteSnapshot( primaryClientNum, sequence, msg, clientInPVS, numPVSClients, lastSnapshotFrame );
+	}
+	virtual escReply_t			HandleESCForSeat( int seatIndex, idUserInterface **gui ) {
+		(void)seatIndex;
+		return HandleESC( gui );
+	}
+	virtual const char *		HandleGuiCommandsForSeat( int seatIndex, const char *menuCommand ) {
+		(void)seatIndex;
+		return HandleGuiCommands( menuCommand );
+	}
+	virtual bool				GetPlayerListener( int clientNum, idVec3 &origin, idMat3 &axis, int &listenerId, bool &underwater ) {
+		(void)clientNum;
+		(void)origin;
+		(void)axis;
+		listenerId = 0;
+		underwater = false;
+		return false;
+	}
 };
 
 extern idGame *					game;
@@ -754,7 +803,12 @@ extern rvGameLog *				gameLog;
 //     module shares the engine-owned idJobSystem worker pool (CORE-08).
 // 68: wider AAS area, plane and reachability fields change the layout shared
 // by the engine and game module. Rebuild both together.
-const int GAME_API_VERSION		= 68;
+// 69: MP-25 multiplayer splitscreen (up to 4 local seats): idSys appends
+//     Controller*ForSeat, idUsercmdGen appends *ForSeat, idNetworkSystem appends
+//     ClientSendReliableMessageForClient / ClientSendVoiceForClient, idGame
+//     appends multi-seat registration/view/snapshot/menu/listener hooks, and
+//     idSoundWorld appends PlaceListeners.
+const int GAME_API_VERSION		= 69;
 
 // openQ4 (CORE-07): what the engine loads the game library for. The logical
 // module names game_sp and game_mp (com_activeGameModule) are these two modes of

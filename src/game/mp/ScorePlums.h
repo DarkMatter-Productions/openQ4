@@ -46,6 +46,7 @@ public:
 private:
 	static const int		MAX_PLUMS = 32;
 	static const int		MAX_PLUM_TEXT = 12;
+	static const int		MAX_SEATS = 4;
 
 	typedef struct scorePlum_s {
 		int					startTime;
@@ -54,8 +55,8 @@ private:
 		char				text[ MAX_PLUM_TEXT ];
 	} scorePlum_t;
 
-	scorePlum_t				plums[ MAX_PLUMS ];
-	int						nextPlum;
+	scorePlum_t				plums[ MAX_SEATS ][ MAX_PLUMS ];
+	int						nextPlum[ MAX_SEATS ];
 	const idMaterial *		charSetMaterial;
 };
 

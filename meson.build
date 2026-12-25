@@ -960,6 +960,26 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-controller-roster', controller_roster_test, timeout: 30)
+  splitscreen_core_test = executable(
+    'openq4-splitscreen-core-test', files('tools/tests/native/SplitscreenCoreTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-splitscreen-core', splitscreen_core_test, timeout: 30)
+  splitscreen_audio_test = executable(
+    'openq4-splitscreen-audio-test', files('tools/tests/native/SplitscreenAudioTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-splitscreen-audio', splitscreen_audio_test, timeout: 30)
+  splitscreen_network_test = executable(
+    'openq4-splitscreen-network-test', files('tools/tests/native/SplitscreenNetworkTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-splitscreen-network', splitscreen_network_test, timeout: 30)
+  splitscreen_render_test = executable(
+    'openq4-splitscreen-render-test', files('tools/tests/native/SplitscreenRenderTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-splitscreen-render', splitscreen_render_test, timeout: 30)
   controller_gyro_test = executable(
     'openq4-controller-gyro-test', files('tools/tests/native/ControllerGyroTest.cpp'),
     include_directories: root_include_dir, install: false,

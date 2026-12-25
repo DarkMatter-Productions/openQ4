@@ -140,6 +140,10 @@ static void Sound_UpdateControllerRumble( float amplitude, float leftLow = -1.0f
 	if( !s_controllerRumble.GetBool() )
 	{
 		Sys_UpdateJoystickRumbleStereo( 0.0f, 0.0f, 0.0f, 0.0f, 0 );
+		for( int s = 1; s < openq4::MAX_SOUND_LISTENERS; ++s )
+		{
+			Sys_UpdateSeatJoystickRumble( s, 0.0f, 0.0f, 0 );
+		}
 		return;
 	}
 
@@ -162,6 +166,27 @@ static void Sound_UpdateControllerRumble( float amplitude, float leftLow = -1.0f
 	}
 
 	Sys_UpdateJoystickRumble( strength, strength * SOUND_RUMBLE_HIGH_MOTOR_SCALE, SOUND_RUMBLE_DURATION_MSEC );
+}
+
+static void Sound_UpdateSeatControllerRumble( int seatIndex, float amplitude )
+{
+	if( seatIndex == 0 )
+	{
+		Sound_UpdateControllerRumble( amplitude );
+		return;
+	}
+	if( !s_controllerRumble.GetBool() )
+	{
+		Sys_UpdateSeatJoystickRumble( seatIndex, 0.0f, 0.0f, 0 );
+		return;
+	}
+	const float strength = idMath::ClampFloat( 0.0f, 1.0f, amplitude );
+	if( strength <= SOUND_RUMBLE_STOP_THRESHOLD )
+	{
+		Sys_UpdateSeatJoystickRumble( seatIndex, 0.0f, 0.0f, 0 );
+		return;
+	}
+	Sys_UpdateSeatJoystickRumble( seatIndex, strength, strength * SOUND_RUMBLE_HIGH_MOTOR_SCALE, SOUND_RUMBLE_DURATION_MSEC );
 }
 
 /*
@@ -980,7 +1005,18 @@ void idSoundSystemLocal::Render()
 		currentSoundWorld->Update();
 	}
 
-	if( currentSoundWorld != NULL && session != NULL && currentSoundWorld == session->sw )
+	const bool activeGameWorld = ( currentSoundWorld != NULL && session != NULL && currentSoundWorld == session->sw );
+	if( activeGameWorld && currentSoundWorld->NumListeners() > 1 )
+	{
+		float ll = 0.0f, lh = 0.0f, rl = 0.0f, rh = 0.0f;
+		currentSoundWorld->CurrentRumbleStereo( ll, lh, rl, rh );
+		Sound_UpdateControllerRumble( currentSoundWorld->CurrentSeatRumbleAmplitude( 0 ), ll, lh, rl, rh );
+		for( int s = 1; s < openq4::MAX_SOUND_LISTENERS; ++s )
+		{
+			Sound_UpdateSeatControllerRumble( s, currentSoundWorld->CurrentSeatRumbleAmplitude( s ) );
+		}
+	}
+	else if( activeGameWorld )
 	{
 		float ll = 0.0f, lh = 0.0f, rl = 0.0f, rh = 0.0f;
 		currentSoundWorld->CurrentRumbleStereo( ll, lh, rl, rh );
@@ -989,6 +1025,10 @@ void idSoundSystemLocal::Render()
 	else
 	{
 		Sound_UpdateControllerRumble( 0.0f );
+		for( int s = 1; s < openq4::MAX_SOUND_LISTENERS; ++s )
+		{
+			Sound_UpdateSeatControllerRumble( s, 0.0f );
+		}
 	}
 
 	hardware.Update();

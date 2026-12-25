@@ -173,14 +173,15 @@ static void SDL3_VirtualControllerReport(int slot) {
 	const sdlVirtualController_t &pad = s_virtualControllers[slot];
 	const int isCopilot = (s_controllerRoster.CopilotEnabled() &&
 		static_cast<std::uint32_t>(pad.id) == s_controllerRoster.Copilot()) ? 1 : 0;
+	const int assignedSeat = splitscreen != NULL ? splitscreen->SeatForController(static_cast<std::uint32_t>(pad.id)) : -1;
 	common->Printf("VIRTUAL_CONTROLLER slot=%d id=%u profile=%s active=%d rumble=%d:%u:%u triggerRumble=%d:%u:%u "
-		"led=%d:%u,%u,%u player=%d effect=%d:%d:%u sensors=%d copilot=%d\n",
+		"led=%d:%u,%u,%u player=%d effect=%d:%d:%u sensors=%d copilot=%d seat=%d\n",
 		slot, static_cast<unsigned int>(pad.id), pad.profile,
 		static_cast<std::uint32_t>(pad.id) == s_controllerRoster.Active() ? 1 : 0,
 		pad.rumbleCalls, pad.rumbleLow, pad.rumbleHigh,
 		pad.triggerRumbleCalls, pad.triggerRumbleLeft, pad.triggerRumbleRight,
 		pad.ledCalls, pad.led[0], pad.led[1], pad.led[2], pad.playerIndex,
-		pad.effectCalls, pad.effectBytes, pad.effectChecksum, pad.sensorsEnabled ? 1 : 0, isCopilot);
+		pad.effectCalls, pad.effectBytes, pad.effectChecksum, pad.sensorsEnabled ? 1 : 0, isCopilot, assignedSeat);
 }
 
 static void SDL3_VirtualControllerDetach(int slot) {

@@ -483,7 +483,8 @@ count wraps; equality is all callers test.
 */
 int R_VR_EyeSubviewFrameKey( void ) {
 	const unsigned int eye = (unsigned int)( R_VR_FrontEndEye() + 1 );	// 0 flat or screen, 1/2 the eyes
-	return (int)( (unsigned int)tr.frameCount * 4u + eye );
+	const unsigned int slot = (unsigned int)idMath::ClampInt( 0, 3, tr.activeViewSlot );
+	return (int)( (unsigned int)tr.frameCount * 16u + slot * 4u + eye );
 }
 
 static void R_VR_AddTargetCommand( int target, int width, int height, bool revisit = false ) {

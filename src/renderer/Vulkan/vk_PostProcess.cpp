@@ -282,34 +282,42 @@ static const int VK_POST_CAPTURE_SSAO_SPLIT = 1 << 2;
 // vk_Interactions.cpp: an opaque or perforated surface native PBR owns.
 bool VK_PBR_NativeOpaqueSurface( const drawSurf_t *surf );
 
+// openQ4 (MP-25): 3P splitscreen (1+2) mixes two tile widths in one frame
+// (full-width Seat 0 vs half-width Seats 1-2). Keeping two lazy scratch banks
+// keyed on size mismatch with Seat 0 allocates zero extra targets in 1P/2P/4P
+// while eliminating per-frame VkImage/RenderTexture reallocation thrash in 3P.
+static const int VK_POST_SCRATCH_BANKS = 2;
+static int vkPostBank0Width = 0;
+static int vkPostBank0Height = 0;
+
 typedef struct vkPostSceneState_s {
 	VkShaderModule		modules[ VK_POST_SCENE_MODULE_COUNT ];
 	bool				moduleFailed[ VK_POST_SCENE_MODULE_COUNT ];
 
-	idImage *			sceneCopy;			// the scene each pass reads, RGBA16F
-	idImage *			sceneResolveImage;	// reversible Karis HDR MSAA resolve target
-	idRenderTexture *	sceneResolveTarget;
+	idImage *			sceneCopy[ VK_POST_SCRATCH_BANKS ];			// the scene each pass reads, RGBA16F
+	idImage *			sceneResolveImage[ VK_POST_SCRATCH_BANKS ];	// reversible Karis HDR MSAA resolve target
+	idRenderTexture *	sceneResolveTarget[ VK_POST_SCRATCH_BANKS ];
 	idImage *			hdrOutputScene;		// the tone-mapped main view, for HDR display output
-	idImage *			finalDepth;			// depth after the post-fog passes
+	idImage *			finalDepth[ VK_POST_SCRATCH_BANKS ];			// depth after the post-fog passes
 	idImage *			finalDepthActive;	// finalDepth or reused clean _currentDepth for this view
 	int					finalDepthFrame;
 	int					finalDepthView;
 
-	idImage *			ssaoWorldDepth;		// RB_CaptureSSAOWorldDepthImage
+	idImage *			ssaoWorldDepth[ VK_POST_SCRATCH_BANKS ];		// RB_CaptureSSAOWorldDepthImage
 	idImage *			ssaoWorldDepthActive;	// ssaoWorldDepth or directly sampled earlyWorldDepth
 	const viewDef_t *	ssaoWorldDepthView;
 	int					ssaoWorldDepthFrame;
 	int					ssaoWorldDepthWidth;
 	int					ssaoWorldDepthHeight;
-	idImage *			celWorldDepth;		// RB_CaptureCelWorldDepthImage
+	idImage *			celWorldDepth[ VK_POST_SCRATCH_BANKS ];		// RB_CaptureCelWorldDepthImage
 	int					celWorldDepthFrame;
 	int					celWorldDepthWidth;
 	int					celWorldDepthHeight;
 
 	// Native PBR keeps SSAO off its direct light (VK_PostProcess_PrepareSSAOField)
-	idImage *			ssaoClassicDepth;	// the world depth without native PBR surfaces
+	idImage *			ssaoClassicDepth[ VK_POST_SCRATCH_BANKS ];	// the world depth without native PBR surfaces
 	int					ssaoClassicDepthFrame;
-	idImage *			ssaoFieldDepth;		// the depth right after the prepass
+	idImage *			ssaoFieldDepth[ VK_POST_SCRATCH_BANKS ];		// the depth right after the prepass
 	idImage *			ssaoField;			// r: native PBR indirect AO, g: classic factor, b: world depth
 	idRenderTexture *	ssaoFieldTarget;
 	const viewDef_t *	ssaoFieldView;
@@ -317,14 +325,14 @@ typedef struct vkPostSceneState_s {
 	bool				ssaoFieldFlip;		// its rows run opposite to the view's target
 
 	// The occlusion target (VK_Post_DrawSSAOOcclusion): r AO, g view depth, ba its slope
-	idImage *			ssaoOcclusion;
-	idRenderTexture *	ssaoOcclusionTarget;
+	idImage *			ssaoOcclusion[ VK_POST_SCRATCH_BANKS ];
+	idRenderTexture *	ssaoOcclusionTarget[ VK_POST_SCRATCH_BANKS ];
 	// The horizontal filter pass's output, the vertical pass's input
-	idImage *			ssaoFilter;
-	idRenderTexture *	ssaoFilterTarget;
+	idImage *			ssaoFilter[ VK_POST_SCRATCH_BANKS ];
+	idRenderTexture *	ssaoFilterTarget[ VK_POST_SCRATCH_BANKS ];
 	// Single-pass packed quarter-res linear-depth pyramid (RGBA16F) for distant AO taps
-	idImage *			ssaoDepthQtrPack;
-	idRenderTexture *	ssaoDepthQtrPackTarget;
+	idImage *			ssaoDepthQtrPack[ VK_POST_SCRATCH_BANKS ];
+	idRenderTexture *	ssaoDepthQtrPackTarget[ VK_POST_SCRATCH_BANKS ];
 
 	// The main view's world depth drawn single-sample before its portal-sky
 	// backdrop (VK_PostProcess_PortalSkyMask); its capture is ssaoWorldDepth.
@@ -334,8 +342,8 @@ typedef struct vkPostSceneState_s {
 	const viewDef_t *	earlyWorldView;
 	int					earlyWorldFrame;
 
-	idImage *			bloomImages[ VK_POST_BLOOM_MAX_LEVELS ][ 2 ];
-	idRenderTexture *	bloomTargets[ VK_POST_BLOOM_MAX_LEVELS ][ 2 ];
+	idImage *			bloomImages[ VK_POST_SCRATCH_BANKS ][ VK_POST_BLOOM_MAX_LEVELS ][ 2 ];
+	idRenderTexture *	bloomTargets[ VK_POST_SCRATCH_BANKS ][ VK_POST_BLOOM_MAX_LEVELS ][ 2 ];
 
 	idImage *			motionVectorImage;
 	idRenderTexture *	motionVectorTarget;
@@ -347,8 +355,8 @@ typedef struct vkPostSceneState_s {
 static vkPostSceneState_t vkPostScene;
 static const int VK_HDR_MAX_LEVELS = 16;
 struct vkHDRExposure_t {
-	idImage *images[ VK_HDR_MAX_LEVELS ];
-	idRenderTexture *targets[ VK_HDR_MAX_LEVELS ];
+	idImage *images[ VK_POST_SCRATCH_BANKS ][ VK_HDR_MAX_LEVELS ];
+	idRenderTexture *targets[ VK_POST_SCRATCH_BANKS ][ VK_HDR_MAX_LEVELS ];
 	hdrExposureState_t adaptation;
 	unsigned int generation;
 	const idRenderWorldLocal *renderWorld;
@@ -374,6 +382,58 @@ struct vkHDRExposure_t {
 	unsigned int completedSamples;
 };
 static vkHDRExposure_t vkHDR;
+// openQ4 (MP-25): per-seat HDR camera & adaptation slots so splitscreen views adapt independently
+struct vkHDRCameraSlot_t {
+	hdrExposureState_t adaptation;
+	idVec3 viewOrigin;
+	idVec3 viewForward;
+	float viewTime;
+	float fovX;
+	float fovY;
+	int width;
+	int height;
+	bool cameraValid;
+	bool initialized;
+};
+static vkHDRCameraSlot_t vkHDRSlots[ MAX_TEMPORAL_HISTORY_SLOTS ];
+static int vkHDRActiveSlot = 0;
+
+static void VK_Post_SelectHDRSlot( int slot ) {
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
+	if ( slot == vkHDRActiveSlot ) {
+		return;
+	}
+	vkHDRCameraSlot_t &cur = vkHDRSlots[ vkHDRActiveSlot ];
+	cur.adaptation = vkHDR.adaptation;
+	cur.viewOrigin = vkHDR.viewOrigin;
+	cur.viewForward = vkHDR.viewForward;
+	cur.viewTime = vkHDR.viewTime;
+	cur.fovX = vkHDR.fovX;
+	cur.fovY = vkHDR.fovY;
+	cur.width = vkHDR.width;
+	cur.height = vkHDR.height;
+	cur.cameraValid = vkHDR.cameraValid;
+	cur.initialized = true;
+
+	vkHDRCameraSlot_t &next = vkHDRSlots[ slot ];
+	if ( next.initialized ) {
+		vkHDR.adaptation = next.adaptation;
+		vkHDR.viewOrigin = next.viewOrigin;
+		vkHDR.viewForward = next.viewForward;
+		vkHDR.viewTime = next.viewTime;
+		vkHDR.fovX = next.fovX;
+		vkHDR.fovY = next.fovY;
+		vkHDR.width = next.width;
+		vkHDR.height = next.height;
+		vkHDR.cameraValid = next.cameraValid;
+	} else {
+		HDRExposure_Reset( vkHDR.adaptation );
+		vkHDR.cameraValid = false;
+		vkHDR.width = 0;
+		vkHDR.height = 0;
+	}
+	vkHDRActiveSlot = slot;
+}
 // The adaptation each scene domain (0 display-referred, 1 linear HDR) last
 // had. The two meter different values, so a change of domain alone resumes
 // the other domain's state instead of restarting at exposure 1, which made
@@ -500,9 +560,18 @@ typedef struct vkTemporalMotionSlot_s {
 	unsigned long long	viewIdentity;
 	int					frame;
 } vkTemporalMotionSlot_t;
-static vkTemporalMotionSlot_t vkTemporalMotionStoredSlot;
+static vkTemporalMotionSlot_t vkTemporalMotionSlots[ MAX_TEMPORAL_HISTORY_SLOTS ];
 static int vkTemporalMotionActiveSlot = 0;
-static bool vkTemporalMotionStoredSlotInitialized = false;
+static bool vkTemporalMotionSlotsInitialized = false;
+
+typedef struct vkPostMotionSlot_s {
+	vkPostMotionViewState_t history;
+	idList<vkPostMotionEntityHistory_t> entityHistory;
+	bool valid;
+} vkPostMotionSlot_t;
+static vkPostMotionSlot_t vkPostMotionSlots[ MAX_TEMPORAL_HISTORY_SLOTS ];
+static int vkPostMotionActiveSlot = 0;
+static bool vkPostMotionSlotsInitialized = false;
 
 static void VK_Post_ResetMotionViewState( vkPostMotionViewState_t &state ) {
 	state.renderWorld = NULL;
@@ -527,32 +596,57 @@ static void VK_Post_ResetMotionViewState( vkPostMotionViewState_t &state ) {
 }
 
 static void VK_PostProcess_SelectTemporalMotionSlot( int slot ) {
-	slot = slot == 1 ? 1 : 0;
-	vkTemporalMotionSlot_t &other = vkTemporalMotionStoredSlot;
-	if ( !vkTemporalMotionStoredSlotInitialized ) {
-		VK_Post_ResetMotionViewState( other.viewHistory );
-		other.generation = 0;
-		other.viewIdentity = 0;
-		other.frame = -1;
-		vkTemporalMotionStoredSlotInitialized = true;
+	if ( !vkTemporalMotionSlotsInitialized ) {
+		for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+			VK_Post_ResetMotionViewState( vkTemporalMotionSlots[s].viewHistory );
+			vkTemporalMotionSlots[s].generation = 0;
+			vkTemporalMotionSlots[s].viewIdentity = 0;
+			vkTemporalMotionSlots[s].frame = -1;
+		}
+		vkTemporalMotionSlotsInitialized = true;
 	}
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
 	if ( slot == vkTemporalMotionActiveSlot ) {
 		return;
 	}
-	const vkPostMotionViewState_t savedView = vkTemporalMotionViewHistory;
-	vkTemporalMotionViewHistory = other.viewHistory;
-	other.viewHistory = savedView;
-	vkTemporalMotionEntityHistory.Swap( other.entityHistory );
-	const unsigned int savedGeneration = vkTemporalMotionGeneration;
-	vkTemporalMotionGeneration = other.generation;
-	other.generation = savedGeneration;
-	const unsigned long long savedIdentity = vkTemporalMotionViewIdentity;
-	vkTemporalMotionViewIdentity = other.viewIdentity;
-	other.viewIdentity = savedIdentity;
-	const int savedFrame = vkTemporalMotionFrame;
-	vkTemporalMotionFrame = other.frame;
-	other.frame = savedFrame;
+	vkTemporalMotionSlot_t &cur = vkTemporalMotionSlots[ vkTemporalMotionActiveSlot ];
+	cur.viewHistory = vkTemporalMotionViewHistory;
+	cur.entityHistory.Swap( vkTemporalMotionEntityHistory );
+	cur.generation = vkTemporalMotionGeneration;
+	cur.viewIdentity = vkTemporalMotionViewIdentity;
+	cur.frame = vkTemporalMotionFrame;
+
+	vkTemporalMotionSlot_t &next = vkTemporalMotionSlots[ slot ];
+	vkTemporalMotionViewHistory = next.viewHistory;
+	vkTemporalMotionEntityHistory.Swap( next.entityHistory );
+	vkTemporalMotionGeneration = next.generation;
+	vkTemporalMotionViewIdentity = next.viewIdentity;
+	vkTemporalMotionFrame = next.frame;
 	vkTemporalMotionActiveSlot = slot;
+}
+
+static void VK_Post_SelectMotionBlurSlot( int slot ) {
+	if ( !vkPostMotionSlotsInitialized ) {
+		for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+			VK_Post_ResetMotionViewState( vkPostMotionSlots[s].history );
+			vkPostMotionSlots[s].valid = false;
+		}
+		vkPostMotionSlotsInitialized = true;
+	}
+	slot = idMath::ClampInt( 0, MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
+	if ( slot == vkPostMotionActiveSlot ) {
+		return;
+	}
+	vkPostMotionSlot_t &cur = vkPostMotionSlots[ vkPostMotionActiveSlot ];
+	cur.history = vkPostMotionHistory;
+	cur.entityHistory.Swap( vkPostMotionEntityHistory );
+	cur.valid = vkPostScene.motionHistoryValid;
+
+	vkPostMotionSlot_t &next = vkPostMotionSlots[ slot ];
+	vkPostMotionHistory = next.history;
+	vkPostMotionEntityHistory.Swap( next.entityHistory );
+	vkPostScene.motionHistoryValid = next.valid;
+	vkPostMotionActiveSlot = slot;
 }
 
 void VK_PostProcess_PrintTemporalMotion( void ) {
@@ -687,8 +781,10 @@ void VK_PostProcess_Shutdown( void ) {
 	VK_Post_ShutdownVolumetrics();
 	VK_SceneEffects_Shutdown();
 	VK_DebugTools_Shutdown();
-	for ( int i = 0; i < VK_HDR_MAX_LEVELS; ++i ) {
-		delete vkHDR.targets[ i ];
+	for ( int bank = 0; bank < VK_POST_SCRATCH_BANKS; ++bank ) {
+		for ( int i = 0; i < VK_HDR_MAX_LEVELS; ++i ) {
+			delete vkHDR.targets[ bank ][ i ];
+		}
 	}
 	memset( &vkHDR, 0, sizeof( vkHDR ) );
 	vkHDRMapName.Clear();
@@ -705,27 +801,40 @@ void VK_PostProcess_Shutdown( void ) {
 	for ( int i = 0; i < VK_POST_SCENE_MODULE_COUNT; i++ ) {
 		VK_Post_DestroyModule( vkPostScene.modules[ i ] );
 	}
-	for ( int level = 0; level < VK_POST_BLOOM_MAX_LEVELS; level++ ) {
-		for ( int pingPong = 0; pingPong < 2; pingPong++ ) {
-			delete vkPostScene.bloomTargets[ level ][ pingPong ];
+	for ( int bank = 0; bank < VK_POST_SCRATCH_BANKS; ++bank ) {
+		for ( int level = 0; level < VK_POST_BLOOM_MAX_LEVELS; level++ ) {
+			for ( int pingPong = 0; pingPong < 2; pingPong++ ) {
+				delete vkPostScene.bloomTargets[ bank ][ level ][ pingPong ];
+			}
 		}
+		delete vkPostScene.sceneResolveTarget[ bank ];
+		delete vkPostScene.ssaoOcclusionTarget[ bank ];
+		delete vkPostScene.ssaoFilterTarget[ bank ];
+		delete vkPostScene.ssaoDepthQtrPackTarget[ bank ];
 	}
+	vkPostBank0Width = 0;
+	vkPostBank0Height = 0;
 	VK_Post_ShutdownDepthOfField();
-	delete vkPostScene.sceneResolveTarget;
 	delete vkPostScene.motionVectorTarget;
 	delete vkPostScene.ssaoFieldTarget;
-	delete vkPostScene.ssaoOcclusionTarget;
-	delete vkPostScene.ssaoFilterTarget;
-	delete vkPostScene.ssaoDepthQtrPackTarget;
 	delete vkPostScene.earlyWorldTarget;
 	delete vkTemporalMotionTarget;
 	vkTemporalMotionTarget = NULL;
 	vkTemporalMotionImage = NULL;
-	// both eyes' timelines
-	VK_PostProcess_ResetTemporalMotion();
-	VK_PostProcess_SelectTemporalMotionSlot( vkTemporalMotionActiveSlot ^ 1 );
-	VK_PostProcess_ResetTemporalMotion();
+	// all temporal motion timelines (VR eyes & splitscreen seats)
+	for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		VK_PostProcess_SelectTemporalMotionSlot( s );
+		VK_PostProcess_ResetTemporalMotion();
+	}
 	VK_PostProcess_SelectTemporalMotionSlot( 0 );
+	for ( int s = 0; s < MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		vkPostMotionSlots[s].entityHistory.Clear();
+		vkPostMotionSlots[s].valid = false;
+	}
+	vkPostMotionActiveSlot = 0;
+	vkPostMotionSlotsInitialized = false;
+	memset( vkHDRSlots, 0, sizeof( vkHDRSlots ) );
+	vkHDRActiveSlot = 0;
 	vkTemporalMotionCompletedViews = 0;
 	memset( &vkPostScene, 0, sizeof( vkPostScene ) );
 	vkPostScene.finalDepthFrame = -1;
@@ -1054,10 +1163,15 @@ static void VK_Post_SynchronizeHDRExposure( const viewDef_t *viewDef, bool scene
 	if ( !VK_Post_IsMainSceneView( viewDef ) || R_SubmittedTakingScreenshot() || viewDef->temporalCaptureFrame ) {
 		return;
 	}
+	if ( viewDef->splitscreenActive ) {
+		VK_Post_SelectHDRSlot( viewDef->temporalHistorySlot );
+	} else {
+		VK_Post_SelectHDRSlot( 0 );
+	}
 	// In a stereo VR frame both eyes share one adapted exposure; running the
 	// camera-cut check again on the second eye would compare its canted view
 	// axis/origin against the first eye's and reset exposure every frame.
-	if ( tr.vrFrame.active && tr.vrFrame.stereo && vkHDRSyncedFrame == backEnd.frameCount ) {
+	if ( !viewDef->splitscreenActive && tr.vrFrame.active && tr.vrFrame.stereo && vkHDRSyncedFrame == backEnd.frameCount ) {
 		return;
 	}
 	const bool requested = !r_skipPostProcess.GetBool() && r_hdrToneMap.GetBool() && r_hdrAutoExposure.GetBool();
@@ -1235,6 +1349,20 @@ static void VK_Post_DepthImage( idImage *image ) {
 	image->AllocImage( opts, TF_NEAREST, TR_CLAMP );
 }
 
+static int VK_Post_ScratchBank( const viewDef_t *viewDef ) {
+	if ( viewDef == NULL ) {
+		return 0;
+	}
+	const int width = VK_Post_ViewWidth( viewDef );
+	const int height = VK_Post_ViewHeight( viewDef );
+	if ( !viewDef->splitscreenActive || viewDef->temporalHistorySlot == 0 ) {
+		vkPostBank0Width = width;
+		vkPostBank0Height = height;
+		return 0;
+	}
+	return ( width != vkPostBank0Width || height != vkPostBank0Height ) ? 1 : 0;
+}
+
 static idImage *VK_Post_EnsureImage( idImage *&image, const char *name, void ( *generator )( idImage *image ) ) {
 	if ( image == NULL && globalImages != NULL ) {
 		image = globalImages->ImageFromFunction( name, generator );
@@ -1257,6 +1385,7 @@ static idImage *VK_Post_CaptureScene( const viewDef_t *viewDef ) {
 	const int sceneCubeFace = VK_Exec_ActiveCubeFace();
 	const int width = VK_Post_ViewWidth( viewDef );
 	const int height = VK_Post_ViewHeight( viewDef );
+	const int bank = VK_Post_ScratchBank( viewDef );
 	if ( sceneTarget != NULL && sceneCubeFace == 0 && sceneTarget->GetNumColorImages() > 0
 			&& width > 0 && height > 0 ) {
 		idImage *srcColor = sceneTarget->GetColorImage( 0 );
@@ -1267,14 +1396,14 @@ static idImage *VK_Post_CaptureScene( const viewDef_t *viewDef ) {
 				? VK_Post_SceneModule( VK_POST_MODULE_HDR_RESOLVE ) : VK_NULL_HANDLE;
 			if ( srcEntry != NULL && ( srcEntry->usage & VK_IMAGE_USAGE_SAMPLED_BIT ) != 0
 					&& fragModule != VK_NULL_HANDLE
-					&& VK_Post_EnsureColorTarget( vkPostScene.sceneResolveImage, vkPostScene.sceneResolveTarget,
-						"_vkPostSceneResolve", width, height, TF_LINEAR, "HDR MSAA resolve" ) ) {
+					&& VK_Post_EnsureColorTarget( vkPostScene.sceneResolveImage[ bank ], vkPostScene.sceneResolveTarget[ bank ],
+						bank == 0 ? "_vkPostSceneResolve" : "_vkPostSceneResolve_b1", width, height, TF_LINEAR, "HDR MSAA resolve" ) ) {
 				const int fbHeight = VK_Exec_ActiveFramebufferHeight();
 				const bool sceneLowerOrigin = VK_Exec_ActiveLowerOrigin();
 				const VkDescriptorSet sourceSet = VK_Exec_ImageDescriptor( srcColor->GetDeviceHandle(), true );
 				bool drawn = false;
 				if ( sourceSet != VK_NULL_HANDLE
-						&& VK_Exec_SetRenderTarget( vkPostScene.sceneResolveTarget, 0,
+						&& VK_Exec_SetRenderTarget( vkPostScene.sceneResolveTarget[ bank ], 0,
 							r_vkPostDepthTransitionReference.GetBool() ) ) {
 					const float block[ 4 ] = {
 						static_cast<float>( viewDef->viewport.x1 ),
@@ -1292,12 +1421,13 @@ static idImage *VK_Post_CaptureScene( const viewDef_t *viewDef ) {
 				if ( drawn && restored ) {
 					extern void R_CountMSAAResolve( bool depth );
 					R_CountMSAAResolve( false );
-					return vkPostScene.sceneResolveImage;
+					return vkPostScene.sceneResolveImage[ bank ];
 				}
 			}
 		}
 	}
-	idImage *image = VK_Post_EnsureImage( vkPostScene.sceneCopy, "_vkPostScene", VK_Post_FloatColorImage );
+	idImage *image = VK_Post_EnsureImage( vkPostScene.sceneCopy[ bank ],
+			bank == 0 ? "_vkPostScene" : "_vkPostScene_b1", VK_Post_FloatColorImage );
 	if ( image == NULL || !VK_Exec_CopyRender( image, viewDef->viewport.x1, viewDef->viewport.y1,
 			width, height, 0, false ) ) {
 		return NULL;
@@ -1429,7 +1559,9 @@ static idImage *VK_Post_FinalDepth( const viewDef_t *viewDef ) {
 			return reused;
 		}
 	}
-	idImage *image = VK_Post_EnsureImage( vkPostScene.finalDepth, "_vkPostFinalDepth", VK_Post_DepthImage );
+	const int bank = VK_Post_ScratchBank( viewDef );
+	idImage *image = VK_Post_EnsureImage( vkPostScene.finalDepth[ bank ],
+			bank == 0 ? "_vkPostFinalDepth" : "_vkPostFinalDepth_b1", VK_Post_DepthImage );
 	if ( image == NULL ) {
 		return NULL;
 	}
@@ -1637,8 +1769,10 @@ void VK_PostProcess_CaptureWorldDepth( const viewDef_t *viewDef, int fillPhase, 
 		const int phaseDrawn[ 4 ] ) {
 	const int width = VK_Post_ViewWidth( viewDef );
 	const int height = VK_Post_ViewHeight( viewDef );
+	const int bank = VK_Post_ScratchBank( viewDef );
 	if ( fillPhase == 0 && ( captures & VK_POST_CAPTURE_CEL_WORLD ) != 0 && phaseDrawn[ 0 ] > 0 ) {
-		idImage *image = VK_Post_EnsureImage( vkPostScene.celWorldDepth, "_vkCelWorldDepth", VK_Post_DepthImage );
+		idImage *image = VK_Post_EnsureImage( vkPostScene.celWorldDepth[ bank ],
+				bank == 0 ? "_vkCelWorldDepth" : "_vkCelWorldDepth_b1", VK_Post_DepthImage );
 		if ( VK_Post_CaptureDepth( image, viewDef ) ) {
 			vkPostScene.celWorldDepthFrame = backEnd.frameCount;
 			vkPostScene.celWorldDepthWidth = width;
@@ -1651,14 +1785,16 @@ void VK_PostProcess_CaptureWorldDepth( const viewDef_t *viewDef, int fillPhase, 
 	const bool split = ( captures & VK_POST_CAPTURE_SSAO_SPLIT ) != 0;
 	if ( fillPhase == 1 && split && ( captures & VK_POST_CAPTURE_SSAO_WORLD ) != 0 ) {
 		// The classic world alone; empty where native PBR is the only world.
-		idImage *image = VK_Post_EnsureImage( vkPostScene.ssaoClassicDepth, "_vkSSAOClassicDepth", VK_Post_DepthImage );
+		idImage *image = VK_Post_EnsureImage( vkPostScene.ssaoClassicDepth[ bank ],
+				bank == 0 ? "_vkSSAOClassicDepth" : "_vkSSAOClassicDepth_b1", VK_Post_DepthImage );
 		if ( VK_Post_CaptureDepth( image, viewDef ) ) {
 			vkPostScene.ssaoClassicDepthFrame = backEnd.frameCount;
 		}
 	}
 	if ( fillPhase == ( split ? 2 : 1 ) && ( captures & VK_POST_CAPTURE_SSAO_WORLD ) != 0
 			&& phaseDrawn[ 0 ] + phaseDrawn[ 1 ] + ( split ? phaseDrawn[ 2 ] : 0 ) > 0 ) {
-		idImage *image = VK_Post_EnsureImage( vkPostScene.ssaoWorldDepth, "_vkSSAOWorldDepth", VK_Post_DepthImage );
+		idImage *image = VK_Post_EnsureImage( vkPostScene.ssaoWorldDepth[ bank ],
+				bank == 0 ? "_vkSSAOWorldDepth" : "_vkSSAOWorldDepth_b1", VK_Post_DepthImage );
 		vkGpuPhaseScope timing( VK_Exec_ActiveCmd(), VK_GPU_PHASE_SSAO_SNAPSHOT );
 		if ( VK_Post_CaptureDepth( image, viewDef ) ) {
 			vkPostScene.ssaoWorldDepthActive = image;
@@ -1882,8 +2018,10 @@ bool VK_PostProcess_PortalSkyMask( const viewDef_t *portal ) {
 		&& vkPostScene.earlyWorldDepth != NULL
 		&& mainView->viewport.x1 == 0 && mainView->viewport.y1 == 0
 		&& mainWidth == fbWidth && mainHeight == fbHeight;
+	const int bank = VK_Post_ScratchBank( mainView );
 	idImage *capture = directEarlyDepth ? vkPostScene.earlyWorldDepth
-		: VK_Post_EnsureImage( vkPostScene.ssaoWorldDepth, "_vkSSAOWorldDepth", VK_Post_DepthImage );
+		: VK_Post_EnsureImage( vkPostScene.ssaoWorldDepth[ bank ],
+			bank == 0 ? "_vkSSAOWorldDepth" : "_vkSSAOWorldDepth_b1", VK_Post_DepthImage );
 	bool captured = false;
 	if ( capture != NULL && VK_Exec_SetRenderTarget( vkPostScene.earlyWorldTarget, 0,
 			r_vkPostDepthTransitionReference.GetBool() ) ) {
@@ -2003,9 +2141,12 @@ static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule 
 	const bool filtered = R_SSAOFiltered();
 	const int targetWidth = half ? ( width + 1 ) / 2 : width;
 	const int targetHeight = half ? ( height + 1 ) / 2 : height;
-	if ( !VK_Post_EnsureColorTarget( vkPostScene.ssaoOcclusion, vkPostScene.ssaoOcclusionTarget, "_vkSSAOOcclusion",
+	const int bank = VK_Post_ScratchBank( viewDef );
+	if ( !VK_Post_EnsureColorTarget( vkPostScene.ssaoOcclusion[ bank ], vkPostScene.ssaoOcclusionTarget[ bank ],
+			bank == 0 ? "_vkSSAOOcclusion" : "_vkSSAOOcclusion_b1",
 			targetWidth, targetHeight, TF_NEAREST, "SSAO occlusion" )
-		|| ( filtered && !VK_Post_EnsureColorTarget( vkPostScene.ssaoFilter, vkPostScene.ssaoFilterTarget, "_vkSSAOOcclusionFilter",
+		|| ( filtered && !VK_Post_EnsureColorTarget( vkPostScene.ssaoFilter[ bank ], vkPostScene.ssaoFilterTarget[ bank ],
+			bank == 0 ? "_vkSSAOOcclusionFilter" : "_vkSSAOOcclusionFilter_b1",
 			targetWidth, targetHeight, TF_NEAREST, "SSAO occlusion filter" ) ) ) {
 		vkPostFailReason = "the occlusion target could not be created";
 		return false;
@@ -2025,11 +2166,11 @@ static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule 
 	const int pHeight = ( height + 7 ) / 8;
 	bool usePyramid = r_ssaoDepthPyramid.GetBool() && specMethod != SSAO_METHOD_REFERENCE
 		&& width >= 64 && height >= 64
-		&& VK_Post_EnsureColorTarget( vkPostScene.ssaoDepthQtrPack, vkPostScene.ssaoDepthQtrPackTarget,
-			"_vkSSAODepthQtrPack", pWidth, pHeight, TF_NEAREST, "SSAO depth qtr pack" );
+		&& VK_Post_EnsureColorTarget( vkPostScene.ssaoDepthQtrPack[ bank ], vkPostScene.ssaoDepthQtrPackTarget[ bank ],
+			bank == 0 ? "_vkSSAODepthQtrPack" : "_vkSSAODepthQtrPack_b1", pWidth, pHeight, TF_NEAREST, "SSAO depth qtr pack" );
 	if ( usePyramid ) {
 		bool packOk = false;
-		if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoDepthQtrPackTarget, 0, depthRef,
+		if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoDepthQtrPackTarget[ bank ], 0, depthRef,
 				false, false, false, 1.0f, NULL, NULL, true ) ) {
 			vkPostSSAOBlock_t packBlock = block;
 			packBlock.modeInfo[ 0 ] = 6.0f;
@@ -2052,10 +2193,10 @@ static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule 
 	const int occlusionSpecFlags = ( r_vkSSAODeferredNormal.GetBool() ? 32 : 0 )
 		| ( usePyramid ? 64 : 0 ) | sampleTierFlags;
 	bool drawn = false;
-	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoOcclusionTarget, 0, depthRef,
+	if ( VK_Exec_SetRenderTarget( vkPostScene.ssaoOcclusionTarget[ bank ], 0, depthRef,
 			false, false, false, 1.0f, NULL, NULL, true ) ) {
 		const VkDescriptorSet sets[ 5 ] = {
-			usePyramid ? VK_Post_Descriptor( vkPostScene.ssaoDepthQtrPack ) : whiteDesc,
+			usePyramid ? VK_Post_Descriptor( vkPostScene.ssaoDepthQtrPack[ bank ] ) : whiteDesc,
 			VK_Post_Descriptor( worldDepth ),
 			VK_Post_Descriptor( finalDepth ),
 			whiteDesc,
@@ -2069,8 +2210,8 @@ static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule 
 	// The separable tent: horizontally into the filter target, vertically back.
 	// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
 	for ( int axis = 0; axis < 2 && drawn && filtered; axis++ ) {
-		idRenderTexture *target = axis == 0 ? vkPostScene.ssaoFilterTarget : vkPostScene.ssaoOcclusionTarget;
-		idImage *source = axis == 0 ? vkPostScene.ssaoOcclusion : vkPostScene.ssaoFilter;
+		idRenderTexture *target = axis == 0 ? vkPostScene.ssaoFilterTarget[ bank ] : vkPostScene.ssaoOcclusionTarget[ bank ];
+		idImage *source = axis == 0 ? vkPostScene.ssaoOcclusion[ bank ] : vkPostScene.ssaoFilter[ bank ];
 		drawn = false;
 		if ( VK_Exec_SetRenderTarget( target, 0, depthRef,
 				false, false, false, 1.0f, NULL, NULL, true ) ) {
@@ -2135,9 +2276,10 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	const bool multiply = composable && !debug;
 	// the world-only snapshot when the prepass took one for this view at this
 	// size, otherwise the finished depth, like OpenGL's _currentDepth fallback
+	const int bank = VK_Post_ScratchBank( viewDef );
 	idImage *worldDepth = finalDepth;
 	idImage *capturedWorldDepth = vkPostScene.ssaoWorldDepthActive != NULL
-		? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth;
+		? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth[ bank ];
 	if ( vkPostScene.ssaoWorldDepthFrame == backEnd.frameCount
 			&& vkPostScene.ssaoWorldDepthView == viewDef
 			&& capturedWorldDepth != NULL
@@ -2171,7 +2313,7 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( worldDepth ),
 				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( finalDepth ),
 				whiteDesc,
-				VK_Post_Descriptor( vkPostScene.ssaoOcclusion )
+				VK_Post_Descriptor( vkPostScene.ssaoOcclusion[ bank ] )
 			};
 			const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 			const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule, blend, 4, -1, specScale, composeSpecFlags );
@@ -2233,8 +2375,10 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 			|| width <= 0 || height <= 0 || !VK_Post_EnsureModules() || !VK_Post_ProjectionUsable( viewDef ) ) {
 		return false;
 	}
+	const int bank = VK_Post_ScratchBank( viewDef );
 	const VkShaderModule fragModule = VK_Post_SceneModule( VK_POST_MODULE_SSAO );
-	idImage *depth = VK_Post_EnsureImage( vkPostScene.ssaoFieldDepth, "_vkSSAOFieldDepth", VK_Post_DepthImage );
+	idImage *depth = VK_Post_EnsureImage( vkPostScene.ssaoFieldDepth[ bank ],
+			bank == 0 ? "_vkSSAOFieldDepth" : "_vkSSAOFieldDepth_b1", VK_Post_DepthImage );
 	if ( fragModule == VK_NULL_HANDLE || !VK_Post_CaptureDepth( depth, viewDef ) ) {
 		return false;
 	}
@@ -2249,7 +2393,7 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	}
 	// The field filters the same occlusion target the classic resolve does.
 	idImage *worldDepth = vkPostScene.ssaoWorldDepthActive != NULL
-		? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth;
+		? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth[ bank ];
 	vkPostSSAOBlock_t block;
 	if ( !VK_Post_DrawSSAOOcclusion( viewDef, fragModule, worldDepth, depth, width, height, block ) ) {
 		return false;
@@ -2266,8 +2410,8 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 		block.modeInfo[ 0 ] = 1.0f;
 		const VkDescriptorSet sets[ 5 ] = {
 			VK_Post_Descriptor( globalImages->whiteImage ), VK_Post_Descriptor( worldDepth ),
-			VK_Post_Descriptor( depth ), VK_Post_Descriptor( vkPostScene.ssaoClassicDepth ),
-			VK_Post_Descriptor( vkPostScene.ssaoOcclusion )
+			VK_Post_Descriptor( depth ), VK_Post_Descriptor( vkPostScene.ssaoClassicDepth[ bank ] ),
+			VK_Post_Descriptor( vkPostScene.ssaoOcclusion[ bank ] )
 		};
 		const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 		const int specScale = R_SSAOHalfResolution() ? 2 : 1;
@@ -2910,6 +3054,7 @@ static bool VK_Post_MotionBlur( const viewDef_t *viewDef, idRenderTexture *scene
 	}
 	stats.mainViews++;
 	stats.lastFrame = backEnd.frameCount;
+	VK_Post_SelectMotionBlurSlot( viewDef->splitscreenActive ? viewDef->temporalHistorySlot : 0 );
 	vkGpuPhaseScope timing( VK_Exec_ActiveCmd(), VK_GPU_PHASE_MOTION );
 	if ( !r_motionBlurDebug.GetBool() && ( r_motionBlurStrength.GetFloat() <= 0.0f
 			|| r_motionBlurMaxPixels.GetFloat() <= 0.0f || r_motionBlurSamples.GetInteger() <= 0 ) ) {
@@ -3165,12 +3310,14 @@ static bool VK_Post_DepthOfField( const viewDef_t *viewDef, idRenderTexture *sce
 	idImage *focusImage = NULL;
 	if ( settings.autoFocus ) {
 		const float elapsed = R_DepthOfField_FocusElapsed( vkPostDof.focusMsec );
-		const float blend = DepthOfFieldCore_FocusBlend( R_DepthOfField_FocusSpeed(), elapsed );
+		const bool allowTemporalFocus = vkPostDof.focusValid && !viewDef->splitscreenActive;
+		const float blend = allowTemporalFocus
+			? DepthOfFieldCore_FocusBlend( R_DepthOfField_FocusSpeed(), elapsed ) : 1.0f;
 		const int next = vkPostDof.focusCurrent == VK_POST_DOF_FOCUS0 ? VK_POST_DOF_FOCUS1 : VK_POST_DOF_FOCUS0;
 		DepthOfFieldCore_FillBlock( block, settings, DOF_PASS_FOCUS, width, height, depthProjection,
-			unitScale, unitScale, blend, vkPostDof.focusValid );
+			unitScale, unitScale, blend, allowTemporalFocus );
 		if ( !VK_Post_DofStep( next, fragModule, block, NULL, depthImage,
-				vkPostDof.focusValid ? vkPostDof.images[ vkPostDof.focusCurrent ] : NULL, NULL ) ) {
+				allowTemporalFocus ? vkPostDof.images[ vkPostDof.focusCurrent ] : NULL, NULL ) ) {
 			VK_Post_ForgetDofFocus();
 			VK_Exec_SetRenderTarget( sceneTarget, sceneCubeFace );
 			return false;
@@ -3329,18 +3476,23 @@ static bool VK_Post_DrawBloomStep( idRenderTexture *target, int kind, int module
 
 static idImage *VK_Post_BuildHDRPyramid( const viewDef_t *viewDef, idImage *scene, vkPostPreparedSteps_t *plan = NULL ) {
 	idImage *source = scene;
+	const int bank = VK_Post_ScratchBank( viewDef );
 	int width = VK_Post_ViewWidth( viewDef ), height = VK_Post_ViewHeight( viewDef );
 	for ( int level = 0; level < VK_HDR_MAX_LEVELS; ++level ) {
 		const int nextWidth = Max( 1, ( width + 1 ) / 2 ), nextHeight = Max( 1, ( height + 1 ) / 2 );
 		const float block[4] = { 1.0f / width, 1.0f / height, level == 0 ? 1.0f : 0.0f, 0.0f };
 		// Not va(): its shared ring is not thread safe and this can run on the render thread.
 		char targetName[32];
-		idStr::snPrintf( targetName, sizeof( targetName ), "_vkHDRLuminance%d", level );
-		if ( !VK_Post_EnsureColorTarget( vkHDR.images[level], vkHDR.targets[level],
+		if ( bank == 0 ) {
+			idStr::snPrintf( targetName, sizeof( targetName ), "_vkHDRLuminance%d", level );
+		} else {
+			idStr::snPrintf( targetName, sizeof( targetName ), "_vkHDRLuminance%d_b%d", level, bank );
+		}
+		if ( !VK_Post_EnsureColorTarget( vkHDR.images[ bank ][ level ], vkHDR.targets[ bank ][ level ],
 				targetName, nextWidth, nextHeight, TF_LINEAR, "Vulkan HDR luminance" )
-				|| !VK_Post_DrawBloomStep( vkHDR.targets[level], VK_POST_HDR_LUMINANCE,
+				|| !VK_Post_DrawBloomStep( vkHDR.targets[ bank ][ level ], VK_POST_HDR_LUMINANCE,
 					VK_POST_MODULE_HDR_LUMINANCE, source, block, sizeof( block ), plan ) ) { return NULL; }
-		source = vkHDR.images[level];
+		source = vkHDR.images[ bank ][ level ];
 		width = nextWidth;
 		height = nextHeight;
 		if ( width == 1 && height == 1 ) { return source; }
@@ -3540,6 +3692,7 @@ static bool VK_Post_BuildBloomPyramid( const viewDef_t *viewDef, idImage *scene,
 		vkPostPreparedSteps_t *plan = NULL ) {
 	const int viewWidth = VK_Post_ViewWidth( viewDef );
 	const int viewHeight = VK_Post_ViewHeight( viewDef );
+	const int bank = VK_Post_ScratchBank( viewDef );
 	const float bloomRadius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	for ( int level = 0; level < levelCount; level++ ) {
 		int width, height;
@@ -3547,15 +3700,19 @@ static bool VK_Post_BuildBloomPyramid( const viewDef_t *viewDef, idImage *scene,
 		for ( int pingPong = 0; pingPong < 2; pingPong++ ) {
 			// Not va(): its shared ring is not thread safe and this can run on the render thread.
 			char targetName[32];
-			idStr::snPrintf( targetName, sizeof( targetName ), "_vkBloomL%dP%d", level, pingPong );
-			if ( !VK_Post_EnsureColorTarget( vkPostScene.bloomImages[ level ][ pingPong ],
-					vkPostScene.bloomTargets[ level ][ pingPong ],
+			if ( bank == 0 ) {
+				idStr::snPrintf( targetName, sizeof( targetName ), "_vkBloomL%dP%d", level, pingPong );
+			} else {
+				idStr::snPrintf( targetName, sizeof( targetName ), "_vkBloomL%dP%d_b%d", level, pingPong, bank );
+			}
+			if ( !VK_Post_EnsureColorTarget( vkPostScene.bloomImages[ bank ][ level ][ pingPong ],
+					vkPostScene.bloomTargets[ bank ][ level ][ pingPong ],
 					targetName, width, height, TF_LINEAR, "Vulkan bloom level" ) ) {
 				return false;
 			}
 		}
-		idRenderTexture *p0 = vkPostScene.bloomTargets[ level ][ 0 ];
-		idRenderTexture *p1 = vkPostScene.bloomTargets[ level ][ 1 ];
+		idRenderTexture *p0 = vkPostScene.bloomTargets[ bank ][ level ][ 0 ];
+		idRenderTexture *p1 = vkPostScene.bloomTargets[ bank ][ level ][ 1 ];
 		if ( level == 0 ) {
 			const float block[ 4 ] = {
 				1.0f / (float)viewWidth, 1.0f / (float)viewHeight,
@@ -3574,7 +3731,7 @@ static bool VK_Post_BuildBloomPyramid( const viewDef_t *viewDef, idImage *scene,
 				exactEvenDownsample ? 1.0f : 0.0f, 0.0f
 			};
 			if ( !VK_Post_DrawBloomStep( p0, VK_POST_BLOOM_DOWNSAMPLE, VK_POST_MODULE_BLOOM_DOWNSAMPLE,
-					vkPostScene.bloomImages[ level - 1 ][ 0 ], block, sizeof( block ), plan ) ) {
+					vkPostScene.bloomImages[ bank ][ level - 1 ][ 0 ], block, sizeof( block ), plan ) ) {
 				return false;
 			}
 		}
@@ -3586,13 +3743,13 @@ static bool VK_Post_BuildBloomPyramid( const viewDef_t *viewDef, idImage *scene,
 		blur.params[ 2 ] = 1.0f;
 		blur.params[ 3 ] = 0.0f;
 		if ( !VK_Post_DrawBloomStep( p1, VK_POST_BLOOM_BLUR, VK_POST_MODULE_BLOOM_BLUR,
-				vkPostScene.bloomImages[ level ][ 0 ], &blur, sizeof( blur ), plan ) ) {
+				vkPostScene.bloomImages[ bank ][ level ][ 0 ], &blur, sizeof( blur ), plan ) ) {
 			return false;
 		}
 		blur.params[ 2 ] = 0.0f;
 		blur.params[ 3 ] = 1.0f;
 		if ( !VK_Post_DrawBloomStep( p0, VK_POST_BLOOM_BLUR, VK_POST_MODULE_BLOOM_BLUR,
-				vkPostScene.bloomImages[ level ][ 1 ], &blur, sizeof( blur ), plan ) ) {
+				vkPostScene.bloomImages[ bank ][ level ][ 1 ], &blur, sizeof( blur ), plan ) ) {
 			return false;
 		}
 	}
@@ -3720,9 +3877,10 @@ const char *VK_PostProcess_PrepareLinearOutput( const viewDef_t *view ) {
 	VK_Post_BloomCompositeBlock( view, vkLinearOutputPlan.block, bloom, bloom, levelCount, 1.0f, true, vkLinearOutputPlan.lutActive );
 	vkLinearOutputPlan.uniformOffset = VK_Exec_InteractionUniformAlloc( &vkLinearOutputPlan.block, sizeof( vkLinearOutputPlan.block ) );
 	vkLinearOutputPlan.sets[0] = VK_Post_Descriptor( scene );
+	const int bloomBank = VK_Post_ScratchBank( view );
 	for ( int i = 1; i <= VK_POST_BLOOM_MAX_LEVELS; ++i ) {
 		vkLinearOutputPlan.sets[i] = VK_Post_Descriptor( i <= levelCount
-			? vkPostScene.bloomImages[i - 1][0] : globalImages->blackImage );
+			? vkPostScene.bloomImages[ bloomBank ][ i - 1 ][ 0 ] : globalImages->blackImage );
 	}
 	vkLinearOutputPlan.pipeline = VK_Exec_ExtraPipeline( VK_POST_BLOOM_COMPOSITE, vkPost.fullscreenVert,
 		VK_Post_SceneModule( VK_POST_MODULE_BLOOM_COMPOSITE ), GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO,
@@ -3802,11 +3960,12 @@ static bool VK_Post_DrawBloom( const viewDef_t *viewDef, idRenderTexture *sceneT
 		bloomImages[ i ] = globalImages->blackImage;
 	}
 	bool bloomEnabled = false;
+	const int bloomBank = VK_Post_ScratchBank( viewDef );
 	if ( bloomRequested ) {
 		bloomEnabled = VK_Post_BuildBloomPyramid( viewDef, scene, levelCount );
 		if ( bloomEnabled ) {
 			for ( int level = 0; level < levelCount; level++ ) {
-				bloomImages[ level ] = vkPostScene.bloomImages[ level ][ 0 ];
+				bloomImages[ level ] = vkPostScene.bloomImages[ bloomBank ][ level ][ 0 ];
 			}
 		}
 		if ( !VK_Exec_SetRenderTarget( sceneTarget, sceneCubeFace ) ) {
@@ -4344,7 +4503,8 @@ static bool VK_Post_TestPreparedHDR( viewDef_t &view ) {
 static bool VK_Post_DrawCelInk( const viewDef_t *viewDef ) {
 	const int width = VK_Post_ViewWidth( viewDef );
 	const int height = VK_Post_ViewHeight( viewDef );
-	if ( vkPostScene.celWorldDepthFrame != backEnd.frameCount || vkPostScene.celWorldDepth == NULL
+	const int bank = VK_Post_ScratchBank( viewDef );
+	if ( vkPostScene.celWorldDepthFrame != backEnd.frameCount || vkPostScene.celWorldDepth[ bank ] == NULL
 			|| vkPostScene.celWorldDepthWidth != width || vkPostScene.celWorldDepthHeight != height ) {
 		if ( r_celShadingWorldDebug.GetBool() ) {
 			common->Printf( "cel world outline skipped: no world depth snapshot for this view\n" );
@@ -4380,7 +4540,7 @@ static bool VK_Post_DrawCelInk( const viewDef_t *viewDef ) {
 	block.celOutlineColor[ 3 ] = color.w;
 
 	const VkDescriptorSet sets[ 3 ] = {
-		VK_Post_Descriptor( scene ), VK_Post_Descriptor( vkPostScene.celWorldDepth ), VK_Post_Descriptor( sceneDepth )
+		VK_Post_Descriptor( scene ), VK_Post_Descriptor( vkPostScene.celWorldDepth[ bank ] ), VK_Post_Descriptor( sceneDepth )
 	};
 	const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 	const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_CEL_OUTLINE, vkPost.fullscreenVert, fragModule,

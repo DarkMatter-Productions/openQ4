@@ -2225,21 +2225,29 @@ void rvWeapon::Think ( void ) {
 		worldModel->GetRenderEntity()->noSelfShadow = true;
 
 		// always show your own weapon
-		if( owner->entityNumber == gameLocal.localClientNum ) {
+		if( owner->IsLocalClient() ) {
 			worldModel->GetRenderEntity()->suppressLOD = 1;
 		} else {
 			worldModel->GetRenderEntity()->suppressLOD = 0;
 		}
 
 		if ( gameLocal.IsMultiplayer() && g_skipPlayerShadowsMP.GetBool() ) {
-			// Disable all weapon shadows for the local client
-			worldModel->GetRenderEntity()->suppressShadowInViewID	= gameLocal.localClientNum+1;
+			// Disable all weapon shadows for local splitscreen seats (or local client)
+			if ( gameLocal.IsSplitscreenActive() ) {
+				worldModel->GetRenderEntity()->noShadow = true;
+				worldModel->GetRenderEntity()->suppressShadowInViewID = 0;
+			} else {
+				worldModel->GetRenderEntity()->noShadow = false;
+				worldModel->GetRenderEntity()->suppressShadowInViewID = gameLocal.localClientNum + 1;
+			}
 			worldModel->GetRenderEntity()->suppressShadowInLightID = suppressShadowLightId;
 		} else if ( gameLocal.isMultiplayer || g_showPlayerShadow.GetBool() || pm_thirdPerson.GetBool() ) {
 			// Show all weapon shadows
+			worldModel->GetRenderEntity()->noShadow = false;
 			worldModel->GetRenderEntity()->suppressShadowInViewID	= 0;
 			worldModel->GetRenderEntity()->suppressShadowInLightID = suppressShadowLightId;
 		} else {
+			worldModel->GetRenderEntity()->noShadow = false;
 			worldModel->GetRenderEntity()->suppressShadowInViewID	= owner->entityNumber+1;
 			worldModel->GetRenderEntity()->suppressShadowInLightID = suppressShadowLightId;
 		}

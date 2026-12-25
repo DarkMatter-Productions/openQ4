@@ -109,7 +109,7 @@ def check_build() -> None:
 
 def check_abi() -> None:
     api = read("src/renderer/RenderModuleAPI.h")
-    require(api, "#define RENDER_API_VERSION\t\t\t44", "renderer module ABI version")
+    require(api, "#define RENDER_API_VERSION\t\t\t45", "renderer module ABI version")
     require(api, "void			( *RendererDeviceEvent )( int event );	// renderDeviceEvent_t",
             "the device lifetime service retains its signature")
     services = api[api.index("typedef struct renderModuleServices_s {"):api.index("} renderModuleServices_t;")]
@@ -134,7 +134,11 @@ def check_abi() -> None:
                              "ReloadGeneratedCacheImages", "UploadImageRegion",
                              "RequestVideoFrame", "PollVideoFrame", "ReleaseVideoFrame", "EndVideoCapture",
                              "SetViewDepthOfField", "BeginLowLatencyFrame",
-                             "SetDebugHudTimings", "GetDebugHudStats"]:
+                             "SetDebugHudTimings", "GetDebugHudStats",
+                             "SetActiveViewSlot", "GetActiveViewSlot",
+                             "SetUIViewportOverride", "GetUIViewportOverride",
+                             "SetScenePresentViewport", "GetScenePresentViewport",
+                             "SetSplitscreenActive"]:
         raise AssertionError(f"the VR slots must retain their order before scaled presentation, GUI roots, checkpoint previews, the pure image-cache reload, region uploads, video capture and the depth-of-field request, found {slots}")
 
     # game modules call through idVRSystem too: its slots only ever grow at the end
@@ -157,7 +161,7 @@ def check_abi() -> None:
         require(render_world, field, "renderView_t keeps existing views symmetric")
 
     game = read("src/game/Game.h")
-    require(game, "const int GAME_API_VERSION\t\t= 68;", "game module ABI v68")
+    require(game, "const int GAME_API_VERSION\t\t= 69;", "game module ABI v69")
     import_block = game[game.index("struct gameImport_t {"):game.index("struct gameExport_t {")]
     # Append-only ABI: vrSystem (v50) keeps its slot; later members follow it.
     if not import_block.rstrip().rstrip("};").rstrip().endswith(
@@ -382,7 +386,7 @@ def check_stereo_sharing() -> None:
     require(remote, "if ( stage->dynamicFrameCount == tr.frameCount ) {",
             "a remote camera renders once per frame for both eyes")
     vr = read("src/renderer/RenderSystem_vr.cpp")
-    require(vr, "return (int)( (unsigned int)tr.frameCount * 4u + eye );",
+    require(vr, "return (int)( (unsigned int)tr.frameCount * 16u + slot * 4u + eye );",
             "the eye subview key separates the frame's targets")
     require(read("src/renderer/TemporalPresentation.cpp"), "return R_VR_FrontEndEye();",
             "temporal presentation and stereo sharing agree on the eye")

@@ -1179,3 +1179,50 @@ void Sys_StartControllerRumbleTest( void ) {
 bool Sys_HasScreenKeyboardSupport( void ) {
 	return false;
 }
+
+// openQ4 (MP-25): seat-indexed input/haptic stubs for legacy non-SDL3 Win32 builds.
+void Sys_SyncControllerSeatLeds( void ) { }
+int Sys_PollSeatKeyboardInputEvents( int seat ) { return ( seat == 0 ) ? Sys_PollKeyboardInputEvents() : 0; }
+int Sys_ReturnSeatKeyboardInputEvent( int seat, const int n, int &ch, bool &state ) {
+	if ( seat == 0 ) { return Sys_ReturnKeyboardInputEvent( n, ch, state ); }
+	ch = 0; state = false; return 0;
+}
+void Sys_EndSeatKeyboardInputEvents( int seat ) { if ( seat == 0 ) { Sys_EndKeyboardInputEvents(); } }
+int Sys_PollSeatJoystickInputEvents( int seat ) { return ( seat == 0 ) ? Sys_PollJoystickInputEvents() : 0; }
+int Sys_ReturnSeatJoystickInputEvent( int seat, const int n, int &axis, int &value ) {
+	if ( seat == 0 ) { return Sys_ReturnJoystickInputEvent( n, axis, value ); }
+	axis = 0; value = 0; return 0;
+}
+void Sys_EndSeatJoystickInputEvents( int seat ) { if ( seat == 0 ) { Sys_EndJoystickInputEvents(); } }
+bool Sys_GetSeatJoystickAxisState( int seat, int axis, int &value ) {
+	if ( seat == 0 ) { return Sys_GetJoystickAxisState( axis, value ); }
+	value = 0; return false;
+}
+bool Sys_GetSeatGyroLook( int seat, float &yaw, float &pitch, bool consume ) {
+	if ( seat == 0 ) { return Sys_GetGyroLook( yaw, pitch, consume ); }
+	yaw = 0.0f; pitch = 0.0f; return false;
+}
+bool Sys_SetSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec ) {
+	return ( seat == 0 ) ? Sys_SetJoystickRumble( lowFrequency, highFrequency, durationMsec ) : false;
+}
+bool Sys_SetSeatJoystickTriggerRumble( int seat, float left, float right, int durationMsec ) {
+	return ( seat == 0 ) ? Sys_SetJoystickTriggerRumble( left, right, durationMsec ) : false;
+}
+void Sys_SetSeatControllerPlayerState( int seat, int weaponFeel, int health, int team ) {
+	if ( seat == 0 ) { Sys_SetControllerPlayerState( weaponFeel, health, team ); }
+}
+void Sys_UpdateSeatJoystickRumble( int seat, float soundLowFrequency, float soundHighFrequency, int soundDurationMsec ) {
+	if ( seat == 0 ) { Sys_UpdateJoystickRumble( soundLowFrequency, soundHighFrequency, soundDurationMsec ); }
+}
+void Sys_PulseSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec ) {
+	if ( seat == 0 ) { Sys_PulseJoystickRumble( lowFrequency, highFrequency, durationMsec ); }
+}
+void Sys_PulseSeatJoystickTriggerRumble( int seat, float strength, int durationMsec ) {
+	if ( seat == 0 ) { Sys_PulseJoystickTriggerRumble( strength, durationMsec ); }
+}
+void Sys_PulseSeatJoystickRumbleDirected( int seat, float strength, float direction, int durationMsec ) {
+	if ( seat == 0 ) { Sys_PulseJoystickRumbleDirected( strength, direction, durationMsec ); }
+}
+bool Sys_PopSeatUIKeyEvent( int &seat, int &key, bool &down ) {
+	seat = -1; key = 0; down = false; return false;
+}

@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 
 
 
+#include "SplitscreenSystem.h"
+
 typedef struct {
 	const char	*name;
 	int		keynum;
@@ -1768,4 +1770,59 @@ idKeyInput::Shutdown
 void idKeyInput::Shutdown( void ) {
 	delete [] keys;
 	keys = NULL;
+}
+
+// openQ4 (MP-25): cached controller layout tables for guest seats (Seats 1..3).
+// Layout 0 = Classic, 1 = Bumper Jumper, 2 = One-Handed Left, 3 = One-Handed Right.
+static bool key_seatLayoutsLoaded = false;
+static idStr key_seatLayoutBindings[4][MAX_KEYS];
+static int key_seatLayoutActions[4][MAX_KEYS];
+
+static void Key_EnsureSeatLayoutsLoaded( void ) {
+	if ( key_seatLayoutsLoaded ) {
+		return;
+	}
+	key_seatLayoutsLoaded = true;
+	for ( int layoutIdx = 0; layoutIdx < 4; ++layoutIdx ) {
+		for ( int k = 0; k < MAX_KEYS; ++k ) {
+			key_seatLayoutBindings[layoutIdx][k].Clear();
+			key_seatLayoutActions[layoutIdx][k] = 0;
+		}
+		(void)Key_LayoutBindings( layoutIdx + 1, key_seatLayoutBindings[layoutIdx] );
+		for ( int k = 0; k < MAX_KEYS; ++k ) {
+			if ( key_seatLayoutBindings[layoutIdx][k].Length() > 0 && usercmdGen != NULL ) {
+				key_seatLayoutActions[layoutIdx][k] = usercmdGen->CommandStringUsercmdData( key_seatLayoutBindings[layoutIdx][k].c_str() );
+			}
+		}
+	}
+}
+
+const char *idKeyInput::GetBindingForSeat( int seat, int keyNum ) {
+	if ( seat <= 0 || !Key_IsValidKeyNum( keyNum ) || splitscreen == NULL ) {
+		return GetBinding( keyNum );
+	}
+	const int layout = splitscreen->GetResolvedProfile( seat ).controllerLayout;
+	if ( layout < 0 || layout >= 4 ) {
+		return GetBinding( keyNum );
+	}
+	Key_EnsureSeatLayoutsLoaded();
+	if ( key_seatLayoutBindings[layout][keyNum].Length() > 0 ) {
+		return key_seatLayoutBindings[layout][keyNum].c_str();
+	}
+	return GetBinding( keyNum );
+}
+
+int idKeyInput::GetUsercmdActionForSeat( int seat, int keyNum ) {
+	if ( seat <= 0 || !Key_IsValidKeyNum( keyNum ) || splitscreen == NULL ) {
+		return GetUsercmdAction( keyNum );
+	}
+	const int layout = splitscreen->GetResolvedProfile( seat ).controllerLayout;
+	if ( layout < 0 || layout >= 4 ) {
+		return GetUsercmdAction( keyNum );
+	}
+	Key_EnsureSeatLayoutsLoaded();
+	if ( key_seatLayoutBindings[layout][keyNum].Length() > 0 ) {
+		return key_seatLayoutActions[layout][keyNum];
+	}
+	return GetUsercmdAction( keyNum );
 }

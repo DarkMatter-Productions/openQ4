@@ -542,7 +542,7 @@ def check_apple_mobile_source_guards() -> None:
 
     common_src = (REPO_ROOT / "src" / "framework" / "Common.cpp").read_text(encoding="utf-8", errors="replace")
     if not re.search(
-        r"#if[^\n]*TARGET_OS_IPHONE[^\n]*!TARGET_OS_VISION[^\n]*\r?\n#include\s+<SDL3/SDL_system\.h>",
+        r"#if[^\n]*TARGET_OS_IPHONE[^\n]*\r?\n#include\s+<SDL3/SDL_system\.h>",
         common_src,
     ):
         fail("src/framework/Common.cpp must include <SDL3/SDL_system.h> on iOS for SDL_IsTablet()")

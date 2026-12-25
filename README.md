@@ -130,6 +130,7 @@ See [release status](docs/user/release-status.md) for downloads and guides match
 - [Multiplayer Networking](docs/user/multiplayer-networking.md) (experimental) · [Multiplayer Chat](docs/user/multiplayer-chat.md) · [Buying](docs/user/buying.md) · [Competitive Matches](docs/user/competitive-matches.md) (experimental)
 - [Classic Multiplayer Ruleset](docs/user/classic-ruleset.md) (**New in 0.15.0**): Quake 2-style weapons, tiered armour, double jumps, Threewave CTF scoring and a grappling hook
 - [Multiplayer Client Options](docs/user/multiplayer-client-options.md) (**New in 0.15.0**): chat tokens, hit sounds by damage, a weapon order, item timers and team locations
+- [Multiplayer Splitscreen](docs/user/splitscreen.md) (**Development builds**): up to four local players on one screen in listen-server, dedicated-server, and Horde mode matches
 - [Demo Library and Multi-View Demos](docs/user/multiview-demos.md): browse, play back and record full matches
 
 **Look and feel**

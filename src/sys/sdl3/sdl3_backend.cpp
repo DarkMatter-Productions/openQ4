@@ -62,6 +62,7 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #include "openq4_macos_bridge.h"
 #endif
 #include "../../framework/Session.h"
+#include "../../framework/SplitscreenSystem.h"
 #include "../../ui/RetainedUI.h"
 #include "../../ui/Rectangle.h"
 #include "../../renderer/tr_local.h"
@@ -509,6 +510,124 @@ static int s_lowBatteryRumblePercent = -1;
 static const int SDL3_RUMBLE_DEBOUNCE_MSEC = 40;
 static const int SDL3_MAX_JOYSTICK_BUTTONS = 48;
 static bool s_joystickButtonsDown[SDL3_MAX_JOYSTICK_BUTTONS] = { false };
+
+// openQ4 (MP-25): per-seat controller input, gyro, and feedback state for splitscreen
+// seats 1..3 (Seat 0 continues to use the legacy PAD-01/PAD-08 path directly so
+// single-player and 1-player multiplayer remain bit-for-bit identical).
+struct sdlSeatUIKeyEvent_t {
+	int		seat = 0;
+	int		key = 0;
+	bool	down = false;
+};
+static const int SDL3_SEAT_UI_QUEUE_SIZE = 256;
+static const int SDL3_SEAT_UI_QUEUE_MASK = SDL3_SEAT_UI_QUEUE_SIZE - 1;
+static sdlSeatUIKeyEvent_t s_seatUIKeyQueue[SDL3_SEAT_UI_QUEUE_SIZE];
+static int s_seatUIKeyHead = 0;
+static int s_seatUIKeyTail = 0;
+
+struct sdlSeatInputState_t {
+	sdlKeyboardEvent_t		keyQueue[SDL3_INPUT_QUEUE_SIZE];
+	int						keyHead = 0;
+	int						keyTail = 0;
+	sdlKeyboardEvent_t		polledKey[SDL3_INPUT_QUEUE_SIZE];
+	int						polledKeyCount = 0;
+	sdlJoystickAxisEvent_t	polledJoy[MAX_JOYSTICK_AXIS];
+	int						polledJoyCount = 0;
+	int						axisState[MAX_JOYSTICK_AXIS] = {};
+	bool					gamepadButtonsDown[SDL_GAMEPAD_BUTTON_COUNT] = {};
+	bool					leftTriggerDown = false;
+	bool					rightTriggerDown = false;
+	Uint64					gyroLastTimestamp = 0;
+	openq4::GyroFilterState	gyroFilter;
+	openq4::GyroGravity		gyroGravity;
+	openq4::GyroVector		gyroAccel;
+	bool					gyroHaveAccel = false;
+	float					gyroLookYaw = 0.0f;
+	float					gyroLookPitch = 0.0f;
+	int						feedbackFeel = 0;
+	int						feedbackHealth = -1;
+	int						feedbackTeam = -1;
+	int						feedbackStateTime = 0;
+	int						feedbackSentColor = -1;
+	int						feedbackColorTime = 0;
+};
+static sdlSeatInputState_t s_seatInput[openq4::MAX_SPLITSCREEN_SEATS];
+
+static bool SDL3_SplitscreenSeatRoutingActive(void) {
+	return splitscreen != NULL && (splitscreen->IsActive() || splitscreen->IsLobbyOpen() || splitscreen->DesiredSeatCount() > 1);
+}
+
+static void SDL3_QueueSeatUIKeyEvent(int seat, int key, bool down) {
+	if (seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || key <= 0) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	const int next = (s_seatUIKeyHead + 1) & SDL3_SEAT_UI_QUEUE_MASK;
+	if (next != s_seatUIKeyTail) {
+		s_seatUIKeyQueue[s_seatUIKeyHead] = { seat, key, down };
+		s_seatUIKeyHead = next;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+static void SDL3_QueueSeatKeyInput(int seat, int key, bool down, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || key <= 0 || key >= K_LAST_KEY) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	const int next = (st.keyHead + 1) & SDL3_INPUT_QUEUE_MASK;
+	if (next != st.keyTail) {
+		st.keyQueue[st.keyHead] = { key, down, eventTime };
+		st.keyHead = next;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	SDL3_QueueSeatUIKeyEvent(seat, key, down);
+}
+
+static void SDL3_ClearSeatInputState(int seat, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+		if (st.gamepadButtonsDown[b]) {
+			st.gamepadButtonsDown[b] = false;
+			// Map directly to K_JOY* release
+			SDL3_QueueSeatKeyInput(seat, K_JOY1 + b, false, eventTime);
+		}
+	}
+	if (st.leftTriggerDown) {
+		st.leftTriggerDown = false;
+		SDL3_QueueSeatKeyInput(seat, K_JOY16, false, eventTime);
+	}
+	if (st.rightTriggerDown) {
+		st.rightTriggerDown = false;
+		SDL3_QueueSeatKeyInput(seat, K_JOY15, false, eventTime);
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	memset(st.axisState, 0, sizeof(st.axisState));
+	st.gyroLookYaw = 0.0f;
+	st.gyroLookPitch = 0.0f;
+	st.gyroLastTimestamp = 0;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+static sdlController_t *SDL3_FindControllerForSeat(int seat) {
+	if (seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || splitscreen == NULL) {
+		return NULL;
+	}
+	const std::uint32_t devId = splitscreen->Table().Seat(seat).deviceId;
+	if (devId == 0) {
+		return NULL;
+	}
+	for (int i = 0; i < s_controllerCount; ++i) {
+		if (static_cast<std::uint32_t>(s_controllers[i].id) == devId) {
+			return &s_controllers[i];
+		}
+	}
+	return NULL;
+}
 static Uint8 s_joystickHatState = SDL_HAT_CENTERED;
 static bool s_copilotJoystickButtonsDown[SDL3_MAX_JOYSTICK_BUTTONS] = { false };
 static Uint8 s_copilotJoystickHatState = SDL_HAT_CENTERED;
@@ -3226,6 +3345,59 @@ static void SDL3_UpdateGamepadAxes(int eventTime) {
 	SDL3_NoteControllerAxesSampled(s_sdlGamepadId);
 }
 
+static void SDL3_UpdateSeatGamepadAxes(int seat, SDL_Gamepad *pad, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || pad == NULL) {
+		return;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	openq4::StickShape moveShape = SDL3_MoveStickShape();
+	openq4::StickShape lookShape = SDL3_LookStickShape();
+	moveShape.innerDeadZone = prof.moveDeadZone;
+	lookShape.innerDeadZone = prof.lookDeadZone;
+
+	int moveX = 0, moveY = 0, lookX = 0, lookY = 0;
+	SDL3_NormalizeStickAxes(
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
+		moveShape, moveX, moveY);
+	SDL3_NormalizeStickAxes(
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
+		lookShape, lookX, lookY);
+	moveY = -moveY;
+	if (prof.invertLook) {
+		lookY = -lookY;
+	}
+
+	const int leftTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+	const int rightTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.axisState[AXIS_SIDE] = lookX;
+	st.axisState[AXIS_FORWARD] = lookY;
+	st.axisState[AXIS_UP] = 0;
+	st.axisState[AXIS_ROLL] = 127;
+	st.axisState[AXIS_YAW] = moveX;
+	st.axisState[AXIS_PITCH] = moveY;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+
+	const float threshold = SDL3_ClampUnit(in_joystickTriggerThreshold.GetFloat());
+	const int pressThreshold = static_cast<int>(roundf(threshold * 127.0f));
+	const bool leftDown = SDL3_TriggerButtonIsDown(leftTrigger, st.leftTriggerDown, pressThreshold);
+	const bool rightDown = SDL3_TriggerButtonIsDown(rightTrigger, st.rightTriggerDown, pressThreshold);
+	if (leftDown != st.leftTriggerDown) {
+		st.leftTriggerDown = leftDown;
+		SDL3_QueueSeatKeyInput(seat, K_JOY16, leftDown, eventTime);
+	}
+	if (rightDown != st.rightTriggerDown) {
+		st.rightTriggerDown = rightDown;
+		SDL3_QueueSeatKeyInput(seat, K_JOY15, rightDown, eventTime);
+	}
+}
+
 static void SDL3_UpdateJoystickAxes(void) {
 	if (!s_sdlJoystick) {
 		SDL3_ClearJoystickState();
@@ -3885,7 +4057,60 @@ informs the calibration and Player Space.
 ===============
 */
 static void SDL3_HandleGamepadSensorEvent(const SDL_GamepadSensorEvent &event, int eventTime) {
-	if (!in_joystick.GetBool() || !s_sdlGamepad || event.which != s_sdlGamepadId) {
+	if (!in_joystick.GetBool()) {
+		return;
+	}
+	// Route gyro/accel updates for seated splitscreen guest controllers (Seats 1..3).
+	if (SDL3_SplitscreenSeatRoutingActive()) {
+		const int seat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.which));
+		if (seat >= 1 && seat < openq4::MAX_SPLITSCREEN_SEATS) {
+			sdlSeatInputState_t &st = s_seatInput[seat];
+			if (event.sensor == SDL_SENSOR_ACCEL) {
+				st.gyroAccel.x = event.data[0];
+				st.gyroAccel.y = event.data[1];
+				st.gyroAccel.z = event.data[2];
+				st.gyroHaveAccel = openq4::GyroFinite(st.gyroAccel);
+				return;
+			}
+			if (event.sensor != SDL_SENSOR_GYRO || !in_gyro.GetBool()) {
+				return;
+			}
+			const Uint64 ts = SDL3_GamepadSensorTimestamp(event);
+			if (ts == 0 || st.gyroLastTimestamp == 0 || ts <= st.gyroLastTimestamp) {
+				st.gyroLastTimestamp = ts;
+				return;
+			}
+			const float dt = SDL3_ClampRange(static_cast<float>(static_cast<double>(ts - st.gyroLastTimestamp) / 1000000000.0), 0.0f, 0.050f);
+			st.gyroLastTimestamp = ts;
+			if (dt <= 0.0f) {
+				return;
+			}
+			openq4::GyroVector raw{ event.data[0], event.data[1], event.data[2] };
+			if (!openq4::GyroFinite(raw)) {
+				return;
+			}
+			if (st.gyroHaveAccel) {
+				openq4::UpdateGyroGravity(st.gyroGravity, raw, st.gyroAccel, dt);
+			}
+			openq4::GyroFilterSettings filterSettings;
+			filterSettings.tightening = SDL3_ClampRange(in_gyroDeadZone.GetFloat(), 0.0f, 2.0f);
+			filterSettings.smoothing = SDL3_ClampRange(in_gyroSmoothing.GetFloat(), 0.0f, 0.5f);
+			const openq4::GyroVector filtered = openq4::FilterGyro(st.gyroFilter, raw, dt, filterSettings);
+			openq4::GyroLookSettings lookSettings;
+			lookSettings.yawRatio = in_gyroYawRatio.GetFloat() > 0.0f ? in_gyroYawRatio.GetFloat() : 1.0f;
+			lookSettings.pitchRatio = in_gyroPitchRatio.GetFloat() > 0.0f ? in_gyroPitchRatio.GetFloat() : 1.0f;
+			lookSettings.invertYaw = in_gyroInvertYaw.GetBool();
+			lookSettings.invertPitch = in_gyroInvertPitch.GetBool();
+			const openq4::GyroTurn look = openq4::ComputeGyroLook(
+				openq4::ComputeGyroTurn(filtered, st.gyroGravity, in_gyroSpace.GetInteger()), dt, lookSettings);
+			Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+			st.gyroLookYaw += look.yaw;
+			st.gyroLookPitch += look.pitch;
+			Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+			return;
+		}
+	}
+	if (!s_sdlGamepad || event.which != s_sdlGamepadId) {
 		return;
 	}
 	if (event.sensor == SDL_SENSOR_ACCEL) {
@@ -5101,6 +5326,10 @@ static bool SDL3_OpenController(SDL_JoystickID id, int eventTime) {
 	}
 	SDL3_ApplyControllerChange(change, eventTime);
 	SDL3_SyncCopilotController(eventTime);
+	if (splitscreen != NULL) {
+		const char *family = controller.pad != NULL ? SDL3_GamepadFamily(controller.pad) : "generic";
+		(void)splitscreen->HandleControllerConnected(static_cast<std::uint32_t>(id), identity, family);
+	}
 	SDL3_PublishControllerState();
 	return true;
 }
@@ -5124,6 +5353,13 @@ static void SDL3_CloseController(SDL_JoystickID id, int eventTime) {
 	}
 	if (id == s_sdlCopilotGamepadId || id == s_sdlCopilotJoystickId) {
 		SDL3_DeactivateCopilot(eventTime);
+	}
+	if (splitscreen != NULL) {
+		const int seat = splitscreen->SeatForController(static_cast<std::uint32_t>(id));
+		if (seat >= 1) {
+			SDL3_ClearSeatInputState(seat, eventTime);
+		}
+		(void)splitscreen->HandleControllerDisconnected(static_cast<std::uint32_t>(id));
 	}
 	if (controller->pad) {
 		SDL_CloseGamepad(controller->pad);
@@ -8784,6 +9020,38 @@ bool Sys_SDL_PumpEvents(void) {
 					s_interface.gamepadUsed = true;
 				}
 				if (in_joystick.GetBool()) {
+					int splitSeat = -1;
+					if (SDL3_SplitscreenSeatRoutingActive()) {
+						splitSeat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.gbutton.which));
+						if (splitSeat < 0 && event.gbutton.down &&
+							(event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || event.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
+							const sdlController_t *src = SDL3_FindController(event.gbutton.which);
+							char idBuf[openq4::CONTROLLER_IDENTITY_CHARS] = {};
+							if (src != NULL) {
+								SDL3_ControllerIdentity(*src, idBuf, sizeof(idBuf));
+							}
+							const char *fam = (src != NULL && src->pad != NULL) ? SDL3_GamepadFamily(src->pad) : "generic";
+							std::uint32_t twinId = 0;
+							for (int r = 0; r < s_controllerRoster.Count(); ++r) {
+								if (s_controllerRoster.Entry(r).id == static_cast<std::uint32_t>(event.gbutton.which)) {
+									twinId = s_controllerRoster.Entry(r).twin;
+									break;
+								}
+							}
+							splitSeat = splitscreen->HandleControllerJoinButton(static_cast<std::uint32_t>(event.gbutton.which), idBuf, fam, twinId);
+						}
+					}
+					if (splitSeat >= 1 && splitSeat < openq4::MAX_SPLITSCREEN_SEATS) {
+						const int button = static_cast<int>(event.gbutton.button);
+						if (button >= 0 && button < SDL_GAMEPAD_BUTTON_COUNT) {
+							const bool down = event.gbutton.down;
+							if (s_seatInput[splitSeat].gamepadButtonsDown[button] != down) {
+								s_seatInput[splitSeat].gamepadButtonsDown[button] = down;
+								SDL3_QueueSeatKeyInput(splitSeat, SDL3_MapGamepadButton(event.gbutton.button), down, eventTime);
+							}
+						}
+						break;
+					}
 					if (event.gbutton.down) {
 						// a press on a waiting controller hands charge to it, then counts
 						SDL3_NoteControllerUse(event.gbutton.which, eventTime);
@@ -8818,6 +9086,16 @@ bool Sys_SDL_PumpEvents(void) {
 
 			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 				if (in_joystick.GetBool()) {
+					if (SDL3_SplitscreenSeatRoutingActive()) {
+						const int splitSeat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.gaxis.which));
+						if (splitSeat >= 1 && splitSeat < openq4::MAX_SPLITSCREEN_SEATS) {
+							const sdlController_t *src = SDL3_FindController(event.gaxis.which);
+							if (src != NULL && src->pad != NULL) {
+								SDL3_UpdateSeatGamepadAxes(splitSeat, src->pad, eventTime);
+							}
+							break;
+						}
+					}
 					const bool isPrimaryPad = s_sdlGamepad && event.gaxis.which == s_sdlGamepadId;
 					const bool isCopilotPad = s_sdlCopilotGamepad && event.gaxis.which == s_sdlCopilotGamepadId;
 					if (isPrimaryPad || isCopilotPad) {
@@ -10015,6 +10293,279 @@ void Sys_SetHDHapticSound(float leftLow, float leftHigh, float rightLow, float r
 	}
 	s_hdHapticMixer.SetSound(leftLow, leftHigh, rightLow, rightHigh,
 		durationMsec > 0 ? static_cast<float>(durationMsec) * 0.001f : 0.0f);
+}
+
+// =========================================================================
+// MP-25: Seat-Indexed Input, Player LEDs, Gyro, Rumble & Feedback
+// =========================================================================
+
+void Sys_SyncControllerSeatLeds(void) {
+	if (!in_joystick.GetBool()) {
+		return;
+	}
+	const bool showLeds = in_joystickPlayerLight.GetBool();
+	const bool seatMode = SDL3_SplitscreenSeatRoutingActive();
+	for (int i = 0; i < s_controllerCount; ++i) {
+		SDL_Gamepad *pad = s_controllers[i].pad;
+		if (pad == NULL) {
+			continue;
+		}
+		int playerIndex = -1;
+		if (showLeds) {
+			if (seatMode) {
+				playerIndex = splitscreen->Table().PlayerLedIndex(static_cast<std::uint32_t>(s_controllers[i].id));
+			} else if (s_controllers[i].id == s_sdlGamepadId) {
+				playerIndex = 0;
+			}
+		}
+		(void)SDL_SetGamepadPlayerIndex(pad, playerIndex);
+	}
+}
+
+int Sys_PollSeatKeyboardInputEvents(int seat) {
+	if (seat <= 0) {
+		return Sys_PollKeyboardInputEvents();
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.polledKeyCount = 0;
+	while (st.keyTail != st.keyHead && st.polledKeyCount < SDL3_INPUT_QUEUE_SIZE) {
+		st.polledKey[st.polledKeyCount++] = st.keyQueue[st.keyTail];
+		st.keyTail = (st.keyTail + 1) & SDL3_INPUT_QUEUE_MASK;
+	}
+	const int count = st.polledKeyCount;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return count;
+}
+
+int Sys_ReturnSeatKeyboardInputEvent(int seat, const int n, int &ch, bool &state) {
+	if (seat <= 0) {
+		return Sys_ReturnKeyboardInputEvent(n, ch, state);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		ch = 0;
+		state = false;
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	if (n < 0 || n >= st.polledKeyCount) {
+		Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+		ch = 0;
+		state = false;
+		return 0;
+	}
+	ch = st.polledKey[n].key;
+	state = st.polledKey[n].down;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return ch;
+}
+
+void Sys_EndSeatKeyboardInputEvents(int seat) {
+	if (seat <= 0) {
+		Sys_EndKeyboardInputEvents();
+		return;
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	s_seatInput[seat].polledKeyCount = 0;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+int Sys_PollSeatJoystickInputEvents(int seat) {
+	if (seat <= 0) {
+		return Sys_PollJoystickInputEvents();
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool()) {
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.polledJoyCount = 0;
+	for (int axis = 0; axis < MAX_JOYSTICK_AXIS; ++axis) {
+		st.polledJoy[st.polledJoyCount].axis = axis;
+		st.polledJoy[st.polledJoyCount].value = st.axisState[axis];
+		st.polledJoyCount++;
+	}
+	const int count = st.polledJoyCount;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return count;
+}
+
+int Sys_ReturnSeatJoystickInputEvent(int seat, const int n, int &axis, int &value) {
+	if (seat <= 0) {
+		return Sys_ReturnJoystickInputEvent(n, axis, value);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		axis = 0;
+		value = 0;
+		return 0;
+	}
+	const sdlSeatInputState_t &st = s_seatInput[seat];
+	if (n < 0 || n >= st.polledJoyCount) {
+		axis = 0;
+		value = 0;
+		return 0;
+	}
+	axis = st.polledJoy[n].axis;
+	value = st.polledJoy[n].value;
+	return 1;
+}
+
+void Sys_EndSeatJoystickInputEvents(int seat) {
+	if (seat <= 0) {
+		Sys_EndJoystickInputEvents();
+	}
+}
+
+bool Sys_GetSeatJoystickAxisState(int seat, int axis, int &value) {
+	if (seat <= 0) {
+		return Sys_GetJoystickAxisState(axis, value);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || axis < 0 || axis >= MAX_JOYSTICK_AXIS) {
+		value = 0;
+		return false;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	value = s_seatInput[seat].axisState[axis];
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return true;
+}
+
+bool Sys_GetSeatGyroLook(int seat, float &yaw, float &pitch, bool consume) {
+	if (seat <= 0) {
+		return Sys_GetGyroLook(yaw, pitch, consume);
+	}
+	yaw = 0.0f;
+	pitch = 0.0f;
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || !in_gyro.GetBool()) {
+		return false;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	yaw = st.gyroLookYaw;
+	pitch = st.gyroLookPitch;
+	if (consume) {
+		st.gyroLookYaw = 0.0f;
+		st.gyroLookPitch = 0.0f;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return yaw != 0.0f || pitch != 0.0f;
+}
+
+bool Sys_SetSeatJoystickRumble(int seat, float lowFrequency, float highFrequency, int durationMsec) {
+	if (seat <= 0) {
+		return Sys_SetJoystickRumble(lowFrequency, highFrequency, durationMsec);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || durationMsec < 0) {
+		return false;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	if (!prof.rumble) {
+		return false;
+	}
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL) {
+		return false;
+	}
+	const float scale = SDL3_ClampRange(prof.rumbleScale, 0.0f, 2.0f);
+	const Uint16 low = SDL3_ClampRumbleValue(SDL3_ClampUnit(lowFrequency) * scale);
+	const Uint16 high = SDL3_ClampRumbleValue(SDL3_ClampUnit(highFrequency) * scale);
+	if (ctrl->pad != NULL) {
+		return SDL_RumbleGamepad(ctrl->pad, low, high, static_cast<Uint32>(durationMsec));
+	}
+	if (ctrl->joystick != NULL) {
+		return SDL_RumbleJoystick(ctrl->joystick, low, high, static_cast<Uint32>(durationMsec));
+	}
+	return false;
+}
+
+bool Sys_SetSeatJoystickTriggerRumble(int seat, float left, float right, int durationMsec) {
+	if (seat <= 0) {
+		return Sys_SetJoystickTriggerRumble(left, right, durationMsec);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || !in_joystickTriggerRumble.GetBool() || durationMsec <= 0) {
+		return false;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	if (!prof.rumble) {
+		return false;
+	}
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL || ctrl->pad == NULL) {
+		return false;
+	}
+	const float scale = SDL3_ClampRange(prof.rumbleScale, 0.0f, 2.0f);
+	return SDL_RumbleGamepadTriggers(
+		ctrl->pad,
+		SDL3_ClampRumbleValue(SDL3_ClampUnit(left) * scale),
+		SDL3_ClampRumbleValue(SDL3_ClampUnit(right) * scale),
+		static_cast<Uint32>(durationMsec));
+}
+
+void Sys_SetSeatControllerPlayerState(int seat, int weaponFeel, int health, int team) {
+	if (seat <= 0) {
+		Sys_SetControllerPlayerState(weaponFeel, health, team);
+		return;
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.feedbackFeel = idMath::ClampInt(CONTROLLER_FEEL_NONE, CONTROLLER_FEEL_BEAM, weaponFeel);
+	st.feedbackHealth = health;
+	st.feedbackTeam = team;
+	st.feedbackStateTime = Sys_Milliseconds();
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL || ctrl->pad == NULL || !in_joystickLight.GetBool()) {
+		return;
+	}
+	int red = 255, green = 96, blue = 0;
+	if (team == 0) {
+		red = 40; green = 255; blue = 40;
+	} else if (team == 1) {
+		red = 255; green = 60; blue = 0;
+	} else if (seat == 1) {
+		red = 40; green = 160; blue = 255;
+	} else if (seat == 2) {
+		red = 255; green = 220; blue = 40;
+	} else if (seat == 3) {
+		red = 200; green = 80; blue = 255;
+	}
+	const int color = (red << 16) | (green << 8) | blue;
+	const int now = st.feedbackStateTime;
+	if (color != st.feedbackSentColor && now - st.feedbackColorTime >= 150) {
+		(void)SDL_SetGamepadLED(ctrl->pad, static_cast<Uint8>(red), static_cast<Uint8>(green), static_cast<Uint8>(blue));
+		st.feedbackSentColor = color;
+		st.feedbackColorTime = now;
+	}
+}
+
+bool Sys_PopSeatUIKeyEvent(int &seat, int &key, bool &down) {
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	if (s_seatUIKeyTail == s_seatUIKeyHead) {
+		Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+		seat = 0;
+		key = 0;
+		down = false;
+		return false;
+	}
+	const sdlSeatUIKeyEvent_t ev = s_seatUIKeyQueue[s_seatUIKeyTail];
+	s_seatUIKeyTail = (s_seatUIKeyTail + 1) & SDL3_SEAT_UI_QUEUE_MASK;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	seat = ev.seat;
+	key = ev.key;
+	down = ev.down;
+	return true;
 }
 
 #ifndef ID_DEDICATED
