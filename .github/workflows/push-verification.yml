@@ -428,6 +428,7 @@ jobs:
             tools/tests/macos_intel_ci.py \
             tools/tests/macos_local_validation_track.py \
             tools/tests/macos_matrix_policy.py \
+            tools/ci/retry_unacquired_macos.py \
             tools/tests/macos_runner_retry.py \
             tools/tests/macos_native_backend_guard.py \
             tools/tests/macos_native_backend_containment.py \

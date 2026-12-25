@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 
 WORKFLOWS = ("push-verification.yml", "commit-validation.yml")
-RUNNER_LABEL = "macos-15"
+RUNNER_LABELS = ("macos-15", "macos-15-intel")
 MAX_ATTEMPTS = 5
 MAX_AGE = timedelta(hours=24)
 PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
@@ -26,7 +26,8 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 def job_was_never_acquired(job: dict[str, Any]) -> bool:
     return (
         job["conclusion"] == "cancelled"
-        and job["labels"] == [RUNNER_LABEL]
+        and len(job["labels"]) == 1
+        and job["labels"][0] in RUNNER_LABELS
         and not job["runner_name"]
         and not job["steps"]
     )
@@ -34,7 +35,7 @@ def job_was_never_acquired(job: dict[str, Any]) -> bool:
 
 def source_branch(run: dict[str, Any]) -> tuple[str, str]:
     """The repository and branch a run belongs to; forks reuse branch names."""
-    return ((run.get("head_repository") or {}).get("full_name", ""), run["head_branch"])
+    return ((run.get("head_repository") or {}).get("full_name", ""), run.get("head_branch") or "")
 
 
 def is_superseded(run: dict[str, Any], branch_runs: list[dict[str, Any]]) -> bool:
@@ -53,6 +54,8 @@ def run_refusal(run: dict[str, Any], now: datetime) -> str:
         return f"it already ran {run['run_attempt']} times"
     if now - datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) > MAX_AGE:
         return "it is too old"
+    if not run.get("head_branch"):
+        return "it has no head branch"
     return ""
 
 
@@ -112,7 +115,7 @@ def main() -> int:
     for workflow in WORKFLOWS:
         runs = gh_api(f"repos/{args.repo}/actions/workflows/{workflow}/runs?status=failure&per_page=20")
         for run in runs["workflow_runs"]:
-            label = f"{workflow} run {run['id']} attempt {run['run_attempt']} ({run['head_branch']})"
+            label = f"{workflow} run {run['id']} attempt {run['run_attempt']} ({run.get('head_branch')})"
             try:
                 reason = refusal(args.repo, workflow, run, now)
                 if reason:

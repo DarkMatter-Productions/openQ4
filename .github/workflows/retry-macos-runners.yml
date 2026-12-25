@@ -1,8 +1,8 @@
 name: Retry macOS Runners
 
-# GitHub often fails to supply an arm64 macOS runner and cancels the job after
-# 15 minutes or more, which fails the run without testing anything. This reruns
-# only those jobs; tools/ci/retry_unacquired_macos.py holds the rules.
+# GitHub often fails to supply a macOS runner (ARM64 or Intel) and cancels the
+# job after 15 minutes or more, which fails the run without testing anything.
+# This reruns only those jobs; tools/ci/retry_unacquired_macos.py holds the rules.
 #
 # The schedule finds runs whose retry also got no runner, in case a rerun made
 # with GITHUB_TOKEN does not trigger workflow_run again.
