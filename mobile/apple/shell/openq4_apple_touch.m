@@ -491,7 +491,7 @@ void OpenQ4_Apple_OnMapLoaded(void) {
 	}
 }
 
-- (void)finishTouches:(NSSet<UITouch *> *)touches {
+- (void)finishTouches:(NSSet<UITouch *> *)touches allowTap:(BOOL)allowTap {
 	for (UITouch *touch in touches) {
 		if (touch == self.moveTouch) {
 			self.moveTouch = nil;
@@ -503,17 +503,19 @@ void OpenQ4_Apple_OnMapLoaded(void) {
 			g_moveFinger = false;
 			pthread_mutex_unlock(&g_touchLock);
 		} else if (touch == self.lookTouch) {
-			const CGPoint pt = [touch locationInView:self];
-			const NSTimeInterval elapsed = touch.timestamp - self.lookStartTime;
-			if (!self.lookDragged && elapsed < 0.28) {
-				// Short stationary tap interacts with in-world GUIs via Sys_SetTouchScreenTap.
-				float ndcX = 0.0f;
-				float ndcY = 0.0f;
-				OpenQ4_Apple_CoreTapNDC(
-					(float)pt.x, (float)pt.y,
-					(float)self.bounds.size.width, (float)self.bounds.size.height,
-					&ndcX, &ndcY);
-				OpenQ4_Apple_SetTouchScreenTap(ndcX, ndcY);
+			if (allowTap) {
+				const CGPoint pt = [touch locationInView:self];
+				const NSTimeInterval elapsed = touch.timestamp - self.lookStartTime;
+				if (!self.lookDragged && elapsed < 0.28) {
+					// Short stationary tap interacts with in-world GUIs via Sys_SetTouchScreenTap.
+					float ndcX = 0.0f;
+					float ndcY = 0.0f;
+					OpenQ4_Apple_CoreTapNDC(
+						(float)pt.x, (float)pt.y,
+						(float)self.bounds.size.width, (float)self.bounds.size.height,
+						&ndcX, &ndcY);
+					OpenQ4_Apple_SetTouchScreenTap(ndcX, ndcY);
+				}
 			}
 			self.lookTouch = nil;
 			self.lookDragged = NO;
@@ -526,12 +528,12 @@ void OpenQ4_Apple_OnMapLoaded(void) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 	(void)event;
-	[self finishTouches:touches];
+	[self finishTouches:touches allowTap:YES];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 	(void)event;
-	[self finishTouches:touches];
+	[self finishTouches:touches allowTap:NO];
 }
 
 @end

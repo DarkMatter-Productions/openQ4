@@ -439,6 +439,29 @@ def check_workflow() -> None:
     assert safe_extra in script and '"${EXTRA_ARGS[@]}"' not in script.replace(safe_extra, ""), (
         "the Apple build step must expand EXTRA_ARGS in the bash 3.2-safe form"
     )
+    assert "trap cleanup_signing EXIT" in script, "apple-mobile-build.yml must clean up temporary signing keychain/profile on exit"
+    assert "openq4-${VER}-${LANE}${SIGNED_SUFFIX}.ipa" in script, "apple-mobile-build.yml must emit lowercase release-safe openq4- IPA names"
+
+    # IOS-06 release integration: opt-in sideload IPA wiring in manual-release.yml + .ipa support in release verifiers.
+    manual_release = read(".github/workflows/manual-release.yml")
+    for token in (
+        "include_apple_mobile_sideload:",
+        "uses: ./.github/workflows/apple-mobile-build.yml",
+        "release_artifact_prefix: openq4-release-${{ needs.metadata.outputs.version_tag }}-apple-mobile",
+        '"${artifact_dir}/openq4-${tag}-"*.ipa',
+        "Apple Mobile (iOS / iPadOS / visionOS) Sideload",
+        "non-commercial sideloading only",
+    ):
+        assert token in manual_release, f"manual-release.yml missing IOS-06 sideload integration token: {token}"
+    assert '(".zip", ".apk", ".ipa", ".pk4")' in read("tools/build/verify_release_asset_set.py"), (
+        "verify_release_asset_set.py must zip-verify .ipa release assets"
+    )
+    assert '(".zip", ".apk", ".ipa")' in read("tools/build/content_pack_release.py"), (
+        "content_pack_release.py must inspect .ipa release assets in verify-identity"
+    )
+    assert "-Dprebuilt_content_packs=${PREBUILT_CONTENT_PACKS}" in read("tools/build/build_apple_mobile.sh"), (
+        "build_apple_mobile.sh must forward prebuilt content packs to Meson"
+    )
 
 
 def main() -> int:
@@ -449,7 +472,7 @@ def main() -> int:
     check_static_vulkan_loader()
     check_tablet_declaration()
     check_workflow()
-    print("apple_mobile_build_contract: PASS (4 SDL3 patches, 4 cross lanes, deps script, Meson wiring, build driver, CI workflow)")
+    print("apple_mobile_build_contract: PASS (4 SDL3 patches, 4 cross lanes, deps script, Meson wiring, build driver, CI & release workflows)")
     return 0
 
 

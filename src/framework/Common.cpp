@@ -85,7 +85,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <SDL3/SDL_locale.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_cpuinfo.h>
-#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE && !TARGET_OS_VISION )
 #include <SDL3/SDL_system.h>	// SDL_IsTablet
 #endif
 // The refresh of the display the game window is on, 0 when unknown (sdl3_backend.cpp).

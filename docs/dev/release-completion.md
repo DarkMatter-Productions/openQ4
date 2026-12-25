@@ -16,6 +16,45 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Apple mobile non-hardware completion (IOS-02..IOS-06), 25 December 2026
+
+- **Compile, touch, exit-blackbox, and mobile SYSTEM CHECK fixes (IOS-02, IOS-03):**
+  Extended `<SDL3/SDL_system.h>` inclusion to iOS in `src/framework/Common.cpp` for `SDL_IsTablet()`,
+  guarded `INFINITY` across `<UIKit/UIKit.h>` in `src/sys/macos/macos_misc.mm`, added explicit
+  `<TargetConditionals.h>` includes to `src/framework/FileSystem.cpp` and `src/sys/posix/posix_syscon.cpp`,
+  suppressed in-world GUI screen taps on `touchesCancelled:` (`allowTap:NO`) in
+  `mobile/apple/shell/openq4_apple_touch.m`, added the async-signal-safe weak `OpenQ4_Apple_AnnounceExit`
+  blackbox exit hook in `posix_main.cpp`/`posix_signal.cpp`/`openq4_apple_shell.mm` (patch 0013), and added
+  12-language mobile SYSTEM CHECK wording (`#str_235004`–`#str_235006` in `*_mobile.lang`, selected in
+  `Session_presetcheck.cpp` and validated against `retained_preset_check.py`).
+- **iOS & visionOS App Icon asset catalogs (IOS-03, IOS-04):**
+  Generated 1024×1024 opaque RGB `mobile/apple/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png` and
+  all three 1024×1024 visionOS `AppIcon.solidimagestack` layers (`Back` opaque RGB, `Middle` Strogg-green
+  glow RGBA, `Front` emblem RGBA) resolving the missing-layer `actool` build blocker, strictly enforced by
+  `tools/tests/apple_visionos_contract.py`.
+- **Vulkan pass-trace draw counters (`0019-B`) and opt-in render-pass trimming (`0019-D`) (IOS-02):**
+  Wired `VK_Exec_PassTraceNoteDraw`/`Clear` across all 60 Vulkan dynamic-rendering draw sites and
+  `emptyPasses` reporting in `VK_Exec_PassTraceEndFrame`; added pure state machine `VulkanRenderPassTrim.h`
+  (`openq4-vulkan-render-pass-trim`) behind `r_vkLazyRenderPass` (default `0` on desktop, `1` in
+  `openq4_profile_ios.cfg`), eliminating the empty frame-open swapchain clear pass and upgrading the first
+  real window pass from `LOAD` to `CLEAR`.
+- **IOS-05 qualification tooling & IOS-06 opt-in sideload release pipeline:**
+  Added manifest-bound `--init-template` and 4-class `--matrix-dir` validation to
+  `tools/apple/validate_ios_qualification_report.py`; wired opt-in non-commercial sideload IPA builds
+  (`include_apple_mobile_sideload`, default `false`), prebuilt content-pack reuse, optional CI manual
+  signing with ephemeral keychain cleanup, `--signed` IPA manifest stamping, and `.ipa` integrity +
+  `verify-identity` checks across `build_apple_mobile.sh`, `package_apple_ipa.py`, `verify_release_asset_set.py`,
+  `content_pack_release.py`, `.github/workflows/apple-mobile-build.yml`, and `.github/workflows/manual-release.yml`.
+- **Verification (Windows x64 MSVC + WSL2 Ubuntu Linux; no physical Apple hardware claimed):**
+  17/17 Apple/mobile/Vulkan Meson tests pass in `builddir`; live Windows x64 dynamic & static Vulkan
+  (`builddir-ios-static-vk`, 0 dynamic `renderer-*.dll`) runs on `game/airdefense2` pass with 0 Vulkan
+  validation errors, `rendererVulkanRenderTargetsSelfTest` pass, live `r_stereoExternalPanel 1 -> 0`, and
+  99.70% frozen-frame parity (`r_vkLazyRenderPass 0` vs `1`: 33 → 32 passes, empty passes 4 → 3, color/depth
+  loads 27/8 → 26/7); WSL2 Linux verifies 8/8 native tests under GCC + ASan/UBSan and Clang++
+  `-Wall -Wextra -Werror`, real Linux `OSListingCache.h` `readdir`+`stat` timing (`1129.91 ms` → `6.02 ms`,
+  187.8× speedup over 4,000 probes), and real Linux glibc `posix_signal.cpp` fatal-signal backtrace +
+  `SA_ONSTACK` (3/3 cases: `SIGSEGV`, `SIGABRT`, stack overflow).
+
 ## 4K Vulkan frame pacing, 25 December 2026
 
 - A hidden 3840×2160 window initially created the right swapchain, then

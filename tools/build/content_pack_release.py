@@ -311,10 +311,10 @@ def read_archive(path: Path, wanted=None, rootless: bool = False) -> dict[str, M
                     members[relative] = Member(relative, digest, size)
         return members
     name = path.name.lower()
-    if name.endswith((".zip", ".apk")):
+    if name.endswith((".zip", ".apk", ".ipa")):
         with zipfile.ZipFile(path) as archive:
             infos = [info for info in archive.infolist() if not info.is_dir()]
-            prefix = "" if rootless or name.endswith(".apk") else _strip_root([info.filename for info in infos])
+            prefix = "" if rootless or name.endswith((".apk", ".ipa")) else _strip_root([info.filename for info in infos])
             for info in infos:
                 relative = info.filename[len(prefix):]
                 if wanted is None or wanted(relative):
@@ -333,7 +333,7 @@ def read_archive(path: Path, wanted=None, rootless: bool = False) -> dict[str, M
                     digest, size = _hash_stream(stream)
                     members[relative] = Member(relative, digest, size)
         return members
-    raise RuntimeError(f"cannot read {path}: expected a zip, APK, tar archive or directory")
+    raise RuntimeError(f"cannot read {path}: expected a zip, APK, IPA, tar archive or directory")
 
 
 def pack_member_paths(members: Iterable[str], name: str) -> list[str]:
@@ -424,7 +424,7 @@ def command_verify_identity(args: argparse.Namespace) -> int:
         return any(relative == name or relative.endswith("/" + name) for name in wanted_names)
 
     def is_update_archive(path: Path) -> bool:
-        return UPDATE_ARCHIVE_MARKER in path.name and not path.name.endswith(".apk")
+        return UPDATE_ARCHIVE_MARKER in path.name and not path.name.endswith((".apk", ".ipa"))
 
     # Each archive is read and its packs hashed on its own thread (the codecs and
     # hashlib release the GIL); the comparisons below keep the argument order.

@@ -806,6 +806,7 @@ static bool VK_Post_DrawFullscreen( VkPipeline pipeline, const VkDescriptorSet *
 	const uint32_t dynamicOffset = (uint32_t)uniformOffset;
 	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 			6, 1, &uniformSet, 1, &dynamicOffset );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 	return true;
 }
@@ -1468,6 +1469,7 @@ static void VK_Post_BindAndDraw( VkCommandBuffer cmd, VkPipeline pipeline,
 		vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 				7, 1, &auxSet, 0, NULL );
 	}
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 }
 
@@ -2651,6 +2653,7 @@ static bool VK_Post_RenderMotionVectors( const viewDef_t *viewDef, const vkPostM
 				push.params[ 1 ] = push.params[ 2 ] = push.params[ 3 ] = 0.0f;
 				vkCmdPushConstants( cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 						0, sizeof( push ), &push );
+				VK_Exec_PassTraceNoteDraw();
 				vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( tri->numIndexes ), 1, 0, 0, 0 );
 				drew = true;
 				continue;
@@ -2683,6 +2686,7 @@ static bool VK_Post_RenderMotionVectors( const viewDef_t *viewDef, const vkPostM
 			}
 			vkCmdPushConstants( cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 					0, sizeof( push ), &push );
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( tri->numIndexes ), 1, 0, 0, 0 );
 			if ( temporal ) { ++vkTemporalMotionDrawn; }
 			drew = true;
@@ -3874,6 +3878,7 @@ static bool VK_Post_TestToneMapping( viewDef_t &view ) {
 				rect.rect.extent.width = 4;
 				rect.rect.extent.height = 8;
 				rect.layerCount = 1;
+				VK_Exec_PassTraceNoteClear();
 				vkCmdClearAttachments( VK_Exec_ActiveCmd(), 1, &clear, 1, &rect );
 				passed = VK_Post_DrawBloom( &view, &target, linearScene );
 			}
@@ -5057,6 +5062,7 @@ static bool VK_Post_VolumetricDrawLight( const viewLight_t *vLight, const volume
 			const uint32_t dynamicOffsets[ 2 ] = { (uint32_t)uniformOffset, (uint32_t)shadowOffset };
 			vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 6, 2, sets, 2, dynamicOffsets );
 		}
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDraw( cmd, 3, 1, 0, 0 );
 		drewAny = true;
 		if ( fog != NULL ) {

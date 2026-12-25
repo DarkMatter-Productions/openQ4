@@ -51,6 +51,10 @@ If you have questions concerning this license or the applicable additional terms
 #include <unordered_map>
 #include <vector>
 
+#if defined( __APPLE__ )
+	#include <TargetConditionals.h>
+#endif
+
 #if defined( USE_SDL3 )
 	#include <SDL3/SDL_filesystem.h>
 	#include <SDL3/SDL_error.h>

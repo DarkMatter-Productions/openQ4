@@ -207,6 +207,8 @@ int VK_Exec_ActiveFramebufferWidth( void );
 int VK_Exec_ActiveFramebufferHeight( void );
 bool VK_Exec_ActiveTargetHasStencil( void );
 bool VK_Exec_SharedInteractionTargetReady( void );
+void VK_Exec_PassTraceNoteDraw( void );
+void VK_Exec_PassTraceNoteClear( void );
 void VK_FixupClipSpaceZ( float dst[ 16 ], const float src[ 16 ] );
 bool VK_LightGrid_SurfaceRequestsBakedDiffuse( const viewDef_t *viewDef, const drawSurf_t *surf );
 
@@ -1758,6 +1760,7 @@ static void VK_ClassicInteraction_ClearStencil(
 	memset( &clearRect, 0, sizeof( clearRect ) );
 	clearRect.rect = lightPlan.clearRect;
 	clearRect.layerCount = 1;
+	VK_Exec_PassTraceNoteClear();
 	vkCmdClearAttachments( prepared.cmd, 1, &clearAttachment, 1, &clearRect );
 }
 
@@ -1831,6 +1834,7 @@ static void VK_ClassicInteraction_DrawReceiverRange(
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof( plan.push ), &plan.push );
 		VK_Device_CountDrawIndexed( (int)( primitive.indexCount ), (int)( primitive.vertexCount ) );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( prepared.cmd,
 			static_cast<uint32_t>( primitive.indexCount ), 1, 0, 0, 0 );
 		prepared.submittedDraws++;
@@ -1895,6 +1899,7 @@ static void VK_ClassicInteraction_DrawShadowRange(
 			VK_Exec_CmdSetStencilOp( cmd, backSidedFace, VK_STENCIL_OP_KEEP,
 				VK_STENCIL_OP_INCREMENT_AND_WRAP,
 				VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_COMPARE_OP_ALWAYS );
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( cmd,
 				static_cast<uint32_t>( caster.selectedIndexCount ), 1, 0, 0, 0 );
 			prepared.submittedPreloadVolumeDraws++;
@@ -1909,6 +1914,7 @@ static void VK_ClassicInteraction_DrawShadowRange(
 		VK_Exec_CmdSetStencilOp( cmd, backSidedFace, VK_STENCIL_OP_KEEP,
 			VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_STENCIL_OP_KEEP,
 			VK_COMPARE_OP_ALWAYS );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( cmd,
 			static_cast<uint32_t>( caster.selectedIndexCount ), 1, 0, 0, 0 );
 		prepared.submittedShadowCasters++;
@@ -3180,6 +3186,7 @@ static void VK_PBR_SubmitPrepared( VkCommandBuffer cmd, const vkPBRPreparedDraw_
 	vkCmdSetDepthWriteEnable( cmd, VK_FALSE );
 	vkCmdSetStencilTestEnable( cmd, VK_FALSE );
 	VK_Device_CountDrawIndexed( prepared.geo->numIndexes, prepared.geo->numVerts );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( prepared.geo->numIndexes ), 1, 0, 0, 0 );
 }
 
@@ -3899,6 +3906,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		vkCmdPushConstants( interPass.cmd, activeLayout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( geo->numIndexes ), 1, 0, 0, 0 );
 		interPass.imageSetsValid = false;
 		VK_Exec_InvalidateStateCacheDescriptors();
@@ -3916,6 +3924,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		vkCmdPushConstants( interPass.cmd, interPass.layout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( geo->numIndexes ), 1, 0, 0, 0 );
 		interPass.imageSetsValid = false;
 		VK_Exec_InvalidateStateCacheDescriptors();
@@ -3932,6 +3941,7 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 		vkCmdPushConstants( interPass.cmd, layout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( geo->numIndexes ), 1, 0, 0, 0 );
 	}
 	if ( geo != din->surf->geo && din->surf->geo->numIndexes > 0 ) {
@@ -4100,6 +4110,7 @@ static void VK_DrawCustomLightingStage( const shaderStage_t *surfaceStage,
 					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK, false, &customInter, arrayParameters ) ) { return; }
 		const srfTriangles_t *geo = customInter.surf->geo;
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( geo->numIndexes ), 1, 0, 0, 0 );
 		++interPass.drawCount;
 		// The stock descriptor prefix is incompatible with authored programs.
@@ -4443,6 +4454,7 @@ static void VK_Inter_StencilClear( const viewLight_t *vLight ) {
 	clearRect.rect.extent.width = (uint32_t)( x1 - x0 );
 	clearRect.rect.extent.height = (uint32_t)( y1 - y0 );
 	clearRect.layerCount = 1;
+	VK_Exec_PassTraceNoteClear();
 	vkCmdClearAttachments( interPass.cmd, 1, &clearAtt, 1, &clearRect );
 }
 
@@ -4741,6 +4753,7 @@ static bool VK_Inter_DrawPackedShadowSurface( const drawSurf_t *surf, bool drawC
 		if ( debugView ) {
 			// r_showShadows: the bound debug pipeline colors the volume once,
 			// as GL draws packed volumes through md5rshadow*.vp
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( interPass.cmd, drawCount, 1,
 					static_cast<uint32_t>( range.destIndexStart ), 0, 0 );
 			interPass.volumeDrawCount++;
@@ -4755,6 +4768,7 @@ static bool VK_Inter_DrawPackedShadowSurface( const drawSurf_t *surf, bool drawC
 					VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_COMPARE_OP_ALWAYS );
 			VK_Exec_CmdSetStencilOp( interPass.cmd, backSidedFace, VK_STENCIL_OP_KEEP,
 					VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_COMPARE_OP_ALWAYS );
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( interPass.cmd, drawCount, 1,
 					static_cast<uint32_t>( range.destIndexStart ), 0, 0 );
 			interPass.volumeDrawCount++;
@@ -4768,6 +4782,7 @@ static bool VK_Inter_DrawPackedShadowSurface( const drawSurf_t *surf, bool drawC
 				VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS );
 		VK_Exec_CmdSetStencilOp( interPass.cmd, backSidedFace, VK_STENCIL_OP_KEEP,
 				VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( interPass.cmd, drawCount, 1,
 				static_cast<uint32_t>( range.destIndexStart ), 0, 0 );
 		interPass.volumeDrawCount++;
@@ -5021,6 +5036,7 @@ static bool VK_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 				continue;
 			}
 #endif
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( numIndexes ), 1, 0, 0, 0 );
 			interPass.volumeDrawCount++;
 			backEnd.pc.c_shadowElements++;
@@ -5051,6 +5067,7 @@ static bool VK_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 					VK_STENCIL_OP_DECREMENT_AND_WRAP, VK_COMPARE_OP_ALWAYS );
 			VK_Exec_CmdSetStencilOp( cmd, surfBackFace, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_INCREMENT_AND_WRAP,
 					VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_COMPARE_OP_ALWAYS );
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( numIndexes ), 1, 0, 0, 0 );
 			interPass.volumeDrawCount++;
 			interPass.volumePreloadCount++;
@@ -5064,6 +5081,7 @@ static bool VK_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 				VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS );
 		VK_Exec_CmdSetStencilOp( cmd, surfBackFace, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_DECREMENT_AND_WRAP,
 				VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( cmd, VK_Device_DrawIndexCount( numIndexes ), 1, 0, 0, 0 );
 		interPass.volumeDrawCount++;
 		backEnd.pc.c_shadowElements++;
@@ -7537,6 +7555,7 @@ void VK_ClassicFogBlend_DrawOwnedView( const viewDef_t *viewDef ) {
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof( plan.push ), &plan.push );
 		VK_Device_CountDrawIndexed( (int)( plan.primitive->indexCount ), (int)( plan.primitive->vertexCount ) );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDrawIndexed( prepared.cmd,
 			static_cast<uint32_t>( plan.primitive->indexCount ),
 			1, 0, 0, 0 );
@@ -7689,6 +7708,7 @@ static void VK_T_BasicFog( const drawSurf_t *surf ) {
 	}
 
 	VK_Device_CountDrawIndexed( (int)( tri->numIndexes ), (int)( tri->numVerts ) );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( tri->numIndexes ), 1, 0, 0, 0 );
 	interPass.fogDrawCount++;
 }
@@ -7881,6 +7901,7 @@ static void VK_T_BlendLight( const drawSurf_t *surf ) {
 	}
 
 	VK_Device_CountDrawIndexed( (int)( tri->numIndexes ), (int)( tri->numVerts ) );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( tri->numIndexes ), 1, 0, 0, 0 );
 	interPass.blendDrawCount++;
 }

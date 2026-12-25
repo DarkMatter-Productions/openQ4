@@ -76,6 +76,9 @@ If you have questions concerning this license or the applicable additional terms
 // engine thread that takes the main-thread identity (Posix_AdoptMainThread)
 #define OPENQ4_POSIX_UIKIT_HOST 1
 #include <dispatch/dispatch.h>
+// Optional async-signal-safe blackbox exit announcement in mobile/apple/shell/.
+extern "C" __attribute__((weak)) void OpenQ4_Apple_AnnounceExit( int exitCode, const char *reason );
+static std::atomic<bool> appleExitAnnounced{ false };
 #endif
 
 #ifndef PATH_MAX
@@ -182,6 +185,11 @@ void Posix_Exit(int ret) {
 		// stack overflows, and the SDL console teardown below is
 		// main-thread-only; exit immediately instead.
 		Sys_Printf( "Posix_Exit: called off the main thread; skipping shutdown teardown\n" );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+		if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+			OpenQ4_Apple_AnnounceExit( set_exit ? set_exit : ret, "Posix_Exit (off-main-thread)" );
+		}
+#endif
 		_exit( set_exit ? set_exit : ret );
 	}
 	if ( tty_enabled ) {
@@ -217,6 +225,11 @@ void Posix_Exit(int ret) {
 	// destructors while UIKit and its display link keep calling in from the
 	// process main thread.
 	fflush( NULL );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+	if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+		OpenQ4_Apple_AnnounceExit( set_exit ? set_exit : ret, "Posix_Exit" );
+	}
+#endif
 	_exit( set_exit ? set_exit : ret );
 #else
 	// in case of signal, handler tries a common->Quit
@@ -2258,6 +2271,11 @@ void Sys_Error(const char *error, ...) {
 
 	Sys_SetFatalError( text );
 	Posix_AppendFatalBreadcrumb( text );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+	if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+		OpenQ4_Apple_AnnounceExit( EXIT_FAILURE, text );
+	}
+#endif
 #if defined( __ANDROID__ )
 	// whatever was mid-line when this happened is the context for the error,
 	// so get it out before the error itself rather than after

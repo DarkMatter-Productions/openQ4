@@ -86,6 +86,8 @@ bool				VK_GuiExecutor_FrameIsOpen( void );
 bool				VK_GuiExecutor_BeginFrame( void );
 bool				VK_GuiExecutor_EndFrameAndPresent( void );
 bool				VK_Exec_MainRenderingScopeOpen( void );
+void				VK_Exec_PassTraceNoteDraw( void );
+void				VK_Exec_PassTraceNoteClear( void );
 bool				VK_Exec_ActiveTargetHasDepth( void );
 bool				VK_Exec_ActiveTargetHasStencil( void );
 bool				VK_Exec_ActiveTargetMultisampled( void );

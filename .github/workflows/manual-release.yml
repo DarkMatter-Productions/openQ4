@@ -59,6 +59,11 @@ on:
         required: false
         default: false
         type: boolean
+      include_apple_mobile_sideload:
+        description: Include non-commercial Apple mobile (iOS / iPadOS / visionOS) sideload IPAs (requires IOS-05 qualification sign-off; default false)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: openq4-manual-releases
@@ -94,6 +99,8 @@ jobs:
       macos_signed_release_enabled: ${{ steps.release_matrix.outputs.macos_signed_release_enabled }}
       macos_support_tier: ${{ steps.release_matrix.outputs.macos_support_tier }}
       macos_release_reason: ${{ steps.release_matrix.outputs.macos_release_reason }}
+      apple_mobile_ios_signed: ${{ steps.release_matrix.outputs.apple_mobile_ios_signed }}
+      apple_mobile_visionos_signed: ${{ steps.release_matrix.outputs.apple_mobile_visionos_signed }}
 
     steps:
       - name: Checkout
@@ -332,6 +339,12 @@ jobs:
           MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
           MACOS_NOTARY_APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
+          APPLE_MOBILE_SIGNING_CERTIFICATE_BASE64: ${{ secrets.APPLE_MOBILE_SIGNING_CERTIFICATE_BASE64 }}
+          APPLE_MOBILE_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_MOBILE_SIGNING_CERTIFICATE_PASSWORD }}
+          APPLE_MOBILE_SIGNING_IDENTITY: ${{ secrets.APPLE_MOBILE_SIGNING_IDENTITY }}
+          APPLE_MOBILE_TEAM_ID: ${{ secrets.APPLE_MOBILE_TEAM_ID }}
+          APPLE_MOBILE_IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_MOBILE_IOS_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_MOBILE_VISIONOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_MOBILE_VISIONOS_PROVISIONING_PROFILE_BASE64 }}
           OPENQ4_LINUX_ARM64_SUPPORT_TIER: ${{ inputs.linux_arm64_support_tier }}
           OPENQ4_LINUX_ARM64_EVIDENCE_SHA: ${{ steps.arm64_evidence.outputs.evidence_sha }}
           OPENQ4_ARM64_EVIDENCE_CANDIDATE: ${{ inputs.generate_linux_arm64_evidence_candidate }}
@@ -616,11 +629,29 @@ jobs:
                   f"at immutable evidence commit {linux_arm64_evidence_sha}."
               )
 
+          apple_mobile_common_signing = all(
+              os.environ.get(name)
+              for name in (
+                  "APPLE_MOBILE_SIGNING_CERTIFICATE_BASE64",
+                  "APPLE_MOBILE_SIGNING_CERTIFICATE_PASSWORD",
+                  "APPLE_MOBILE_SIGNING_IDENTITY",
+                  "APPLE_MOBILE_TEAM_ID",
+              )
+          )
+          apple_mobile_ios_signed = apple_mobile_common_signing and bool(
+              os.environ.get("APPLE_MOBILE_IOS_PROVISIONING_PROFILE_BASE64")
+          )
+          apple_mobile_visionos_signed = apple_mobile_common_signing and bool(
+              os.environ.get("APPLE_MOBILE_VISIONOS_PROVISIONING_PROFILE_BASE64")
+          )
+
           print(f"linux_arm64_support_tier={linux_arm64_support_tier}")
           print(f"linux_arm64_release_reason={linux_arm64_release_reason}")
           print("macos_signed_release_enabled=" + ("true" if macos_signed_release_enabled else "false"))
           print(f"macos_support_tier={macos_support_tier}")
           print(f"macos_release_reason={macos_release_reason}")
+          print("apple_mobile_ios_signed=" + ("true" if apple_mobile_ios_signed else "false"))
+          print("apple_mobile_visionos_signed=" + ("true" if apple_mobile_visionos_signed else "false"))
           print("release_matrix=" + json.dumps({"include": matrix}, separators=(",", ":")))
           PY
 
@@ -2271,10 +2302,25 @@ jobs:
       content_packs_artifact: openq4-content-packs-${{ needs.metadata.outputs.version_tag }}
     secrets: inherit
 
+  apple_mobile:
+    name: Apple Mobile Sideload IPAs
+    needs: [metadata, content_packs]
+    if: inputs.generate_linux_arm64_evidence_candidate == false && inputs.include_apple_mobile_sideload == true
+    uses: ./.github/workflows/apple-mobile-build.yml
+    with:
+      version: ${{ needs.metadata.outputs.version_tag }}
+      build_number: ${{ github.run_number }}
+      package_unsigned_ipa: true
+      device_lanes_only: true
+      version_track: stable
+      content_packs_artifact: openq4-content-packs-${{ needs.metadata.outputs.version_tag }}
+      release_artifact_prefix: openq4-release-${{ needs.metadata.outputs.version_tag }}-apple-mobile
+    secrets: inherit
+
   release:
     name: Publish Release
-    needs: [metadata, content_packs, builds, android]
-    if: ${{ needs.builds.result == 'success' && inputs.generate_linux_arm64_evidence_candidate == false && needs.android.result == 'success' && needs.content_packs.result == 'success' }}
+    needs: [metadata, content_packs, builds, android, apple_mobile]
+    if: ${{ needs.builds.result == 'success' && inputs.generate_linux_arm64_evidence_candidate == false && needs.android.result == 'success' && needs.content_packs.result == 'success' && (needs.apple_mobile.result == 'success' || (inputs.include_apple_mobile_sideload == false && needs.apple_mobile.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -2406,6 +2452,24 @@ jobs:
               "openq4-${{ needs.metadata.outputs.version_tag }}-macos-arm64-metal-unsigned-symbols.tar.xz"
             )
           fi
+          if [ "${{ inputs.include_apple_mobile_sideload }}" = "true" ]; then
+            ios_suffix="-unsigned"
+            if [ "${{ needs.metadata.outputs.apple_mobile_ios_signed }}" = "true" ]; then
+              ios_suffix=""
+            fi
+            visionos_suffix="-unsigned"
+            if [ "${{ needs.metadata.outputs.apple_mobile_visionos_signed }}" = "true" ]; then
+              visionos_suffix=""
+            fi
+            expected+=(
+              "openq4-${{ needs.metadata.outputs.version_tag }}-iphoneos-arm64${ios_suffix}.ipa"
+              "openq4-${{ needs.metadata.outputs.version_tag }}-iphoneos-arm64${ios_suffix}.ipa.sha256"
+              "openq4-${{ needs.metadata.outputs.version_tag }}-iphoneos-arm64${ios_suffix}.manifest.json"
+              "openq4-${{ needs.metadata.outputs.version_tag }}-xros-arm64${visionos_suffix}.ipa"
+              "openq4-${{ needs.metadata.outputs.version_tag }}-xros-arm64${visionos_suffix}.ipa.sha256"
+              "openq4-${{ needs.metadata.outputs.version_tag }}-xros-arm64${visionos_suffix}.manifest.json"
+            )
+          fi
 
           asset_manifest="${RUNNER_TEMP}/openq4-release-assets.txt"
           expected_args=()
@@ -2435,7 +2499,8 @@ jobs:
           identity_args=(verify-identity --manifest "${manifest}" --report "${RUNNER_TEMP}/content-pack-identity.json")
           shopt -s nullglob
           for archive in "${artifact_dir}/openq4-${tag}-"*.zip "${artifact_dir}/openq4-${tag}-"*.tar.xz \
-              "${artifact_dir}/openq4-${tag}-"*.tar.gz "${artifact_dir}/openq4-${tag}-"*.apk; do
+              "${artifact_dir}/openq4-${tag}-"*.tar.gz "${artifact_dir}/openq4-${tag}-"*.apk \
+              "${artifact_dir}/openq4-${tag}-"*.ipa; do
             case "$(basename "${archive}")" in
               *symbols*|*dependency-sources*) continue ;;
             esac
@@ -2646,6 +2711,12 @@ jobs:
           printf '\n## Windows ARM64 Support\n\n%s\n' \
             "Windows ARM64 packages are experimental. They are built natively for Arm64 and automated tests start the dedicated server, but nothing has started the game client automatically yet, and no real-hardware report has confirmed that the packages run. If the renderer does not start, launch with +set r_renderApi vulkan, and please report the result with the Windows ARM64 issue template." \
             >> "${RUNNER_TEMP}/release-changelog.md"
+
+          if [ "${{ inputs.include_apple_mobile_sideload }}" = "true" ]; then
+            printf '\n## Apple Mobile (iOS / iPadOS / visionOS) Sideload\n\n%s\n' \
+              "Apple mobile IPAs are provided for free, non-commercial sideloading only (SideStore, AltStore, or Xcode — never distributed via the Apple App Store under the Quake 4 SDK EULA). Retail Quake 4 data files are never bundled; supply your own q4base/*.pk4 files via the Files app after installing." \
+              >> "${RUNNER_TEMP}/release-changelog.md"
+          fi
 
       - name: Report release rehearsal
         if: inputs.rehearsal == true

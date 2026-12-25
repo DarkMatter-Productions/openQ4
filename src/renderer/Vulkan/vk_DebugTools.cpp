@@ -602,6 +602,7 @@ static void VK_Debug_Draw( const idList<vkDebugVert_t> &verts, int topologyFlags
 	}
 	vkCmdPushConstants( cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof( push ), &push );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( cmd, (uint32_t)verts.Num(), 1, 0, 0 );
 	vkDbg.drew = true;
 }
@@ -1027,6 +1028,7 @@ void VK_DebugGL_Clear( GLbitfield mask ) {
 		rect.rect.extent.width = (uint32_t)vkDbg.fbWidth;
 		rect.rect.extent.height = (uint32_t)vkDbg.fbHeight;
 	}
+	VK_Exec_PassTraceNoteClear();
 	vkCmdClearAttachments( vkDbg.cmd, count, attachments, 1, &rect );
 	vkDbg.drew = true;
 }

@@ -3383,14 +3383,18 @@ LANGUAGES = ("english", "french", "german", "italian", "polish", "russian", "spa
 
 @lru_cache(maxsize=1)
 def _openq4_tables() -> dict:
-    """Every shipped openQ4 string table, parsed once per process."""
+    """Every shipped openQ4 string table (including mobile overrides), parsed once per process."""
     tables = {}
     for language in LANGUAGES:
         entries = {}
-        for line in (STRINGS / f"{language}_openq4.lang").read_text(encoding="utf-8").splitlines():
-            match = re.match(r'\s*"(#str_\d+)"\s+"(.*)"\s*$', line)
-            if match:
-                entries[match.group(1)] = match.group(2)
+        for suffix in ("openq4", "mobile"):
+            path = STRINGS / f"{language}_{suffix}.lang"
+            if not path.is_file():
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                match = re.match(r'\s*"(#str_\d+)"\s+"(.*)"\s*$', line)
+                if match:
+                    entries[match.group(1)] = match.group(2)
         tables[language] = entries
     return tables
 

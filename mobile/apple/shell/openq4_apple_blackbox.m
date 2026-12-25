@@ -102,6 +102,65 @@ void OpenQ4_Apple_BlackBoxLog(const char *fmt, ...) {
 	pthread_mutex_unlock(&g_blackboxMutex);
 }
 
+static void OpenQ4_BlackBoxAppendRawText(char *dst, size_t dstSize, size_t *used, const char *src) {
+	if (dst == NULL || dstSize == 0 || used == NULL || src == NULL) {
+		return;
+	}
+	while (*src != '\0' && *used + 1 < dstSize) {
+		char ch = *src++;
+		if (ch == '\r' || ch == '\n') {
+			ch = ' ';
+		}
+		dst[(*used)++] = ch;
+	}
+	dst[*used] = '\0';
+}
+
+static void OpenQ4_BlackBoxAppendRawInt(char *dst, size_t dstSize, size_t *used, int value) {
+	char digits[16];
+	int pos = (int)sizeof(digits) - 1;
+	unsigned int mag;
+	digits[pos] = '\0';
+	if (value < 0) {
+		OpenQ4_BlackBoxAppendRawText(dst, dstSize, used, "-");
+		mag = (unsigned int)(-(value + 1)) + 1U;
+	} else {
+		mag = (unsigned int)value;
+	}
+	do {
+		digits[--pos] = (char)('0' + (mag % 10U));
+		mag /= 10U;
+	} while (mag > 0U && pos > 0);
+	OpenQ4_BlackBoxAppendRawText(dst, dstSize, used, digits + pos);
+}
+
+void OpenQ4_Apple_BlackBoxLogExitRaw(int exitCode, const char *reason) {
+	if (g_blackboxPath[0] == '\0') {
+		return;
+	}
+	char line[640];
+	size_t used = 0;
+	line[0] = '\0';
+	OpenQ4_BlackBoxAppendRawText(line, sizeof(line), &used, "[exit] code=");
+	OpenQ4_BlackBoxAppendRawInt(line, sizeof(line), &used, exitCode);
+	OpenQ4_BlackBoxAppendRawText(line, sizeof(line), &used, " reason=");
+	OpenQ4_BlackBoxAppendRawText(line, sizeof(line), &used, (reason != NULL && reason[0] != '\0') ? reason : "unknown");
+	if (used + 1 < sizeof(line)) {
+		line[used++] = '\n';
+		line[used] = '\0';
+	} else if (sizeof(line) >= 2) {
+		line[sizeof(line) - 2] = '\n';
+		line[sizeof(line) - 1] = '\0';
+		used = sizeof(line) - 1;
+	}
+
+	const int fd = open(g_blackboxPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd >= 0) {
+		(void)write(fd, line, used);
+		close(fd);
+	}
+}
+
 const char *OpenQ4_Apple_BlackBoxPath(void) {
 	return g_blackboxPath;
 }

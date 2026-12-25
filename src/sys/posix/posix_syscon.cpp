@@ -23,6 +23,10 @@ This file is part of the Doom 3 GPL Source Code. See docs/legal for details.
 #include <pthread.h>
 #include <atomic>
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#endif
+
 #if defined( USE_SDL3 )
 #include <SDL3/SDL.h>
 #include <cmath>

@@ -6,4 +6,7 @@
 	"#str_235001"	"openQ4 na iPhonie, iPadzie i Apple Vision Pro aktualizuje się przez SideStore, AltStore lub źródło instalacji, a nie z poziomu gry."
 	"#str_235002"	"Wymagane ponowne uruchomienie"
 	"#str_235003"	"Ta zmiana wymaga ponownego uruchomienia openQ4, czego nie da się wykonać automatycznie na tym urządzeniu. Wybierz mody w zakładce Mody w Ustawieniach; w przypadku innych zmian zamknij openQ4 i otwórz je ponownie."
+	"#str_235004"	"Ustawienia wydajności openQ4 zmieniły się od ostatniego sprawdzenia tego urządzenia. Użyć zalecanych ustawień przed grą?"
+	"#str_235005"	"openQ4 może dopasować ustawienia grafiki do tego urządzenia. Użyć zalecanych ustawień przed grą?"
+	"#str_235006"	"Twoje ustawienia są już zgodne z zaleceniem dla tego urządzenia."
 }

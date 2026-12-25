@@ -756,6 +756,7 @@ static bool VK_LightGrid_Draw( vkLightGridPassState_t &pass, const drawSurf_t *s
 	pass.setsBound = true;
 	vkCmdPushConstants( pass.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof( push ), &push );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDrawIndexed( pass.cmd, VK_Device_DrawIndexCount( surf->geo->numIndexes ), 1, 0, 0, 0 );
 	return true;
 }
@@ -1230,6 +1231,7 @@ static void VK_Scene_DrawOutlinePush( const vkSceneOverlayPass_t &pass, const dr
 	push.outlineParams[ 3 ] = distFade ? 1.0f : 0.0f;
 	vkCmdPushConstants( pass.cmd, VK_Exec_InteractionPipelineLayout(),
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDrawIndexed( pass.cmd, VK_Device_DrawIndexCount( surf->geo->numIndexes ), 1, 0, 0, 0 );
 }
 
@@ -1258,6 +1260,7 @@ static void VK_Scene_ClearOutlineStencil( const vkSceneOverlayPass_t &pass ) {
 	rect.rect.extent.width = (uint32_t)( x2 - x1 );
 	rect.rect.extent.height = (uint32_t)( y2 - y1 );
 	rect.layerCount = 1;
+	VK_Exec_PassTraceNoteClear();
 	vkCmdClearAttachments( pass.cmd, 1, &clear, 1, &rect );
 }
 
@@ -1579,6 +1582,7 @@ static bool VK_SceneEffects_DrawPlayerVisibility( const viewDef_t *viewDef, draw
 				vkSurfaceWinding_t winding( pass.cmd, surf );
 				vkCmdPushConstants( pass.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 						0, sizeof( float ) * 16, mvp );
+				VK_Exec_PassTraceNoteDraw();
 				vkCmdDrawIndexed( pass.cmd, VK_Device_DrawIndexCount( surf->geo->numIndexes ), 1, 0, 0, 0 );
 				submitted = true;
 			}

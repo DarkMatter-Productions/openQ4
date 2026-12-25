@@ -172,7 +172,7 @@ Checkpoints, acceptance and evidence: [roadmap/android.md](roadmap/android.md).
 
 ## iOS, iPadOS and visionOS
 
-In-tree Apple mobile engine/renderer/shell integration, SDL3 patches, shared external stereo panel seam, 12-language localization, unsigned CI workflow, IPA/bundle verification, player guides, and IOS-05 qualification tooling are landed with Windows x64 and Linux GCC contract/unit/Vulkan verification. Open: author consultation, macOS CI Xcode lane runs, physical iPhone/iPad/Vision Pro hardware reports, and signed sideload release packaging.
+In-tree Apple mobile engine/renderer/shell integration, SDL3 patches, app icon asset catalogs, opt-in Vulkan lazy render-pass trimming (`r_vkLazyRenderPass`), shared external stereo panel seam, 12-language localization, CI + opt-in sideload release pipeline (`include_apple_mobile_sideload`, default `false`), IPA/bundle/content-pack verification, player guides, and IOS-05 template/matrix qualification tooling are landed with Windows x64 (dynamic & static Vulkan) and Linux GCC/Clang (ASan/UBSan, glibc signal backtrace, `OSListingCache` timing) verification. Open: author consultation, macOS/Wayland runs, hosted `macos-15` Xcode lane runs, physical iPhone/iPad/Vision Pro hardware reports, and enabling signed sideload publication after IOS-05.
 
 - **IOS-01** Adopt the port. *P2, partial.*
 - **IOS-02** Shared engine fixes first. *P2, partial.*
