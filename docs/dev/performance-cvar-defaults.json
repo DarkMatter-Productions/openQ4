@@ -1,67 +1,8 @@
 {
  "schema": 1,
  "about": "Defaults of the cvars with a performance cost, read from the sources by tools/tests/performance_cvar_defaults.py (FPS-09). Do not edit by hand: --update accepts the tree's defaults and lists each changed one under `pending` until a release note names it; --release clears `pending`.",
- "released_through": "2026-11-21",
- "pending": [
-  {
-   "name": "com_levelLoadCacheSync",
-   "old": "1",
-   "new": "0"
-  },
-  {
-   "name": "com_levelLoadModernization",
-   "old": "0",
-   "new": "1"
-  },
-  {
-   "name": "com_levelLoadPreloadMaxEntries",
-   "old": "64",
-   "new": "512"
-  },
-  {
-   "name": "r_heatHazeDepthReject",
-   "old": "1",
-   "new": "-1"
-  },
-  {
-   "name": "r_renderApi",
-   "old": {
-    "expr": "OPENQ4_DEFAULT_RENDER_API",
-    "values": [
-     "best",
-     "gles"
-    ]
-   },
-   "new": {
-    "expr": "OPENQ4_DEFAULT_RENDER_API",
-    "values": [
-     "best",
-     "gles",
-     "vulkan"
-    ]
-   }
-  },
-  {
-   "name": "r_rendererModernClassicShapes",
-   "old": "15",
-   "new": "127"
-  },
-  {
-   "name": "r_screenshotFormat",
-   "old": "0",
-   "new": "1"
-  },
-  {
-   "name": "r_vkPortalSkyMask",
-   "old": "1",
-   "new": "-1"
-  },
-  {
-   "name": "r_vkSSAODeferredNormal",
-   "old": "0",
-   "new": "1"
-  }
- ],
+ "released_through": "2026-12-25",
+ "pending": [],
  "cvars": {
   "bse_cullPortalSky": "1",
   "bse_culledLoopServiceMaxMsec": "1000",

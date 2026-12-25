@@ -1,12 +1,16 @@
 # openQ4 release completion and evidence record
 
-**Release status, November 2026:** 0.15.0, the Multiplayer Edition, is the
-latest available release, replacing 0.14.1, which replaced 0.13.2. 0.14.0 (`v0.14.000`) was published and then withdrawn because
-it was broken. Entries below dated up to 11 November 2026 shipped in 0.14.1, and
-entries up to 21 November 2026 in 0.15.0; later entries are unreleased
-development work. Historical CI/publication success
-does not restore the withdrawn release. See
-[player release status](../user/release-status.md).
+**Released 25 December 2026.** [0.16.0, the Horde Edition](https://github.com/openQ4/openQ4/releases/tag/v0.16.0)
+replaces 0.15.0. The [release notes](releases/v0.16.0.md) and
+[upgrade guide](../user/release-status.md) cover the multiplayer fixes and
+protocol 2.43. The withdrawn 0.14.0 tag (`v0.14.000`) remains for historical reference.
+
+[All seven platform builds](https://github.com/openQ4/openQ4/actions/runs/51682941813)
+passed at `a7de59782`. The [publication run](https://github.com/openQ4/openQ4/actions/runs/51690237731)
+reused those packages after correcting the upgrade check for retired game
+libraries. Both x64 upgrade checks passed. The signed update manifest and
+31 release assets were published. The experimental Mac OpenGL 4.1 test
+still needs confirmation on Apple hardware.
 
 **0.15.0, the Multiplayer Edition:** a minor version, because network
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
