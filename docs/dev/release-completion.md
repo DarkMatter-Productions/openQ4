@@ -16,6 +16,21 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Vulkan geometry uploads for 0.16.0, 25 December 2026
+
+- Joining `mp/q4dm1` at 2560×1440 could skip a 768,000-byte HUD batch
+  while the weapon scopes loaded. The vertex buffer grew only after the
+  affected frame had finished. Vulkan now keeps earlier draws in place and
+  gives the new batch a temporary buffer until the frame fence signals.
+  Vertex and index storage still start at the same sizes and stay within
+  their respective 96 MiB and 48 MiB budgets per frame slot.
+- `tools/tests/renderer_vulkan_frame_rings.py` replays the original
+  16,773,632-byte offset and checks binding, rollback, flush failures,
+  allocation limits and retirement. On Windows x64, the staged client logged
+  the 768,000-byte upload on a temporary page before the slot grew to 32 MiB.
+  The replay fired six shots and exited with no ring overflow or Khronos
+  validation errors.
+
 ## Razor Squad identities across Trianfac and Air Assault, 25 December 2026
 
 - **Razor Squad matches across `m02_trianfac` and `m03_airassault`.** The

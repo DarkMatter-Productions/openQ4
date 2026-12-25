@@ -332,7 +332,9 @@ typedef struct vkRing_s {
 	VmaAllocation	allocation;
 	unsigned char *	mapped;
 	int				capacity;
-	int				cursor;
+	int				cursor;			// logical byte offset across this slot's pages
+	vkRing_s *		next;			// temporary geometry storage, retired with the slot
+	unsigned int	usage;
 	bool			overflowWarned;	// latched per frame so one oversized scene cannot emit a warning per failed surface allocation
 	bool			growRequested;	// high-water mark or overflow asked for a larger ring on the next retirement of this slot
 	// Frames in which the ring overflowed. Reported at the first and then at
@@ -1300,6 +1302,8 @@ static bool VK_Ring_Create( vkRing_t &ring, int capacity, VkBufferUsageFlags usa
 	}
 	ring.mapped = (unsigned char *)info.pMappedData;
 	ring.capacity = capacity;
+	ring.next = NULL;
+	ring.usage = usage;
 	ring.cursor = 0;
 	ring.growRequested = false;
 	if ( vkCtx.debugUtilsEnabled ) {
@@ -1323,9 +1327,65 @@ static const char *VK_Ring_Label( const vkRing_t &ring ) {
 	return ring.label != NULL ? ring.label : "geometry";
 }
 
+// Recorded draws and skinning descriptors still reference the original buffer.
+// Append mapped pages for host uploads until this slot retires. Logical offsets
+// keep memo entries and checkpoint rollback independent of the page layout.
+static vkRing_t *VK_Ring_UploadPage( vkRing_t &ring, size_t bytes, int alignment, size_t &offset ) {
+	const int limit = ( ring.usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) ? VK_VERTEX_RING_BYTES
+			: ( ring.usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT ) ? VK_INDEX_RING_BYTES : 0;
+	int base = ring.capacity;
+	vkRing_t *page = &ring;
+	while ( base < limit && bytes <= static_cast<size_t>( limit - base ) ) {
+		if ( page->next == NULL ) {
+			const int size = Min( limit - base, Max( base, static_cast<int>( bytes ) ) );
+			vkRing_t *extra = new vkRing_t();
+			if ( !VK_Ring_Create( *extra, size, ring.usage ) ) {
+				delete extra;
+				return NULL;
+			}
+			page->next = extra;
+			common->DPrintf( "Vulkan: added %d-byte frame %s page at %d for %zu-byte upload\n",
+				size, VK_Ring_Label( ring ), base, bytes );
+		}
+		page = page->next;
+		const size_t mask = static_cast<size_t>( alignment - 1 );
+		offset = ( static_cast<size_t>( Max( 0, ring.cursor - base ) ) + mask ) & ~mask;
+		if ( offset <= static_cast<size_t>( page->capacity ) && bytes <= page->capacity - offset ) {
+			ring.cursor = base + static_cast<int>( offset + bytes );
+			return page;
+		}
+		base += page->capacity;
+	}
+	return NULL;
+}
+
+static bool VK_Ring_ValidCursor( const vkRing_t &ring ) {
+	int remaining = ring.cursor;
+	for ( const vkRing_t *page = &ring; page != NULL; page = page->next ) {
+		if ( remaining <= page->capacity ) {
+			return remaining >= 0;
+		}
+		remaining -= page->capacity;
+	}
+	return false;
+}
+
+static VkResult VK_Ring_Flush( const vkRing_t &ring ) {
+	int remaining = ring.cursor;
+	for ( const vkRing_t *page = &ring; remaining > 0; page = page->next ) {
+		const int used = Min( remaining, page->capacity );
+		const VkResult result = vmaFlushAllocation( vkCtx.allocator, page->allocation, 0, used );
+		if ( result != VK_SUCCESS ) {
+			return result;
+		}
+		remaining -= used;
+	}
+	return VK_SUCCESS;
+}
+
 static int VK_Ring_Alloc( vkRing_t &ring, const void *data, size_t bytes, int alignment ) {
 	if ( data == NULL || ring.mapped == NULL || bytes == 0 || ring.capacity <= 0 ||
-			ring.cursor < 0 || ring.cursor > ring.capacity || alignment <= 0 ||
+			!VK_Ring_ValidCursor( ring ) || alignment <= 0 ||
 			( alignment & ( alignment - 1 ) ) != 0 ) {
 		if ( VK_Ring_CountOverflowFrame( ring ) ) {
 			common->Warning( "Vulkan: invalid frame %s ring allocation (%d frames so far)",
@@ -1339,29 +1399,32 @@ static int VK_Ring_Alloc( vkRing_t &ring, const void *data, size_t bytes, int al
 	const size_t offset = ( static_cast<size_t>( ring.cursor ) + alignmentMask ) & ~alignmentMask;
 	if ( offset > capacity || bytes > capacity - offset ) {
 		ring.growRequested = true;
-		if ( VK_Ring_CountOverflowFrame( ring ) ) {
-			common->Warning( "Vulkan: frame %s ring overflow (%zu + %zu > %zu; %d frames so far); the draw is skipped",
-				VK_Ring_Label( ring ), offset, bytes, capacity, ring.overflowFrames );
+		size_t localOffset;
+		vkRing_t *page = VK_Ring_UploadPage( ring, bytes, alignment, localOffset );
+		if ( page == NULL ) {
+			if ( VK_Ring_CountOverflowFrame( ring ) ) {
+				common->Warning( "Vulkan: frame %s ring overflow (%zu + %zu > %zu; %d frames so far); the draw is skipped",
+					VK_Ring_Label( ring ), offset, bytes, capacity, ring.overflowFrames );
+			}
+			return -1;
 		}
-		return -1;
+		memcpy( page->mapped + localOffset, data, bytes );
+	} else {
+		memcpy( ring.mapped + offset, data, bytes );
+		ring.cursor = static_cast<int>( offset + bytes );
 	}
-	memcpy( ring.mapped + offset, data, bytes );
 	if ( r_vkResourceProfile.GetBool() ) {
 		vkResourceProfile.ringBytes += bytes;
 		++vkResourceProfile.ringAllocations;
 	}
-	// Host writes are flushed once per ring in VK_GuiExecutor_SubmitFrame, before
-	// the queue submit that consumes them, rather than once per allocation.
-	ring.cursor = static_cast<int>( offset + bytes );
-	return static_cast<int>( offset );
+	return ring.cursor - static_cast<int>( bytes );
 }
 
-// Reserve device-written output without spending host bandwidth initializing
-// it. The same bounds and power-of-two alignment contract as VK_Ring_Alloc is
-// retained; the frame-slot fence protects the range until the next reuse.
+// Compute descriptors cover only the primary buffer. Reserve all skinning
+// ranges there before copying inputs or fall back to CPU skinning as a unit.
 static int VK_Ring_Reserve( vkRing_t &ring, size_t bytes, int alignment ) {
 	if ( ring.mapped == NULL || bytes == 0 || ring.capacity <= 0
-			|| ring.cursor < 0 || ring.cursor > ring.capacity || alignment <= 0
+			|| ring.cursor < 0 || alignment <= 0
 			|| ( alignment & ( alignment - 1 ) ) != 0 ) {
 		if ( VK_Ring_CountOverflowFrame( ring ) ) {
 			common->Warning( "Vulkan: invalid frame %s ring reservation (%d frames so far)",
@@ -1375,10 +1438,6 @@ static int VK_Ring_Reserve( vkRing_t &ring, size_t bytes, int alignment ) {
 	const size_t offset = ( static_cast<size_t>( ring.cursor ) + alignmentMask ) & ~alignmentMask;
 	if ( offset > capacity || bytes > capacity - offset ) {
 		ring.growRequested = true;
-		if ( VK_Ring_CountOverflowFrame( ring ) ) {
-			common->Warning( "Vulkan: frame %s ring reservation overflow (%zu + %zu > %zu; %d frames so far)",
-				VK_Ring_Label( ring ), offset, bytes, capacity, ring.overflowFrames );
-		}
 		return -1;
 	}
 	ring.cursor = static_cast<int>( offset + bytes );
@@ -2211,6 +2270,17 @@ bool VK_StaticGeo_InteractionIndexesWanted( void ) {
 		&& vkStaticGeo.tableReady && !vkStaticGeo.failed;
 }
 
+static ID_INLINE VkBuffer VK_Ring_Stream( const vkRing_t &ring, int offset, VkDeviceSize &bindOffset ) {
+	const vkRing_t *page = &ring;
+	while ( offset >= page->capacity ) {
+		offset -= page->capacity;
+		page = page->next;
+		assert( page != NULL );
+	}
+	bindOffset = static_cast<VkDeviceSize>( offset );
+	return page->buffer;
+}
+
 // The buffer and offset to bind for a vertex stream VK_Exec_UploadTriGeometry
 // reported: the resident buffer or this frame's ring.
 static ID_INLINE VkBuffer VK_Exec_VertexStream( const int slot, const int vertexOffset, VkDeviceSize &bindOffset ) {
@@ -2218,8 +2288,7 @@ static ID_INLINE VkBuffer VK_Exec_VertexStream( const int slot, const int vertex
 		bindOffset = static_cast<VkDeviceSize>( vertexOffset & ~VK_STATIC_GEO_FLAG );
 		return vkStaticGeo.buffer;
 	}
-	bindOffset = static_cast<VkDeviceSize>( vertexOffset );
-	return vkExec.vertexRings[ slot ].buffer;
+	return VK_Ring_Stream( vkExec.vertexRings[ slot ], vertexOffset, bindOffset );
 }
 
 // The same for an index list: the resident buffer or this frame's index ring.
@@ -2228,8 +2297,7 @@ static ID_INLINE VkBuffer VK_Exec_IndexStream( const int slot, const int indexOf
 		bindOffset = static_cast<VkDeviceSize>( indexOffset & ~VK_STATIC_GEO_FLAG );
 		return vkStaticGeo.buffer;
 	}
-	bindOffset = static_cast<VkDeviceSize>( indexOffset );
-	return vkExec.indexRings[ slot ].buffer;
+	return VK_Ring_Stream( vkExec.indexRings[ slot ], indexOffset, bindOffset );
 }
 
 static void VK_StaticGeo_PrintInfo( const bool reset ) {
@@ -5489,8 +5557,20 @@ static void VK_GpuSkinning_BindVertexRingDescriptor( int slot ) {
 	vkUpdateDescriptorSets( vkCtx.device, 4, writes, 0, NULL );
 }
 
+static void VK_Ring_ReleasePages( vkRing_t &ring ) {
+	while ( ring.next != NULL ) {
+		vkRing_t *page = ring.next;
+		ring.next = page->next;
+		vmaDestroyBuffer( vkCtx.allocator, page->buffer, page->allocation );
+		delete page;
+	}
+	ring.cursor = 0;
+}
+
 static void VK_Ring_MaybeGrowVertexRing( int slot ) {
 	vkRing_t &ring = vkExec.vertexRings[ slot ];
+	const int peak = ring.cursor;
+	VK_Ring_ReleasePages( ring );
 	if ( !ring.growRequested || ring.capacity >= VK_VERTEX_RING_BYTES ) {
 		ring.growRequested = false;
 		return;
@@ -5500,7 +5580,7 @@ static void VK_Ring_MaybeGrowVertexRing( int slot ) {
 			? Min( static_cast<uint64_t>( VK_VERTEX_RING_BYTES ),
 					static_cast<uint64_t>( vkCtx.deviceProperties.limits.maxStorageBufferRange ) )
 			: static_cast<uint64_t>( VK_VERTEX_RING_BYTES );
-	const int nextCapacity = static_cast<int>( Min( maxAllowed, static_cast<uint64_t>( ring.capacity ) * 2 ) );
+	const int nextCapacity = static_cast<int>( Min( maxAllowed, static_cast<uint64_t>( Max( peak, ring.capacity * 2 ) ) ) );
 	if ( nextCapacity <= ring.capacity ) {
 		return;
 	}
@@ -5524,6 +5604,8 @@ static void VK_Ring_MaybeGrowVertexRing( int slot ) {
 
 static void VK_Ring_MaybeGrowIndexRing( int slot ) {
 	vkRing_t &ring = vkExec.indexRings[ slot ];
+	const int peak = ring.cursor;
+	VK_Ring_ReleasePages( ring );
 	if ( !ring.growRequested || ring.capacity >= VK_INDEX_RING_BYTES ) {
 		ring.growRequested = false;
 		return;
@@ -5531,7 +5613,7 @@ static void VK_Ring_MaybeGrowIndexRing( int slot ) {
 	ring.growRequested = false;
 	const int nextCapacity = static_cast<int>( Min(
 			static_cast<uint64_t>( VK_INDEX_RING_BYTES ),
-			static_cast<uint64_t>( ring.capacity ) * 2 ) );
+			static_cast<uint64_t>( Max( peak, ring.capacity * 2 ) ) ) );
 	if ( nextCapacity <= ring.capacity ) {
 		return;
 	}
@@ -7264,9 +7346,11 @@ void VK_GuiExecutor_Shutdown( void ) {
 		vkDestroyShaderModule( vkCtx.device, vkExec.softParticleFragModule, NULL );
 	}
 	for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
+		VK_Ring_ReleasePages( vkExec.vertexRings[ i ] );
 		if ( vkExec.vertexRings[ i ].buffer != VK_NULL_HANDLE ) {
 			vmaDestroyBuffer( vkCtx.allocator, vkExec.vertexRings[ i ].buffer, vkExec.vertexRings[ i ].allocation );
 		}
+		VK_Ring_ReleasePages( vkExec.indexRings[ i ] );
 		if ( vkExec.indexRings[ i ].buffer != VK_NULL_HANDLE ) {
 			vmaDestroyBuffer( vkCtx.allocator, vkExec.indexRings[ i ].buffer, vkExec.indexRings[ i ].allocation );
 		}
@@ -12570,8 +12654,7 @@ static bool VK_GuiExecutor_SubmitFrame( bool present ) {
 			&vkExec.vertexRings[ slot ], &vkExec.indexRings[ slot ], &vkExec.uniformRings[ slot ] };
 		for ( int r = 0; r < 3; r++ ) {
 			if ( frameRings[ r ]->mapped != NULL && frameRings[ r ]->cursor > 0 ) {
-				const VkResult flushResult = vmaFlushAllocation( vkCtx.allocator,
-						frameRings[ r ]->allocation, 0, (VkDeviceSize)frameRings[ r ]->cursor );
+				const VkResult flushResult = VK_Ring_Flush( *frameRings[ r ] );
 				if ( flushResult != VK_SUCCESS ) {
 					VK_GpuFrameTiming_SubmitFailed( slot );
 					vkExec.acquireWaitPending = false; vkExec.frameOpen = false;
@@ -13029,12 +13112,11 @@ static bool VK_GpuSkinning_DispatchView( const viewDef_t *viewDef ) {
 		}
 
 		const int savedCursor = ring.cursor;
-		const int sourceOffset = VK_Ring_Alloc( ring, surface.bindPoseVerts,
-				sourceBytes, 64 );
+		const int sourceOffset = VK_Ring_Reserve( ring, sourceBytes, 64 );
 		const int skinOffset = sourceOffset >= 0
-				? VK_Ring_Alloc( ring, surface.skinVerts, skinBytes, 16 ) : -1;
+				? VK_Ring_Reserve( ring, skinBytes, 16 ) : -1;
 		const int jointOffset = skinOffset >= 0
-				? VK_Ring_Alloc( ring, surface.palette.matrices, jointBytes, 16 ) : -1;
+				? VK_Ring_Reserve( ring, jointBytes, 16 ) : -1;
 		const int outputOffset = jointOffset >= 0
 				? VK_Ring_Reserve( ring, outputReserveBytes,
 						deviceWriteAlignment ) : -1;
@@ -13052,6 +13134,14 @@ static bool VK_GpuSkinning_DispatchView( const viewDef_t *viewDef ) {
 			R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_BACKEND_UNAVAILABLE );
 			vkExec.gpuSkinningMemoFallbacks++;
 			continue;
+		}
+
+		memcpy( ring.mapped + sourceOffset, surface.bindPoseVerts, sourceBytes );
+		memcpy( ring.mapped + skinOffset, surface.skinVerts, skinBytes );
+		memcpy( ring.mapped + jointOffset, surface.palette.matrices, jointBytes );
+		if ( r_vkResourceProfile.GetBool() ) {
+			vkResourceProfile.ringBytes += sourceBytes + skinBytes + jointBytes;
+			vkResourceProfile.ringAllocations += 3;
 		}
 
 		vkGpuSkinningDispatch_t &dispatch = dispatches[ dispatchCount++ ];
@@ -13566,8 +13656,9 @@ bool VK_Exec_BindPreviousPositions( VkCommandBuffer cmd, int slot,
 	if ( offset < 0 ) {
 		return false;
 	}
-	const VkDeviceSize bindOffset = static_cast<VkDeviceSize>( offset );
-	VK_Exec_CmdBindVertexBuffer( cmd, 1, vkExec.vertexRings[ slot ].buffer, bindOffset );
+	VkDeviceSize bindOffset;
+	const VkBuffer buffer = VK_Exec_VertexStream( slot, offset, bindOffset );
+	VK_Exec_CmdBindVertexBuffer( cmd, 1, buffer, bindOffset );
 	return true;
 }
 
@@ -13709,10 +13800,9 @@ bool VK_Exec_BindRawShadowGeometry( VkCommandBuffer cmd, int slot,
 		return false;
 	}
 
-	VkDeviceSize vertexBindOffset = (VkDeviceSize)vertexOffset;
-	const VkBuffer vertexBuffer = vkExec.vertexRings[ slot ].buffer;
-	const VkBuffer indexBuffer = vkExec.indexRings[ slot ].buffer;
-	const VkDeviceSize indexBindOffset = (VkDeviceSize)indexOffset;
+	VkDeviceSize vertexBindOffset, indexBindOffset;
+	const VkBuffer vertexBuffer = VK_Exec_VertexStream( slot, vertexOffset, vertexBindOffset );
+	const VkBuffer indexBuffer = VK_Exec_IndexStream( slot, indexOffset, indexBindOffset );
 	if ( cmd == vkExec.cmd ) {
 		vkExec.boundVertBuffers[ 0 ] = vertexBuffer;
 		vkExec.boundVertOffsets[ 0 ] = vertexBindOffset;
@@ -13725,7 +13815,7 @@ bool VK_Exec_BindRawShadowGeometry( VkCommandBuffer cmd, int slot,
 		++vkResourceProfile.indexBinds;
 	}
 	vkCmdBindVertexBuffers( cmd, 0, 1, &vertexBuffer, &vertexBindOffset );
-	vkCmdBindIndexBuffer( cmd, vkExec.indexRings[ slot ].buffer, (VkDeviceSize)indexOffset, VK_INDEX_TYPE_UINT32 );
+	vkCmdBindIndexBuffer( cmd, indexBuffer, indexBindOffset, VK_INDEX_TYPE_UINT32 );
 	vkExec.boundVertexOffset = vertexOffset;
 	return true;
 }
@@ -14545,8 +14635,9 @@ bool VK_Exec_BindTransientVertices( VkCommandBuffer cmd, const void *data, int b
 	if ( offset < 0 ) {
 		return false;
 	}
-	const VkDeviceSize bindOffset = (VkDeviceSize)offset;
-	VK_Exec_CmdBindVertexBuffer( cmd, 0, vkExec.vertexRings[ slot ].buffer, bindOffset );
+	VkDeviceSize bindOffset;
+	const VkBuffer buffer = VK_Exec_VertexStream( slot, offset, bindOffset );
+	VK_Exec_CmdBindVertexBuffer( cmd, 0, buffer, bindOffset );
 	return true;
 }
 
@@ -16844,9 +16935,8 @@ static bool VK_Exec_BindGLSLStageColor( const drawSurf_t *drawSurf,
 	if ( colorOffset < 0 ) {
 		return false;
 	}
-	const VkBuffer colorBuffer =
-			vkExec.vertexRings[ vkExec.frameSlot ].buffer;
-	const VkDeviceSize bindOffset = (VkDeviceSize)colorOffset;
+	VkDeviceSize bindOffset;
+	const VkBuffer colorBuffer = VK_Exec_VertexStream( vkExec.frameSlot, colorOffset, bindOffset );
 	VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 1, colorBuffer, bindOffset );
 	return true;
 }
@@ -16870,7 +16960,9 @@ static bool VK_Exec_BindAuthoredTexGen( const drawSurf_t *drawSurf,
 		if ( dirOffset < 0 ) {
 			return false;
 		}
-		VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 2, vkExec.vertexRings[ slot ].buffer, (VkDeviceSize)dirOffset );
+		VkDeviceSize bindOffset;
+		const VkBuffer buffer = VK_Exec_VertexStream( slot, dirOffset, bindOffset );
+		VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 2, buffer, bindOffset );
 		texCoordSource = 2;
 		return true;
 	}
@@ -16882,7 +16974,9 @@ static bool VK_Exec_BindAuthoredTexGen( const drawSurf_t *drawSurf,
 		if ( potOffset < 0 ) {
 			return false;
 		}
-		VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 2, vkExec.vertexRings[ slot ].buffer, (VkDeviceSize)potOffset );
+		VkDeviceSize bindOffset;
+		const VkBuffer buffer = VK_Exec_VertexStream( slot, potOffset, bindOffset );
+		VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 2, buffer, bindOffset );
 		texCoordSource = 3;
 		return true;
 	}
@@ -17340,13 +17434,11 @@ static bool VK_Exec_BindSpecialEffectsQuad( float x1, float y1,
 		return false;
 	}
 
-	const VkBuffer vertexBuffer =
-			vkExec.vertexRings[ vkExec.frameSlot ].buffer;
-	const VkDeviceSize vertexBindOffset = (VkDeviceSize)vertexOffset;
+	VkDeviceSize vertexBindOffset, indexBindOffset;
+	const VkBuffer vertexBuffer = VK_Exec_VertexStream( vkExec.frameSlot, vertexOffset, vertexBindOffset );
+	const VkBuffer indexBuffer = VK_Exec_IndexStream( vkExec.frameSlot, indexOffset, indexBindOffset );
 	VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 0, vertexBuffer, vertexBindOffset );
-	VK_Exec_CmdBindIndexBuffer( vkExec.cmd,
-			vkExec.indexRings[ vkExec.frameSlot ].buffer,
-			(VkDeviceSize)indexOffset, VK_INDEX_TYPE_UINT32 );
+	VK_Exec_CmdBindIndexBuffer( vkExec.cmd, indexBuffer, indexBindOffset, VK_INDEX_TYPE_UINT32 );
 	return true;
 }
 
@@ -18187,9 +18279,8 @@ static void VK_Exec_DrawProgramStage( const viewDef_t *viewDef,
 					drawSurf->decalColorOffset + stageNum * drawSurf->decalColorStride ),
 				colorBytes, 4 );
 		if ( colorOffset >= 0 ) {
-			const VkBuffer colorBuffer =
-					vkExec.vertexRings[ vkExec.frameSlot ].buffer;
-			const VkDeviceSize bindOffset = (VkDeviceSize)colorOffset;
+			VkDeviceSize bindOffset;
+			const VkBuffer colorBuffer = VK_Exec_VertexStream( vkExec.frameSlot, colorOffset, bindOffset );
 			VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 1, colorBuffer, bindOffset );
 			separateColor = true;
 		}
@@ -18846,9 +18937,9 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 				continue;
 			}
 			// binding 0 is the surface's stream, resident or in the ring
-			VkDeviceSize dirOffsets[ 2 ] = { 0, (VkDeviceSize)dirOffset };
+			VkDeviceSize dirOffsets[ 2 ];
 			VkBuffer dirBuffers[ 2 ] = { VK_Exec_VertexStream( slot, vkExec.boundVertexOffset, dirOffsets[ 0 ] ),
-				vkExec.vertexRings[ slot ].buffer };
+				VK_Exec_VertexStream( slot, dirOffset, dirOffsets[ 1 ] ) };
 			VK_Exec_CmdBindVertexBuffer( cmd, 0, dirBuffers[ 0 ], dirOffsets[ 0 ] );
 			VK_Exec_CmdBindVertexBuffer( cmd, 1, dirBuffers[ 1 ], dirOffsets[ 1 ] );
 		}
@@ -18873,8 +18964,8 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 						drawSurf->decalColorOffset + stageNum * drawSurf->decalColorStride ),
 					colorBytes, 4 );
 			if ( colorOffset >= 0 ) {
-				const VkBuffer colorBuffer = vkExec.vertexRings[ vkExec.frameSlot ].buffer;
-				const VkDeviceSize colorBindOffset = (VkDeviceSize)colorOffset;
+				VkDeviceSize colorBindOffset;
+				const VkBuffer colorBuffer = VK_Exec_VertexStream( vkExec.frameSlot, colorOffset, colorBindOffset );
 				VK_Exec_CmdBindVertexBuffer( cmd, 1, colorBuffer, colorBindOffset );
 			} else {
 				bakedDecalStageColor = false;
@@ -19449,8 +19540,7 @@ static bool VK_Exec_SharedGeometryCheckpoint( void ) {
 	}
 	const vkRing_t &vertexRing = vkExec.vertexRings[ vkExec.frameSlot ];
 	const vkRing_t &indexRing = vkExec.indexRings[ vkExec.frameSlot ];
-	if ( vertexRing.cursor < 0 || vertexRing.cursor > vertexRing.capacity
-			|| indexRing.cursor < 0 || indexRing.cursor > indexRing.capacity ) {
+	if ( !VK_Ring_ValidCursor( vertexRing ) || !VK_Ring_ValidCursor( indexRing ) ) {
 		return false;
 	}
 
@@ -23108,7 +23198,8 @@ static bool VK_Exec_TestDrawDepth( int size, float depth, VkPipeline &pipeline )
 	if ( offset < 0 ) {
 		return false;
 	}
-	const VkDeviceSize vertexOffset = (VkDeviceSize)offset;
+	VkDeviceSize vertexOffset;
+	const VkBuffer vertexBuffer = VK_Exec_VertexStream( vkExec.frameSlot, offset, vertexOffset );
 	VkViewport viewport = { 0.0f, 0.0f, (float)size, (float)size, 0.0f, 1.0f };
 	VkRect2D scissor = { { 0, 0 }, { (uint32_t)size, (uint32_t)size } };
 	vkCmdSetViewport( vkExec.cmd, 0, 1, &viewport );
@@ -23117,7 +23208,7 @@ static bool VK_Exec_TestDrawDepth( int size, float depth, VkPipeline &pipeline )
 	vkCmdSetDepthWriteEnable( vkExec.cmd, VK_TRUE );
 	vkCmdSetDepthCompareOp( vkExec.cmd, VK_COMPARE_OP_ALWAYS );
 	vkCmdBindPipeline( vkExec.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
-	VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 0, vkExec.vertexRings[ vkExec.frameSlot ].buffer, vertexOffset );
+	VK_Exec_CmdBindVertexBuffer( vkExec.cmd, 0, vertexBuffer, vertexOffset );
 	vkCmdBindDescriptorSets( vkExec.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
 			vkExec.pipelineLayout, 0, 1, &white, 0, NULL );
 	float push[ 32 ] = {};

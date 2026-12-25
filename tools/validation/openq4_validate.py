@@ -826,6 +826,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "renderer_demo_projection_safety.py",
         root / "tools" / "tests" / "renderer_gpu_frame_timing.py",
         root / "tools" / "tests" / "renderer_gpu_skinning.py",
+        root / "tools" / "tests" / "renderer_vulkan_frame_rings.py",
         root / "tools" / "tests" / "renderer_vulkan_gui_upload.py",
         root / "tools" / "tests" / "renderer_mp_flat_items.py",
         root / "tools" / "tests" / "renderer_pbr_materials.py",
