@@ -136,10 +136,20 @@ int main(){try{
     button(ANDROID_TOUCH_DOWN,1,1,BUTTON_FIRE);
     check(AndroidTouchControls_HudTop()==hudTop,"touch did not restore HUD reservation");
     AndroidTouchControls_Release();check(AndroidTouchControls_HudTop()==0,"background retained touch HUD reservation");
-    // Portrait raises the bottom readouts above the thumb deck; landscape keeps them.
+    // Portrait raises the bottom readouts above both the thumb deck and any
+    // raised lower-half control (like BUTTON_WEAPON on narrow phones); landscape keeps them.
     reset();check(AndroidTouchControls_HudBottomEdge()==0,"landscape reserved a thumb deck");
     AndroidTouchControls_Frame(360,745,1,true);
-    check(std::fabs(AndroidTouchControls_HudBottomEdge()-(745*.5f+360*.375f))<.01f,"portrait readouts not raised to the deck");
+    {
+        const Layout& p=touchControls.GetLayout();
+        const float edge=AndroidTouchControls_HudBottomEdge();
+        const float weaponClear=p.buttons[BUTTON_WEAPON].y-HitRadius(p,BUTTON_WEAPON)-8.0f*p.nativeDp;
+        check(edge>p.height*.5f+23.9f*p.nativeDp && edge<=p.stickTop+.01f && edge<=weaponClear+.01f,
+            "portrait readouts must clear both the deck and raised weapon control");
+    }
+    AndroidTouchControls_Frame(720,1280,1,true);
+    check(std::fabs(AndroidTouchControls_HudBottomEdge()-(1280*.5f+720*.375f))<.01f,
+        "tablet portrait where cluster fits in deck keeps deck edge");
     sessLocal.guiActive=&sessLocal;check(AndroidTouchControls_HudBottomEdge()==0,"menu kept the deck reservation");
     sessLocal.guiActive=nullptr;AndroidTouchControls_OtherInput();
     check(AndroidTouchControls_HudBottomEdge()==0,"controller kept the deck reservation");

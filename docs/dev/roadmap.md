@@ -33,7 +33,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Modern rendering (REN)](#modern-rendering-engine) | 61% | 15 / 30 | Lighting ownership, dual-cube/per-face point-shadow caching, G-buffer GTAO/SSR, auto-PBR, transparency overdraw capping, IES lights |
 | [Frame rate (FPS)](#frame-rate-recovery-and-performance-budgets) | 80% | 7 / 10 | 0.13.2 regressions, one stall, CPU cost |
 | [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 9 | Real-headset gameplay, comfort and budgets |
-| [Android (AND)](#android-and-mobile-rendering) | 70% | 1 / 5 | Device breadth, setup upgrades, Quest headset |
+| [Android (AND)](#android-and-mobile-rendering) | 78% | 1 / 5 | Physical Adreno/Mali/SD/portrait breadth, release-signing continuity, Quest headset |
 | [iOS and visionOS (IOS)](#ios-ipados-and-visionos) | 68% | 0 / 6 | macOS CI Xcode runs, author signoff, real Apple hardware qualification |
 | [User interface (UI)](#new-user-interface) | 31% | 2 / 11 | Toolkit, editor, migration and seven gates |
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
@@ -159,7 +159,7 @@ Checkpoints, acceptance and evidence: [roadmap/virtual-reality.md](roadmap/virtu
 
 ## Android and mobile rendering
 
-An experimental ARM64 GLES client with scoped device and emulator evidence. Open: device and lifecycle breadth, setup upgrades, mobile UI qualification and Quest on a headset.
+An experimental ARM64 GLES client with scoped S25/emulator evidence, zero-permission removable-SD and in-place SAF FD-backed PK4 mounting (#274), portrait raised-weapon & stock HUD clearance, live-verified device-class text defaults (AND-04.5), explicit GLES feature gating, and opt-in Quest CI packaging. Open: physical Adreno/Mali/API-floor and removable-SD breadth, release-signing continuity, physical mobile UI qualification (AND-04.6) and Quest on a real headset.
 
 - **AND-02** Real Adreno/Mali gameplay. *P1, partial.*
 - **AND-03** Player setup and upgrades. *P1, partial.*

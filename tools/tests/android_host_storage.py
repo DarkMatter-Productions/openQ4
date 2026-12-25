@@ -68,12 +68,28 @@ package android.system;
 public final class ErrnoException extends Exception {
     public ErrnoException(Exception cause) { super(cause); }
 }''',
+            "android/system/OsConstants.java": r'''
+package android.system;
+public final class OsConstants {
+    public static final int SEEK_CUR = 1;
+    public static final int S_IFREG = 0100000;
+    public static boolean S_ISREG(int mode) { return (mode & S_IFREG) != 0; }
+}''',
+            "android/system/StructStat.java": r'''
+package android.system;
+public final class StructStat {
+    public final int st_mode;
+    public final long st_size;
+    public StructStat(int mode, long size) { this.st_mode = mode; this.st_size = size; }
+}''',
             "android/system/Os.java": r'''
 package android.system;
+import java.io.FileDescriptor;
 import java.nio.file.*;
 public final class Os {
     public static String failRename;
     public static final java.util.Map<String, String> environment = new java.util.HashMap<>();
+    public static final java.util.Map<FileDescriptor, StructStat> stats = new java.util.IdentityHashMap<>();
     public static void setenv(String key, String value, boolean overwrite) throws ErrnoException {
         if (overwrite || !environment.containsKey(key)) environment.put(key, value);
     }
@@ -82,6 +98,125 @@ public final class Os {
         try { Files.move(Path.of(from), Path.of(to), StandardCopyOption.REPLACE_EXISTING); }
         catch (Exception error) { throw new ErrnoException(error); }
     }
+    public static StructStat fstat(FileDescriptor fd) throws ErrnoException {
+        StructStat st = stats.get(fd);
+        if (st == null) throw new ErrnoException(new java.io.IOException("unregistered fd"));
+        return st;
+    }
+    public static long lseek(FileDescriptor fd, long offset, int whence) throws ErrnoException { return 0; }
+}''',
+            "android/net/Uri.java": r'''
+package android.net;
+public final class Uri {
+    public final String raw;
+    public Uri(String raw) { this.raw = raw; }
+    public String getScheme() { return raw != null && raw.startsWith("content://") ? "content" : ""; }
+    public String toString() { return raw; }
+    public static Uri parse(String value) { return new Uri(value); }
+}''',
+            "android/os/CancellationSignal.java": r'''
+package android.os;
+public final class CancellationSignal {
+    private volatile boolean cancelled;
+    public void cancel() { cancelled = true; }
+    public boolean isCanceled() { return cancelled; }
+}''',
+            "android/os/OperationCanceledException.java": r'''
+package android.os;
+public class OperationCanceledException extends RuntimeException {}''',
+            "android/os/ParcelFileDescriptor.java": r'''
+package android.os;
+import java.io.*;
+public class ParcelFileDescriptor implements Closeable {
+    private final FileDescriptor fd;
+    private final int nativeFd;
+    private final Closeable owner;
+    public boolean closed, detached;
+    public ParcelFileDescriptor(FileDescriptor fd, int nativeFd, Closeable owner) { this.fd = fd; this.nativeFd = nativeFd; this.owner = owner; }
+    public FileDescriptor getFileDescriptor() { return fd; }
+    public int detachFd() { detached = true; return nativeFd; }
+    public static ParcelFileDescriptor adoptFd(int fd) { return new ParcelFileDescriptor(null, fd, null); }
+    public void close() throws IOException { if (!closed) { closed = true; if (owner != null && !detached) owner.close(); } }
+}''',
+            "android/content/res/AssetFileDescriptor.java": r'''
+package android.content.res;
+import android.os.ParcelFileDescriptor;
+import java.io.*;
+public final class AssetFileDescriptor implements Closeable {
+    public static final long UNKNOWN_LENGTH = -1;
+    private final InputStream input;
+    private final ParcelFileDescriptor pfd;
+    private final long startOffset, declaredLength;
+    public AssetFileDescriptor(InputStream input) { this(input, null, 0, UNKNOWN_LENGTH); }
+    public AssetFileDescriptor(ParcelFileDescriptor pfd, long startOffset, long declaredLength) { this(null, pfd, startOffset, declaredLength); }
+    private AssetFileDescriptor(InputStream input, ParcelFileDescriptor pfd, long startOffset, long declaredLength) {
+        this.input = input; this.pfd = pfd; this.startOffset = startOffset; this.declaredLength = declaredLength;
+    }
+    public ParcelFileDescriptor getParcelFileDescriptor() { return pfd; }
+    public long getStartOffset() { return startOffset; }
+    public long getDeclaredLength() { return declaredLength; }
+    public InputStream createInputStream() throws IOException { return input; }
+    public void close() throws IOException { if (input != null) input.close(); if (pfd != null) pfd.close(); }
+}''',
+            "android/database/Cursor.java": r'''
+package android.database;
+public interface Cursor extends AutoCloseable {
+    boolean moveToNext(); int getColumnIndex(String name); int getColumnIndexOrThrow(String name);
+    String getString(int index); long getLong(int index); int getInt(int index); boolean isNull(int index);
+    void close();
+}''',
+            "android/content/ContentResolver.java": r'''
+package android.content;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.CancellationSignal;
+import java.io.FileNotFoundException;
+public abstract class ContentResolver {
+    public abstract Cursor query(Uri uri, String[] columns, String selection, String[] args, String sort, CancellationSignal cancel);
+    public abstract AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode, CancellationSignal cancel) throws FileNotFoundException;
+}''',
+            "android/provider/DocumentsContract.java": r'''
+package android.provider;
+import android.net.Uri;
+public final class DocumentsContract {
+    public static final class Document {
+        public static final String COLUMN_DOCUMENT_ID = "document_id", COLUMN_DISPLAY_NAME = "_display_name",
+            COLUMN_MIME_TYPE = "mime_type", COLUMN_SIZE = "_size", COLUMN_FLAGS = "flags", MIME_TYPE_DIR = "directory";
+        public static final int FLAG_VIRTUAL_DOCUMENT = 512;
+    }
+    public static boolean isTreeUri(Uri uri) { return uri != null && uri.raw != null && uri.raw.contains("/tree/"); }
+    public static String getTreeDocumentId(Uri uri) { return uri.raw; }
+    public static Uri buildChildDocumentsUriUsingTree(Uri tree, String id) { return new Uri(tree.raw + "/children/" + id); }
+    public static Uri buildDocumentUriUsingTree(Uri tree, String id) { return new Uri(tree.raw + "/document/" + id); }
+}''',
+            "android/os/Environment.java": r'''
+package android.os;
+import java.io.File;
+public final class Environment {
+    public static final String MEDIA_MOUNTED = "mounted", MEDIA_UNMOUNTED = "unmounted";
+    public static String getExternalStorageState(File path) { return path != null ? MEDIA_MOUNTED : MEDIA_UNMOUNTED; }
+    public static boolean isExternalStorageRemovable(File path) { return false; }
+}''',
+            "android/os/StatFs.java": r'''
+package android.os;
+import java.io.File;
+public final class StatFs {
+    private final File path;
+    public StatFs(String path) { this.path = new File(path); }
+    public long getAvailableBytes() { return path.getUsableSpace(); }
+}''',
+            "android/content/Context.java": r'''
+package android.content;
+import java.io.File;
+public abstract class Context {
+    public static final int MODE_PRIVATE = 0;
+    public abstract File getExternalFilesDir(String type);
+    public File[] getExternalFilesDirs(String type) { return null; }
+    public File[] getExternalCacheDirs() { return null; }
+    public abstract File getFilesDir();
+    public abstract File getCacheDir();
+    public abstract SharedPreferences getSharedPreferences(String name, int mode);
 }''',
             "android/view/KeyEvent.java": r'''
 package android.view;
@@ -176,8 +311,11 @@ public class SDLActivity {
     protected String[] getLibraries() { return new String[0]; }
     protected String[] getArguments() { return new String[0]; }
     public File getExternalFilesDir(String type) { return new File(files, "retail"); }
+    public File[] getExternalFilesDirs(String type) { return null; }
+    public File[] getExternalCacheDirs() { return null; }
     public File getFilesDir() { return files; }
     public File getCacheDir() { return new File(files, "cache"); }
+    public android.content.ContentResolver getContentResolver() { return null; }
     public AssetManager getAssets() { return assets; }
     public AppInfo getApplicationInfo() { return new AppInfo(); }
     public android.content.Intent getIntent() { return new android.content.Intent(); }
@@ -725,7 +863,9 @@ public final class StoragePackageProbe {
         # and retail-import Android APIs have separate executable fixtures.
         source_paths.extend(str(root / "mobile/android/app/src/main/java/com/darkmatter/openq4" / name)
                             for name in ("OpenQ4Activity.java", "PackageStorage.java", "StorageSession.java", "SetupLanguage.java",
-                                         "TouchSettings.java", "InterfaceSettings.java", "TouchLayout.java"))
+                                         "TouchSettings.java", "InterfaceSettings.java", "TouchLayout.java",
+                                         "StorageVolumes.java", "SafPk4Mount.java", "DocumentSource.java",
+                                         "RetailImport.java", "RetailData.java", "Pk4Checksum.java"))
         classes = scratch / "classes"
         classes.mkdir()
         javac = Path(args.javac).resolve()

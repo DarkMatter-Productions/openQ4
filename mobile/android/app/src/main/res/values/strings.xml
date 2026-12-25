@@ -172,4 +172,11 @@
         <item>Phone</item>
         <item>Tablet</item>
     </string-array>
+    <string name="setup_storage_location">Storage location</string>
+    <string name="setup_storage_location_help">Choose where large game files and caches are kept. Saved games, settings and logs always remain in internal app storage.</string>
+    <string name="setup_storage_internal">Internal storage (%1$s free)</string>
+    <string name="setup_storage_removable">SD card (%1$s free)</string>
+    <string name="setup_storage_removable_missing">Selected SD card is unavailable. Reinsert it or switch back to internal storage above; your saved games are safe in internal storage.</string>
+    <string name="setup_saf_direct_notice">Reading verified retail archives directly from the selected folder without copying them.</string>
+    <string name="setup_saf_fallback_notice">This folder provider does not allow direct random access. Archives were verified and copied to app storage instead.</string>
 </resources>

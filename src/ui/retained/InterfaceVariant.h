@@ -66,6 +66,20 @@ inline const char* InterfacePointerName(InterfacePointer pointer) {
 	return pointer == InterfacePointer::Mouse ? "mouse" : pointer == InterfacePointer::Touch ? "touch" : "none";
 }
 
+// Section 13.2 / AND-04.5: initial ui_retainedTextScale by device class.
+// Applied once on a fresh profile before openQ4Config.cfg runs, never over a
+// saved user choice.
+inline constexpr float DefaultTextScaleForDeviceClass(InterfaceDeviceClass device) {
+	switch (device) {
+	case InterfaceDeviceClass::Phone: return 1.5f;
+	case InterfaceDeviceClass::Tablet:
+	case InterfaceDeviceClass::Handheld:
+	case InterfaceDeviceClass::Couch:
+	case InterfaceDeviceClass::Headset: return 1.25f;
+	default: return 1.0f;
+	}
+}
+
 // Case-insensitive; empty is auto. False for anything else.
 inline bool ParseInterfaceVariantRequest(std::string_view text, InterfaceVariantRequest& out) {
 	const auto is = [&](std::string_view name) {

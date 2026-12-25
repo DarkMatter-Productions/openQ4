@@ -129,7 +129,7 @@ idCVar ui_interfaceDeviceClass("ui_interfaceDeviceClass", "desk", CVAR_GUI | CVA
 	"the device class the interface resolved: desk, couch, handheld, phone, tablet or headset");
 idCVar ui_interfaceTestDevices("ui_interfaceTestDevices", "", CVAR_GUI | CVAR_NOCHEAT,
 	"interface variant test: the keyboard, mouse and gamepad the documents see instead of the real ones "
-	"('none', 'keyboard', 'mouse', 'gamepad', or combinations), and 'phone' or 'tablet' for that device class; "
+	"('none', 'keyboard', 'mouse', 'gamepad', or combinations), and 'phone', 'tablet' or 'handheld' for that device class; "
 	"empty uses the real devices");
 
 struct InterfaceVariantState {
@@ -157,7 +157,10 @@ void RefreshInterfaceVariant() {
 		signals.keyboard = devices.Find("keyboard", false) >= 0;
 		signals.mouse = devices.Find("mouse", false) >= 0;
 		signals.gamepad = devices.Find("gamepad", false) >= 0;
-		// A phone or tablet build's device class, for testing on a desktop.
+		// A phone, tablet or handheld device class, for testing on a desktop.
+		if (devices.Find("handheld", false) >= 0) {
+			signals.steamDeck = true;
+		}
 		if (devices.Find("phone", false) >= 0 || devices.Find("tablet", false) >= 0) {
 			signals.mobileBuild = true;
 			signals.sdlTablet = devices.Find("tablet", false) >= 0;

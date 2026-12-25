@@ -15,21 +15,69 @@ from android_document_source import SOURCES as PROVIDER_SOURCES
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {
+'android/content/SharedPreferences.java': r'''
+package android.content;
+import java.util.*;
+public class SharedPreferences {
+    public final Map<String,String> values=new HashMap<>();
+    public String getString(String key,String fallback){return values.getOrDefault(key,fallback);}
+    public Editor edit(){return new Editor();}
+    public class Editor {
+        private final Map<String,String> pending=new HashMap<>();
+        public Editor putString(String key,String value){pending.put(key,value);return this;}
+        public void apply(){
+            pending.forEach((k,v)->{if(v==null)values.remove(k);else values.put(k,v);});
+        }
+    }
+}
+''',
+'android/os/Environment.java': r'''
+package android.os;
+import java.io.File;
+import java.util.*;
+public final class Environment {
+    public static final String MEDIA_MOUNTED = "mounted", MEDIA_UNMOUNTED = "unmounted";
+    public static final Set<String> unmounted = new HashSet<>();
+    public static final Set<String> removable = new HashSet<>();
+    public static String getExternalStorageState(File path){
+        return path!=null && !unmounted.contains(path.getAbsolutePath()) ? MEDIA_MOUNTED : MEDIA_UNMOUNTED;
+    }
+    public static boolean isExternalStorageRemovable(File path){
+        return path!=null && removable.contains(path.getAbsolutePath());
+    }
+}
+''',
+'android/os/StatFs.java': r'''
+package android.os;
+import java.io.File;
+public final class StatFs {
+    private final File path;
+    public StatFs(String path){this.path=new File(path);}
+    public long getAvailableBytes(){return path.getUsableSpace();}
+}
+''',
 'android/content/Context.java': r'''
 package android.content;
 import java.io.File;
 import android.content.res.AssetManager;
 public class Context {
+    public static final int MODE_PRIVATE = 0;
     public Context application=this;
-    public File external,files;
+    public File external,files,cache;
+    public File[] externalDirs,externalCacheDirs;
     public AssetManager assets;
     public ContentResolver resolver;
+    public SharedPreferences prefs = new SharedPreferences();
     public Context getApplicationContext(){return application;}
     private void check(){if(application!=this)throw new AssertionError("worker retained the Activity context");}
     public File getExternalFilesDir(String type){check();return external;}
+    public File[] getExternalFilesDirs(String type){check();return externalDirs;}
+    public File[] getExternalCacheDirs(){check();return externalCacheDirs;}
     public File getFilesDir(){check();return files;}
+    public File getCacheDir(){check();return cache;}
     public AssetManager getAssets(){check();return assets;}
     public ContentResolver getContentResolver(){check();return resolver;}
+    public SharedPreferences getSharedPreferences(String name,int mode){check();return prefs;}
 }
 ''',
 'android/content/res/AssetManager.java': r'''
@@ -180,8 +228,8 @@ def main() -> None:
             paths.append(str(path))
         production = ROOT/'mobile/android/app/src/main/java/com/darkmatter/openq4'
         paths.extend(str(production/name) for name in ('Pk4Checksum.java', 'RetailData.java', 'RetailImport.java',
-                     'DocumentSource.java', 'PackageStorage.java', 'SetupTask.java', 'StorageSession.java', 'SetupWork.java',
-                     'SetupDiagnostics.java'))
+                     'DocumentSource.java', 'SafPk4Mount.java', 'StorageVolumes.java', 'PackageStorage.java',
+                     'SetupTask.java', 'StorageSession.java', 'SetupWork.java', 'SetupDiagnostics.java'))
         classes = scratch/'classes'
         classes.mkdir()
         javac = Path(args.javac).resolve()

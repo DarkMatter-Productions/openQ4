@@ -16,6 +16,72 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Android non-hardware completion (AND-02..AND-05), 25 December 2026
+
+- **Zero-permission removable-SD storage and in-place SAF FD-backed PK4 mounting (AND-03, #274):**
+  - Added `StorageVolumes.java` using `Context.getExternalFilesDirs(null)` /
+    `Context.getExternalCacheDirs()` (preserving zero `EXTERNAL_STORAGE` /
+    `MANAGE_EXTERNAL_STORAGE` manifest permissions) so retail archives,
+    `PackageStorage` overlays (`baseoq4/`), and generated caches
+    (`OPENQ4_ANDROID_CACHE_ROOT` / `fs_cachepath`) can live on a mounted SD card
+    while private saves, configs, and logs remain on internal `getFilesDir()/saves`,
+    with explicit SD-removal recovery in setup across all four locales (`en`/`de`/`es`/`fr`).
+  - Added `SafPk4Mount.java`, `FileChannel`-based streaming ZIP/CRC32/MD4
+    verification in `Pk4Checksum.java`, `src/framework/FdBackedPk4.h`,
+    offset-sliced `unzOpenFd` with stateless POSIX `pread` (and mutex-locked
+    Windows `_lseeki64`+`_read`) in `src/framework/Unzip.cpp`, and `FileSystem.cpp`
+    integration (`OPENQ4_ANDROID_SAF_PK4_FDS`, `fs_mmapSafPacks 0` default to
+    avoid `SIGBUS` on surprise SD ejection) to mount verified read-only `.pk4`
+    files directly from Android's persisted `ACTION_OPEN_DOCUMENT_TREE` grant,
+    automatically falling back to verified copying for non-seekable/cloud providers.
+- **Mobile UI, portrait HUD clearance, AND-04.5 defaults, and explicit GLES limits (AND-04):**
+  - Updated `HudBottomEdge` in `src/sys/android/android_touch_controls.h/.cpp` and
+    `TouchLayout.java`/`TouchLayoutPage.java` so portrait HUDs clear every visible
+    lower-half control (fixing the raised weapon button overlapping the armour
+    readout on narrow 19.5:9 portrait phones such as the Galaxy S25) plus an 8 dp gap.
+  - Updated `LegacyViewportTouchInsets`, `idLegacyHudLayout::Edges`, and
+    `PublishLegacyHud` in `src/ui/RetainedHud.cpp` so both Remastered and
+    Classic (`ui_hudLayout 0` / `ui_retained 0`) stock HUDs respect display safe
+    areas and portrait touch deck clearances.
+  - Completed AND-04.5 device-class default text scaling (`DefaultTextScaleForDeviceClass`:
+    `phone=1.5`, `tablet=1.25`, `handheld=1.25`) in `InterfaceVariant.h`,
+    `RetainedUI.cpp`, and `Common.cpp`, applied once before `openQ4Config.cfg`
+    and never overriding a saved choice.
+  - Hardened OpenGL ES capability boundaries in `Common_CapturePerformancePresetSignals`
+    (`OpenGL ES` reports `postAAAvailable=false`, `modernEffects=false`) and
+    explicitly gated all 13 desktop-only post/lighting/experimental controls on
+    `settings.render.backend != "gles"` in `tools/ui/retained_system.py` and all
+    four regenerated `system*.rui` documents.
+- **Opt-in Quest CI packaging and qualification-harness unit coverage (AND-02, AND-05):**
+  - Added opt-in `variant=quest` / `OPENQ4_ANDROID_VARIANT=quest` support to
+    `tools/build/build_android_release.sh` and `.github/workflows/android-build.yml`
+    (`-Dandroid_headset=true`, `-Popenq4Quest=true`, `verify_android_apk.py --variant quest`)
+    and added host unit coverage for `android_device_qualification.py` (script
+    generation, log/frame/audio/sample parsing, and budget checks) and Quest CI
+    contracts in `tools/tests/android_build.py`. Also repaired pre-existing
+    missing copilot stubs in `tools/tests/android_lifecycle.py`.
+- **Verification (Windows x64 MSVC, JDK 21, live hidden OpenGL client, and WSL2 Linux GCC/Clang; physical Android/Quest hardware runs remain open):**
+  - Native C++ & sanitizer checks: 24/24 Meson tests pass in `builddir` (including
+    `openq4-fd-backed-pk4`, `openq4-android-*`, `openq4-ui-retained-touch`,
+    `openq4-ui-system-presets`, `openq4-ui-hud`, `openq4-ui-remastered-hud`);
+    WSL2 Linux GCC ASan/UBSan and Clang `-O2 -Wall -Wextra -Werror` pass 854/854
+    `FdBackedPk4Test` checks (including 4-thread concurrent `unzReOpen` and
+    unlinked POSIX FDs) and `AndroidTouchControlsTest`; `zip64_container_contract.py`
+    and `core09_fast_map_contract.py` pass.
+  - Android host/JVM/JNI/UI suites: `android_removable_saf_storage.py` (26 checks),
+    `android_device_class_defaults.py` (10 unit checks + live `.install/openQ4-client_x64.exe`
+    fresh and saved `1.0`/`1.8` profiles across `phone`, `tablet`, and `handheld`),
+    `android_touch_layout.py` (3,402 C++/Java layouts including `HudBottomEdge`),
+    `android_touch_controls.py`, `android_interface_setup.py`, `android_setup_flow.py`
+    (all 4 locales), `android_host_storage.py`, `android_document_source.py`,
+    `android_retail_data.py`, `android_retail_import.py`, `android_build.py` (25/25),
+    `renderer_gles_symbol_closure.py`, `ui_system_presets.py` (10/10),
+    `ui_performance_presets.py --mutations` (552,950 checks, 39/39 mutations),
+    `settings_menu_coverage.py`, `build_retained_screens.py --check`,
+    `repository_path_portability.py`, `roadmap_index_contract.py`, and
+    `docs_link_integrity.py` all pass; live S25-aspect (`472x1024`) portrait HUD
+    and touch GLES Display Settings captures inspected.
+
 ## Shadowed volumetric lighting in graphical presets (REN-09), 25 December 2026
 
 - **Shadowed volumetric lighting is now factored into all nine graphical presets and graduated from Experimental to Settings → Display → Effects.**

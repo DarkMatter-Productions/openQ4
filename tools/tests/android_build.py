@@ -812,5 +812,98 @@ class AndroidBuildTests(unittest.TestCase):
             self.assertIn("Android requires the SDL3 client", result.stderr)
 
 
+    def test_quest_packaging_workflow_and_release_script_contract(self) -> None:
+        release_script = (ROOT / "tools/build/build_android_release.sh").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflows/android-build.yml").read_text(encoding="utf-8")
+        for token in ('OPENQ4_ANDROID_VARIANT', '-Dandroid_headset=true', '-Popenq4Quest=true', 'builddir/android-quest'):
+            self.assertIn(token, release_script, token)
+        for token in ('OPENQ4_ANDROID_VARIANT', 'builddir/android-apk-quest', '--variant "${OPENQ4_ANDROID_VARIANT}"',
+                      'android-quest-arm64'):
+            self.assertIn(token, workflow, token)
+
+    def test_device_qualification_scripts_parsing_and_budgets(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools/tests"))
+        import android_device_qualification as qual
+
+        campaign = qual.campaign_scripts()
+        self.assertIn('autoexec.cfg', campaign)
+        self.assertIn('and02_restored.cfg', campaign)
+        self.assertIn('devmap game/hangar1', campaign['autoexec.cfg'])
+        self.assertIn('saveGame AND02Qualification', campaign['and02_5.cfg'])
+        sustain = qual.sustain_scripts('game/airdefense1', 2)
+        self.assertIn('AND02_TRIM_REQUEST', sustain['and02_sustain.cfg'])
+        mp = qual.mp_scripts(3)
+        self.assertEqual(mp['and02_mp.cfg'].count('addbot'), 3)
+        self.assertIn('set ui_autoJoin 1', mp['autoexec.cfg'])
+
+        sample_log = (
+            'GL_VENDOR: Qualcomm\n'
+            'GL_RENDERER: Adreno (TM) 830\n'
+            'GL_VERSION: OpenGL ES 3.2 V@0800.0\n'
+            'GL_MAX_TEXTURE_SIZE: 16384\n'
+            'Requested renderer path: glesd3\n'
+            '2200 msec to load game/hangar1\n'
+            '3100 msec to load game/airdefense1\n'
+            'AND02_STAGE hangar1\n'
+            'Frame work phase=total samples=400 mean_ms=11.50 p95_ms=14.00 p99_ms=16.20 max_ms=24.00\n'
+            'AND02_STAGE airdefense1\n'
+            'Frame work phase=total samples=400 mean_ms=12.00 p95_ms=15.00 p99_ms=18.50 max_ms=26.00\n'
+            '120 total sounds\n'
+            '120 total samples loaded\n'
+            '14000 kB OGG samples loaded\n'
+            '2000 kB PCM samples loaded\n'
+            '16000 kB total sample data\n'
+            'AUDIO_MEMORY_CLASS class=mobile payloadMB=256 providerMB=64\n'
+            'Audio admission: reserved=16000 KiB peak=18000 KiB budget=256 MiB refused=0\n'
+            'Process memory: private=500000 KiB resident=650000 KiB\n'
+        )
+        facts = qual.engine_facts(sample_log)
+        self.assertEqual(facts['gl_renderer'], 'Adreno (TM) 830')
+        self.assertEqual(facts['renderer_path'], 'glesd3')
+        self.assertFalse(facts['fatal'])
+        self.assertEqual([item['map'] for item in facts['loads']], ['game/hangar1', 'game/airdefense1'])
+        frames = qual.frame_summaries(sample_log)
+        self.assertAlmostEqual(frames['hangar1']['p99_ms'], 16.2)
+        self.assertAlmostEqual(frames['airdefense1']['p99_ms'], 18.5)
+        audio = qual.audio_residency(sample_log)
+        self.assertEqual(len(audio), 1)
+        self.assertEqual(audio[0]['memory_class'], 'mobile')
+        self.assertEqual(audio[0]['refused'], 0)
+
+        summary = qual.summarize_samples([
+            {'thermal_status': 1, 'temperatures_c': {'skin': 34.0}, 'pss_kib': 800000, 'battery_temperature': 33.0, 'battery_level': 82},
+            {'thermal_status': 2, 'temperatures_c': {'skin': 38.5}, 'pss_kib': 900000, 'battery_temperature': 36.5, 'battery_level': 80},
+        ])
+        self.assertEqual(summary['thermal_status_max'], 2)
+        self.assertEqual(summary['pss_peak_kib'], 900000)
+
+        budgets = json.loads((ROOT / 'docs/dev/android-device-budgets.json').read_text(encoding='utf-8'))
+        model = next(iter(budgets['devices']))
+        passing_report = {
+            'device': {'ro.product.model': model},
+            'phases': {
+                'campaign': {
+                    'status': 'complete',
+                    'frames': {'hangar1': {'p99_ms': 14.0}, 'airdefense1': {'p99_ms': 15.0}},
+                    'sample_summary': {'pss_peak_kib': 600000, 'thermal_status_max': 1},
+                    'engine': {'loads': [{'map': 'game/hangar1', 'ms': 1800}]},
+                }
+            },
+        }
+        self.assertEqual(qual.check_budgets(passing_report), [])
+        failing_report = {
+            'device': {'ro.product.model': model},
+            'phases': {
+                'campaign': {
+                    'status': 'complete',
+                    'frames': {'hangar1': {'p99_ms': 999.0}},
+                    'sample_summary': {'pss_peak_kib': 99999999, 'thermal_status_max': 9},
+                    'engine': {'loads': [{'map': 'game/hangar1', 'ms': 999999}]},
+                }
+            },
+        }
+        self.assertGreaterEqual(len(qual.check_budgets(failing_report)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

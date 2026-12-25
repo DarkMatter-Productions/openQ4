@@ -3296,6 +3296,13 @@ if build_engine or get_option('build_native_tests')
       )
       test('openq4-android-console-' + platform, android_console_test, timeout: 30)
     endforeach
+    fd_backed_pk4_test = executable(
+      'openq4-fd-backed-pk4', files('tools/tests/native/FdBackedPk4Test.cpp'),
+      include_directories: root_include_dir,
+      dependencies: [zlibng_dep],
+      install: false,
+    )
+    test('openq4-fd-backed-pk4', fd_backed_pk4_test, timeout: 30)
     # Follow the pinned source tree used by SDK CI. A stale version literal
     # silently omitted these tests after the SDL dependency was updated.
     native_facts_sdl_directory = run_command(py, '-c',

@@ -7,11 +7,24 @@ on:
         description: Engine release version to package (for example 0.14.001)
         required: true
         type: string
+      variant:
+        description: Android package variant to build (phone or quest)
+        required: false
+        type: choice
+        default: phone
+        options:
+          - phone
+          - quest
   workflow_call:
     inputs:
       version:
         required: true
         type: string
+      variant:
+        description: Android package variant to build (phone or quest)
+        required: false
+        type: string
+        default: phone
       content_packs_artifact:
         description: Artifact holding the release's prebuilt content packs and content-packs.json
         required: false
@@ -37,6 +50,7 @@ jobs:
     timeout-minutes: 90
     env:
       OPENQ4_ANDROID_VERSION: ${{ inputs.version }}
+      OPENQ4_ANDROID_VARIANT: ${{ inputs.variant || 'phone' }}
       ANDROID_NDK_VERSION: 30.0.16248370
       GRADLE_USER_HOME: ${{ github.workspace }}/.tmp/android-release/gradle-home
     steps:
@@ -97,20 +111,25 @@ jobs:
           trap 'rm -f -- "${key_file}"' EXIT
           printf '%s' "${ANDROID_RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${key_file}"
           tools_dir="${ANDROID_HOME}/build-tools/35.0.0"
-          apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-arm64-experimental.apk"
-          "${tools_dir}/zipalign" -P 16 -f 4 \
-            builddir/android-apk/app/outputs/apk/release/app-release-unsigned.apk "${apk}"
+          if [ "${OPENQ4_ANDROID_VARIANT}" = "quest" ]; then
+            unsigned_apk="builddir/android-apk-quest/app/outputs/apk/release/app-release-unsigned.apk"
+            apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-quest-arm64-experimental.apk"
+          else
+            unsigned_apk="builddir/android-apk/app/outputs/apk/release/app-release-unsigned.apk"
+            apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-arm64-experimental.apk"
+          fi
+          "${tools_dir}/zipalign" -P 16 -f 4 "${unsigned_apk}" "${apk}"
           "${tools_dir}/apksigner" sign --ks "${key_file}" \
             --ks-key-alias "${ANDROID_RELEASE_KEY_ALIAS}" \
             --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD --key-pass env:ANDROID_RELEASE_KEY_PASSWORD \
             --v4-signing-enabled false "${apk}"
-          python tools/build/verify_android_apk.py --apk "${apk}" \
+          python tools/build/verify_android_apk.py --variant "${OPENQ4_ANDROID_VARIANT}" --apk "${apk}" \
             --stage .install/android/arm64-v8a --version "${OPENQ4_ANDROID_VERSION}" \
             --build-tools "${tools_dir}" --certificate mobile/android/release-signing-cert.pem
       - name: Upload signed APK and corresponding dependency sources
         uses: actions/upload-artifact@v7
         with:
-          name: openq4-release-${{ inputs.version }}-android-arm64
+          name: ${{ (inputs.variant || 'phone') == 'quest' && format('openq4-release-{0}-android-quest-arm64', inputs.version) || format('openq4-release-{0}-android-arm64', inputs.version) }}
           path: |
             .tmp/android-release/output/*.apk
             .tmp/android-release/output/*-dependency-sources.tar.xz

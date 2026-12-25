@@ -5,11 +5,13 @@ package com.darkmatter.openq4;
 import android.annotation.TargetApi;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.ErrnoException;
@@ -215,23 +217,41 @@ public final class OpenQ4Activity extends SDLActivity {
         // SDL invokes this on SDLThread, so first-run asset extraction does not
         // block the Android UI thread or alter input owned by the Activity.
         try {
-            File retailRoot = getExternalFilesDir(null);
-            if (retailRoot == null) {
-                throw new IOException("App-specific external storage is unavailable");
+            SharedPreferences prefs = getSharedPreferences("setup", MODE_PRIVATE);
+            StorageVolumes.Selection storage = resolveStorage(prefs);
+            if (storage.unavailable || storage.retailRoot == null || storage.packageRoot == null || storage.saveRoot == null) {
+                throw new IOException("Selected storage volume is unavailable");
             }
-            requireDirectory(new File(retailRoot, "q4base"));
-            File saveRoot = new File(getFilesDir(), "saves");
+            File retailRoot = storage.retailRoot;
+            File saveRoot = storage.saveRoot;
+            File cacheRoot = storage.cacheRoot != null ? storage.cacheRoot : getCacheDir();
             requireDirectory(saveRoot);
+            if (cacheRoot != null) requireDirectory(cacheRoot);
             // Early native fatal diagnostics run before fs_savepath is parsed.
             Os.setenv("OPENQ4_SAVE_ROOT", saveRoot.getAbsolutePath(), true);
-            File contentRoot = extractPackage();
+            if (cacheRoot != null) {
+                Os.setenv("OPENQ4_ANDROID_CACHE_ROOT", cacheRoot.getAbsolutePath(), true);
+            }
+            String directTree = prefs.getString(SafPk4Mount.PREF_DIRECT_TREE, "");
+            boolean directSaf = directTree != null && !directTree.isEmpty();
+            if (!directSaf) {
+                requireDirectory(new File(retailRoot, "q4base"));
+                Os.setenv(SafPk4Mount.ENV_SAF_PK4_FDS, "", true);
+            }
+            File contentRoot = extractPackage(storage.packageRoot);
             Os.setenv("OPENQ4_NATIVE_LIBS", getApplicationInfo().nativeLibraryDir, true);
             Os.setenv("OPENQ4_CONTENT_ROOT", contentRoot.getAbsolutePath(), true);
+            if (directSaf) {
+                try (SafPk4Mount.OpenMount mount = SafPk4Mount.openForEngine(getContentResolver(), Uri.parse(directTree))) {
+                    Os.setenv(SafPk4Mount.ENV_SAF_PK4_FDS, mount.envValue, true);
+                    mount.markHandedOff();
+                }
+            }
             boolean multiplayer = getIntent().getBooleanExtra("multiplayer", false);
             List<String> arguments = new ArrayList<>(Arrays.asList(
                 "+set", "fs_basepath", retailRoot.getAbsolutePath(),
                 "+set", "fs_savepath", saveRoot.getAbsolutePath(),
-                "+set", "fs_cachepath", getCacheDir().getAbsolutePath(),
+                "+set", "fs_cachepath", (cacheRoot != null ? cacheRoot : getCacheDir()).getAbsolutePath(),
                 "+set", "fs_game", "baseoq4",
                 "+set", "si_gameType", multiplayer ? "DM" : "singleplayer",
                 "+set", "ui_autoJoin", "0",
@@ -263,6 +283,29 @@ public final class OpenQ4Activity extends SDLActivity {
         }
     }
 
+    private StorageVolumes.Selection resolveStorage(SharedPreferences prefs) {
+        File[] externalFiles = null;
+        File[] externalCaches = null;
+        try {
+            externalFiles = getExternalFilesDirs(null);
+        } catch (NoSuchMethodError | RuntimeException ignored) {}
+        if (externalFiles == null || externalFiles.length == 0) {
+            File single = getExternalFilesDir(null);
+            if (single == null) {
+                return StorageVolumes.select(prefs.getString(StorageVolumes.PREF_VOLUME, StorageVolumes.ID_PRIMARY),
+                    java.util.Collections.emptyList(), getFilesDir(), getCacheDir());
+            }
+            List<StorageVolumes.Volume> singleList = java.util.Collections.singletonList(
+                new StorageVolumes.Volume(StorageVolumes.ID_PRIMARY, single, getCacheDir(), false, -1));
+            return StorageVolumes.select(prefs.getString(StorageVolumes.PREF_VOLUME, StorageVolumes.ID_PRIMARY),
+                singleList, getFilesDir(), getCacheDir());
+        }
+        try {
+            externalCaches = getExternalCacheDirs();
+        } catch (NoSuchMethodError | RuntimeException ignored) {}
+        return StorageVolumes.resolve(externalFiles, externalCaches, getFilesDir(), getCacheDir(), prefs);
+    }
+
     private static void requireDirectory(File directory) throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs()) {
             throw new IOException("Cannot create directory: " + directory);
@@ -270,6 +313,10 @@ public final class OpenQ4Activity extends SDLActivity {
     }
 
     private File extractPackage() throws IOException, ErrnoException {
-        return PackageStorage.extract(getAssets(), getFilesDir());
+        return extractPackage(getFilesDir());
+    }
+
+    private File extractPackage(File packageRoot) throws IOException, ErrnoException {
+        return PackageStorage.extract(getAssets(), packageRoot);
     }
 }

@@ -115,9 +115,11 @@ typedef struct
 	FILE* file;                     /* io structure of the zipfile */
 	uint32_t compression_method;    /* compression method (0==store, Z_DEFLATED==8) */
 	uint64_t byte_before_the_zipfile;/* bytes before the zipfile (>0 for sfx) */
+	uint64_t slice_offset;          /* byte offset of archive slice in backing fd/file */
 	bool     seek_needed;           /* seek to pos_in_zipfile before next compressed read */
 	const uint8_t* mapped_base;     /* borrowed read-only mapped archive view, or NULL */
 	uint64_t mapped_size;           /* total mapped archive size for bounds checks */
+	void*    fd_owner;              /* borrowed ref-counted OS fd source for unzOpenFd, or NULL */
 } file_in_zip_read_info_s;
 
 
@@ -127,6 +129,8 @@ typedef struct
 	FILE* file;                     /* io structure of the zipfile (NULL when memory-mapped) */
 	const uint8_t* mapped_base;     /* read-only mapped archive base, or NULL */
 	void*    mapped_owner;          /* opaque ref-counted mapping owner, or NULL */
+	void*    fd_owner;              /* opaque ref-counted OS fd source for unzOpenFd, or NULL */
+	uint64_t slice_offset;          /* byte offset of archive slice in backing fd/file */
 	unz_global_info gi;             /* public global information */
 	uint64_t byte_before_the_zipfile;/* bytes before the zipfile (>0 for sfx) */
 	uint64_t num_file;              /* number of the current file in the zipfile */
@@ -171,6 +175,7 @@ extern int unzStringFileNameCompare (const char* fileName1, const char* fileName
 */
 
 extern unzFile unzOpen (const char *path);
+extern unzFile unzOpenFd (int fd, uint64_t offset, uint64_t length, bool takeOwnership, bool allowMemoryMapping = true);
 extern unzFile unzReOpen (const char* path, unzFile file);
 
 /*
