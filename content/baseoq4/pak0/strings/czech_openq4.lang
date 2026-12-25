@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning na GPU"
 	"#str_233596"	"Ukázky novějších technik vykreslování, ve výchozím stavu vypnuté. Projeví se ihned, mohou snížit snímkovou frekvenci a v dalších verzích se mohou změnit."
-	"#str_233597"	"Lampy, reflektory a slunce rozzáří jemný opar ve vzduchu a jejich paprsky končí tam, kde něco vrhá stín. Paprsky se zastaví pod světly se stínovými mapami (úroveň Měkké u Stínů). Nejvíc stojí rušné místnosti. Projeví se ihned."
+	"#str_233597"	"Lampy, reflektory a slunce rozzáří jemný opar ve vzduchu a jejich paprsky končí tam, kde něco vrhá stín: vypnuto, nebo od nízké po ultra. Paprsky se zastaví pod světly se stínovými mapami (úroveň Měkké u Stínů). Vyšší úrovně jsou hladší a náročnější."
 	"#str_233598"	"Poloviční kreslí opar v polovičním rozlišení a vyhladí ho. Plné je ostřejší a pomalejší."
 	"#str_233599"	"Povrchy odrážejí to, co je na obrazovce. Odraz ukáže jen to, co je vidět, takže původní vzhled doplňuje, nenahrazuje. Projeví se ihned."
 	"#str_233600"	"Trochu světla se odrazí od blízkých povrchů na okolí, spočteno z toho, co je na obrazovce. Projeví se ihned."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Přeskočit úvodní loga"
 	"#str_234368"	"Po spuštění hry přejdete rovnou do hlavní nabídky."
 	"#str_234369"	"světla: %d"
+	"#str_234371"	"Vypnuto;Nízké;Střední;Vysoké;Ultra;Vlastní"
 }

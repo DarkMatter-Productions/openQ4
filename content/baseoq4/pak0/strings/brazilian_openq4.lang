@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning na GPU"
 	"#str_233596"	"Prévias de técnicas de renderização mais novas, desligadas por padrão. Valem na hora, podem reduzir a taxa de quadros e podem mudar em versões futuras."
-	"#str_233597"	"Lâmpadas, holofotes e a luz do sol iluminam uma névoa leve no ar, e seus feixes param onde algo projeta sombra. Os feixes são bloqueados sob luzes com mapa de sombras (um nível Suave em Sombras). Salas cheias custam mais. Vale na hora."
+	"#str_233597"	"Lâmpadas, holofotes e a luz do sol iluminam uma névoa leve no ar, e seus feixes param onde algo projeta sombra: desativada ou de baixo a ultra. Os feixes são bloqueados sob luzes com mapa de sombras (um nível Suave em Sombras). Níveis mais altos ficam mais suaves e custam mais."
 	"#str_233598"	"Meia desenha a névoa em meia resolução e a suaviza. Total é mais nítida e mais lenta."
 	"#str_233599"	"As superfícies refletem o que está na tela. Um reflexo só mostra o que está à vista, então ele soma ao visual original em vez de substituí-lo. Vale na hora."
 	"#str_233600"	"Um pouco de luz rebate das superfícies próximas para o entorno, calculada a partir do que está na tela. Vale na hora."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Pular logos iniciais"
 	"#str_234368"	"Ir direto ao menu principal ao iniciar o jogo."
 	"#str_234369"	"luzes: %d"
+	"#str_234371"	"Desativado;Baixo;Médio;Alto;Ultra;Personalizado"
 }

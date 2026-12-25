@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"GPU ile skinning"
 	"#str_233596"	"Daha yeni işleme tekniklerinin ön izlemeleri, varsayılan olarak kapalı. Hemen uygulanır, kare hızını düşürebilir ve sonraki sürümlerde değişebilir."
-	"#str_233597"	"Lambalar, projektörler ve güneş ışığı havadaki ince pusu aydınlatır. Işınları bir şeyin gölge düşürdüğü yerde biter. Işınlar gölge haritalı ışıkların altında engellenir (Gölgeler'de bir Yumuşak seviye). En çok kalabalık odalar maliyetlidir. Hemen uygulanır."
+	"#str_233597"	"Lambalar, projektörler ve güneş ışığı havadaki ince pusu aydınlatır. Işınları bir şeyin gölge düşürdüğü yerde biter: kapalı veya düşükten ultraya. Işınlar gölge haritalı ışıkların altında engellenir (Gölgeler'de bir Yumuşak seviye). Yüksek düzeyler daha pürüzsüz görünür ve daha maliyetlidir."
 	"#str_233598"	"Yarım, pusu yarım çözünürlükte çizip yumuşatır. Tam daha keskin ve daha yavaştır."
 	"#str_233599"	"Yüzeyler ekranda olanı yansıtır. Yansıma yalnızca görüneni gösterir. Özgün görünümün yerini almaz, ona eklenir. Hemen uygulanır."
 	"#str_233600"	"Biraz ışık yakındaki yüzeylerden çevrelerine sekip yansır. Ekranda olandan hesaplanır. Hemen uygulanır."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Açılış logolarını atla"
 	"#str_234368"	"Oyun açıldığında doğrudan ana menüye git."
 	"#str_234369"	"ışıklar: %d"
+	"#str_234371"	"Kapalı;Düşük;Orta;Yüksek;Ultra;Özel"
 }

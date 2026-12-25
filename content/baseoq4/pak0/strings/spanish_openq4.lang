@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning en GPU"
 	"#str_233596"	"Avances de técnicas de renderizado más nuevas, desactivados por defecto. Se aplican al instante, pueden bajar la tasa de fotogramas y cambiar en versiones futuras."
-	"#str_233597"	"Lámparas, focos y luz solar iluminan una ligera neblina en el aire, y sus haces se detienen donde algo proyecta sombra. Los haces se bloquean bajo luces con mapas de sombras (un nivel Suave en Sombras). Las salas concurridas cuestan más. Se aplica al instante."
+	"#str_233597"	"Lámparas, focos y luz solar iluminan una ligera neblina en el aire, y sus haces se detienen donde algo proyecta sombra: desactivada o de bajo a ultra. Los haces se bloquean bajo luces con mapas de sombras (un nivel Suaves en Sombras). Los niveles altos se ven más suaves y cuestan más."
 	"#str_233598"	"Media dibuja la neblina a media resolución y la suaviza. Completa es más nítida y más lenta."
 	"#str_233599"	"Las superficies reflejan lo que hay en pantalla. Un reflejo solo muestra lo que está a la vista, así que se suma al aspecto original en lugar de sustituirlo. Se aplica al instante."
 	"#str_233600"	"Un poco de luz rebota de las superficies cercanas a su entorno, calculada a partir de lo que hay en pantalla. Se aplica al instante."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Omitir logos iniciales"
 	"#str_234368"	"Ir directamente al menú principal al iniciar el juego."
 	"#str_234369"	"luces: %d"
+	"#str_234371"	"Off;Bajo;Medio;Alto;Ultra;Personalizado"
 }

@@ -2334,7 +2334,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning GPU"
 	"#str_233596"	"Aperçus de techniques de rendu plus récentes, désactivés par défaut. Ils prennent effet immédiatement, peuvent réduire la fréquence d'images et changer dans les versions futures."
-	"#str_233597"	"Les lampes, projecteurs et le soleil éclairent une légère brume dans l'air, et leurs faisceaux s'arrêtent là où quelque chose projette une ombre. Les faisceaux sont bloqués sous les lumières à shadow maps (un niveau Doux des Ombres). Les salles chargées coûtent le plus. Prend effet immédiatement."
+	"#str_233597"	"Les lampes, projecteurs et le soleil éclairent une légère brume dans l'air, et leurs faisceaux s'arrêtent là où quelque chose projette une ombre : désactivé, ou de bas à ultra. Les faisceaux sont bloqués sous les lumières à shadow maps (un niveau Douces des Ombres). Les niveaux élevés sont plus doux et plus coûteux."
 	"#str_233598"	"Demi dessine la brume en demi-résolution et la lisse. Pleine est plus nette et plus lente."
 	"#str_233599"	"Les surfaces reflètent ce qui est à l'écran. Une réflexion ne montre que ce qui est visible : elle s'ajoute à l'aspect d'origine sans le remplacer. Prend effet immédiatement."
 	"#str_233600"	"Un peu de lumière rebondit des surfaces proches sur leur entourage, calculée à partir de ce qui est à l'écran. Prend effet immédiatement."
@@ -2850,4 +2850,5 @@
 	"#str_234367"	"Passer les logos"
 	"#str_234368"	"Accéder directement au menu principal au lancement du jeu."
 	"#str_234369"	"lumières : %d"
+	"#str_234371"	"Off;Bas;Moyen;Élevé;Ultra;Personnalisé"
 }

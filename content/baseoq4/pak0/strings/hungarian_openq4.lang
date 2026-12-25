@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"GPU-s skinning"
 	"#str_233596"	"Újabb megjelenítési technikák előzetesei, alapból kikapcsolva. Azonnal érvényesek, csökkenthetik a képkockasebességet, és későbbi verziókban változhatnak."
-	"#str_233597"	"A lámpák, reflektorok és a napfény vékony párát világítanak meg a levegőben, sugaraik pedig ott érnek véget, ahol valami árnyékot vet. Az árnyéktérképes fények alatt a sugarak megakadnak (az Árnyékok egy Lágy szintje). A zsúfolt termek a legdrágábbak. Azonnal érvényes."
+	"#str_233597"	"A lámpák, reflektorok és a napfény vékony párát világítanak meg a levegőben, sugaraik pedig ott érnek véget, ahol valami árnyékot vet: kikapcsolva, vagy alacsonytól ultráig. Az árnyéktérképes fények alatt a sugarak megakadnak (az Árnyékok egy Lágy szintje). A magasabb szintek simábbak és többe kerülnek."
 	"#str_233598"	"A Fél fél felbontásban rajzolja a párát, és elsimítja. A Teljes élesebb és lassabb."
 	"#str_233599"	"A felületek azt tükrözik, ami a képernyőn van. A tükörkép csak a láthatót mutatja, így kiegészíti az eredeti látványt, nem helyettesíti. Azonnal érvényes."
 	"#str_233600"	"Egy kevés fény visszaverődik a közeli felületekről a környezetükre, a képernyőn láthatóból számolva. Azonnal érvényes."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Kezdő logók átugrása"
 	"#str_234368"	"A játék indításakor rögtön a főmenü jelenik meg."
 	"#str_234369"	"fények: %d"
+	"#str_234371"	"Ki;Alacsony;Közepes;Magas;Ultra;Egyéni"
 }

@@ -773,7 +773,7 @@ private:
 				action.inputType = found->second;
 			}
 			const auto& arguments = value["arguments"];
-			Require(arguments.isObject() && arguments.size() <= 32,arguments,path+"/arguments","Expected at most 32 named action arguments");
+			Require(arguments.isObject() && arguments.size() <= 64,arguments,path+"/arguments","Expected at most 64 named action arguments");
 			for (const auto& name : arguments.getMemberNames()) {
 				const auto at = path+"/arguments/"+PointerPart(name);
 				Require(Identifier(name),arguments[name],at,"Invalid action argument name");

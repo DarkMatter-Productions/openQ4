@@ -55,7 +55,7 @@ def prompt_style(style: int) -> list[str]:
 
 
 # The CVars the DISPLAY page's EXPERIMENTAL rows set, read back.
-EXPERIMENTAL_SETTINGS = ['r_rendererFroxelVolumetrics', 'r_volumetricResolution', 'r_rendererSSR', 'r_rendererSSGI',
+EXPERIMENTAL_SETTINGS = ['r_rendererSSR', 'r_rendererSSGI',
                          'r_rayTracing', 'r_rendererDynamicResolution', 'r_dynamicResolutionMinScale', 'r_gpuSkinning',
                          'r_md5Subdivision']
 # The video capture CVars the GAME OPTIONS page's VIDEO CAPTURE rows set, read back.
@@ -625,21 +625,19 @@ SCENARIOS = {
     ]),
     # In a level, the Display page's EXPERIMENTAL tab: every preview starts
     # off; each row sets its CVar at once (read back after the steps), the
-    # detail and minimum lists unfold once their switches are on, and the
-    # Menu button returns to the pause menu, whose game view behind it draws
-    # the effects (rendererVolumetricStatus reports them effective).
+    # minimum list unfolds once dynamic resolution is on, and the Menu button
+    # returns to the pause menu, whose game view behind it draws the effects.
     'system-experimental-map': ('game/airdefense1', [
         'openq4_assertMenuActivation 10000', 'waitMsec 1500', 'GuiEvent fromMp_toSystem', 'waitMsec 2500', 'openq4_system report',
         'openq4_retainedGui event tab_experimental', 'waitMsec 600', 'openq4_retainedGui report', *EXPERIMENTAL_SETTINGS,
         'screenshot "screenshots/system-experimental.tga"',
-        'openq4_retainedGui focus settings_volumetric_detail', 'openq4_retainedGui report',
-        *[step for ident in ('settings_volumetrics', 'settings_ssr', 'settings_ssgi', 'settings_dynamic_resolution',
+        'openq4_retainedGui focus settings_dynamic_minimum', 'openq4_retainedGui report',
+        *[step for ident in ('settings_ssr', 'settings_ssgi', 'settings_dynamic_resolution',
                              'settings_gpu_skinning') for step in (f'openq4_retainedGui focus {ident}', *menu_step('accept'))],
-        'openq4_retainedGui focus settings_volumetric_detail', *menu_step('accept'), *menu_step('down'), *menu_step('accept'),
         'openq4_retainedGui focus settings_dynamic_minimum', *menu_step('accept'), *menu_step('down'), *menu_step('accept'),
         'waitMsec 600', *EXPERIMENTAL_SETTINGS, 'openq4_retainedGui focus settings_ssr', 'waitMsec 1200',
         'screenshot "screenshots/system-experimental-on.tga"',
-        'openq4_retainedGui event onMenuButton', 'waitMsec 2500', 'ui_retainedStatus', 'rendererVolumetricStatus', 'gfxInfo',
+        'openq4_retainedGui event onMenuButton', 'waitMsec 2500', 'ui_retainedStatus', 'gfxInfo',
         'screenshot "screenshots/system-experimental-game.tga"',
     ]),
     # Opted into, a SYSTEM page that cannot load: the multiplayer route opens the stock page.

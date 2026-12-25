@@ -2334,7 +2334,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning su GPU"
 	"#str_233596"	"Anteprime di tecniche di rendering più recenti, disattivate di base. Hanno effetto subito, possono ridurre il frame rate e cambiare nelle versioni future."
-	"#str_233597"	"Lampade, riflettori e luce del sole illuminano una leggera foschia nell'aria, e i loro fasci si fermano dove qualcosa proietta un'ombra. I fasci vengono bloccati sotto le luci con shadow map (un livello Morbide delle Ombre). Le stanze affollate costano di più. Ha effetto subito."
+	"#str_233597"	"Lampade, riflettori e luce del sole illuminano una leggera foschia nell'aria, e i loro fasci si fermano dove qualcosa proietta un'ombra: disattivata, oppure da basso a ultra. I fasci vengono bloccati sotto le luci con shadow map (un livello Morbide delle Ombre). I livelli più alti sono più morbidi e costano di più."
 	"#str_233598"	"Metà disegna la foschia a metà risoluzione e la ammorbidisce. Piena è più nitida e più lenta."
 	"#str_233599"	"Le superfici riflettono ciò che è sullo schermo. Un riflesso mostra solo ciò che è in vista, quindi si aggiunge all'aspetto originale senza sostituirlo. Ha effetto subito."
 	"#str_233600"	"Un po' di luce rimbalza dalle superfici vicine su ciò che le circonda, calcolata da ciò che è sullo schermo. Ha effetto subito."
@@ -2850,4 +2850,5 @@
 	"#str_234367"	"Salta i loghi iniziali"
 	"#str_234368"	"Vai direttamente al menu principale quando avvii il gioco."
 	"#str_234369"	"luci: %d"
+	"#str_234371"	"Off;Basso;Medio;Alto;Ultra;Personalizzato"
 }

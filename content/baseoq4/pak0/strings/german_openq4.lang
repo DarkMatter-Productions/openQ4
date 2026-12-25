@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"GPU-Skinning"
 	"#str_233596"	"Vorschauen neuerer Rendertechniken, standardmäßig aus. Sie wirken sofort, können die Bildrate senken und sich in späteren Versionen ändern."
-	"#str_233597"	"Lampen, Scheinwerfer und Sonnenlicht erhellen einen leichten Dunst in der Luft, und ihre Strahlen enden, wo etwas einen Schatten wirft. Strahlen werden unter Lichtern mit Shadow Maps blockiert (eine weiche Stufe bei Schatten). Volle Räume kosten am meisten. Wirkt sofort."
+	"#str_233597"	"Lampen, Scheinwerfer und Sonnenlicht erhellen einen leichten Dunst in der Luft, und ihre Strahlen enden, wo etwas einen Schatten wirft: Aus oder von Niedrig bis Ultra. Strahlen werden unter Lichtern mit Shadow Maps blockiert (eine weiche Stufe bei Schatten). Höhere Stufen sehen glatter aus und kosten mehr Leistung."
 	"#str_233598"	"Halb zeichnet den Dunst in halber Auflösung und glättet ihn. Voll ist schärfer und langsamer."
 	"#str_233599"	"Oberflächen spiegeln, was auf dem Bildschirm ist. Eine Spiegelung zeigt nur, was im Bild ist, und ergänzt das ursprüngliche Aussehen, statt es zu ersetzen. Wirkt sofort."
 	"#str_233600"	"Etwas Licht prallt von nahen Oberflächen auf ihre Umgebung, berechnet aus dem, was auf dem Bildschirm ist. Wirkt sofort."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Startlogos überspringen"
 	"#str_234368"	"Beim Spielstart direkt zum Hauptmenü wechseln."
 	"#str_234369"	"Lichter: %d"
+	"#str_234371"	"Aus;Niedrig;Mittel;Hoch;Ultra;Angepasst"
 }

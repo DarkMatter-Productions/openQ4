@@ -2389,7 +2389,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"Skinning na GPU"
 	"#str_233596"	"Zapowiedzi nowszych technik renderowania, domyślnie wyłączone. Działają od razu, mogą obniżyć liczbę klatek i zmienić się w kolejnych wersjach."
-	"#str_233597"	"Lampy, reflektory i słońce rozświetlają lekką mgiełkę w powietrzu, a ich promienie kończą się tam, gdzie coś rzuca cień. Promienie są blokowane pod światłami z mapami cieni (poziom Miękkie w Cieniach). Najwięcej kosztują zatłoczone pomieszczenia. Działa od razu."
+	"#str_233597"	"Lampy, reflektory i słońce rozświetlają lekką mgiełkę w powietrzu, a ich promienie kończą się tam, gdzie coś rzuca cień: wyłączone lub od niskiego do ultra. Promienie są blokowane pod światłami z mapami cieni (poziom Miękkie w Cieniach). Wyższe poziomy są gładsze i kosztują więcej."
 	"#str_233598"	"Połowa rysuje mgiełkę w połowie rozdzielczości i ją wygładza. Pełna jest ostrzejsza i wolniejsza."
 	"#str_233599"	"Powierzchnie odbijają to, co jest na ekranie. Odbicie pokazuje tylko to, co widać, więc uzupełnia oryginalny wygląd, a nie go zastępuje. Działa od razu."
 	"#str_233600"	"Odrobina światła odbija się od pobliskich powierzchni na otoczenie, wyliczona z tego, co jest na ekranie. Działa od razu."
@@ -2900,4 +2900,5 @@
 	"#str_234367"	"Pomiń logotypy"
 	"#str_234368"	"Po uruchomieniu gry przejdź od razu do menu głównego."
 	"#str_234369"	"światła: %d"
+	"#str_234371"	"Wył.;Niskie;Średnie;Wysokie;Ultra;Własne"
 }

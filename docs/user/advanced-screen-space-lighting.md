@@ -2,17 +2,17 @@
 
 > This guide matches openQ4 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**. See [release status](release-status.md) for what each download includes.
 
-openQ4 has three experimental lighting effects you can try on OpenGL and Vulkan:
+openQ4 has three modern lighting effects you can use on OpenGL and Vulkan:
 
-- **Volumetric lighting:** lamps, spotlights and sunlight light up a thin haze in the air, and their beams stop where something casts a shadow. **New in 0.15.0**: 0.14.1 had a plain haze in its place.
-- **Screen-space reflections (SSR):** surfaces reflect what is on screen.
-- **Screen-space global illumination (SSGI):** a little light bounces off nearby surfaces.
+- **Volumetric lighting:** lamps, spotlights and sunlight light up a thin haze in the air, and their beams stop where something casts a shadow. **New in 0.15.0**: 0.14.1 had a plain haze in its place. **After 0.15.0**: graduated to **Settings → Display → Effects** and scaled automatically by the **Enhanced** (Low), **Quality** (Medium), **Ultra** (High) and **Maximum** (Ultra) performance presets.
+- **Screen-space reflections (SSR):** experimental — surfaces reflect what is on screen.
+- **Screen-space global illumination (SSGI):** experimental — a little light bounces off nearby surfaces.
 
-All three are off by default and are turned on separately. **After 0.15.0** each has a check box on **Settings → Display → Experimental** (Volumetric Lighting, Screen-Space Reflections and Screen-Space Bounce Light), which takes effect at once; in 0.15.0 they are console settings ("console variables") only. They don't change the installed Quake 4 files. Reflections and bounced light work only from what is already on screen (hence "screen-space"), so they add to the original lighting rather than replace it. The HUD, menus and console are unaffected, and screenshots include the effects.
+In 0.15.0 all three are off by default and set through the console. **After 0.15.0**, **Volumetric Lighting** is a preset-backed quality choice (**Off**, **Low**, **Medium**, **High**, **Ultra**) on **Settings → Display → Effects** applied with **Apply Changes**, while **Screen-Space Reflections** and **Screen-Space Bounce Light** remain opt-in check boxes on **Settings → Display → Experimental** that take effect at once and are left alone by presets. They don't change the installed Quake 4 files. Reflections and bounced light work only from what is already on screen (hence "screen-space"), so they add to the original lighting rather than replace it. The HUD, menus and console are unaffected, and screenshots include the effects.
 
 ## Turn them on
 
-Use the check boxes on **Settings → Display → Experimental** (after 0.15.0), or enter any of these in the console:
+**After 0.15.0**, choose a **Volumetric Lighting** level on **Settings → Display → Effects** (or pick the **Enhanced**, **Quality**, **Ultra** or **Maximum** performance preset) and press **Apply Changes**. Use the check boxes on **Settings → Display → Experimental** for SSR and SSGI, or enter any of these in the console:
 
 ```text
 set r_rendererFroxelVolumetrics 1
@@ -28,7 +28,7 @@ When reflections or bounced light are on, they do their own upscaling, so every 
 
 **New in 0.15.0.** Each light in view shines through the haze with its own colour, shape and fall-off, so a spotlight draws a cone, a caged lamp throws its pattern into the air and the sun lights the whole sky. Where the light uses a shadow map, its beams are blocked by whatever blocks its light on the walls: a pillar leaves a dark shaft behind it, and a fan or a swinging lamp moves its shafts as it moves.
 
-Shadow maps are on in the **Quality** and **Ultra** presets (`r_useShadowMap 1`). Without them, every light uses Quake 4's original stencil shadows, which can't block a beam. By default such lights add no glow to the haze at all, so no beam ever shines through a wall; `r_volumetricStencilLights 1` lets them glow anyway, through their shadows. Lights that cast no shadows, such as fire and muzzle flashes, always glow.
+Shadow maps are on for spotlights and sunlight in **Enhanced** (with **Low** volumetric lighting after 0.15.0), and on every light in **Quality** (**Medium**), **Ultra** (**High**) and **Maximum** (**Ultra**). Without shadow maps, every light uses Quake 4's original stencil shadows, which can't block a beam. By default such lights add no glow to the haze at all, so no beam ever shines through a wall; `r_volumetricStencilLights 1` lets them glow anyway, through their shadows. Lights that cast no shadows, such as fire and muzzle flashes, always glow.
 
 Quake 4's own fog and blend lights keep their original look. The haze also dims distant surfaces slightly, as real haze does.
 

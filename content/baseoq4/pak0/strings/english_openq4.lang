@@ -2325,7 +2325,7 @@
 	"#str_233594"	"50%;60%;70%;75%;85%"
 	"#str_233595"	"GPU Skinning"
 	"#str_233596"	"Previews of newer rendering techniques, off by default. They take effect at once, can lower the frame rate and may change in later versions."
-	"#str_233597"	"Lamps, spotlights and sunlight light up a thin haze in the air, and their beams stop where something casts a shadow. Beams are blocked under shadow-mapped lights (a Soft level of Shadows). Busy rooms cost the most. Takes effect at once."
+	"#str_233597"	"Lamps, spotlights and sunlight light up a thin haze in the air, and their beams stop where something casts a shadow: Off, or Low to Ultra. Beams are blocked under shadow-mapped lights (a Soft level of Shadows). Higher levels look smoother and cost more."
 	"#str_233598"	"Half draws the haze at half resolution and smooths it up. Full is sharper and slower."
 	"#str_233599"	"Surfaces reflect what is on screen. A reflection can show only what is in view, so it adds to the original look rather than replacing it. Takes effect at once."
 	"#str_233600"	"A little light bounces off nearby surfaces onto their surroundings, worked out from what is on screen. Takes effect at once."
@@ -2836,4 +2836,5 @@
 	"#str_234367"	"Skip Startup Logos"
 	"#str_234368"	"Go straight to the main menu when you start the game."
 	"#str_234369"	"lights: %d"
+	"#str_234371"	"Off;Low;Medium;High;Ultra;Custom"
 }
