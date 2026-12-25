@@ -8,9 +8,11 @@ project(
 
 host_system = host_machine.system()
 host_cpu_family = host_machine.cpu_family()
-if not ['windows', 'linux', 'darwin', 'android'].contains(host_system)
+if not ['windows', 'linux', 'freebsd', 'darwin', 'android'].contains(host_system)
   error('Unsupported host system for openQ4 Meson build: ' + host_system)
 endif
+is_unix_desktop = host_system == 'linux' or host_system == 'freebsd'
+is_elf_unix = is_unix_desktop or host_system == 'android'
 
 binary_arch = host_cpu_family
 if host_cpu_family == 'x86_64'
@@ -78,6 +80,10 @@ if host_system == 'android'
 elif host_system == 'linux'
   if platform_backend_requested == 'legacy_win32'
     error('platform_backend=legacy_win32 is only valid on Windows hosts.')
+  endif
+elif host_system == 'freebsd'
+  if platform_backend_requested != 'sdl3'
+    error('FreeBSD requires platform_backend=sdl3.')
   endif
 elif host_system == 'darwin'
   if platform_backend_requested == 'legacy_win32'
@@ -2513,11 +2519,20 @@ linux_xxf86vm_dep = disabler()
 linux_gl_dep = disabler()
 linux_x11_helpers_enabled = false
 linux_x11_option = get_option('linux_x11')
-if build_engine and host_system == 'linux'
+if build_engine and is_unix_desktop
   if linux_x11_option.disabled()
-    linux_gl_dep = cc.find_library('OpenGL', required: true)
+    linux_gl_dep = dependency('opengl', required: false)
+    if not linux_gl_dep.found()
+      linux_gl_dep = cc.find_library('OpenGL', required: true)
+    endif
   else
-    linux_gl_dep = cc.find_library('OpenGL', required: false)
+    linux_gl_dep = dependency('opengl', required: false)
+    if not linux_gl_dep.found()
+      linux_gl_dep = dependency('gl', required: false)
+    endif
+    if not linux_gl_dep.found()
+      linux_gl_dep = cc.find_library('OpenGL', required: false)
+    endif
     if not linux_gl_dep.found()
       linux_gl_dep = cc.find_library('GL', required: true)
     endif
@@ -2560,7 +2575,7 @@ endif
 # ('gl' resolves to the module there). macOS and the legacy backends keep
 # the static renderer; the dedicated targets keep it everywhere until the
 # server front-end story changes.
-renderer_module_only_client = build_engine and use_sdl3_backend and (static_renderer_vk or host_system == 'android' or (get_option('build_renderer_gl') and (host_system == 'windows' or host_system == 'linux')))
+renderer_module_only_client = build_engine and use_sdl3_backend and (static_renderer_vk or host_system == 'android' or (get_option('build_renderer_gl') and (host_system == 'windows' or is_unix_desktop)))
 # Phase B7: the Windows SDL3 ded keeps the renderer front-end but links no GL
 windows_gl_free_ded = build_engine and host_system == 'windows' and use_sdl3_backend
 
@@ -2612,7 +2627,7 @@ if windows_gl_free_ded
     error('tools/build/meson_sources.py returned no Windows dedicated source files.')
   endif
 endif
-if host_system == 'linux'
+if is_unix_desktop
   dedicated_engine_source_discovery = run_command(
     py,
     meson.project_source_root() / 'tools' / 'build' / 'meson_sources.py',
@@ -2791,14 +2806,16 @@ endif
 fallback_opt = ['default_library=static']
 glew_default_options = fallback_opt
 sdl3_default_options = fallback_opt
-if host_system == 'linux' and use_sdl3_backend
+if is_unix_desktop and use_sdl3_backend
   glew_default_options += ['openq4_sdl3_loader=true']
-  if linux_x11_option.disabled()
-    sdl3_default_options += ['x11=disabled']
-  elif linux_x11_option.enabled()
-    sdl3_default_options += ['x11=enabled']
-  else
-    sdl3_default_options += ['x11=auto']
+  if host_system == 'linux'
+    if linux_x11_option.disabled()
+      sdl3_default_options += ['x11=disabled']
+    elif linux_x11_option.enabled()
+      sdl3_default_options += ['x11=enabled']
+    else
+      sdl3_default_options += ['x11=auto']
+    endif
   endif
 endif
 
@@ -2815,7 +2832,7 @@ if build_engine
     # Shared engine headers still declare desktop GL types, but this client
     # loads GLES as a module and must not build/link desktop GLEW or OpenGL.
     glew_dep = declare_dependency()
-  elif host_system == 'linux' and use_sdl3_backend
+  elif is_unix_desktop and use_sdl3_backend
     glew_sp = subproject('glew', default_options: glew_default_options)
     glew_dep = glew_sp.get_variable('glew_dep')
     glew_dedicated_dep = glew_sp.get_variable('glew_dedicated_dep')
@@ -2832,7 +2849,7 @@ if build_engine
       fallback: ['glew', 'glew_dep'],
       default_options: glew_default_options,
     )
-    if host_system == 'linux' or host_system == 'windows' or host_system == 'darwin'
+    if is_unix_desktop or host_system == 'windows' or host_system == 'darwin'
       # darwin needs it for the MoltenVK-backed Vulkan renderer module, which
       # links no GL but shares front-end translation units that reference it
       glew_dedicated_sp = subproject('glew', default_options: glew_default_options)
@@ -3037,12 +3054,15 @@ if build_engine
       cc.find_library('dl', required: true),
       cc.find_library('m', required: true),
     ]
-  elif host_system == 'linux'
+  elif is_unix_desktop
     deps += [
       dependency('threads', required: true),
-      cc.find_library('dl', required: true),
+      cc.find_library('dl', required: host_system == 'linux'),
       linux_gl_dep,
     ]
+    if host_system == 'freebsd'
+      deps += [cc.find_library('execinfo', required: false)]
+    endif
     if use_sdl3_backend
       deps += [sdl3_dep]
       if linux_x11_helpers_enabled
@@ -3139,9 +3159,12 @@ if renderer_module_only_client
   else
     client_deps += [
       dependency('threads', required: true),
-      cc.find_library('dl', required: true),
+      cc.find_library('dl', required: host_system == 'linux'),
       sdl3_dep,
     ]
+    if host_system == 'freebsd'
+      client_deps += [cc.find_library('execinfo', required: false)]
+    endif
     if linux_x11_helpers_enabled
       client_deps += [linux_x11_dep, linux_xext_dep]
     endif
@@ -3348,7 +3371,7 @@ if windows_gl_free_ded
     sdl3_dep,
   ]
 endif
-if build_engine and host_system == 'linux'
+if build_engine and is_unix_desktop
   # Keep compile-time OpenAL declarations and the static GLEW/vorbis/zlib-ng code used
   # by the common engine sources, but give the dedicated target no client-side
   # audio, graphics, window-system, or SDL link dependency.
@@ -3362,8 +3385,11 @@ if build_engine and host_system == 'linux'
     stb_vorbis_dep,
     zlibng_dep,
     dependency('threads', required: true),
-    cc.find_library('dl', required: true),
+    cc.find_library('dl', required: host_system == 'linux'),
   ]
+  if host_system == 'freebsd'
+    dedicated_deps += [cc.find_library('execinfo', required: false)]
+  endif
 endif
 
 shared_cpp_args = ['-DUSE_OPENAL', '-DGLEW_NO_GLU']
@@ -3431,7 +3457,7 @@ if host_system in ['linux', 'android', 'darwin']
   endif
 endif
 
-if host_system == 'linux' or host_system == 'android'
+if is_elf_unix
   linux_compile_hardening_args = []
   foreach hardening_arg : ['-fstack-protector-strong', '-D_FORTIFY_SOURCE=2']
     if cpp.has_argument(hardening_arg) and cc.has_argument(hardening_arg)
@@ -3470,7 +3496,7 @@ if host_system == 'android'
   endif
 endif
 
-if host_system == 'linux' and use_sdl3_backend and linux_x11_helpers_enabled
+if is_unix_desktop and use_sdl3_backend and linux_x11_helpers_enabled
   shared_cpp_args += ['-DOPENQ4_HAVE_X11_HELPERS=1']
   shared_c_args += ['-DOPENQ4_HAVE_X11_HELPERS=1']
 endif
@@ -3585,6 +3611,9 @@ game_include_dirs = [
   src_maya_import_include_dir,
 ]
 engine_include_dirs = [root_include_dir, src_include_dir]
+if build_engine and use_sdl3_backend
+  engine_include_dirs += sdl3_openq4_extension_includes
+endif
 game_idlib_include_dirs = [root_include_dir, src_include_dir]
 bse_client_include_dirs = [root_include_dir, src_include_dir, src_bse_include_dir]
 
@@ -3636,7 +3665,7 @@ if build_engine
     endif
     openq4_dedicated_sources += openq4_version_resources
   endif
-  if host_system == 'linux'
+  if is_unix_desktop
     dedicated_shares_client_sources = false
     openq4_dedicated_sources = files(dedicated_engine_source_paths)
     openq4_dedicated_sources += [openq4_paks_generated_header, generated_version_header]
@@ -3681,7 +3710,7 @@ if build_engine
     cpp_args: bse_cpp_args,
     c_args: bse_c_args,
     cpp_pch: pch_headers,
-    pic: host_system == 'linux' or host_system == 'android',
+    pic: is_elf_unix,
     install: false,
   )
 
@@ -3695,7 +3724,7 @@ if build_engine
     cpp_args: engine_cpp_args,
     c_args: engine_c_args,
     cpp_pch: pch_headers,
-    pic: host_system == 'linux' or host_system == 'android',
+    pic: is_elf_unix,
     install: false,
   )
 
@@ -3708,7 +3737,7 @@ if build_engine
     cpp_args: engine_cpp_args,
     c_args: engine_c_args,
     cpp_pch: pch_headers,
-    pic: host_system == 'linux' or host_system == 'android',
+    pic: is_elf_unix,
     install: false,
   )
 endif
@@ -3820,7 +3849,7 @@ if build_engine
     if host_system == 'windows'
       renderer_vk_module_args += ['-DVK_USE_PLATFORM_WIN32_KHR', '-DGLAPI=extern']
       renderer_vk_c_args += ['-DGLAPI=extern']
-    elif host_system == 'linux'
+    elif is_unix_desktop
       if not static_renderer_vk
         if cpp.has_argument('-fno-semantic-interposition')
           renderer_vk_module_args += ['-fno-semantic-interposition']
@@ -3831,8 +3860,9 @@ if build_engine
       endif
     endif
     renderer_vk_deps = [glew_dedicated_dep, material_compiler_dep, vk_device_selection_dep]
-    if host_system == 'linux'
+    if is_unix_desktop
       renderer_vk_deps += [
+        dependency('threads', required: true),
         cc.find_library('dl', required: false),
         cc.find_library('m', required: false),
       ]
@@ -3855,7 +3885,7 @@ if build_engine
         c_args: renderer_vk_c_args,
         cpp_pch: pch_headers,
         dependencies: renderer_vk_deps,
-        pic: host_system == 'linux' or host_system == 'android',
+        pic: is_elf_unix,
         install: false,
       )
       client_link_whole += [renderer_vk_static_library]
@@ -4009,7 +4039,7 @@ if build_engine
   # the client has exited (Windows cannot replace a running program), then
   # starts the client again. It has no network access and links nothing from
   # the engine. macOS and Android packages are updated as a whole instead.
-  if host_system in ['windows', 'linux']
+  if host_system in ['windows', 'linux', 'freebsd']
     updater_helper_deps = []
     updater_helper_cpp_args = []
     updater_helper_link_args = []
@@ -4041,7 +4071,7 @@ if build_engine
 
   dedicated_engine_cpp_args = engine_cpp_args
   dedicated_engine_c_args = engine_c_args
-  if host_system == 'linux'
+  if is_unix_desktop
     dedicated_engine_cpp_args = []
     foreach arg : engine_cpp_args
       if not ['-DUSE_SDL3=1', '-DOPENQ4_HAVE_X11_HELPERS=1'].contains(arg)
@@ -4149,7 +4179,7 @@ elif host_system == 'darwin'
   darwin_game_module_export_list = files('tools/build/darwin_game_module.exp')
   game_module_link_args += '-Wl,-exported_symbols_list,' + darwin_game_module_export_list[0].full_path()
   game_module_link_depends += darwin_game_module_export_list
-elif host_system == 'linux' or host_system == 'android'
+elif is_elf_unix
   game_module_link_args += linux_module_link_hardening_args
   if cpp.has_link_argument('-Wl,-z,defs')
     game_module_link_args += '-Wl,-z,defs'
@@ -4172,7 +4202,7 @@ if build_engine or build_games
     c_args: game_common_c_args,
     cpp_pch: game_idlib_pch_headers,
     override_options: game_target_override_options,
-    pic: host_system == 'linux' or host_system == 'android',
+    pic: is_elf_unix,
     gnu_symbol_visibility: host_system == 'windows' ? 'default' : 'hidden',
     install: false,
   )
@@ -4237,7 +4267,7 @@ if build_engine and (build_renderer_gl or (build_renderer_vk and not static_rend
     cpp_args: engine_cpp_args,
     c_args: engine_c_args,
     cpp_pch: pch_headers,
-    pic: host_system == 'linux' or host_system == 'android',
+    pic: is_elf_unix,
     install: false,
   )
 endif
@@ -4254,11 +4284,16 @@ if build_renderer_gl and build_engine
     # GLEW resolves GL procs through wglGetProcAddress on Windows
     renderer_gl_deps += [cc.find_library('opengl32', required: true)]
     renderer_gl_link_args += ['/FIXED:NO', '/LARGEADDRESSAWARE']
-  elif host_system == 'linux'
+  elif is_unix_desktop
     # direct GL 1.x entry points (glReadBuffer/glDrawBuffer/...) link against
     # libGL; everything newer resolves through GLEW -> window services
+    renderer_gl_lib_dep = dependency('gl', required: false)
+    if not renderer_gl_lib_dep.found()
+      renderer_gl_lib_dep = cc.find_library('GL', required: true)
+    endif
     renderer_gl_deps += [
-      cc.find_library('GL', required: true),
+      renderer_gl_lib_dep,
+      dependency('threads', required: true),
       cc.find_library('dl', required: false),
       cc.find_library('m', required: false),
     ]
@@ -4282,7 +4317,7 @@ if build_renderer_gl and build_engine
     dependencies: renderer_gl_deps,
     link_args: renderer_gl_link_args,
     link_depends: renderer_gl_link_depends,
-    gnu_symbol_visibility: host_system == 'linux' ? 'hidden' : 'default',
+    gnu_symbol_visibility: is_unix_desktop ? 'hidden' : 'default',
     name_prefix: '',
     install: true,
     install_dir: install_root_dir,
@@ -4362,13 +4397,13 @@ if build_renderer_gles
       '-Wl,-install_name,@loader_path/' + renderer_gles_binary_name + '.dylib',
       '-Wl,-rpath,@loader_path',
     ]
-  elif host_system == 'linux' or host_system == 'android'
+  elif is_elf_unix
     renderer_gles_export_list = files('tools/build/linux_renderer_module.map')
     renderer_gles_link_args = linux_module_link_hardening_args + [
       '-Wl,--version-script=' + renderer_gles_export_list[0].full_path(),
       '-Wl,-z,defs',
     ]
-    gles_deps += [cc.find_library('m', required: true), cc.find_library('dl', required: true)]
+    gles_deps += [cc.find_library('m', required: true), cc.find_library('dl', required: host_system != 'freebsd')]
   endif
 
   # shared_library, not shared_module: meson links shared_module on darwin as an
@@ -4406,7 +4441,7 @@ if build_renderer_vk and build_engine and not static_renderer_vk
   renderer_vk_link_depends = []
   if host_system == 'windows'
     renderer_vk_link_args += ['/FIXED:NO', '/LARGEADDRESSAWARE']
-  elif host_system == 'linux'
+  elif is_unix_desktop
     renderer_vk_link_args += linux_module_link_hardening_args
     if cpp.has_link_argument('-Wl,-z,defs')
       renderer_vk_link_args += '-Wl,-z,defs'
@@ -4465,7 +4500,7 @@ if build_renderer_vk and build_engine and not static_renderer_vk
       dependencies: renderer_vk_deps,
       link_args: renderer_vk_link_args,
       link_depends: renderer_vk_link_depends,
-      gnu_symbol_visibility: host_system == 'linux' ? 'hidden' : 'default',
+      gnu_symbol_visibility: is_unix_desktop ? 'hidden' : 'default',
       name_prefix: '',
       install: true,
       install_dir: install_root_dir,
@@ -4719,7 +4754,7 @@ summary(
     'GLES renderer module': build_renderer_gles,
     'OpenXR VR (client)': build_openxr,
     'Sigma Touch host adapter': build_sigmatouch,
-    'Linux dedicated headless link split': build_engine and host_system == 'linux',
+    'Linux/FreeBSD dedicated headless link split': build_engine and is_unix_desktop,
     'Install root': install_root_dir,
   },
   section: 'Build Features',

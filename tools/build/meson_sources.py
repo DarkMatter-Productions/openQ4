@@ -353,7 +353,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--host-system",
-        choices=("windows", "linux", "darwin", "android"),
+        choices=("windows", "linux", "freebsd", "darwin", "android"),
         default="windows",
         help="Meson host system for source selection.",
     )
@@ -505,7 +505,7 @@ def main(argv: list[str]) -> int:
             else:
                 for path in SDL3_WIN32_SOURCES:
                     remove_source(source_set, ordered_sources, path)
-        elif args.host_system == "linux":
+        elif args.host_system in ("linux", "freebsd"):
             if args.target_kind == "dedicated":
                 platform_sources = LINUX_DEDICATED_SOURCES
             else:

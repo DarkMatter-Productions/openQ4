@@ -449,6 +449,9 @@ static const char *Session_GetSaveGameWireABI( void ) {
 #elif defined( __APPLE__ )
 	#define SESSION_SAVEGAME_ABI_OS "macos"
 	#define SESSION_SAVEGAME_ABI_COMPILER "itaniumabi"
+#elif defined( __FreeBSD__ )
+	#define SESSION_SAVEGAME_ABI_OS "freebsd"
+	#define SESSION_SAVEGAME_ABI_COMPILER "itaniumabi"
 #elif defined( __linux__ )
 	#define SESSION_SAVEGAME_ABI_OS "linux"
 	#define SESSION_SAVEGAME_ABI_COMPILER "itaniumabi"

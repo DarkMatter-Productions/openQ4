@@ -14,7 +14,7 @@ MANIFEST_NAME = "openq4_gamelibs_stage_manifest.json"
 def stage_root(source_root: Path, system: str, cpu_family: str, layer: str | None = None) -> Path:
     system = {"macos": "darwin"}.get(system, system)
     arch = {"x86_64": "x64", "aarch64": "arm64"}.get(cpu_family, cpu_family)
-    if system not in {"windows", "linux", "darwin", "android"}:
+    if system not in {"windows", "linux", "freebsd", "darwin", "android"}:
         raise ValueError(f"unsupported GameLibs target system: {system}")
     if arch not in {"x64", "x86", "arm64"}:
         raise ValueError(f"unsupported GameLibs target architecture: {arch}")

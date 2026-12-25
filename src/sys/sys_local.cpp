@@ -456,7 +456,7 @@ void idSysLocal::DLL_GetFileName( const char *baseName, char *dllName, int maxLe
 	} else {
 		idStr::snPrintf( dllName, maxLength, "lib%s" CPUSTRING ".so", baseName );
 	}
-#elif defined( __linux__ )
+#elif defined( __linux__ ) || defined( __FreeBSD__ )
 	if ( explicitGameModuleName ) {
 		idStr::snPrintf( dllName, maxLength, "%s.so", baseName );
 	} else {

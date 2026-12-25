@@ -8,7 +8,7 @@ release is **0.15.0**; **0.14.0 was withdrawn**. See
 
 </div>
 
-This guide covers everything required to compile openQ4 from source on Windows, Linux, and macOS.
+This guide covers everything required to compile openQ4 from source on Windows, Linux, FreeBSD, and macOS.
 
 The experimental Android ARM64 APK, native builds, SigmaTouch host integration and optional desktop GLES renderer are covered in the [Android/GLES build guide](docs/dev/android-build.md). Manual Releases includes a signed standalone APK; SigmaTouch remains a separately licensed external host.
 
@@ -39,6 +39,7 @@ The experimental Android ARM64 APK, native builds, SigmaTouch host integration a
 |----------|---------|-------|
 | **Windows** | MSVC 19.46+ (Visual Studio 2026+) | Use the Developer PowerShell or run `tools/build/openq4_devcmd.cmd` to initialise the environment |
 | **Linux** | GCC 13+ or Clang 17+ | Distro packages are fine |
+| **FreeBSD (experimental)** | Base Clang 17+ | Install dependencies via `pkg install meson ninja pkgconf python3 sdl3 openal-soft mesa-libs libglvnd vulkan-headers vulkan-loader libX11 libXext` |
 | **macOS (preview)** | Xcode 16+ / Clang 17+ | Install Command Line Tools via `xcode-select --install` |
 
 ### Build Tools

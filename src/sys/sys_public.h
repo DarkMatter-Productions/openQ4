@@ -154,26 +154,32 @@ class idStr;
 #endif
 
 
-// Linux
-#ifdef __linux__
+// Linux / FreeBSD
+#if defined( __linux__ ) || defined( __FreeBSD__ )
+
+#if defined( __FreeBSD__ )
+	#define OPENQ4_UNIX_BUILD_OS_PREFIX	"freebsd"
+#else
+	#define OPENQ4_UNIX_BUILD_OS_PREFIX	"linux"
+#endif
 
 #ifdef __i386__
-	#define	BUILD_STRING				"linux-x86"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-x86"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"x86"
 	#define CPU_EASYARGS				1
 #elif defined(__ppc__)
-	#define	BUILD_STRING				"linux-ppc"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-ppc"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"ppc"
 	#define CPU_EASYARGS				0
 #elif defined(__x86_64__)
-	#define	BUILD_STRING				"linux-x64"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-x64"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"x64"
 	#define CPU_EASYARGS				1
 #elif defined(__aarch64__) || defined(__arm64__)
-	#define	BUILD_STRING				"linux-arm64"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-arm64"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"arm64"
 	#define CPU_EASYARGS				1

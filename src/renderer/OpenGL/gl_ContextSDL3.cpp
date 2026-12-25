@@ -51,7 +51,7 @@ PFNWGLRELEASETEXIMAGEARBPROC wglReleaseTexImageARB = NULL;
 PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #else
 #define OPENQ4_SDL3_POSIX_HOST 1
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 // the module build has no linux_sdl3.cpp wrapper to define the host macro;
 // the GLEW SDL3-loader hook (OpenQ4_GlewGetProcAddress) hangs off it
 #define OPENQ4_SDL3_LINUX_HOST 1
@@ -815,7 +815,7 @@ bool GLimp_Init(glimpParms_t parms) {
 		}
 	}
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 	driverName = "libGL.so.1";
 #elif defined(__APPLE__)
 	driverName = "OpenGL.framework";

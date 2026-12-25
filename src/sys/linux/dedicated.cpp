@@ -29,8 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../renderer/tr_local.h"
 #include "../posix/posix_public.h"
 
-#if !defined( __linux__ ) || !defined( ID_DEDICATED )
-	#error "linux/dedicated.cpp is only for Linux dedicated-server builds"
+#if ( !defined( __linux__ ) && !defined( __FreeBSD__ ) ) || !defined( ID_DEDICATED )
+	#error "linux/dedicated.cpp is only for Linux/FreeBSD dedicated-server builds"
 #endif
 
 /*

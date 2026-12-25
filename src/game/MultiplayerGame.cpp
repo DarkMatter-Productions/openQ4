@@ -19123,7 +19123,7 @@ void idMultiplayerGame::UpdateMainGui( void ) {
 	// match view revision has not changed. It is never read back as authority.
 	mainGui->SetStateBool( "match_follow_visible", MatchControlFollowPlayer() != NULL );
 	mainGui->StateChanged( gameLocal.time );
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 	// replacing the oh-so-useful s_reverse with sound backend prompt
 	mainGui->SetStateString( "driver_prompt", "1" );
 #else

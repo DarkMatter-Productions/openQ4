@@ -43,6 +43,9 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#if defined( __FreeBSD__ )
+#include <sys/sysctl.h>
+#endif
 
 #ifdef ID_MCHECK
 #include <mcheck.h>
@@ -340,6 +343,37 @@ static bool Sys_ReadLinuxCpuInfo( idStr &cpuInfoText ) {
 }
 
 static bool Sys_GetLinuxProcessorInfo( idStr &processorName, int &logicalCount, int &physicalCount, int &packageCount ) {
+#if defined( __FreeBSD__ )
+	processorName.Clear();
+	logicalCount = static_cast<int>( sysconf( _SC_NPROCESSORS_ONLN ) );
+	physicalCount = 0;
+	packageCount = 0;
+
+	char modelBuf[ 256 ] = {};
+	size_t modelLen = sizeof( modelBuf ) - 1;
+	if ( sysctlbyname( "hw.model", modelBuf, &modelLen, NULL, 0 ) == 0 && modelBuf[ 0 ] != '\0' ) {
+		processorName = modelBuf;
+		processorName.StripTrailingWhitespace();
+	}
+
+	int ncpu = 0;
+	size_t ncpuLen = sizeof( ncpu );
+	if ( logicalCount <= 0 && sysctlbyname( "hw.ncpu", &ncpu, &ncpuLen, NULL, 0 ) == 0 && ncpu > 0 ) {
+		logicalCount = ncpu;
+	}
+
+	int cores = 0;
+	size_t coresLen = sizeof( cores );
+	if ( sysctlbyname( "kern.smp.cores", &cores, &coresLen, NULL, 0 ) == 0 && cores > 0 ) {
+		physicalCount = cores;
+	} else {
+		physicalCount = logicalCount;
+	}
+	if ( physicalCount > 0 || logicalCount > 0 ) {
+		packageCount = 1;
+	}
+	return processorName.Length() > 0 || logicalCount > 0 || physicalCount > 0;
+#else
 	idStr cpuInfoText;
 	idStr currentCoreId;
 	idStr currentPhysicalId;
@@ -434,6 +468,7 @@ static bool Sys_GetLinuxProcessorInfo( idStr &processorName, int &logicalCount, 
 	}
 
 	return processorName.Length() > 0 || logicalCount > 0 || physicalCount > 0;
+#endif
 }
 
 static int Sys_RoundSystemRamMegabytes( unsigned long long bytes, int fallbackMegabytes ) {
@@ -808,10 +843,21 @@ Sys_EXEPath
 */
 const char *Sys_EXEPath( void ) {
 	static char	buf[ 4096 ];
+	buf[ 0 ] = '\0';
+#if defined( __FreeBSD__ )
+	int mib[ 4 ] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t len = sizeof( buf ) - 1;
+	if ( sysctl( mib, 4, buf, &len, NULL, 0 ) != 0 || len == 0 ) {
+		Sys_Printf( "couldn't query KERN_PROC_PATHNAME: %s\n", strerror( errno ) );
+		buf[ 0 ] = '\0';
+		return buf;
+	}
+	buf[ sizeof( buf ) - 1 ] = '\0';
+	return buf;
+#else
 	int			len;
 	char		linkpath[ 64 ];
 
-	buf[ 0 ] = '\0';
 	idStr::snPrintf( linkpath, sizeof( linkpath ), "/proc/%ld/exe", static_cast<long>( getpid() ) );
 	len = readlink( linkpath, buf, sizeof( buf ) - 1 );
 	if ( len == -1 ) {
@@ -826,6 +872,7 @@ const char *Sys_EXEPath( void ) {
 	}
 	buf[ len ] = '\0';
 	return buf;
+#endif
 }
 
 /*
@@ -1000,6 +1047,20 @@ double Sys_GetApproximateProcessorFrequencyHz( void ) {
 	}
 	init = true;
 
+#if defined( __FreeBSD__ )
+	int freqMhz = 0;
+	size_t freqLen = sizeof( freqMhz );
+	if ( sysctlbyname( "dev.cpu.0.freq", &freqMhz, &freqLen, NULL, 0 ) == 0 && freqMhz > 0 ) {
+		ret = static_cast<double>( freqMhz ) * 1000000.0;
+		return ret;
+	}
+	freqLen = sizeof( freqMhz );
+	if ( sysctlbyname( "hw.clockrate", &freqMhz, &freqLen, NULL, 0 ) == 0 && freqMhz > 0 ) {
+		ret = static_cast<double>( freqMhz ) * 1000000.0;
+		return ret;
+	}
+	return ret;
+#else
 	idStr cpuInfoText;
 	if ( Sys_ReadLinuxCpuInfo( cpuInfoText ) ) {
 		int start = 0;
@@ -1040,6 +1101,7 @@ double Sys_GetApproximateProcessorFrequencyHz( void ) {
 	}
 
 	return ret;
+#endif
 }
 
 /*
@@ -1049,6 +1111,13 @@ returns in megabytes
 ================
 */
 int Sys_GetSystemRam( void ) {
+#if defined( __FreeBSD__ )
+	unsigned long physmem = 0;
+	size_t physmemLen = sizeof( physmem );
+	if ( sysctlbyname( "hw.physmem", &physmem, &physmemLen, NULL, 0 ) == 0 && physmem > 0 ) {
+		return Sys_RoundSystemRamMegabytes( static_cast<unsigned long long>( physmem ), 512 );
+	}
+#endif
 	long	count, pageSize;
 
 	count = sysconf( _SC_PHYS_PAGES );
