@@ -57,28 +57,21 @@ int idCollisionModelManagerLocal::Contacts( contactInfo_t *contacts, const int m
 								idCollisionModel *model, const idVec3 &origin, const idMat3 &modelAxis ) {
 	trace_t results;
 	idVec3 end;
-	int numContacts;
+	int numContacts = 0;
 
 	if ( contacts == NULL || maxContacts <= 0 || !std::isfinite( depth ) ) {
 		return 0;
 	}
-
-	// same as Translation but instead of storing the first collision we store all collisions as contacts
-	idCollisionModelManagerLocal::maxContacts = maxContacts;
-	idCollisionModelManagerLocal::contacts = contacts;
-	idCollisionModelManagerLocal::getContacts = true;
-	idCollisionModelManagerLocal::numContacts = 0;
 
 	// Retail CM only uses the translational part of the contact direction here.
 	end.x = start.x + depth * dir[0];
 	end.y = start.y + depth * dir[1];
 	end.z = start.z + depth * dir[2];
 
-	idCollisionModelManagerLocal::Translation( &results, start, end, trm, trmAxis, contentMask, model, origin, modelAxis );
-	numContacts = idCollisionModelManagerLocal::numContacts;
-	idCollisionModelManagerLocal::getContacts = false;
-	idCollisionModelManagerLocal::contacts = NULL;
-	idCollisionModelManagerLocal::maxContacts = 0;
+	// CORE-16: Pass contact output state explicitly on the stack so concurrent
+	// Contacts() / Translation() calls never share mutable manager fields.
+	idCollisionModelManagerLocal::TranslationInternal( &results, start, end, trm, trmAxis, contentMask, model, origin, modelAxis,
+		contacts, maxContacts, &numContacts );
 
 	return numContacts;
 }

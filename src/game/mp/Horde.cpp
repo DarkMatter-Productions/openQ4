@@ -10,6 +10,7 @@
 
 #include "../Game_local.h"
 #include "../ai/AI.h"
+#include "../ai/AI_Manager.h"
 #include "../ai/AAS.h"
 #include "../spawner.h"
 #include "../Projectile.h"
@@ -3991,9 +3992,13 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 				if ( length < 1.0f || toSpot * p->viewAxis[ 0 ] < HORDE_SPAWN_VIEW_DOT ) {
 					continue;
 				}
-				trace_t tr;
-				gameLocal.TracePoint( NULL, tr, eye, pt + idVec3( 0.0f, 0.0f, 40.0f ), MASK_OPAQUE, NULL );
-				if ( tr.fraction >= 1.0f ) {
+				bool spotSeen = false;
+				if ( !aiManager.QueryVisibilityGrid( p, pt + idVec3( 0.0f, 0.0f, 40.0f ), spotSeen ) ) {
+					trace_t tr;
+					gameLocal.TracePoint( NULL, tr, eye, pt + idVec3( 0.0f, 0.0f, 40.0f ), MASK_OPAQUE, NULL );
+					spotSeen = ( tr.fraction >= 1.0f );
+				}
+				if ( spotSeen ) {
 					seen = true;
 					watched = watched || dist <= HORDE_SPAWN_WATCH_DIST;
 				}
@@ -4113,9 +4118,13 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 			if ( length < 1.0f || toSpot * p->viewAxis[ 0 ] < HORDE_SPAWN_VIEW_DOT ) {
 				continue;
 			}
-			trace_t tr;
-			gameLocal.TracePoint( NULL, tr, eye, point + idVec3( 0.0f, 0.0f, 40.0f ), MASK_OPAQUE, NULL );
-			if ( tr.fraction >= 1.0f ) {
+			bool spotSeen = false;
+			if ( !aiManager.QueryVisibilityGrid( p, point + idVec3( 0.0f, 0.0f, 40.0f ), spotSeen ) ) {
+				trace_t tr;
+				gameLocal.TracePoint( NULL, tr, eye, point + idVec3( 0.0f, 0.0f, 40.0f ), MASK_OPAQUE, NULL );
+				spotSeen = ( tr.fraction >= 1.0f );
+			}
+			if ( spotSeen ) {
 				seen = true;
 				watched = watched || dist <= HORDE_SPAWN_WATCH_DIST;
 			}
@@ -5523,11 +5532,124 @@ void rvHordeGameState::UpdateMonsters( void ) {
 		}
 	}
 
+	// CORE-19: Batch Horde monster-to-fighter LOS raycasts and direct AAS routing
+	// cache warming in parallel over lock-free idClip and thread-safe idAASLocal
+	// before serial round-robin target selection commits.
+	const int count = monsters.Num();
+	if ( count >= 2 && g_parallelPerception.GetBool() &&
+		 common != NULL &&
+		 common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 ) {
+		struct hordePerceptionJob_t {
+			const idAI *	monster;
+			idClip *		clipWorld;
+			idVec3			fromEye;
+			idVec3			toEye;
+			idAAS *			aas;
+			int				fromArea;
+			int				toArea;
+			idVec3			fromOrg;
+			int				travelFlags;
+			bool			visible;
+			float			fraction;
+			int				hitEntityNum;
+		};
+		idList<hordePerceptionJob_t> hordeJobs;
+		hordeJobs.SetGranularity( 64 );
+
+		idPlayer *liveFighters[ MAX_CLIENTS ];
+		idVec3 fighterEyes[ MAX_CLIENTS ];
+		int numFighters = 0;
+		const int clientLimit = Min( gameLocal.numClients, MAX_CLIENTS );
+		for ( int c = 0; c < clientLimit; ++c ) {
+			idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
+			if ( p != NULL ) {
+				liveFighters[ numFighters ] = p;
+				fighterEyes[ numFighters ] = p->GetEyePosition();
+				numFighters++;
+			}
+		}
+
+		if ( numFighters > 0 ) {
+			for ( int mi = 0; mi < count; ++mi ) {
+				const hordeMonster_t &rec = monsters[ mi ];
+				idAI *m = rec.Monster();
+				if ( m == NULL || m->health <= 0 || m->aifl.dead || m->IsHidden() ) {
+					continue;
+				}
+				idClip *clipWorld = gameLocal.GetEntityClipWorld( m );
+				if ( clipWorld == NULL ) {
+					continue;
+				}
+				const idVec3 mEye = m->GetEyePosition();
+				const idVec3 mOrg = m->GetPhysics()->GetOrigin();
+				const bool mFlying = ( m->move.moveType == MOVETYPE_FLY );
+				const int mFromArea = ( m->aas != NULL ) ? m->PointReachableAreaNum( mOrg ) : 0;
+				const int tableSize = rec.boss >= 0 ? horde::bossProfiles[ rec.boss ].aasSize :
+					( rec.type >= 0 && rec.type < horde::NUM_MONSTER_TYPES ? horde::monsterTypes[ rec.type ].aasSize : -1 );
+				const bool aasMatch = ( tableSize >= 0 && tableSize < horde::AAS_SIZE_COUNT &&
+					m->aas != NULL && m->aas == gameLocal.GetAAS( horde::AasSizeName( tableSize ) ) );
+				int tFlags = m->move.travelFlags;
+				if ( ( tFlags & TFL_WALK ) && !( tFlags & TFL_FLY ) ) {
+					tFlags |= TFL_WALKOFFLEDGE;
+				}
+
+				for ( int fi = 0; fi < numFighters; ++fi ) {
+					idPlayer *p = liveFighters[ fi ];
+					if ( p->HiddenFromMonsters( mEye ) ) {
+						continue;
+					}
+					hordePerceptionJob_t job;
+					job.monster = m;
+					job.clipWorld = clipWorld;
+					job.fromEye = mEye;
+					job.toEye = fighterEyes[ fi ];
+					job.aas = m->aas;
+					job.fromArea = mFromArea;
+					job.toArea = aasMatch
+						? ( mFlying ? fighterCrowd[ p->entityNumber ].aasFlyArea[ tableSize ]
+									: fighterCrowd[ p->entityNumber ].aasArea[ tableSize ] )
+						: 0;
+					job.fromOrg = mOrg;
+					job.travelFlags = tFlags;
+					job.visible = false;
+					job.fraction = 0.0f;
+					job.hitEntityNum = ENTITYNUM_NONE;
+					hordeJobs.Append( job );
+				}
+			}
+		}
+
+		if ( hordeJobs.Num() >= 4 ) {
+			idGameScopedParallelClipReadOnly parallelClipScope( gameLocal );
+			auto hordeJobFn = []( const idFrameJobContext &ctx ) {
+				hordePerceptionJob_t *jobs = static_cast<hordePerceptionJob_t *>( ctx.data );
+				for ( int idx = ctx.rangeStart; idx < ctx.rangeEnd; ++idx ) {
+					hordePerceptionJob_t &j = jobs[ idx ];
+					trace_t tr;
+					j.clipWorld->Translation( tr, j.fromEye, j.toEye, NULL, mat3_identity, MASK_OPAQUE, NULL, NULL );
+					j.visible = ( tr.fraction >= 1.0f );
+					j.fraction = tr.fraction;
+					j.hitEntityNum = tr.c.entityNum;
+					if ( !j.visible && j.aas != NULL && j.fromArea > 0 && j.toArea > 0 && j.fromArea != j.toArea ) {
+						// Warm the thread-safe AAS cluster/portal routing cache concurrently across hull sizes.
+						(void)j.aas->TravelTimeToGoalArea( j.fromArea, j.fromOrg, j.toArea, j.travelFlags );
+					}
+				}
+			};
+			common->RunFrameParallelFor( hordeJobs.Num(), hordeJobFn, hordeJobs.Ptr(), 4, JOB_LANE_FOREGROUND );
+
+			// Deterministic main-thread commit into AI visibility cache.
+			for ( int ji = 0; ji < hordeJobs.Num(); ++ji ) {
+				const hordePerceptionJob_t &j = hordeJobs[ ji ];
+				aiManager.StoreCachedLOS( j.monster, j.fromEye, j.toEye, MASK_OPAQUE, j.visible, j.fraction, j.hitEntityNum );
+			}
+		}
+	}
+
 	// Per-frame reachability query budget for periodic retargeting, serviced in
 	// round-robin order so every monster gets fair updates across frames.
 	horde::queryBudget_t budget;
 	budget.Reset( g_hordeRouteBudget.GetInteger() );
-	const int count = monsters.Num();
 	const int startIdx = count > 0 ? ( retargetCursor % count ) : 0;
 	int nextCursor = startIdx;
 
@@ -6241,8 +6363,17 @@ void rvHordeGameState::RecoverStalls( void ) {
 		}
 		for ( int c = 0; c < gameLocal.numClients; c++ ) {
 			idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
-			if ( p != NULL && p->CanSee( m, false ) ) {
-				return true;
+			if ( p != NULL ) {
+				bool gridSeen = false;
+				if ( aiManager.QueryVisibilityGrid( p, m->GetEyePosition(), gridSeen ) ) {
+					if ( gridSeen ) {
+						return true;
+					}
+					continue;
+				}
+				if ( p->CanSee( m, false ) ) {
+					return true;
+				}
 			}
 		}
 		return false;

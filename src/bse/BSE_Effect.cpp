@@ -405,6 +405,19 @@ void rvBSE::InitModel(idRenderModel* model)
 	}
 }
 
+bool rvBSE::CanParallelRender(void)
+{
+	if (!bse_render.GetInteger()) {
+		return false;
+	}
+	for (int i = 0; i < mSegments.Num(); ++i) {
+		if (!mSegments[i].CanParallelRender()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 idRenderModel* rvBSE::Render(idRenderModel* model, const struct renderEffect_s* owner, const struct viewDef_s* view)
 {
 	if (!bse_render.GetInteger() || !owner || !view) {

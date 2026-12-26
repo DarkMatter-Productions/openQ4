@@ -4498,6 +4498,10 @@ void R_AddEffectSurfaces(void) {
 	effectSubmit_t *pending = (effectSubmit_t *)R_FrameAlloc( pendingCapacity * sizeof( effectSubmit_t ) );
 	int numPending = 0;
 
+	int renderCandidateCap = Max( 1, world->effectsDef.Num() );
+	rvRenderEffectLocal **renderCandidates = (rvRenderEffectLocal **)R_FrameAlloc( renderCandidateCap * sizeof( rvRenderEffectLocal * ) );
+	int numRenderCandidates = 0;
+
 	for (int i = 0; i < world->effectsDef.Num(); i++) {
 		rvRenderEffectLocal* def = world->effectsDef[i];
 		if (!def) {
@@ -4617,7 +4621,23 @@ void R_AddEffectSurfaces(void) {
 			}
 		}
 
-		def->dynamicModel = bse->RenderEffect(def, tr.viewDef);
+		if ( numRenderCandidates == renderCandidateCap ) {
+			rvRenderEffectLocal **grown = (rvRenderEffectLocal **)R_FrameAlloc( renderCandidateCap * 2 * sizeof( rvRenderEffectLocal * ) );
+			memcpy( grown, renderCandidates, numRenderCandidates * sizeof( rvRenderEffectLocal * ) );
+			renderCandidates = grown;
+			renderCandidateCap *= 2;
+		}
+		renderCandidates[ numRenderCandidates++ ] = def;
+	}
+
+	// CORE-15 / CORE-19: Render surviving effect geometries in one batch across
+	// CORE-18 foreground workers when eligible (serial fallback for stateful effects).
+	if ( numRenderCandidates > 0 ) {
+		bse->RenderEffectsBatch( renderCandidates, numRenderCandidates, tr.viewDef );
+	}
+
+	for ( int ci = 0; ci < numRenderCandidates; ++ci ) {
+		rvRenderEffectLocal* def = renderCandidates[ ci ];
 		def->cachedRenderBoundsModel = NULL;
 		def->cachedRenderBoundsFrame = -1;
 		if (!def->dynamicModel) {

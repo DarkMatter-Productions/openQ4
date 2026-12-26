@@ -38,7 +38,6 @@ idAASLocal::idAASLocal( void ) {
 	areaReachOffset = NULL;
 	areaReachCount = NULL;
 	numPortalCaches = 0;
-	wallEdgeVisitToken = 0;
 }
 
 /*
@@ -107,9 +106,6 @@ void idAASLocal::Shutdown( void ) {
 		AASFileManager->FreeAAS( file );
 		file = NULL;
 	}
-	wallEdgeVisitedStamp.Clear();
-	wallEdgeAreaQueue.Clear();
-	wallEdgeVisitToken = 0;
 }
 
 /*

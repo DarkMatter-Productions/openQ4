@@ -163,8 +163,12 @@ ID_INLINE void SpawnVector(rvParticleParms* parms, idVec3& dest) {
 }
 
 ID_INLINE void BSETraceRenderDrop(const char* typeName, const rvParticle* particle, float time, const char* reason, float value0 = 0.0f, float value1 = 0.0f) {
-	static int bseRenderDropTraceCount = 0;
-	if (!particle || BSE_GetFrameCounterMode() < 2 || bseRenderDropTraceCount >= 256) {
+	static std::atomic<int> bseRenderDropTraceCount(0);
+	if (!particle || BSE_GetFrameCounterMode() < 2) {
+		return;
+	}
+	const int traceIdx = bseRenderDropTraceCount.fetch_add(1, std::memory_order_relaxed);
+	if (traceIdx >= 256) {
 		return;
 	}
 	const float duration = particle->GetDuration();
@@ -173,7 +177,7 @@ ID_INLINE void BSETraceRenderDrop(const char* typeName, const rvParticle* partic
 
 	common->Printf(
 		"BSE render drop %d: type=%s reason=%s time=%.4f start=%.4f end=%.4f dur=%.4f v0=%.4f v1=%.4f\n",
-		bseRenderDropTraceCount,
+		traceIdx,
 		typeName ? typeName : "<null>",
 		reason ? reason : "<null>",
 		time,
@@ -182,7 +186,6 @@ ID_INLINE void BSETraceRenderDrop(const char* typeName, const rvParticle* partic
 		duration,
 		value0,
 		value1);
-	++bseRenderDropTraceCount;
 }
 
 }

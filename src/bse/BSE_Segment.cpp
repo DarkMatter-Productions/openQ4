@@ -855,6 +855,32 @@ void rvSegment::RenderTrail(rvBSE* effect, const renderEffect_s* owner, idRender
 	RenderMotion(effect, owner, model, pt, time);
 }
 
+bool rvSegment::CanParallelRender(void) {
+	if (!Active()) {
+		return true;
+	}
+	if (GetHasMotionTrail() || mSurfaceIndex < 0) {
+		return false;
+	}
+	const rvSegmentTemplate* st = GetSegmentTemplate();
+	if (!st || !st->GetEnabled() || !st->GetHasParticles()) {
+		return true;
+	}
+	const rvParticleTemplate* pt = st->GetParticleTemplate();
+	if (!pt || pt->GetType() != mParticleType) {
+		return false;
+	}
+	if (pt->GetTrailType() == TRAIL_BURN) {
+		return false;
+	}
+	return mParticleType == PTYPE_SPRITE ||
+		mParticleType == PTYPE_LINE ||
+		mParticleType == PTYPE_ORIENTED ||
+		mParticleType == PTYPE_LINKED ||
+		mParticleType == PTYPE_ORIENTEDLINKED ||
+		mParticleType == PTYPE_MODEL;
+}
+
 void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel* model, float time) {
 	if (!effect || !owner || !model) {
 		return;
@@ -938,6 +964,7 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 		particleType == PTYPE_ORIENTEDLINKED ||
 		particleType == PTYPE_MODEL;
 	const bool useParallelEmit =
+		!bseInParallelEffectWave &&
 		parallelTypeEligible &&
 		!hasBurnTrail &&
 		mUsedCount >= 256 &&

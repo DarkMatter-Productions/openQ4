@@ -202,6 +202,14 @@ public:
 		}
 	}
 
+	// CORE-19: add true wall-clock elapsed time of a parallel physics compute wave
+	// so physicsStats reports honest total physics wall time (parallel wave + commit).
+	void		NoteParallelWaveMs( evaluationKind_t kind, double ms ) {
+		if ( recording && frameOpen && kind >= 0 && kind < EVAL_KIND_COUNT && ms > 0.0 ) {
+			current.ms[kind] += (float)ms;
+		}
+	}
+
 	const std::vector<frameSample_t> &Samples( void ) const { return samples; }
 	const char *Label( void ) const { return label; }
 

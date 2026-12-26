@@ -13111,6 +13111,35 @@ void rvBotManager::Think( void ) {
 	// definition lookup for each player firing.
 	if ( NumBots() > 0 ) {
 		RefreshWorldCache();
+
+		// CORE-19: Precompute bot-to-player 7-sample visibility checks in parallel
+		// over lock-free idClip before serial bot Think() writes usercmds.
+		if ( g_parallelPerception.GetBool() &&
+			 common != NULL &&
+			 common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 ) {
+			idPlayer *observers[ MAX_CLIENTS ];
+			idPlayer *targets[ MAX_CLIENTS ];
+			int numObservers = 0;
+			int numTargets = 0;
+			const int limit = Min( gameLocal.numClients, MAX_CLIENTS );
+			for ( int c = 0; c < limit; ++c ) {
+				idEntity *ent = gameLocal.entities[ c ];
+				if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+					continue;
+				}
+				idPlayer *p = static_cast<idPlayer *>( ent );
+				if ( p->spectating || p->health <= 0 || !gameLocal.mpGame.CanPlay( p ) ) {
+					continue;
+				}
+				targets[ numTargets++ ] = p;
+				if ( bots[ c ].IsActive() ) {
+					observers[ numObservers++ ] = p;
+				}
+			}
+			if ( numObservers >= 2 && numTargets >= 2 ) {
+				BotCombatPrecomputeSightBatch( observers, numObservers, targets, numTargets );
+			}
+		}
 	}
 
 	// The engine hands the game a const view of its own user command array for

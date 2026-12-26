@@ -35,7 +35,13 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "CollisionModel.h"
+#include <atomic>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 static ID_INLINE bool CM_Vec3Finite( const idVec3 &v ) {
 	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
@@ -326,7 +332,250 @@ typedef struct cm_traceWork_s {
 	idPluecker polygonVertexPlueckerCache[CM_MAX_POLYGON_EDGES + 1];
 	idVec3 polygonRotationOriginCache[CM_MAX_POLYGON_EDGES + 1];
 	const cm_polygon_t *hitPoly;
+	struct cm_traceVisitedTable_s *visited;
 } cm_traceWork_t;
+
+// CORE-16: Worker-local visited-stamp and sidedness tables so concurrent
+// collision queries (Translation, Rotation, Contents, Contacts) never mutate
+// cm_vertex_t, cm_edge_t, cm_polygon_t, cm_brush_t, or manager checkCount.
+struct cm_visitedPtrSlot_t {
+	uintptr_t				key;
+	uint32_t				stamp;
+};
+
+struct cm_visitedSidedSlot_t {
+	uint32_t				key;
+	uint32_t				touchStamp;
+	uint32_t				checkedStamp;
+	unsigned int			side;
+	unsigned int			sideSet;
+};
+
+struct cm_traceVisitedTable_s {
+	uint32_t							stamp;
+	std::vector<cm_visitedPtrSlot_t>	polySlots;
+	std::vector<cm_visitedPtrSlot_t>	brushSlots;
+	std::vector<cm_visitedSidedSlot_t>	edgeSlots;
+	std::vector<cm_visitedSidedSlot_t>	vertSlots;
+	size_t								polyCount;
+	size_t								brushCount;
+	size_t								edgeCount;
+	size_t								vertCount;
+
+	cm_traceVisitedTable_s()
+		: stamp( 0 )
+		, polyCount( 0 )
+		, brushCount( 0 )
+		, edgeCount( 0 )
+		, vertCount( 0 ) {
+	}
+
+	static ID_INLINE size_t HashPtr( const uintptr_t ptr, const size_t mask ) {
+		uint64_t x = static_cast<uint64_t>( ptr );
+		x ^= x >> 33;
+		x *= 0xff51afd7ed558ccdULL;
+		x ^= x >> 33;
+		return static_cast<size_t>( x ) & mask;
+	}
+
+	static ID_INLINE size_t HashU32( const uint32_t key, const size_t mask ) {
+		uint32_t x = key;
+		x ^= x >> 16;
+		x *= 0x7feb352du;
+		x ^= x >> 15;
+		return static_cast<size_t>( x ) & mask;
+	}
+
+	void BeginTrace( void ) {
+		if ( ++stamp == 0 ) {
+			if ( !polySlots.empty() ) {
+				std::memset( polySlots.data(), 0, polySlots.size() * sizeof( cm_visitedPtrSlot_t ) );
+			}
+			if ( !brushSlots.empty() ) {
+				std::memset( brushSlots.data(), 0, brushSlots.size() * sizeof( cm_visitedPtrSlot_t ) );
+			}
+			if ( !edgeSlots.empty() ) {
+				std::memset( edgeSlots.data(), 0, edgeSlots.size() * sizeof( cm_visitedSidedSlot_t ) );
+			}
+			if ( !vertSlots.empty() ) {
+				std::memset( vertSlots.data(), 0, vertSlots.size() * sizeof( cm_visitedSidedSlot_t ) );
+			}
+			stamp = 1;
+		}
+		polyCount = 0;
+		brushCount = 0;
+		edgeCount = 0;
+		vertCount = 0;
+	}
+
+	void GrowPtrTable( std::vector<cm_visitedPtrSlot_t> &slots, const size_t initialCap ) {
+		const size_t newCap = slots.empty() ? initialCap : ( slots.size() * 2u );
+		std::vector<cm_visitedPtrSlot_t> next( newCap );
+		std::memset( next.data(), 0, next.size() * sizeof( cm_visitedPtrSlot_t ) );
+		const size_t mask = newCap - 1u;
+		for ( size_t i = 0; i < slots.size(); ++i ) {
+			if ( slots[i].stamp == stamp ) {
+				size_t pos = HashPtr( slots[i].key, mask );
+				while ( next[pos].stamp == stamp ) {
+					pos = ( pos + 1u ) & mask;
+				}
+				next[pos] = slots[i];
+			}
+		}
+		slots.swap( next );
+	}
+
+	void GrowSidedTable( std::vector<cm_visitedSidedSlot_t> &slots, const size_t initialCap ) {
+		const size_t newCap = slots.empty() ? initialCap : ( slots.size() * 2u );
+		std::vector<cm_visitedSidedSlot_t> next( newCap );
+		std::memset( next.data(), 0, next.size() * sizeof( cm_visitedSidedSlot_t ) );
+		const size_t mask = newCap - 1u;
+		for ( size_t i = 0; i < slots.size(); ++i ) {
+			if ( slots[i].touchStamp == stamp ) {
+				size_t pos = HashU32( slots[i].key, mask );
+				while ( next[pos].touchStamp == stamp ) {
+					pos = ( pos + 1u ) & mask;
+				}
+				next[pos] = slots[i];
+			}
+		}
+		slots.swap( next );
+	}
+
+	ID_INLINE bool MarkPtrVisited( std::vector<cm_visitedPtrSlot_t> &slots, size_t &count, const size_t initialCap, const void *ptr ) {
+		if ( ( count + 1u ) * 2u >= slots.size() ) {
+			GrowPtrTable( slots, initialCap );
+		}
+		const uintptr_t key = reinterpret_cast<uintptr_t>( ptr );
+		const size_t mask = slots.size() - 1u;
+		size_t pos = HashPtr( key, mask );
+		while ( slots[pos].stamp == stamp ) {
+			if ( slots[pos].key == key ) {
+				return true;
+			}
+			pos = ( pos + 1u ) & mask;
+		}
+		slots[pos].key = key;
+		slots[pos].stamp = stamp;
+		++count;
+		return false;
+	}
+
+	ID_INLINE bool MarkPolygonVisited( const cm_polygon_t *poly ) {
+		return MarkPtrVisited( polySlots, polyCount, 1024u, poly );
+	}
+
+	ID_INLINE bool MarkBrushVisited( const cm_brush_t *brush ) {
+		return MarkPtrVisited( brushSlots, brushCount, 256u, brush );
+	}
+
+	ID_INLINE bool IsSidedChecked( const std::vector<cm_visitedSidedSlot_t> &slots, const uint32_t key ) const {
+		if ( slots.empty() ) {
+			return false;
+		}
+		const size_t mask = slots.size() - 1u;
+		size_t pos = HashU32( key, mask );
+		while ( slots[pos].touchStamp == stamp ) {
+			if ( slots[pos].key == key ) {
+				return slots[pos].checkedStamp == stamp;
+			}
+			pos = ( pos + 1u ) & mask;
+		}
+		return false;
+	}
+
+	ID_INLINE cm_visitedSidedSlot_t &AcquireSidedSlot( std::vector<cm_visitedSidedSlot_t> &slots, size_t &count, const size_t initialCap, const uint32_t key ) {
+		if ( ( count + 1u ) * 2u >= slots.size() ) {
+			GrowSidedTable( slots, initialCap );
+		}
+		const size_t mask = slots.size() - 1u;
+		size_t pos = HashU32( key, mask );
+		while ( slots[pos].touchStamp == stamp ) {
+			if ( slots[pos].key == key ) {
+				return slots[pos];
+			}
+			pos = ( pos + 1u ) & mask;
+		}
+		cm_visitedSidedSlot_t &slot = slots[pos];
+		slot.key = key;
+		slot.touchStamp = stamp;
+		slot.checkedStamp = 0;
+		slot.side = 0;
+		slot.sideSet = 0;
+		++count;
+		return slot;
+	}
+
+	ID_INLINE bool IsEdgeChecked( const uint32_t edgeIdx ) const {
+		return IsSidedChecked( edgeSlots, edgeIdx );
+	}
+
+	ID_INLINE cm_visitedSidedSlot_t &AcquireEdgeSlot( const uint32_t edgeIdx ) {
+		return AcquireSidedSlot( edgeSlots, edgeCount, 1024u, edgeIdx );
+	}
+
+	ID_INLINE bool IsVertexChecked( const uint32_t vertIdx ) const {
+		return IsSidedChecked( vertSlots, vertIdx );
+	}
+
+	ID_INLINE cm_visitedSidedSlot_t &AcquireVertexSlot( const uint32_t vertIdx ) {
+		return AcquireSidedSlot( vertSlots, vertCount, 1024u, vertIdx );
+	}
+};
+
+typedef cm_traceVisitedTable_s cm_traceVisitedTable_t;
+
+struct alignas( 16 ) cm_traceContext_t {
+	cm_traceWork_t			tw;
+	cm_traceVisitedTable_t	visited;
+	bool					inUse;
+
+	cm_traceContext_t() : inUse( false ) {}
+};
+
+// Re-entrant worker-local trace context pool (2 nested slots per thread,
+// dynamic fallback if deeper recursion occurs). Eliminates static cm_traceWork_t
+// and keeps ~12 KiB trace work off tight worker thread stacks.
+class cm_scopedTraceContext_t {
+public:
+	cm_scopedTraceContext_t()
+		: ctx( nullptr )
+		, ownsHeap( false ) {
+		static thread_local cm_traceContext_t pool[2];
+		for ( int i = 0; i < 2; ++i ) {
+			if ( !pool[i].inUse ) {
+				pool[i].inUse = true;
+				ctx = &pool[i];
+				break;
+			}
+		}
+		if ( ctx == nullptr ) {
+			ctx = new cm_traceContext_t();
+			ctx->inUse = true;
+			ownsHeap = true;
+		}
+		ctx->visited.BeginTrace();
+		ctx->tw.visited = &ctx->visited;
+	}
+
+	~cm_scopedTraceContext_t() {
+		if ( ctx != nullptr ) {
+			ctx->inUse = false;
+			if ( ownsHeap ) {
+				delete ctx;
+			}
+		}
+	}
+
+	cm_traceWork_t &Work( void ) { return ctx->tw; }
+
+private:
+	cm_scopedTraceContext_t( const cm_scopedTraceContext_t & ) = delete;
+	cm_scopedTraceContext_t &operator=( const cm_scopedTraceContext_t & ) = delete;
+
+	cm_traceContext_t *		ctx;
+	bool					ownsHeap;
+};
 
 ID_INLINE void CM_GetCollisionPointTexCoords( idVec2 &tc, const cm_traceWork_t *tw, const cm_polygon_t *poly ) {
 	tc.x = 0.5f;
@@ -458,7 +707,17 @@ public:
 	void			CaptureRotationFailure( const idVec3 &start, const idRotation &rotation,
 								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 								idCollisionModel *model, const idVec3 &modelOrigin, const idMat3 &modelAxis );
+	// Advance 3-frame deferred trace-model recycler once per engine frame.
+	void			AdvanceFrame( void );
+	void			FlushDeferredTrmModels( void );
+	uint64_t		GetDeferredTrmFreeCount( void ) const;
+	uint64_t		GetDeferredTrmReclaimedCount( void ) const;
+
 private:			// CollisionMap_translate.cpp
+	void			TranslationInternal( trace_t *results, const idVec3 &start, const idVec3 &end,
+								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
+								idCollisionModel *model, const idVec3 &modelOrigin, const idMat3 &modelAxis,
+								contactInfo_t *contactsOut, int maxContacts, int *numContactsOut );
 	int				TranslateEdgeThroughEdge( idVec3 &cross, idPluecker &l1, idPluecker &l2, float *fraction );
 	void			TranslateTrmEdgeThroughPolygon( cm_traceWork_t *tw, cm_polygon_t *poly, cm_trmEdge_t *trmEdge );
 	void			TranslateTrmVertexThroughPolygon( cm_traceWork_t *tw, cm_polygon_t *poly, cm_trmVertex_t *v, int bitNum );
@@ -655,24 +914,24 @@ private:			// collision map data
 	idStr			mapName;
 	ID_TIME_T			mapFileTime;
 	int				loaded;
-					// for multi-check avoidance
+					// for multi-check avoidance (load-time / debug-draw only; never mutated by queries)
 	uint32_t		checkCount;
 					// models
 	int				maxModels;
 	int				numModels;
 	idCollisionModelLocal **	models;
-					// polygons and brush for trm model
-	cm_polygonRef_t*trmPolygons[MAX_TRACEMODEL_POLYS];
-	cm_brushRef_t *	trmBrushes[1];
+					// default material for dynamic trace models
 	const idMaterial *trmMaterial;
+					// 3-frame deferred trace-model recycler (CORE-16)
+	static const int CM_TRM_RETIRE_FRAMES = 3;
+	mutable std::mutex trmRecyclerMutex;
+	std::vector<idCollisionModelLocal *> retiredTrmModels[CM_TRM_RETIRE_FRAMES];
+	int				trmRetireCursor;
+	std::atomic<uint64_t> trmDeferredFrees;
+	std::atomic<uint64_t> trmReclaimedModels;
 					// for data pruning
 	int				numProcNodes;
 	cm_procNode_t *	procNodes;
-					// for retrieving contact points
-	bool			getContacts;
-	contactInfo_t *	contacts;
-	int				maxContacts;
-	int				numContacts;
 	int				numInlinedProcClipModels;
 	idStrList		precacheModelMisses;
 	idHashIndex		precacheMissHash;

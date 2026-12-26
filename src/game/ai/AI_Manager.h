@@ -1,6 +1,8 @@
 #ifndef __AI_MANAGER_H__
 #define __AI_MANAGER_H__
 
+#include "AIVisibilityCache.h"
+
 typedef enum {
 	AITEAM_MARINE,
 	AITEAM_STROGG,
@@ -128,6 +130,22 @@ public:
 
 	/*
 	===============================================================================
+									CORE-16 / CORE-19 Visibility Cache & Parallel Perception
+	===============================================================================
+	*/
+	void				SyncVisibilityCacheConfig	( void );
+	void				RunParallelPerceptionWave	( void );
+	bool				QueryCachedLOS				( const idActor *viewer, const idVec3 &from, const idVec3 &to, int contentMask, bool &outVisible );
+	void				StoreCachedLOS				( const idActor *viewer, const idVec3 &from, const idVec3 &to, int contentMask, bool visible, float fraction, int hitEntityNum );
+	bool				QueryVisibilityGrid			( const idEntity *target, const idVec3 &viewerPos, bool &outVisible );
+	void				PrintVisCacheStats			( void ) const;
+	openq4::ai::VisCacheStats GetVisCacheStats		( void ) const;
+	double				GetLastPerceptionWaveMs		( void ) const { return lastPerceptionWaveMs; }
+	uint64_t			GetPerceptionWavesRun		( void ) const { return perceptionWavesRun; }
+	uint64_t			GetPerceptionRaysBatched	( void ) const { return perceptionRaysBatched; }
+
+	/*
+	===============================================================================
 									Helpers
 	===============================================================================
 	*/
@@ -210,6 +228,14 @@ protected:
 	
 	idList<aiAvoid_t>		avoids;
 	unsigned int			aasStateGeneration;
+
+	// CORE-16 / CORE-19: transient visibility cache & AAS-masked 8x8 target grids
+	// (cleared on Clear()/Restore(), never serialized to campaign savegames).
+	openq4::ai::VisibilityCache		visCache;
+	openq4::ai::VisibilityGridPool	visGridPool;
+	double							lastPerceptionWaveMs;
+	uint64_t						perceptionWavesRun;
+	uint64_t						perceptionRaysBatched;
 };
 
 ID_INLINE bool rvAIManager::CheckTeamTimer ( int team, aiTeamTimer_t timer ) {

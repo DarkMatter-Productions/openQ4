@@ -330,10 +330,10 @@ Loading safety, compilers, core map-editor tools (TOOL-01 through TOOL-04), and 
 - **CORE-07** One game module. *P1, partial.*
 - **CORE-14** glTF 2.0 static and skeletal model/animation pipeline. *P2, not started.*
 - **CORE-15** SIMD joint blending, jobified skeletal pose/BSE emission and compact animation caches. *P2, partial.*
-- **CORE-16** Thread-safe collision queries, contact manifold reduction and deferred AI visibility cache. *P2, not started.*
+- **CORE-16** Thread-safe collision queries, contact manifold reduction and deferred AI visibility cache. *P2, partial.*
 - **CORE-17** Core `idLib` allocators, atlas packing, spatial math and diagnostic warning hygiene. *P3, partial.*
 - **CORE-18** High-frequency work-stealing `idJobSystem` foundation (Phase 0). *P2, partial.*
-- **CORE-19** Deterministic parallel 60 Hz game simulation (Phase 3). *P2, not started.*
+- **CORE-19** Deterministic parallel 60 Hz game simulation (Phase 3). *P2, partial.*
 - **CORE-20** Multi-threading timeline instrumentation, TSan/parity gates and cross-platform scaling (Phase 4). *P2, not started.*
 - **TOOL-05** Valve 220 `.map` and TrenchBroom authoring interoperability. *P2, not started.*
 - **TOOL-06** Interactive in-engine developer profiler and live lighting/PBR inspector. *P3, not started.*

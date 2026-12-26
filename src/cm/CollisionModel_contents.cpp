@@ -59,10 +59,9 @@ bool idCollisionModelManagerLocal::TestTrmVertsInBrush( cm_traceWork_t *tw, cm_b
 	float d, bestd;
 	idVec3 *p;
 
-	if ( b->checkcount == idCollisionModelManagerLocal::checkCount ) {
+	if ( tw->visited->MarkBrushVisited( b ) ) {
 		return false;
 	}
-	b->checkcount = idCollisionModelManagerLocal::checkCount;
 
 	if ( !(b->contents & tw->contents) ) {
 		return false;
@@ -118,13 +117,14 @@ bool idCollisionModelManagerLocal::TestTrmVertsInBrush( cm_traceWork_t *tw, cm_b
 CM_SetTrmEdgeSidedness
 ================
 */
-#define CM_SetTrmEdgeSidedness( edge, bpl, epl, bitNum ) {							\
-	if ( !(edge->sideSet & (1u<<bitNum)) ) {											\
-		float fl;																	\
-		fl = (bpl).PermutedInnerProduct( epl );										\
-		edge->side = (edge->side & ~(1u<<bitNum)) | (FLOATSIGNBITSET(fl) << bitNum);	\
-		edge->sideSet |= (1u << bitNum);												\
-	}																				\
+static ID_INLINE unsigned int CM_SetTrmEdgeSidedness( cm_traceWork_t *tw, const uint32_t edgeIdx, const idPluecker &bpl, const idPluecker &epl, const int bitNum ) {
+	cm_visitedSidedSlot_t &slot = tw->visited->AcquireEdgeSlot( edgeIdx );
+	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+		const float fl = bpl.PermutedInnerProduct( epl );
+		slot.side = ( slot.side & ~( 1u << bitNum ) ) | ( FLOATSIGNBITSET( fl ) << bitNum );
+		slot.sideSet |= ( 1u << bitNum );
+	}
+	return slot.side;
 }
 
 /*
@@ -132,19 +132,19 @@ CM_SetTrmEdgeSidedness
 CM_SetTrmPolygonSidedness
 ================
 */
-#define CM_SetTrmPolygonSidedness( v, plane, bitNum ) {								\
-	if ( !((v)->sideSet & (1u<<bitNum)) ) {											\
-		float fl;																	\
-		fl = plane.Distance( (v)->p );												\
-		/* cannot use float sign bit because it is undetermined when fl == 0.0f */	\
-		if ( fl < 0.0f ) {															\
-			(v)->side |= (1u << bitNum);												\
-		}																			\
-		else {																		\
-			(v)->side &= ~(1u << bitNum);											\
-		}																			\
-		(v)->sideSet |= (1u << bitNum);												\
-	}																				\
+static ID_INLINE unsigned int CM_SetTrmPolygonSidedness( cm_traceWork_t *tw, const uint32_t vertIdx, const idVec3 &vp, const idPlane &plane, const int bitNum ) {
+	cm_visitedSidedSlot_t &slot = tw->visited->AcquireVertexSlot( vertIdx );
+	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+		const float fl = plane.Distance( vp );
+		/* cannot use float sign bit because it is undetermined when fl == 0.0f */
+		if ( fl < 0.0f ) {
+			slot.side |= ( 1u << bitNum );
+		} else {
+			slot.side &= ~( 1u << bitNum );
+		}
+		slot.sideSet |= ( 1u << bitNum );
+	}
+	return slot.side;
 }
 
 /*
@@ -163,10 +163,9 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 	cm_vertex_t *v, *v1, *v2;
 
 	// if already checked this polygon
-	if ( p->checkcount == idCollisionModelManagerLocal::checkCount ) {
+	if ( tw->visited->MarkPolygonVisited( p ) ) {
 		return false;
 	}
-	p->checkcount = idCollisionModelManagerLocal::checkCount;
 
 	// if this polygon does not have the right contents behind it
 	if ( !(p->contents & tw->contents) ) {
@@ -196,16 +195,18 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 		// test if any polygon vertices are inside the trm
 		for ( i = 0; i < p->numEdges; i++ ) {
 			edgeNum = p->edges[i];
-			edge = tw->model->edges + abs(edgeNum);
+			const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
+			edge = tw->model->edges + edgeIdx;
 			// if this edge is already tested
-			if ( edge->checkcount == idCollisionModelManagerLocal::checkCount ) {
+			if ( tw->visited->IsEdgeChecked( edgeIdx ) ) {
 				continue;
 			}
 
 			for ( j = 0; j < 2; j++ ) {
-				v = &tw->model->vertices[edge->vertexNum[j]];
+				const uint32_t vertIdx = static_cast<uint32_t>( edge->vertexNum[j] );
+				v = &tw->model->vertices[vertIdx];
 				// if this vertex is already tested
-				if ( v->checkcount == idCollisionModelManagerLocal::checkCount ) {
+				if ( tw->visited->IsVertexChecked( vertIdx ) ) {
 					continue;
 				}
 
@@ -240,20 +241,27 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 
 	for ( i = 0; i < p->numEdges; i++ ) {
 		edgeNum = p->edges[i];
-		edge = tw->model->edges + abs(edgeNum);
+		const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
+		edge = tw->model->edges + edgeIdx;
 		// reset sidedness cache if this is the first time we encounter this edge
-		if ( edge->checkcount != idCollisionModelManagerLocal::checkCount ) {
-			edge->sideSet = 0;
+		{
+			cm_visitedSidedSlot_t &edgeSlot = tw->visited->AcquireEdgeSlot( edgeIdx );
+			if ( edgeSlot.checkedStamp != tw->visited->stamp ) {
+				edgeSlot.sideSet = 0;
+			}
 		}
 		// pluecker coordinate for edge
 		tw->polygonEdgePlueckerCache[i].FromLine( tw->model->vertices[edge->vertexNum[0]].p,
 													tw->model->vertices[edge->vertexNum[1]].p );
-		v = &tw->model->vertices[edge->vertexNum[INTSIGNBITSET(edgeNum)]];
+		const uint32_t vertIdx = static_cast<uint32_t>( edge->vertexNum[INTSIGNBITSET(edgeNum)] );
 		// reset sidedness cache if this is the first time we encounter this vertex
-		if ( v->checkcount != idCollisionModelManagerLocal::checkCount ) {
-			v->sideSet = 0;
+		{
+			cm_visitedSidedSlot_t &vertSlot = tw->visited->AcquireVertexSlot( vertIdx );
+			if ( vertSlot.checkedStamp != tw->visited->stamp ) {
+				vertSlot.sideSet = 0;
+			}
+			vertSlot.checkedStamp = tw->visited->stamp;
 		}
-		v->checkcount = idCollisionModelManagerLocal::checkCount;
 	}
 
 	// get side of polygon for each trm vertex
@@ -273,11 +281,11 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 		// test if trm edge goes through the polygon between the polygon edges
 		for ( j = 0; j < p->numEdges; j++ ) {
 			edgeNum = p->edges[j];
-			edge = tw->model->edges + abs(edgeNum);
+			const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
 #if 1
 			bitNum = i - 1;
-			CM_SetTrmEdgeSidedness( edge, tw->edges[i].pl, tw->polygonEdgePlueckerCache[j], bitNum );
-			if ( INTSIGNBITSET(edgeNum) ^ ((edge->side >> bitNum) & 1) ^ flip ) {
+			const unsigned int edgeSide = CM_SetTrmEdgeSidedness( tw, edgeIdx, tw->edges[i].pl, tw->polygonEdgePlueckerCache[j], bitNum );
+			if ( INTSIGNBITSET(edgeNum) ^ ((edgeSide >> bitNum) & 1) ^ flip ) {
 				break;
 			}
 #else
@@ -315,23 +323,29 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 	// test if any polygon edges go through the trm polygons
 	for ( i = 0; i < p->numEdges; i++ ) {
 		edgeNum = p->edges[i];
-		edge = tw->model->edges + abs(edgeNum);
-		if ( edge->checkcount == idCollisionModelManagerLocal::checkCount ) {
-			continue;
+		const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
+		edge = tw->model->edges + edgeIdx;
+		{
+			cm_visitedSidedSlot_t &edgeSlot = tw->visited->AcquireEdgeSlot( edgeIdx );
+			if ( edgeSlot.checkedStamp == tw->visited->stamp ) {
+				continue;
+			}
+			edgeSlot.checkedStamp = tw->visited->stamp;
 		}
-		edge->checkcount = idCollisionModelManagerLocal::checkCount;
 
 		for ( j = 0; j < tw->numPolys; j++ ) {
 #if 1
-			v1 = tw->model->vertices + edge->vertexNum[0];
-			CM_SetTrmPolygonSidedness( v1, tw->polys[j].plane, j );
-			v2 = tw->model->vertices + edge->vertexNum[1];
-			CM_SetTrmPolygonSidedness( v2, tw->polys[j].plane, j );
+			const uint32_t v1Idx = static_cast<uint32_t>( edge->vertexNum[0] );
+			const uint32_t v2Idx = static_cast<uint32_t>( edge->vertexNum[1] );
+			v1 = tw->model->vertices + v1Idx;
+			const unsigned int v1Side = CM_SetTrmPolygonSidedness( tw, v1Idx, v1->p, tw->polys[j].plane, j );
+			v2 = tw->model->vertices + v2Idx;
+			const unsigned int v2Side = CM_SetTrmPolygonSidedness( tw, v2Idx, v2->p, tw->polys[j].plane, j );
 			// if the polygon edge does not cross the trm polygon plane
-			if ( !(((v1->side ^ v2->side) >> j) & 1) ) {
+			if ( !(((v1Side ^ v2Side) >> j) & 1) ) {
 				continue;
 			}
-			flip = (v1->side >> j) & 1;
+			flip = (v1Side >> j) & 1;
 #else
 			float d1, d2;
 
@@ -354,8 +368,8 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 				trmEdge = tw->edges + abs(trmEdgeNum);
 #if 1
 				bitNum = abs(trmEdgeNum) - 1;
-				CM_SetTrmEdgeSidedness( edge, trmEdge->pl, tw->polygonEdgePlueckerCache[i], bitNum );
-				if ( INTSIGNBITSET(trmEdgeNum) ^ ((edge->side >> bitNum) & 1) ^ flip ) {
+				const unsigned int edgeSide = CM_SetTrmEdgeSidedness( tw, edgeIdx, trmEdge->pl, tw->polygonEdgePlueckerCache[i], bitNum );
+				if ( INTSIGNBITSET(trmEdgeNum) ^ ((edgeSide >> bitNum) & 1) ^ flip ) {
 					break;
 				}
 #else
@@ -578,9 +592,8 @@ int idCollisionModelManagerLocal::ContentsTrmVolume( trace_t *results, const idV
 	bool model_rotated, trm_rotated;
 	idMat3 invModelAxis, tmpAxis;
 	idVec3 dir;
-	ALIGN16( cm_traceWork_t tw );
-
-	idCollisionModelManagerLocal::AdvanceCheckCount();
+	cm_scopedTraceContext_t traceContext;
+	cm_traceWork_t &tw = traceContext.Work();
 
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;

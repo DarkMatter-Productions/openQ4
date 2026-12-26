@@ -6133,6 +6133,78 @@ static void Cmd_HordeStatus_f( const idCmdArgs &args ) {
 	}
 }
 
+static void Cmd_AIVisCacheStats_f( const idCmdArgs &args ) {
+	(void)args;
+	aiManager.PrintVisCacheStats();
+}
+
+static void Cmd_ParallelSimStats_f( const idCmdArgs &args ) {
+	(void)args;
+	gameLocal.PrintParallelSimStats();
+}
+
+static void Cmd_SimDigest_f( const idCmdArgs &args ) {
+	(void)args;
+	auto fnvMixU64 = []( uint64_t &h, uint64_t v ) {
+		for ( int b = 0; b < 8; ++b ) {
+			h ^= ( v >> ( b * 8 ) ) & 0xffULL;
+			h *= 1099511628211ULL;
+		}
+	};
+	auto fnvMixFloat = [&]( uint64_t &h, float f ) {
+		// Quantize to 1e-3 to suppress benign +/-0.0 bit flips while catching real divergence.
+		const int64_t q = std::isfinite( f ) ? static_cast<int64_t>( std::llround( static_cast<double>( f ) * 1000.0 ) ) : 0x7fffffffLL;
+		fnvMixU64( h, static_cast<uint64_t>( q ) );
+	};
+
+	uint64_t hash = 14695981039346656037ULL;
+	int players = 0;
+	int ais = 0;
+	int bodies = 0;
+	for ( int i = 0; i < MAX_GENTITIES; ++i ) {
+		const idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL ) {
+			continue;
+		}
+		const idPhysics *phys = ent->GetPhysics();
+		if ( phys == NULL ) {
+			continue;
+		}
+		const bool isPlayer = ent->IsType( idPlayer::GetClassType() );
+		const bool isAI = ent->IsType( idAI::GetClassType() );
+		const bool isBody = phys->IsType( idPhysics_RigidBody::GetClassType() ) || phys->IsType( idPhysics_AF::GetClassType() );
+		if ( !isPlayer && !isAI && !isBody ) {
+			continue;
+		}
+		fnvMixU64( hash, static_cast<uint64_t>( i ) );
+		fnvMixU64( hash, static_cast<uint64_t>( ent->health ) );
+		const idVec3 org = phys->GetOrigin();
+		const idVec3 vel = phys->GetLinearVelocity();
+		fnvMixFloat( hash, org.x );
+		fnvMixFloat( hash, org.y );
+		fnvMixFloat( hash, org.z );
+		fnvMixFloat( hash, vel.x );
+		fnvMixFloat( hash, vel.y );
+		fnvMixFloat( hash, vel.z );
+		if ( isPlayer ) {
+			players++;
+		}
+		if ( isAI ) {
+			const idAI *ai = static_cast<const idAI *>( ent );
+			const idEntity *enemy = const_cast<idAI *>( ai )->GetEnemy();
+			fnvMixU64( hash, static_cast<uint64_t>( enemy ? enemy->entityNumber : -1 ) );
+			fnvMixFloat( hash, ai->move.current_yaw );
+			ais++;
+		}
+		if ( isBody ) {
+			fnvMixU64( hash, phys->IsAtRest() ? 1ULL : 0ULL );
+			bodies++;
+		}
+	}
+	gameLocal.Printf( "SIM_DIGEST frame=%d time=%d players=%d ai=%d bodies=%d hash=%016llx\n",
+		gameLocal.framenum, gameLocal.time, players, ais, bodies, static_cast<unsigned long long>( hash ) );
+}
+
 void idGameLocal::InitConsoleCommands( void ) {
 	idCameraRig::RegisterCommands();
 	CinematicDepthOfField::RegisterCommands();
@@ -6150,6 +6222,9 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "listEntities",			Cmd_EntityList_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"lists game entities" );
 	cmdSystem->AddCommand( "physicsStats",			Cmd_PhysicsStats_f,			CMD_FL_GAME,				"records per-frame physics CPU time: start [label] | stop | report | frames" );
 	cmdSystem->AddCommand( "physicsDigest",			Cmd_PhysicsDigest_f,		CMD_FL_GAME,				"prints a hash of all rigid body and articulated figure states [verbose]" );
+	cmdSystem->AddCommand( "aiVisCacheStats",		Cmd_AIVisCacheStats_f,		CMD_FL_GAME,				"prints AI/bot quantized LOS visibility cache and 8x8 AAS grid statistics (CORE-16)" );
+	cmdSystem->AddCommand( "parallelSimStats",		Cmd_ParallelSimStats_f,		CMD_FL_GAME,				"prints parallel simulation wave counters and timings (CORE-19)" );
+	cmdSystem->AddCommand( "simDigest",				Cmd_SimDigest_f,			CMD_FL_GAME,				"prints deterministic hash across players, AI, and physics bodies (CORE-19)" );
 	cmdSystem->AddCommand( "physicsReport",			Cmd_PhysicsReport_f,		CMD_FL_GAME,				"prints mass, centre, momentum and peak speed of entities by name prefix" );
 	cmdSystem->AddCommand( "physicsQuality",		Cmd_PhysicsQuality_f,		CMD_FL_GAME,				"prints joint stretch, pierced joints and embedded bodies of entities by name prefix" );
 	cmdSystem->AddCommand( "physicsWallProbe",		Cmd_PhysicsWallProbe_f,		CMD_FL_GAME,				"prints the distance and thickness of the static surface ahead over a range of yaws" );

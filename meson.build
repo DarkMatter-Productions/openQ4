@@ -1250,6 +1250,56 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_collision_parallel_test = executable(
+    'openq4-collision-parallel-test',
+    files(
+      'tools/tests/native/CollisionParallelTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-collision-parallel',
+    openq4_collision_parallel_test,
+    timeout: 30,
+  )
+
+  openq4_ai_visibility_cache_test = executable(
+    'openq4-ai-visibility-cache-test',
+    files(
+      'tools/tests/native/AIVisibilityCacheTest.cpp',
+      'src/game/ai/AIVisibilityCache.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    cpp_args: ['-DOPENQ4_STANDALONE_TEST'],
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-ai-visibility-cache',
+    openq4_ai_visibility_cache_test,
+    timeout: 30,
+  )
+
+  openq4_physics_island_solver_test = executable(
+    'openq4-physics-island-solver-test',
+    files(
+      'tools/tests/native/PhysicsIslandSolverTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-physics-island-solver',
+    openq4_physics_island_solver_test,
+    timeout: 30,
+  )
+
   openq4_gpu_frame_timing_test = executable(
     'openq4-gpu-frame-timing-test',
     files('tools/tests/native/GpuFrameTimingTest.cpp'),

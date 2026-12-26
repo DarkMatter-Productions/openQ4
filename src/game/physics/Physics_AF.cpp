@@ -4,13 +4,16 @@
 
 #include "../Game_local.h"
 #include "PhysicsTelemetry.h"
+#include "PhysicsIslandSolver.h"
+#include "../../cm/CollisionManifold.h"
 
 CLASS_DECLARATION( idPhysics_Base, idPhysics_AF )
 END_CLASS
 
 // openQ4: set while an enhanced step builds its responses, so every body records
-// its response to every auxiliary row (legacy's symmetry shortcut skips some)
-static bool afEnhancedFullResponses = false;
+// its response to every auxiliary row (legacy's symmetry shortcut skips some).
+// thread_local so parallel AF islands do not race.
+static thread_local bool afEnhancedFullResponses = false;
 
 const float ERROR_REDUCTION					= 0.5f;
 const float ERROR_REDUCTION_MAX				= 256.0f;
@@ -6165,6 +6168,7 @@ void idPhysics_AF::Activate( void ) {
 	}
 	current.atRest = -1;
 	current.noMoveTime = 0.0f;
+	parallelStateGeneration++;
 	self->BecomeActive( TH_PHYSICS );
 }
 
@@ -6176,6 +6180,7 @@ idPhysics_AF::PutToRest
 ================
 */
 void idPhysics_AF::PutToRest( void ) {
+	parallelStateGeneration++;
 	Rest();
 }
 
@@ -6312,7 +6317,7 @@ idPhysics_AF::GetBounds
 */
 const idBounds &idPhysics_AF::GetBounds( int id ) const {
 	int i;
-	static idBounds relBounds;
+	static thread_local idBounds relBounds;
 
 	if ( id >= 0 && id < bodies.Num() ) {
 		return bodies[id]->GetClipModel()->GetBounds();
@@ -6341,7 +6346,7 @@ idPhysics_AF::GetAbsBounds
 */
 const idBounds &idPhysics_AF::GetAbsBounds( int id ) const {
 	int i;
-	static idBounds absBounds;
+	static thread_local idBounds absBounds;
 
 	if ( id >= 0 && id < bodies.Num() ) {
 		return bodies[id]->GetClipModel()->GetAbsBounds();
@@ -6875,6 +6880,20 @@ idPhysics_AF::idPhysics_AF( void ) {
 	enhancedQuietElapsed = 0.0f;
 	enhancedGuardFrame = -1;
 	enhancedStruckFrame = -1000000;
+	parallelSolveActive = false;
+	parallelPreparedFrame = -1;
+	parallelPreparedTimeStepMSec = 0;
+	parallelPreparedEndTimeMSec = 0;
+	parallelPreparedTimeStep = 0.0f;
+	parallelPreparedFinite = true;
+	parallelPreparedAnyJointExcess = false;
+	parallelPreparedTraceFrameRows = 0;
+	parallelPreparedGeneration = 0;
+	parallelStateGeneration = 0;
+	parallelSweptCounter = 0;
+	parallelEnergyClamps = 0;
+	parallelSolverFallbacks = 0;
+	parallelFallbackMs = 0.0;
 
 #ifdef AF_TIMINGS
 	lastTimerReset = 0;
@@ -8182,6 +8201,7 @@ void idPhysics_AF::SetPushed( int deltaTime ) {
 		// velocity with which the af is pushed
 		current.pushVelocity.SubVec3(0) += ( body->current->worldOrigin - body->saved.worldOrigin ) / ( deltaTime * idMath::M_MS2SEC );
 		current.pushVelocity.SubVec3(1) += rotation.GetVec() * -DEG2RAD( rotation.GetAngle() ) / ( deltaTime * idMath::M_MS2SEC );
+		parallelStateGeneration++;
 	}
 }
 

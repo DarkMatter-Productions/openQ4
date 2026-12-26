@@ -207,7 +207,7 @@ idCollisionModelManagerLocal::StringFromContents
 */
 const char *idCollisionModelManagerLocal::StringFromContents( const int contents ) const {
 	int i;
-	static char contentsString[MAX_STRING_CHARS];
+	static thread_local char contentsString[MAX_STRING_CHARS];
 	idStr contentsText;
 
 	contentsString[0] = '\0';

@@ -255,15 +255,12 @@ void idCollisionModelManagerLocal::Clear( void ) {
 	maxModels = 0;
 	numModels = 0;
 	models = NULL;
-	memset( trmPolygons, 0, sizeof( trmPolygons ) );
-	trmBrushes[0] = NULL;
 	trmMaterial = NULL;
+	trmRetireCursor = 0;
+	trmDeferredFrees.store( 0, std::memory_order_relaxed );
+	trmReclaimedModels.store( 0, std::memory_order_relaxed );
 	numProcNodes = 0;
 	procNodes = NULL;
-	getContacts = false;
-	contacts = NULL;
-	maxContacts = 0;
-	numContacts = 0;
 	numInlinedProcClipModels = 0;
 	precacheModelMisses.Clear();
 	precacheMissHash.Free();
@@ -345,6 +342,7 @@ idCollisionModelManagerLocal::Shutdown
 */
 void idCollisionModelManagerLocal::Shutdown( void ) {
 	ClearDebugFailures();
+	FlushDeferredTrmModels();
 
 	if ( models != NULL ) {
 		for ( int i = 0; i < numModels; i++ ) {
@@ -624,13 +622,68 @@ void idCollisionModelManagerLocal::FreeModelMemory( idCollisionModelLocal *model
 
 static void CM_ReleaseRenderModelReference( idCollisionModelLocal *model );
 
+void idCollisionModelManagerLocal::AdvanceFrame( void ) {
+	std::vector<idCollisionModelLocal *> toDestroy;
+	{
+		std::lock_guard<std::mutex> lock( trmRecyclerMutex );
+		trmRetireCursor = ( trmRetireCursor + 1 ) % CM_TRM_RETIRE_FRAMES;
+		toDestroy.swap( retiredTrmModels[trmRetireCursor] );
+	}
+	if ( !toDestroy.empty() ) {
+		for ( idCollisionModelLocal *model : toDestroy ) {
+			if ( model != NULL ) {
+				DestroyModel( model );
+			}
+		}
+		trmReclaimedModels.fetch_add( static_cast<uint64_t>( toDestroy.size() ), std::memory_order_relaxed );
+	}
+}
+
+void idCollisionModelManagerLocal::FlushDeferredTrmModels( void ) {
+	std::vector<idCollisionModelLocal *> toDestroy;
+	{
+		std::lock_guard<std::mutex> lock( trmRecyclerMutex );
+		for ( int i = 0; i < CM_TRM_RETIRE_FRAMES; ++i ) {
+			if ( !retiredTrmModels[i].empty() ) {
+				toDestroy.insert( toDestroy.end(), retiredTrmModels[i].begin(), retiredTrmModels[i].end() );
+				retiredTrmModels[i].clear();
+			}
+		}
+		trmRetireCursor = 0;
+	}
+	if ( !toDestroy.empty() ) {
+		for ( idCollisionModelLocal *model : toDestroy ) {
+			if ( model != NULL ) {
+				DestroyModel( model );
+			}
+		}
+		trmReclaimedModels.fetch_add( static_cast<uint64_t>( toDestroy.size() ), std::memory_order_relaxed );
+	}
+}
+
+uint64_t idCollisionModelManagerLocal::GetDeferredTrmFreeCount( void ) const {
+	return trmDeferredFrees.load( std::memory_order_relaxed );
+}
+
+uint64_t idCollisionModelManagerLocal::GetDeferredTrmReclaimedCount( void ) const {
+	return trmReclaimedModels.load( std::memory_order_relaxed );
+}
+
+void CM_AdvanceFrame( void ) {
+	collisionModelManagerLocal.AdvanceFrame();
+}
+
 void idCollisionModelManagerLocal::FreeModel( idCollisionModel *_model ) {
 	idCollisionModelLocal* model = (idCollisionModelLocal*)_model;
 	if ( model == NULL ) {
 		return;
 	}
 	if ( model->isTrmModel ) {
-		DestroyModel( model );
+		// 3-frame deferred trace-model recycling (CORE-16): defer reclamation so
+		// concurrent worker traces referencing a recently retired TRM cannot UAF.
+		std::lock_guard<std::mutex> lock( trmRecyclerMutex );
+		retiredTrmModels[trmRetireCursor].push_back( model );
+		trmDeferredFrees.fetch_add( 1, std::memory_order_relaxed );
 		return;
 	}
 
@@ -744,6 +797,7 @@ void idCollisionModelManagerLocal::FreeMap(const char* freeMapName) {
 		normalizedFree.StripFileExtension();
 		normalizedLoaded.StripFileExtension();
 		if ( normalizedLoaded.IcmpPath( normalizedFree ) == 0 ) {
+			FlushDeferredTrmModels();
 			FreeProcClipModels();
 			loaded = false;
 			mapName.Clear();
@@ -1161,6 +1215,7 @@ idCollisionModel *idCollisionModelManagerLocal::ModelFromTrm(const char* mapName
 	idStr fullModelName;
 
 	if ( material == NULL ) {
+		std::lock_guard<std::mutex> lock( trmRecyclerMutex );
 		if ( trmMaterial == NULL ) {
 			SetupTrmModelStructure();
 		}
@@ -1214,6 +1269,9 @@ idCollisionModel *idCollisionModelManagerLocal::ModelFromTrm(const char* mapName
 		poly->contents = -1;		// all contents
 		poly->material = material;
 		poly->primitiveNum = 0;
+		// AddPolygonToNode prepends to the single leaf node, so descending feature indices
+		// match AssignPolygonFeatureIndices without touching shared manager checkCount.
+		poly->featureIndex = trm.numPolys - i;
 		poly->numEdges = trmPoly->numEdges;
 		for ( j = 0; j < trmPoly->numEdges; j++ ) {
 			poly->edges[j] = trmPoly->edges[j];
@@ -1246,8 +1304,6 @@ idCollisionModel *idCollisionModelManagerLocal::ModelFromTrm(const char* mapName
 	model->contents = -1;
 	// convex
 	model->isConvex = trm.isConvex;
-	// assign feature indices so GetPolygon/contact lookups resolve dynamic trace models
-	AssignPolygonFeatureIndices( model );
 
 	return model;
 }

@@ -46,6 +46,11 @@ idCVar bse_parallelEmit("bse_parallelEmit", "1", CVAR_BOOL, "emit large BSE part
 int bse_frameSpawned = 0;
 int bse_frameServiced = 0;
 int bse_frameRendered = 0;
+thread_local bool bseInParallelEffectWave = false;
+
+static std::atomic<int> bse_frameSpawnedAtomic(0);
+static std::atomic<int> bse_frameServicedAtomic(0);
+static std::atomic<int> bse_frameRenderedAtomic(0);
 
 // openQ4: bse_speeds timing. Effects are serviced by the game tic and by the
 // renderer, and drawn by the renderer after the tic's EndFrame, so these run from
@@ -55,9 +60,12 @@ static double bse_speedsRenderTicks = 0.0;
 static int bse_speedsServiced = 0;
 static int bse_speedsSpawned = 0;
 static int bse_speedsRenderedModels = 0;
-static int bse_speedsRenderedParticles = 0;
+static std::atomic<int> bse_speedsRenderedParticles(0);
 
 void BSE_ResetFrameCounters(void) {
+	bse_frameSpawnedAtomic.store(0, std::memory_order_relaxed);
+	bse_frameServicedAtomic.store(0, std::memory_order_relaxed);
+	bse_frameRenderedAtomic.store(0, std::memory_order_relaxed);
 	bse_frameSpawned = 0;
 	bse_frameServiced = 0;
 	bse_frameRendered = 0;
@@ -65,21 +73,21 @@ void BSE_ResetFrameCounters(void) {
 
 void BSE_AddSpawned(int count) {
 	if (count > 0) {
-		bse_frameSpawned += count;
+		bse_frameSpawnedAtomic.fetch_add(count, std::memory_order_relaxed);
 		bse_speedsSpawned += count;
 	}
 }
 
 void BSE_AddServiced(int count) {
 	if (count > 0) {
-		bse_frameServiced += count;
+		bse_frameServicedAtomic.fetch_add(count, std::memory_order_relaxed);
 	}
 }
 
 void BSE_AddRendered(int count) {
 	if (count > 0) {
-		bse_frameRendered += count;
-		bse_speedsRenderedParticles += count;
+		bse_frameRenderedAtomic.fetch_add(count, std::memory_order_relaxed);
+		bse_speedsRenderedParticles.fetch_add(count, std::memory_order_relaxed);
 	}
 }
 
@@ -109,7 +117,7 @@ static const float BSE_RATE_DECAY_PER_SEC = 25.0f;
 
 idBlockAlloc<rvBSE, 256, 0>	rvBSEManagerLocal::effects;
 idList<idTraceModel*>		rvBSEManagerLocal::mTraceModels;
-int							rvBSEManagerLocal::mPerfCounters[NUM_PERF_COUNTERS];
+std::atomic<int>			rvBSEManagerLocal::mPerfCounters[NUM_PERF_COUNTERS];
 float						rvBSEManagerLocal::mEffectRates[EC_MAX];
 int							rvBSEManagerLocal::mEffectRateTime = 0;
 
@@ -422,6 +430,79 @@ idRenderModel* rvBSEManagerLocal::RenderEffect(class rvRenderEffectLocal* def, c
 	return def->dynamicModel;
 }
 
+void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* defs, int count, const struct viewDef_s* view) {
+	if (!defs || count <= 0 || !view) {
+		return;
+	}
+
+	const bool allowParallel =
+		bse_parallelEmit.GetBool() &&
+		bse_render.GetInteger() != 0 &&
+		!bse_debug.GetInteger() &&
+		!bse_showBounds.GetBool() &&
+		!bse_speeds.GetBool() &&
+		common != NULL &&
+		common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
+
+	if (!allowParallel || count < 4) {
+		for (int i = 0; i < count; ++i) {
+			if (defs[i] != NULL) {
+				defs[i]->dynamicModel = RenderEffect(defs[i], view);
+			}
+		}
+		return;
+	}
+
+	idList<rvRenderEffectLocal*> parallelDefs;
+	idList<rvRenderEffectLocal*> serialDefs;
+	parallelDefs.SetGranularity(32);
+	serialDefs.SetGranularity(16);
+
+	for (int i = 0; i < count; ++i) {
+		rvRenderEffectLocal* def = defs[i];
+		if (!def) {
+			continue;
+		}
+		if (def->effect != NULL &&
+			def->dynamicModel != NULL &&
+			def->dynamicModel->IsDynamicModel() == DM_STATIC &&
+			def->effect->CanParallelRender()) {
+			parallelDefs.Append(def);
+		} else {
+			serialDefs.Append(def);
+		}
+	}
+
+	if (parallelDefs.Num() >= 4) {
+		struct bseParallelEffectBatch_t {
+			rvRenderEffectLocal** defs;
+			const viewDef_s* view;
+		};
+		bseParallelEffectBatch_t batch = { parallelDefs.Ptr(), view };
+		auto jobFn = []( const idFrameJobContext& ctx ) {
+			const bseParallelEffectBatch_t* b = static_cast<const bseParallelEffectBatch_t*>( ctx.data );
+			bseInParallelEffectWave = true;
+			for (int i = ctx.rangeStart; i < ctx.rangeEnd; ++i) {
+				rvRenderEffectLocal* def = b->defs[i];
+				def->dynamicModel = def->effect->Render(def->dynamicModel, &def->parms, b->view);
+				if (!def->dynamicModel) {
+					def->dynamicModelFrameCount = 0;
+				}
+			}
+			bseInParallelEffectWave = false;
+		};
+		common->RunFrameParallelFor( parallelDefs.Num(), jobFn, &batch, 2, JOB_LANE_FOREGROUND );
+	} else {
+		for (int i = 0; i < parallelDefs.Num(); ++i) {
+			parallelDefs[i]->dynamicModel = RenderEffect(parallelDefs[i], view);
+		}
+	}
+
+	for (int i = 0; i < serialDefs.Num(); ++i) {
+		serialDefs[i]->dynamicModel = RenderEffect(serialDefs[i], view);
+	}
+}
+
 void rvBSEManagerLocal::StopEffect(rvRenderEffectLocal* def) {
 	if (def && def->effect)
 	{
@@ -529,17 +610,20 @@ void rvBSEManagerLocal::StartFrame(void) {
 	collectPerfCounters = bse_speeds.GetBool( ) || cvarSystem->GetCVarInteger( "g_showDebugHud" ) == 6;
 	if ( collectPerfCounters ) {
 		for (int i = 0; i < NUM_PERF_COUNTERS; ++i) {
-			rvBSEManagerLocal::mPerfCounters[i] = 0;
+			rvBSEManagerLocal::mPerfCounters[i].store(0, std::memory_order_relaxed);
 		}
 	}
 }
 
 void rvBSEManagerLocal::EndFrame(void) {
+	bse_frameSpawned = bse_frameSpawnedAtomic.load(std::memory_order_relaxed);
+	bse_frameServiced = bse_frameServicedAtomic.load(std::memory_order_relaxed);
+	bse_frameRendered = bse_frameRenderedAtomic.load(std::memory_order_relaxed);
 	if ( game && cvarSystem->GetCVarInteger( "g_showDebugHud" ) == 6 ) {
-		game->DebugSetInt( "fx_num_active", mPerfCounters[ PERF_NUM_BSE ] );
-		game->DebugSetInt( "fx_num_particles", mPerfCounters[ PERF_NUM_PARTICLES ] );
-		game->DebugSetInt( "fx_num_traces", mPerfCounters[ PERF_NUM_TRACES ] );
-		game->DebugSetInt( "fx_num_segments", mPerfCounters[ PERF_NUM_SEGMENTS ] );
+		game->DebugSetInt( "fx_num_active", mPerfCounters[ PERF_NUM_BSE ].load(std::memory_order_relaxed) );
+		game->DebugSetInt( "fx_num_particles", mPerfCounters[ PERF_NUM_PARTICLES ].load(std::memory_order_relaxed) );
+		game->DebugSetInt( "fx_num_traces", mPerfCounters[ PERF_NUM_TRACES ].load(std::memory_order_relaxed) );
+		game->DebugSetInt( "fx_num_segments", mPerfCounters[ PERF_NUM_SEGMENTS ].load(std::memory_order_relaxed) );
 		game->DebugSetString( "fx_num_texels", "N/A" );
 	}
 
@@ -555,24 +639,24 @@ void rvBSEManagerLocal::EndFrame(void) {
 		// Active particle units include individual electricity bolts. Texel
 		// coverage is not measured; do not report a misleading constant zero.
 		common->Printf("bse_active: %i particles: %i traces: %i segments: %i\n",
-			rvBSEManagerLocal::mPerfCounters[PERF_NUM_BSE],
-			rvBSEManagerLocal::mPerfCounters[PERF_NUM_PARTICLES],
-			rvBSEManagerLocal::mPerfCounters[PERF_NUM_TRACES],
-			rvBSEManagerLocal::mPerfCounters[PERF_NUM_SEGMENTS]);
+			rvBSEManagerLocal::mPerfCounters[PERF_NUM_BSE].load(std::memory_order_relaxed),
+			rvBSEManagerLocal::mPerfCounters[PERF_NUM_PARTICLES].load(std::memory_order_relaxed),
+			rvBSEManagerLocal::mPerfCounters[PERF_NUM_TRACES].load(std::memory_order_relaxed),
+			rvBSEManagerLocal::mPerfCounters[PERF_NUM_SEGMENTS].load(std::memory_order_relaxed));
 		// Time since the last report: one game tic's servicing and every view
 		// drawn since. "particles" are the ones written into effect models, so
 		// one in two views counts twice.
 		const double usecPerTick = 1000000.0 / Sys_ClockTicksPerSecond();
 		common->Printf("bse_time: service %.0f usec in %i effects with %i spawned, draw %.0f usec in %i models with %i particles\n",
 			bse_speedsServiceTicks * usecPerTick, bse_speedsServiced, bse_speedsSpawned,
-			bse_speedsRenderTicks * usecPerTick, bse_speedsRenderedModels, bse_speedsRenderedParticles);
+			bse_speedsRenderTicks * usecPerTick, bse_speedsRenderedModels, bse_speedsRenderedParticles.load(std::memory_order_relaxed));
 	}
 	bse_speedsServiceTicks = 0.0;
 	bse_speedsRenderTicks = 0.0;
 	bse_speedsServiced = 0;
 	bse_speedsSpawned = 0;
 	bse_speedsRenderedModels = 0;
-	bse_speedsRenderedParticles = 0;
+	bse_speedsRenderedParticles.store(0, std::memory_order_relaxed);
 }
 
 bool rvBSEManagerLocal::Filtered(const char* name, effectCategory_t category) {

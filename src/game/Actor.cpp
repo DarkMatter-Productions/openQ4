@@ -2098,7 +2098,26 @@ bool idActor::CanSeeFrom ( const idVec3& from, const idEntity *ent, bool useFov 
 		toPos = ent->GetPhysics()->GetAbsBounds().GetCenter ( );
 	}
 
-	return CanSeeFrom ( from, toPos, useFov );
+	if ( useFov && !CheckFOV( toPos ) ) {
+		return false;
+	}
+	if ( g_perfTest_aiNoVisTrace.GetBool() ) {
+		return true;
+	}
+	bool cachedVisible = false;
+	if ( aiManager.QueryCachedLOS( this, from, toPos, MASK_OPAQUE, cachedVisible ) ) {
+		return cachedVisible;
+	}
+	if ( IsType( idAI::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) &&
+		 aiManager.QueryVisibilityGrid( ent, from, cachedVisible ) ) {
+		return cachedVisible;
+	}
+
+	trace_t tr;
+	gameLocal.TracePoint( this, tr, from, toPos, MASK_OPAQUE, this );
+	const bool visible = ( tr.fraction >= 1.0f );
+	aiManager.StoreCachedLOS( this, from, toPos, MASK_OPAQUE, visible, tr.fraction, tr.c.entityNum );
+	return visible;
 }
 
 bool idActor::CanSeeFrom ( const idVec3& from, const idVec3& toPos, bool useFov ) const {
@@ -2110,12 +2129,14 @@ bool idActor::CanSeeFrom ( const idVec3& from, const idVec3& toPos, bool useFov 
 	if ( g_perfTest_aiNoVisTrace.GetBool() ) {
 		return true;
 	}
-	gameLocal.TracePoint( this, tr, from, toPos, MASK_OPAQUE, this );
-	if ( tr.fraction >= 1.0f ) { // || ( gameLocal.GetTraceEntity( tr ) == ent ) ) {
-		return true;
+	bool cachedVisible = false;
+	if ( aiManager.QueryCachedLOS( this, from, toPos, MASK_OPAQUE, cachedVisible ) ) {
+		return cachedVisible;
 	}
-
-	return false;
+	gameLocal.TracePoint( this, tr, from, toPos, MASK_OPAQUE, this );
+	const bool visible = ( tr.fraction >= 1.0f );
+	aiManager.StoreCachedLOS( this, from, toPos, MASK_OPAQUE, visible, tr.fraction, tr.c.entityNum );
+	return visible;
 }
 
 /*

@@ -86,4 +86,9 @@ bool BotCombatFindIncomingProjectileThreat( idPlayer *self,
 // or ruleset/declaration changes.
 void BotCombatResetCaches( void );
 
+// CORE-19: Precompute the 7-sample visibility checks across active bot/target
+// pairs in parallel on foreground workers before serial bot Think() commits.
+void BotCombatPrecomputeSightBatch( idPlayer *const *observers, int numObservers,
+									idPlayer *const *targets, int numTargets );
+
 #endif /* !__GAME_MP_BOTCOMBAT_H__ */

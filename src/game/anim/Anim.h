@@ -694,6 +694,8 @@ class idAnimator{
 	bool						PrepareParallelPoseCommands( int authTime, int presTime, bool showSkel, float jointModFraction,
 									idList<animPoseJointModCmd_t> &modBuffer, idList<animPoseEvalCmd_t> &authCmds,
 									idList<animPoseEvalCmd_t> &presCmds );
+	bool						PrepareParallelAuthoritativePoseCommand( int authTime, bool showSkel,
+									idList<animPoseJointModCmd_t> &modBuffer, idList<animPoseEvalCmd_t> &authCmds );
 	bool						ConsumePrecomputedPresentationFrame( int authTime, int presTime, idJointMat **jointsPtr );
 	static bool					ExecutePoseEvalCommand( animPoseEvalCmd_t &cmd, const animPoseJointModCmd_t *modTable );
 	int						NumJointMods( void ) const { return jointMods.Num(); }

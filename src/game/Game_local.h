@@ -1097,6 +1097,12 @@ public:
 	void					UpdatePresentationEntityPoses( void );
 	void					ClearPresentationEntityPoses( void );
 
+	// CORE-19: Deterministic parallel 60 Hz simulation waves.
+	void					RunParallelAuthoritativeAnimWave( void );
+	idEntity *				RunParallelPassivePhysicsWave( idEntity *firstPassive );
+	void					RunParallelClientDebrisPhysicsWave( void );
+	void					PrintParallelSimStats( void ) const;
+
 	const idDeclEntityDef *	FindEntityDef( const char *name, bool makeDefault = true ) const;
 	const idDict *			FindEntityDefDict( const char *name, bool makeDefault = true ) const;
 	void					ClearEntityDefCache( void ) const;
@@ -1390,6 +1396,9 @@ public:
 
 	idClip*					GetEntityClipWorld( const idEntity* ent );
 	const idClip*			GetEntityClipWorld( const idEntity* ent ) const;
+	void					BeginParallelClipReadOnlyAllInstances( void );
+	void					EndParallelClipReadOnlyAllInstances( void );
+	bool					IsAnyClipParallelReadOnly( void ) const;
 	int						GetNumMapEntities( void ) const;
 
 	int						AddClipWorld( int id );
@@ -2238,5 +2247,19 @@ ID_INLINE idEntityPtr<type>::operator type * ( void ) const {
 // RAVEN END
 
 #include "../idlib/containers/ListGame.h"
+
+class idGameScopedParallelClipReadOnly {
+public:
+	explicit idGameScopedParallelClipReadOnly( idGameLocal &game ) : gameRef( game ) {
+		gameRef.BeginParallelClipReadOnlyAllInstances();
+	}
+	~idGameScopedParallelClipReadOnly() {
+		gameRef.EndParallelClipReadOnlyAllInstances();
+	}
+private:
+	idGameScopedParallelClipReadOnly( const idGameScopedParallelClipReadOnly & ) = delete;
+	idGameScopedParallelClipReadOnly &operator=( const idGameScopedParallelClipReadOnly & ) = delete;
+	idGameLocal &gameRef;
+};
 
 #endif	/* !__GAME_LOCAL_H__ */

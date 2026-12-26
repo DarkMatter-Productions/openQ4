@@ -6,6 +6,7 @@
 #include "../Game_local.h"
 // RAVEN END
 #include "AAS_local.h"
+#include <vector>
 
 #define SUBSAMPLE_WALK_PATH		1
 #define SUBSAMPLE_FLY_PATH		0
@@ -744,22 +745,27 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds &bounds, int travelFla
 	const int badTravelFlags = ~travelFlags;
 	numEdges = 0;
 
-	if ( wallEdgeVisitedStamp.Num() < numAreas ) {
-		wallEdgeVisitedStamp.SetNum( numAreas, false );
-		memset( wallEdgeVisitedStamp.Ptr(), 0, numAreas * sizeof( unsigned int ) );
-		wallEdgeVisitToken = 0;
+	struct wallEdgeScratch_t {
+		std::vector<unsigned int> visitedStamp;
+		std::vector<int> areaQueue;
+		unsigned int visitToken = 0;
+	};
+	static thread_local wallEdgeScratch_t scratch;
+	if ( static_cast<int>( scratch.visitedStamp.size() ) < numAreas ) {
+		scratch.visitedStamp.assign( static_cast<size_t>( numAreas ), 0u );
+		scratch.visitToken = 0u;
 	}
-	if ( wallEdgeAreaQueue.Num() < numAreas ) {
-		wallEdgeAreaQueue.SetNum( numAreas, false );
+	if ( static_cast<int>( scratch.areaQueue.size() ) < numAreas ) {
+		scratch.areaQueue.resize( static_cast<size_t>( numAreas ) );
 	}
-	wallEdgeVisitToken++;
-	if ( wallEdgeVisitToken == 0 ) {
-		memset( wallEdgeVisitedStamp.Ptr(), 0, wallEdgeVisitedStamp.Num() * sizeof( unsigned int ) );
-		wallEdgeVisitToken = 1;
+	scratch.visitToken++;
+	if ( scratch.visitToken == 0u ) {
+		memset( scratch.visitedStamp.data(), 0, scratch.visitedStamp.size() * sizeof( unsigned int ) );
+		scratch.visitToken = 1u;
 	}
-	unsigned int *areasVisited = wallEdgeVisitedStamp.Ptr();
-	int *areaQueue = wallEdgeAreaQueue.Ptr();
-	const unsigned int visitToken = wallEdgeVisitToken;
+	unsigned int *areasVisited = scratch.visitedStamp.data();
+	int *areaQueue = scratch.areaQueue.data();
+	const unsigned int visitToken = scratch.visitToken;
 
 	queueStart = 0;
 	queueEnd = 0;

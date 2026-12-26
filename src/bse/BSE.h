@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 // BSE - Basic System for Effects
 
 // Notes:
@@ -176,6 +178,7 @@ public:
 	void					RenderMotion(rvBSE* effect, const struct renderEffect_s* owner, idRenderModel* model, rvParticleTemplate* pt, float time);
 	void					RenderTrail(rvBSE* effect, const struct renderEffect_s* owner, idRenderModel* model, float time);
 	void					Render(rvBSE* effect, const struct renderEffect_s* owner, idRenderModel* model, float time);
+	bool					CanParallelRender(void);
 protected:
 	// Fixed at spawn time
 	int						mSegmentTemplateHandle;
@@ -539,6 +542,7 @@ public:
 
 	virtual void			DisplayDebugInfo(const struct renderEffect_s* parms, const struct viewDef_s* view, idBounds& bounds);
 	void					InitModel(idRenderModel* model);
+	bool					CanParallelRender(void);
 	idRenderModel* Render(idRenderModel* model, const struct renderEffect_s* owner, const struct viewDef_s* view);
 	const char* GetDeclName(void);
 	rvSegment* GetTrailSegment(int child) { return (child >= 0 && child < mSegments.Num()) ? &mSegments[child] : NULL; }
@@ -633,13 +637,15 @@ private:
 
 class rvRenderEffectLocal;
 
+extern thread_local bool bseInParallelEffectWave;
+
 class rvBSEManagerLocal : public rvBSEManager
 {
 public:
 	static bool collectPerfCounters;
 	static void AddPerfCounter(eBSEPerfCounter counter, int count = 1) {
 		if ( collectPerfCounters && count > 0 ) {
-			mPerfCounters[counter] += count;
+			mPerfCounters[counter].fetch_add( count, std::memory_order_relaxed );
 		}
 	}
 
@@ -649,6 +655,7 @@ public:
 	virtual	bool				PlayEffect(class rvRenderEffectLocal* def, float time);
 	virtual	bool				ServiceEffect(class rvRenderEffectLocal* def, float ownerTime, float presentationTime);
 	virtual idRenderModel*		RenderEffect(class rvRenderEffectLocal* def, const struct viewDef_s* view);
+	virtual void				RenderEffectsBatch(class rvRenderEffectLocal* const* defs, int count, const struct viewDef_s* view);
 	virtual	void				StopEffect(rvRenderEffectLocal* def);
 	virtual bool				IsEffectStopped(const rvRenderEffectLocal* def) const;
 	virtual void				SetEffectStopped(rvRenderEffectLocal* def, bool stopped);
@@ -677,7 +684,7 @@ public:
 private:
 	static		idBlockAlloc<rvBSE, 256, 0>	effects;
 	static		idList<idTraceModel*>		mTraceModels;
-	static		int							mPerfCounters[NUM_PERF_COUNTERS];
+	static		std::atomic<int>			mPerfCounters[NUM_PERF_COUNTERS];
 	static		float						mEffectRates[EC_MAX];
 	static		int							mEffectRateTime;	// ms stamp the rate buckets were last drained at
 	float								pauseTime;	// -1 means pause at the next time update

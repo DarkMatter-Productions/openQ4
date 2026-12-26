@@ -564,6 +564,8 @@ idCVar rb_enhancedSleepAngularSpeed("rb_enhancedSleepAngularSpeed","0.15",		CVAR
 idCVar rb_enhancedSleepFrames(		"rb_enhancedSleepFrames",	"10",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: quiet steps before a rigid body sleeps", 1, 600 );
 idCVar rb_enhancedRestTest(		"rb_enhancedRestTest",		"1",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics: a rigid body that has not moved since it was created comes to rest by the original test (three contacts around its centre of mass, almost no motion), as a placed body does on its first step" );
 idCVar rb_enhancedIslandRestFrames(	"rb_enhancedIslandRestFrames","3",		CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: quiet steps after which a rigid body rests early when it passes the original rest test and every moving body it touches is asleep or as quiet (0 = wait for rb_enhancedSleepFrames)", 0, 600 );
+idCVar rb_enhancedManifoldReduction("rb_enhancedManifoldReduction","0",		CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics (CORE-16): opt-in normal-clustered max-area contact manifold reduction for rigid bodies" );
+idCVar rb_enhancedOmniContacts(		"rb_enhancedOmniContacts",	"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics (CORE-16): opt-in 6-axis omni-directional proximity contacts for rigid bodies" );
 idCVar rb_enhancedDebug(			"rb_enhancedDebug",			"",				CVAR_GAME | CVAR_CHEAT, "enhanced physics: name of a rigid body whose steps are printed, or a name prefix ending in *" );
 idCVar af_enhancedIterations(		"af_enhancedIterations",	"12",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: Gauss-Seidel iterations over an articulated figure's auxiliary rows", 1, 200 );
 idCVar af_enhancedTolerance(		"af_enhancedTolerance",		"0.0001",		CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: relative change that ends the articulated-figure iterations early" );
@@ -593,6 +595,7 @@ idCVar af_enhancedImpactFriction(	"af_enhancedImpactFriction",	"1",			CVAR_GAME 
 idCVar af_enhancedBounce(			"af_enhancedBounce",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics: let a fast new touch bounce an articulated figure by its bouncyness (legacy figures never bounce)" );
 idCVar af_enhancedInheritTime(		"af_enhancedInheritTime",	"32",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: ms of animation a new ragdoll takes its joint velocities from (when its def sets no velocityTime)", 0, 500 );
 idCVar af_enhancedMaxInheritSpeed(	"af_enhancedMaxInheritSpeed","400",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: cap on the speed a new ragdoll body inherits" );
+idCVar af_enhancedManifoldReduction("af_enhancedManifoldReduction","0",		CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics (CORE-16): opt-in normal-clustered max-area contact manifold reduction for articulated figures" );
 idCVar af_enhancedDebug(			"af_enhancedDebug",			"0",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: articulated-figure diagnostics (1 print the energy guard, 2 also disable it, 4 print exact-solver fallbacks, 8 print every contact after the solve, 16 print bodies found inside geometry, 32 print each wake and rest, 64 print each step's fastest body and each quiet-test window, 128 print sweeps that hit and kept contacts that were lost)" );
 idCVar si_enhancedPhysics(			"si_enhancedPhysics",		"0",			CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM | CVAR_BOOL, "physics mode the server committed for the current map; clients and demo playback follow it" );
 
@@ -743,6 +746,15 @@ idCVar pm_vehicleSoundLerpScale(	"pm_vehicleSoundLerpScale",		"10",		CVAR_GAME |
 idCVar g_showPlayerShadow(			"g_showPlayerShadow",		"1",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "enables shadow of player model" );
 idCVar g_showPresentationPose(		"g_showPresentationPose",	"0",			CVAR_GAME | CVAR_BOOL, "report whether the local player's body reaches the presentation clock" );
 idCVar g_parallelAnimPose(			"g_parallelAnimPose",		"1",			CVAR_GAME | CVAR_BOOL, "evaluate skeletal animation poses in parallel on foreground job workers" );
+idCVar g_parallelPerception(		"g_parallelPerception",		"1",			CVAR_GAME | CVAR_BOOL, "batch parallel AI, bot, and Horde visibility and AAS perception queries over lock-free collision (CORE-19)" );
+idCVar g_parallelPhysics(			"g_parallelPhysics",		"1",			CVAR_GAME | CVAR_BOOL, "solve disconnected enhanced rigid-body and ragdoll islands in parallel with deterministic commit (CORE-19)" );
+idCVar ai_visCache(					"ai_visCache",				"1",			CVAR_GAME | CVAR_BOOL, "quantized frame-throttled LRU deferred AI/bot line-of-sight visibility cache (CORE-16)" );
+idCVar ai_visCacheCellSize(			"ai_visCacheCellSize",		"16",			CVAR_GAME | CVAR_FLOAT, "spatial quantization cell size (world units) for AI/bot LOS cache keys", 4.0f, 128.0f );
+idCVar ai_visCacheTTLFrames(		"ai_visCacheTTLFrames",		"3",			CVAR_GAME | CVAR_INTEGER, "AI/bot LOS cache entry TTL in 60 Hz game frames (0 disables caching)", 0, 30 );
+idCVar ai_visCacheCapacity(			"ai_visCacheCapacity",		"1024",			CVAR_GAME | CVAR_INTEGER, "maximum LRU entries retained in the AI/bot LOS visibility cache", 64, 16384 );
+idCVar ai_visCacheBudgetPerFrame(	"ai_visCacheBudgetPerFrame","64",			CVAR_GAME | CVAR_INTEGER, "maximum deferred AI/bot LOS raycast refreshes submitted per frame", 1, 512 );
+idCVar ai_visGrid(					"ai_visGrid",				"1",			CVAR_GAME | CVAR_BOOL, "enable AAS-masked 8x8 visibility grids around tracked player/enemy targets (CORE-16)" );
+idCVar ai_visGridStride(			"ai_visGridStride",			"64",			CVAR_GAME | CVAR_FLOAT, "horizontal cell stride (world units) for the 8x8 AAS-masked AI visibility grid", 16.0f, 256.0f );
 idCVar g_presentationClockCapture(	"g_presentationClockCapture",	"0",		CVAR_GAME | CVAR_INTEGER, "capture this many presentation-clock samples, then dump them once" );
 idCVar g_flashlightBeam(			"g_flashlightBeam",			"1",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "visible flashlight beams on characters' guns: 1 = a beam that widens to the flashlight's reach and stops at the first surface in its way, 0 = the original thin effect, which passes through walls" );
 idCVar g_dynamicLightShadows(		"g_dynamicLightShadows",	"-1",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_INTEGER, "weapon lights request shadows (gun flashlight, muzzle flashes, projectile and explosion lights, and the lights in weapon and monster effects): -1 = auto (the flashlight wherever shadows are drawn, the rest at the highest machine spec: Quality, Ultra and Maximum), 0 = never, 1 = always", -1, 1 );

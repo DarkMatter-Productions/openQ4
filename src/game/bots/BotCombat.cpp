@@ -46,8 +46,19 @@ static const float BOTCOMBAT_MAX_SPLASH_REACH		= 1024.0f;
 
 static int botCombatCacheGeneration = 1;
 
+struct botCombatSightCacheEntry_t {
+	int		frame;
+	int		generation;
+	bool	visible;
+	idVec3	point;
+};
+
+static botCombatSightCacheEntry_t botCombatSightCache[ MAX_CLIENTS ][ MAX_CLIENTS ];
+static int botCombatSightCacheFrame = -1;
+
 void BotCombatResetCaches( void ) {
 	botCombatCacheGeneration++;
+	botCombatSightCacheFrame = -1;
 }
 
 struct botCombatShotModel_t {
@@ -982,15 +993,7 @@ static bool BotCombatProjectileCanDamage( const idProjectile *projectile ) {
 	return false;
 }
 
-/*
-================
-BotCombatFindVisibleAimPoint
-================
-*/
-bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
-								   idVec3 &visiblePoint ) {
-	visiblePoint.Zero();
-
+static bool BotCombatBuildAimSamples( idPlayer *observer, idPlayer *target, idVec3 &outEye, idVec3 outSamples[7] ) {
 	if ( !BotCombatValidClientPlayer( observer ) || !BotCombatValidClientPlayer( target ) ||
 		 observer == target ) {
 		return false;
@@ -1003,14 +1006,11 @@ bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
 		return false;
 	}
 
-	idVec3 eye;
 	idMat3 axis;
-
-	observer->GetViewPos( eye, axis );
+	observer->GetViewPos( outEye, axis );
 
 	const idBounds &bounds = target->GetPhysics()->GetAbsBounds();
 	const float height = bounds[1].z - bounds[0].z;
-
 	if ( height <= idMath::FLOAT_EPSILON ) {
 		return false;
 	}
@@ -1034,7 +1034,201 @@ bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
 	head.z = bounds[0].z + height * BOTCOMBAT_HEAD_FRACTION;
 	idVec3 pelvis = bounds.GetCenter();
 	pelvis.z = bounds[0].z + height * BOTCOMBAT_PELVIS_FRACTION;
-	idVec3 samples[] = {
+
+	const idVec3 rawSamples[7] = {
+		chest,
+		head,
+		pelvis,
+		chest + lateral,
+		chest - lateral,
+		pelvis + lateral,
+		pelvis - lateral
+	};
+	for ( int i = 0; i < 7; i++ ) {
+		idVec3 sample = rawSamples[i];
+		// Diagonal facing axes can put a shoulder sample just outside one side of
+		// an axis-aligned world bound.  Keep every fallback inside the live hull.
+		sample.x = idMath::ClampFloat( bounds[0].x + 0.5f, bounds[1].x - 0.5f, sample.x );
+		sample.y = idMath::ClampFloat( bounds[0].y + 0.5f, bounds[1].y - 0.5f, sample.y );
+		outSamples[i] = sample;
+	}
+	return true;
+}
+
+struct botCombatSightPairJob_t {
+	int				observerNum;
+	int				targetNum;
+	const idEntity *observerEnt;
+	const idEntity *targetEnt;
+	idClip *		clipWorld;
+	idVec3			eye;
+	idVec3			samples[7];
+	bool			visible;
+	idVec3			visiblePoint;
+};
+
+static void BotCombat_ParallelSightJob( const idFrameJobContext &ctx ) {
+	botCombatSightPairJob_t *jobs = static_cast<botCombatSightPairJob_t *>( ctx.data );
+	for ( int idx = ctx.rangeStart; idx < ctx.rangeEnd; ++idx ) {
+		botCombatSightPairJob_t &job = jobs[ idx ];
+		job.visible = false;
+		job.visiblePoint.Zero();
+		if ( job.clipWorld == NULL ) {
+			continue;
+		}
+		for ( int s = 0; s < 7; ++s ) {
+			trace_t trace;
+			job.clipWorld->Translation( trace, job.eye, job.samples[ s ], NULL, mat3_identity, MASK_SHOT_BOUNDINGBOX, job.observerEnt );
+			if ( trace.fraction >= 1.0f || BotCombatTraceEntity( trace ) == job.targetEnt ) {
+				job.visible = true;
+				job.visiblePoint = job.samples[ s ];
+				break;
+			}
+		}
+	}
+}
+
+void BotCombatPrecomputeSightBatch( idPlayer *const *observers, int numObservers,
+									idPlayer *const *targets, int numTargets ) {
+	if ( observers == NULL || targets == NULL || numObservers <= 0 || numTargets <= 0 ) {
+		return;
+	}
+
+	botCombatSightPairJob_t jobs[ MAX_CLIENTS * MAX_CLIENTS ];
+	int numJobs = 0;
+
+	const bool isTeamGame = gameLocal.IsTeamGame();
+	for ( int oi = 0; oi < numObservers; ++oi ) {
+		idPlayer *obs = observers[ oi ];
+		if ( obs == NULL || obs->entityNumber < 0 || obs->entityNumber >= MAX_CLIENTS ) {
+			continue;
+		}
+		idClip *clipWorld = gameLocal.GetEntityClipWorld( obs );
+		if ( clipWorld == NULL ) {
+			continue;
+		}
+		for ( int ti = 0; ti < numTargets; ++ti ) {
+			idPlayer *tgt = targets[ ti ];
+			if ( tgt == NULL || tgt == obs || tgt->entityNumber < 0 || tgt->entityNumber >= MAX_CLIENTS ) {
+				continue;
+			}
+			if ( isTeamGame && obs->team == tgt->team ) {
+				continue;
+			}
+			botCombatSightPairJob_t &job = jobs[ numJobs ];
+			if ( !BotCombatBuildAimSamples( obs, tgt, job.eye, job.samples ) ) {
+				continue;
+			}
+			job.observerNum = obs->entityNumber;
+			job.targetNum = tgt->entityNumber;
+			job.observerEnt = obs;
+			job.targetEnt = tgt;
+			job.clipWorld = clipWorld;
+			job.visible = false;
+			job.visiblePoint.Zero();
+			++numJobs;
+			if ( numJobs >= MAX_CLIENTS * MAX_CLIENTS ) {
+				break;
+			}
+		}
+		if ( numJobs >= MAX_CLIENTS * MAX_CLIENTS ) {
+			break;
+		}
+	}
+
+	if ( numJobs < 4 ) {
+		return;
+	}
+
+	{
+		idGameScopedParallelClipReadOnly parallelClipScope( gameLocal );
+		const bool runParallel = g_parallelPerception.GetBool() &&
+			common != NULL &&
+			common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
+		if ( runParallel ) {
+			common->RunFrameParallelFor( numJobs, BotCombat_ParallelSightJob, jobs, 2, JOB_LANE_FOREGROUND );
+		} else {
+			idFrameJobContext inlineCtx = { jobs, 0, numJobs, 0, 0 };
+			BotCombat_ParallelSightJob( inlineCtx );
+		}
+	}
+
+	// Deterministic main-thread commit into frame-stamped sight cache.
+	botCombatSightCacheFrame = gameLocal.framenum;
+	for ( int i = 0; i < numJobs; ++i ) {
+		const botCombatSightPairJob_t &job = jobs[ i ];
+		botCombatSightCacheEntry_t &entry = botCombatSightCache[ job.observerNum ][ job.targetNum ];
+		entry.frame = gameLocal.framenum;
+		entry.generation = botCombatCacheGeneration;
+		entry.visible = job.visible;
+		entry.point = job.visiblePoint;
+	}
+}
+
+/*
+================
+BotCombatFindVisibleAimPoint
+================
+*/
+bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
+								   idVec3 &visiblePoint ) {
+	visiblePoint.Zero();
+
+	if ( !BotCombatValidClientPlayer( observer ) || !BotCombatValidClientPlayer( target ) ||
+		 observer == target ) {
+		return false;
+	}
+	if ( observer->GetInstance() != target->GetInstance() ) {
+		return false;
+	}
+	if ( observer->spectating || observer->health <= 0 || !gameLocal.mpGame.CanPlay( observer ) ||
+		 target->spectating || target->health <= 0 || !gameLocal.mpGame.CanPlay( target ) ) {
+		return false;
+	}
+
+	if ( botCombatSightCacheFrame == gameLocal.framenum &&
+		 observer->entityNumber >= 0 && observer->entityNumber < MAX_CLIENTS &&
+		 target->entityNumber >= 0 && target->entityNumber < MAX_CLIENTS ) {
+		const botCombatSightCacheEntry_t &cached = botCombatSightCache[ observer->entityNumber ][ target->entityNumber ];
+		if ( cached.frame == gameLocal.framenum && cached.generation == botCombatCacheGeneration ) {
+			if ( cached.visible ) {
+				visiblePoint = cached.point;
+			}
+			return cached.visible;
+		}
+	}
+
+	idVec3 eye;
+	idMat3 axis;
+	observer->GetViewPos( eye, axis );
+
+	const idBounds &bounds = target->GetPhysics()->GetAbsBounds();
+	const float height = bounds[1].z - bounds[0].z;
+	if ( height <= idMath::FLOAT_EPSILON ) {
+		return false;
+	}
+
+	idVec3 targetEye;
+	idMat3 targetAxis;
+	target->GetViewPos( targetEye, targetAxis );
+	(void)targetEye;
+	idVec3 lateral = targetAxis[1];
+	lateral.z = 0.0f;
+	if ( lateral.Normalize() <= idMath::FLOAT_EPSILON ) {
+		lateral.Set( 0.0f, 1.0f, 0.0f );
+	}
+	const float lateralDistance = Min( bounds[1].x - bounds[0].x,
+		bounds[1].y - bounds[0].y ) * BOTCOMBAT_LATERAL_INSET;
+	lateral *= lateralDistance;
+
+	idVec3 chest = bounds.GetCenter();
+	chest.z = bounds[0].z + height * BOTCOMBAT_CHEST_FRACTION;
+	idVec3 head = bounds.GetCenter();
+	head.z = bounds[0].z + height * BOTCOMBAT_HEAD_FRACTION;
+	idVec3 pelvis = bounds.GetCenter();
+	pelvis.z = bounds[0].z + height * BOTCOMBAT_PELVIS_FRACTION;
+
+	const idVec3 samples[7] = {
 		chest,
 		head,
 		pelvis,
@@ -1044,10 +1238,8 @@ bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
 		pelvis - lateral
 	};
 
-	for ( int i = 0; i < (int)( sizeof( samples ) / sizeof( samples[0] ) ); i++ ) {
+	for ( int i = 0; i < 7; i++ ) {
 		idVec3 sample = samples[i];
-		// Diagonal facing axes can put a shoulder sample just outside one side of
-		// an axis-aligned world bound.  Keep every fallback inside the live hull.
 		sample.x = idMath::ClampFloat( bounds[0].x + 0.5f, bounds[1].x - 0.5f, sample.x );
 		sample.y = idMath::ClampFloat( bounds[0].y + 0.5f, bounds[1].y - 0.5f, sample.y );
 

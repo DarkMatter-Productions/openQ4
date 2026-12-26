@@ -84,6 +84,10 @@ public:
 	// none, in layout[0..maxSegments). Returns the segment count, or -1 when
 	// effects do not run here or the effect has more than maxSegments segments.
 	virtual int							DemoParticleLayout(const class rvDeclEffect* declEffect, const renderEffect_t* parms, float time, int* layout, int maxSegments) = 0;
+
+	// CORE-15 / CORE-19: Render a batch of pre-culled effects in parallel across
+	// foreground workers when eligible, preserving serial fallback for stateful effects.
+	virtual void						RenderEffectsBatch(class rvRenderEffectLocal* const* defs, int count, const struct viewDef_s* view) = 0;
 };
 
 extern	rvBSEManager			*bse;

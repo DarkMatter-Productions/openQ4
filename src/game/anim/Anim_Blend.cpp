@@ -6212,6 +6212,86 @@ bool idAnimator::PrepareParallelPoseCommands( int authTime, int presTime, bool s
 
 /*
 =====================
+idAnimator::PrepareParallelAuthoritativePoseCommand
+
+CORE-19: Game-side authoritative skeletal pose pre-evaluation command builder
+for RunFrame (client and opt-in multi-core dedicated servers). Skips AF-driven
+bodies so ragdoll poses continue to evaluate after physics.
+=====================
+*/
+bool idAnimator::PrepareParallelAuthoritativePoseCommand( int authTime, bool showSkel,
+		idList<animPoseJointModCmd_t> &modBuffer, idList<animPoseEvalCmd_t> &authCmds ) {
+	if ( !modelDef || !modelDef->ModelHandle() || joints == NULL || numJoints <= 0 || authTime < 0 ) {
+		return false;
+	}
+	if ( AFPoseJoints.Num() > 0 ) {
+		return false;
+	}
+	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
+		return false;
+	}
+	const int modelJoints = modelDef->Joints().Num();
+	if ( modelJoints <= 0 || modelJoints != numJoints ) {
+		return false;
+	}
+	for ( int i = 0; i < jointMods.Num(); ++i ) {
+		if ( jointMods[i]->angularVelocity.GetStartTime() != 0 ) {
+			return false;
+		}
+	}
+	const idJointQuat *authDefaultPose = modelDef->GetDefaultPose();
+	if ( authDefaultPose == NULL ) {
+		return false;
+	}
+
+	const bool needsAuthEval = ( lastTransformTime != authTime )
+		&& ( showSkel || lastTransformTime == -1 || stoppedAnimatingUpdate || IsAnimating( authTime ) );
+	if ( !needsAuthEval ) {
+		return false;
+	}
+
+	frameBoundsTransformTime = -1;
+	presentationPrevAFTime = -1;
+	authoritativeFrameTime = authTime;
+	lastTransformTime = authTime;
+	stoppedAnimatingUpdate = false;
+
+	const int modStart = modBuffer.Num();
+	const int modCount = jointMods.Num();
+	for ( int i = 0; i < modCount; ++i ) {
+		jointMod_t *jm = jointMods[i];
+		animPoseJointModCmd_t modCmd;
+		modCmd.jointnum = jm->jointnum;
+		modCmd.collapseJoint = jm->collapseJoint;
+		modCmd.transform_pos = jm->transform_pos;
+		modCmd.transform_axis = jm->transform_axis;
+		modCmd.pos = jm->pos;
+		modCmd.mat = jm->mat;
+		jm->lastTime = authTime;
+		modBuffer.Append( modCmd );
+	}
+
+	animPoseEvalCmd_t cmd;
+	cmd.animator = this;
+	cmd.outJoints = joints;
+	cmd.afPrevJoints = NULL;
+	cmd.afCurrJoints = NULL;
+	cmd.defaultPose = authDefaultPose;
+	cmd.currentTime = authTime;
+	cmd.numJoints = modelJoints;
+	cmd.modStart = modStart;
+	cmd.modCount = modCount;
+	cmd.afLerp = 0.0f;
+	cmd.useAFBlend = false;
+	cmd.copyAuthOnly = false;
+	cmd.copyAuthBeforeEval = false;
+	cmd.updated = false;
+	authCmds.Append( cmd );
+	return true;
+}
+
+/*
+=====================
 idAnimator::ConsumePrecomputedPresentationFrame
 =====================
 */

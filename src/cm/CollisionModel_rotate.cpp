@@ -505,10 +505,11 @@ void idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon( cm_traceWork_t *
 	// check edges for a collision
 	for ( i = 0; i < poly->numEdges; i++ ) {
 		edgeNum = poly->edges[i];
-		edge = tw->model->edges + abs(edgeNum);
+		const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
+		edge = tw->model->edges + edgeIdx;
 
 		// if this edge is already checked
-		if ( edge->checkcount == idCollisionModelManagerLocal::checkCount ) {
+		if ( tw->visited->IsEdgeChecked( edgeIdx ) ) {
 			continue;
 		}
 
@@ -1065,10 +1066,9 @@ bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t *tw, 
 	idVec3 *rotationOrigin;
 
 	// if already checked this polygon
-	if ( p->checkcount == idCollisionModelManagerLocal::checkCount ) {
+	if ( tw->visited->MarkPolygonVisited( p ) ) {
 		return false;
 	}
-	p->checkcount = idCollisionModelManagerLocal::checkCount;
 
 	// if this polygon does not have the right contents behind it
 	if ( !(p->contents & tw->contents) ) {
@@ -1162,13 +1162,17 @@ bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t *tw, 
 		// rotate all polygon vertices through the trm
 		for ( i = 0; i < p->numEdges; i++ ) {
 			edgeNum = p->edges[i];
-			e = tw->model->edges + abs(edgeNum);
+			const uint32_t edgeIdx = static_cast<uint32_t>( abs( edgeNum ) );
+			e = tw->model->edges + edgeIdx;
 
-			if ( e->checkcount == idCollisionModelManagerLocal::checkCount ) {
-				continue;
+			{
+				cm_visitedSidedSlot_t &edgeSlot = tw->visited->AcquireEdgeSlot( edgeIdx );
+				if ( edgeSlot.checkedStamp == tw->visited->stamp ) {
+					continue;
+				}
+				// set edge check count
+				edgeSlot.checkedStamp = tw->visited->stamp;
 			}
-			// set edge check count
-			e->checkcount = idCollisionModelManagerLocal::checkCount;
 			// can never collide with internal edges
 			if ( e->internal ) {
 				continue;
@@ -1176,14 +1180,18 @@ bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t *tw, 
 			// got to check both vertices because we skip internal edges
 			for ( k = 0; k < 2; k++ ) {
 
-				v = tw->model->vertices + e->vertexNum[k ^ INTSIGNBITSET(edgeNum)];
+				const uint32_t vertIdx = static_cast<uint32_t>( e->vertexNum[k ^ INTSIGNBITSET(edgeNum)] );
+				v = tw->model->vertices + vertIdx;
 
 				// if this vertex is already checked
-				if ( v->checkcount == idCollisionModelManagerLocal::checkCount ) {
-					continue;
+				{
+					cm_visitedSidedSlot_t &vertSlot = tw->visited->AcquireVertexSlot( vertIdx );
+					if ( vertSlot.checkedStamp == tw->visited->stamp ) {
+						continue;
+					}
+					// set vertex check count
+					vertSlot.checkedStamp = tw->visited->stamp;
 				}
-				// set vertex check count
-				v->checkcount = idCollisionModelManagerLocal::checkCount;
 
 				// if the vertex is outside the trm rotation bounds
 				if ( !tw->bounds.ContainsPoint( v->p ) ) {
@@ -1269,9 +1277,8 @@ void idCollisionModelManagerLocal::Rotation180( trace_t *results, const idVec3 &
 	cm_trmPolygon_t *poly;
 	cm_trmEdge_t *edge;
 	cm_trmVertex_t *vert;
-	ALIGN16( static cm_traceWork_t tw );
-
-	idCollisionModelManagerLocal::AdvanceCheckCount();
+	cm_scopedTraceContext_t traceContext;
+	cm_traceWork_t &tw = traceContext.Work();
 
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
@@ -1623,7 +1630,7 @@ idCollisionModelManagerLocal::Rotation
 ================
 */
 #ifdef _DEBUG
-static int entered = 0;
+static thread_local int entered = 0;
 #endif
 
 void idCollisionModelManagerLocal::Rotation( trace_t *results, const idVec3 &start, const idRotation &rotation,

@@ -4,6 +4,7 @@
 
 #include "AAS.h"
 #include "../Pvs.h"
+#include <mutex>
 
 
 class idRoutingCache {
@@ -139,9 +140,7 @@ private:	// routing data
 	mutable idRoutingCache *	cacheListEnd;			// end of list with cache sorted from oldest to newest
 	mutable int					totalCacheMemory;		// total cache memory used
 	mutable int					numPortalCaches;		// active entries in portalCacheIndex
-	mutable idList<unsigned int> wallEdgeVisitedStamp;	// reusable BFS visit stamps for GetWallEdges
-	mutable unsigned int		wallEdgeVisitToken;		// monotonic stamp token for wallEdgeVisitedStamp
-	mutable idList<int>			wallEdgeAreaQueue;		// reusable BFS queue for GetWallEdges
+	mutable std::recursive_mutex routingMutex;			// CORE-19: guards mutable routing caches for parallel AI/Horde path queries
 	idList<idRoutingObstacle *>	obstacleList;			// list with obstacles
 
 private:	// routing

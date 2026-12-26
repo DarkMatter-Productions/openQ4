@@ -69,6 +69,7 @@ void idPhysics_RigidBody::ResetEnhancedState( void ) {
 	enhancedQuietFrames = 0;
 	enhancedNumCached = 0;
 	enhancedEarlyRestBlocked = false;
+	parallelStateGeneration++;
 }
 
 /*
@@ -175,30 +176,129 @@ static bool EnhancedIsFinite( const idMat3 &m ) {
 	return EnhancedIsFinite( m[0] ) && EnhancedIsFinite( m[1] ) && EnhancedIsFinite( m[2] );
 }
 
+struct rbEnhancedParallelResult_s {
+	float							timeStep;
+	rigidBodyIState_t				startState;
+	idMat3							invInertiaWorld;
+	idVec3							centerOfMassWorld;
+	idVec3							forceWorkVelocity;
+	idVec3							preSolveAngularVelocity;
+	idVec3							linearVelocity;
+	idVec3							angularVelocity;
+	float							fraction;
+	float							spinSpeed;
+	idVec3							newCenter;
+	idMat3							newOrientation;
+	trace_t							rotationCollision;
+	bool							rotationCollided;
+	bool							neighbourSettling;
+	bool							finite;
+	int								numSwept;
+	int								count;
+	int								allCount;
+	int								energyClamps;
+	int								sweptCounter;
+	OpenQ4Physics::rigidContact_t	solve[RB_CONTACTS_MAX];
+	contactInfo_t					infos[RB_CONTACTS_MAX];
+	int								ages[RB_CONTACTS_MAX];
+	int								types[RB_CONTACTS_MAX];
+	int								features[RB_CONTACTS_MAX];
+	idVec3							anchors[RB_CONTACTS_MAX];
+	OpenQ4Physics::rigidContact_t	all[RB_CONTACTS_MAX];
+	contactInfo_t					allInfos[RB_CONTACTS_MAX];
+};
+
+void idPhysics_RigidBody::DeleteParallelResult( rbEnhancedParallelResult_s *ptr ) {
+	delete ptr;
+}
+
+bool idPhysics_RigidBody::CanRunEnhancedParallel( int timeStepMSec ) const {
+	return UsesEnhancedPhysics() &&
+		current.atRest < 0 &&
+		timeStepMSec > 0 &&
+		!dropToFloor &&
+		clipModel != NULL &&
+		self != NULL;
+}
+
+void idPhysics_RigidBody::GatherIslandDesc( openq4::physics::IslandBodyDesc &out, int timeStepMSec, int overrideEntityNum ) const {
+	out = openq4::physics::IslandBodyDesc();
+	out.entityNum = ( overrideEntityNum >= 0 ) ? overrideEntityNum : ( self ? self->entityNumber : -1 );
+	out.instanceId = self ? self->GetClipWorld() : 0;
+
+	const float timeStep = MS2SEC( Max( 1, timeStepMSec ) );
+	const idVec3 vel = inverseMass * current.i.linearMomentum + current.pushVelocity.SubVec3( 0 ) + timeStep * ( gravityVector + inverseMass * current.externalForce );
+	const idVec3 delta = vel * timeStep;
+	idBounds swept = clipModel ? clipModel->GetAbsBounds() : idBounds( current.i.position );
+	for ( int axis = 0; axis < 3; ++axis ) {
+		if ( delta[axis] < 0.0f ) {
+			swept[0][axis] += delta[axis];
+		} else {
+			swept[1][axis] += delta[axis];
+		}
+	}
+	const float radius = clipModel ? clipModel->GetBounds().GetRadius() : 0.0f;
+	const float pad = Max( 8.0f, rb_enhancedMargin.GetFloat() + 4.0f ) + radius;
+	swept.ExpandSelf( pad );
+	out.boundsMin[0] = swept[0].x;
+	out.boundsMin[1] = swept[0].y;
+	out.boundsMin[2] = swept[0].z;
+	out.boundsMax[0] = swept[1].x;
+	out.boundsMax[1] = swept[1].y;
+	out.boundsMax[2] = swept[1].z;
+
+	auto addDynamicNeighbor = [&]( int entNum ) {
+		if ( entNum < 0 || entNum >= ENTITYNUM_WORLD || ( self && entNum == self->entityNumber ) ) {
+			return;
+		}
+		const idEntity *other = gameLocal.entities[entNum];
+		if ( !other ) {
+			return;
+		}
+		const idPhysics *otherPhys = other->GetPhysics();
+		if ( !otherPhys || otherPhys->IsType( idPhysics_Static::Type ) || otherPhys->IsType( idPhysics_StaticMulti::Type ) ) {
+			return;
+		}
+		out.AddNeighbor( entNum );
+	};
+
+	for ( int c = 0; c < enhancedNumCached; ++c ) {
+		addDynamicNeighbor( enhancedCache[c].entityNum );
+	}
+	for ( int c = 0; c < contacts.Num(); ++c ) {
+		addDynamicNeighbor( contacts[c].entityNum );
+	}
+}
+
+void idPhysics_RigidBody::ComputeEnhancedStepParallel( int timeStepMSec, int endTimeMSec ) {
+	(void)endTimeMSec;
+	if ( parallelResult == NULL ) {
+		parallelResult = new rbEnhancedParallelResult_s();
+	}
+	ComputeEnhancedStep( timeStepMSec, *parallelResult );
+	parallelPreparedFrame = gameLocal.framenum;
+	parallelPreparedTimeStepMSec = timeStepMSec;
+	parallelPreparedGeneration = parallelStateGeneration;
+}
+
 /*
 ================
-idPhysics_RigidBody::EvaluateEnhanced
+idPhysics_RigidBody::ComputeEnhancedStep
+
+  Pure read-only compute phase for enhanced rigid bodies (shared between serial
+  and CORE-19 parallel island execution for bit-exact parity).
 ================
 */
-bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
-	// rest, drop-to-floor placement and zero steps behave exactly as legacy
-	if ( current.atRest >= 0 || timeStepMSec <= 0 || dropToFloor ) {
-		return EvaluateLegacy( timeStepMSec, endTimeMSec );
-	}
-
+void idPhysics_RigidBody::ComputeEnhancedStep( int timeStepMSec, rbEnhancedParallelResult_s &out ) const {
 	const float timeStep = MS2SEC( timeStepMSec );
-	current.lastTimeStep = timeStep;
-	OpenQ4Physics::Telemetry &telemetry = OpenQ4Physics::GetTelemetry();
-	const rigidBodyIState_t startState = current.i;
-
-	clipModel->Unlink();
+	out.timeStep = timeStep;
+	out.startState = current.i;
+	out.energyClamps = 0;
+	out.sweptCounter = 0;
 
 	// ---- 1. integrate forces into velocities (semi-implicit) ----
-	// Angular velocity is read through the body's inverse inertia, which is the
-	// SDK's one sixth of the inverse of its inertia tensor. Everything here
-	// (the solver's angular response, the kinetic energy, the momentum written
-	// back) uses that one matrix, so the body turns as it does in legacy.
 	const idMat3 invInertiaWorld = RigidBodyInverseWorldInertiaTensor( current.i.orientation, inverseInertiaTensor );
+	out.invInertiaWorld = invInertiaWorld;
 	const OpenQ4Physics::Mat3 solverInvInertia( invInertiaWorld.ToFloatPtr() );
 	idVec3 linearVelocity = inverseMass * current.i.linearMomentum;
 	idVec3 angularVelocity = invInertiaWorld * current.i.angularMomentum;
@@ -213,17 +313,14 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	}
 	linearVelocity += timeStep * ( gravityVector + inverseMass * force );
 	angularVelocity += timeStep * ( invInertiaWorld * torque );
-	// the authored friction is a momentum decay rate, applied implicitly
 	linearVelocity *= 1.0f / ( 1.0f + linearFriction * timeStep );
 	angularVelocity *= 1.0f / ( 1.0f + angularFriction * timeStep );
-	const idVec3 forceWorkVelocity = linearVelocity;
-	const idVec3 preSolveAngularVelocity = angularVelocity;
+	out.forceWorkVelocity = linearVelocity;
+	out.preSolveAngularVelocity = angularVelocity;
 
-	// ---- 2. contacts: one sweep along the motion, plus the persistent manifold ----
+	// ---- 2. contacts: one sweep along the motion (or opt-in omni-contacts), plus persistent manifold ----
 	enhancedShape_t shape;
 	shape.Set( clipModel, current.i.position, current.i.orientation );
-	const idTraceModel *trm = shape.trm;
-	float *vertices = shape.vertices;
 	const int numVertices = shape.numVertices;
 
 	const float speed = linearVelocity.Length();
@@ -232,29 +329,34 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	if ( dir.SubVec3( 0 ).Normalize() < 1e-3f ) {
 		dir.SubVec3( 0 ) = gravityNormal;
 	}
-	// idCollisionModelManagerLocal::Contacts only uses the translational direction;
-	// leaving the angular half non-zero widens idClip::Contacts's entity bounds in every axis.
 	dir.SubVec3( 1 ).Zero();
 	const float depth = Max( CONTACT_EPSILON, speed * timeStep + rb_enhancedMargin.GetFloat() );
 
 	contactInfo_t swept[RB_CONTACTS_MAX];
-	const int numSwept = gameLocal.Contacts( self, swept, RB_CONTACTS_MAX, current.i.position, dir, depth, clipModel,
-								current.i.orientation, RigidBodyClipMask( clipMask ), self );
+	int numSwept = 0;
+	if ( rb_enhancedOmniContacts.GetBool() ) {
+		idClip *clipWorld = gameLocal.GetEntityClipWorld( self );
+		if ( clipWorld != NULL ) {
+			numSwept = clipWorld->OmniContacts( swept, RB_CONTACTS_MAX, current.i.position, dir.SubVec3( 0 ), depth,
+				clipModel, current.i.orientation, RigidBodyClipMask( clipMask ), self, NULL,
+				rb_enhancedManifoldReduction.GetBool(), 3 );
+		}
+	} else {
+		numSwept = gameLocal.Contacts( self, swept, RB_CONTACTS_MAX, current.i.position, dir, depth, clipModel,
+									current.i.orientation, RigidBodyClipMask( clipMask ), self );
+	}
+	out.numSwept = numSwept;
 
-	OpenQ4Physics::rigidContact_t solve[RB_CONTACTS_MAX];
-	contactInfo_t infos[RB_CONTACTS_MAX];
-	int ages[RB_CONTACTS_MAX];
-	int types[RB_CONTACTS_MAX];			// the collision model's contact type and the body
-	int features[RB_CONTACTS_MAX];		// feature that made each contact (EnhancedContacts.h)
+	OpenQ4Physics::rigidContact_t *solve = out.solve;
+	contactInfo_t *infos = out.infos;
+	int *ages = out.ages;
+	int *types = out.types;
+	int *features = out.features;
+	idVec3 *anchors = out.anchors;
 	float gaps[RB_CONTACTS_MAX];
-	idVec3 anchors[RB_CONTACTS_MAX];	// for kept contacts, where a sweep last reported them (the other body's frame)
 	int count = 0;
 
 	for ( int i = 0; i < numSwept && count < RB_CONTACTS_MAX; i++ ) {
-		// The row goes where the body is now, not where the sweep met the surface,
-		// and contacts are compared there: two reports of one vertex meeting one
-		// surface merge, and a contact kept from the last step (stored where the
-		// body was) is recognised as the one the sweep reports again.
 		contactInfo_t info = swept[i];
 		float gap = 0.0f;
 		int feature = -1;
@@ -264,7 +366,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 			info.point = pointNow;
 			info.dist = info.normal * info.point;
 		}
-		// merge nearby contacts on the same surface, as legacy does
 		bool merged = false;
 		for ( int j = 0; j < count; j++ ) {
 			if ( infos[j].entityNum == info.entityNum && infos[j].id == info.id &&
@@ -272,7 +373,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 				 infos[j].normal * info.normal > 0.9f ) {
 				merged = true;
 				if ( gap < gaps[j] ) {
-					// the same surface from nearer: keep the smaller gap
 					infos[j] = info;
 					types[j] = swept[i].type;
 					features[j] = feature;
@@ -293,19 +393,40 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		count++;
 	}
 
-	// persistent manifold: surfaces touched in recent steps that this sweep did not
-	// report. A sweep that starts slightly inside another body reports nothing, so
-	// without this a body resting on a jostled neighbour could drop through it. The
-	// plane is kept in the other body's frame and follows it as it moves.
-	//
-	// A kept contact that carried load in the last step does not expire: the
-	// sweep cannot report a surface the body starts a hair inside, which is
-	// where a resting body can sit, and until 29 November 2026 such a contact
-	// was dropped after rb_enhancedPersistFrames steps like any other. A crate
-	// standing on another then fell through it eight steps after it came to
-	// rest there. It may not wander from where a sweep last reported it,
-	// though: the plane has no edges, and a body pushed off a ledge would
-	// otherwise stand on it in the air.
+	// Optional normal-clustered max-area contact manifold reduction (CORE-16, opt-in).
+	if ( rb_enhancedManifoldReduction.GetBool() && count > 3 ) {
+		int keptIdx[RB_CONTACTS_MAX];
+		openq4::cm::ManifoldReductionConfig mCfg;
+		mCfg.maxContactsPerCluster = 3;
+		const int reduced = openq4::cm::ReduceContactManifold( infos, count, keptIdx, RB_CONTACTS_MAX, mCfg, gaps );
+		if ( reduced > 0 && reduced < count ) {
+			contactInfo_t tmpInfos[RB_CONTACTS_MAX];
+			int tmpAges[RB_CONTACTS_MAX];
+			int tmpTypes[RB_CONTACTS_MAX];
+			int tmpFeatures[RB_CONTACTS_MAX];
+			float tmpGaps[RB_CONTACTS_MAX];
+			idVec3 tmpAnchors[RB_CONTACTS_MAX];
+			for ( int k = 0; k < reduced; ++k ) {
+				const int src = keptIdx[k];
+				tmpInfos[k] = infos[src];
+				tmpAges[k] = ages[src];
+				tmpTypes[k] = types[src];
+				tmpFeatures[k] = features[src];
+				tmpGaps[k] = gaps[src];
+				tmpAnchors[k] = anchors[src];
+			}
+			for ( int k = 0; k < reduced; ++k ) {
+				infos[k] = tmpInfos[k];
+				ages[k] = tmpAges[k];
+				types[k] = tmpTypes[k];
+				features[k] = tmpFeatures[k];
+				gaps[k] = tmpGaps[k];
+				anchors[k] = tmpAnchors[k];
+			}
+			count = reduced;
+		}
+	}
+
 	const int persistFrames = rb_enhancedPersistFrames.GetInteger();
 	for ( int c = 0; c < enhancedNumCached && count < RB_CONTACTS_MAX; c++ ) {
 		const OpenQ4Physics::cachedContact_t &cached = enhancedCache[c];
@@ -315,18 +436,16 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		}
 		idEntity *other = gameLocal.entities[cached.entityNum];
 		if ( !other || gameLocal.spawnIds[cached.entityNum] != cached.serial ) {
-			continue;		// removed, or another entity in its slot
+			continue;
 		}
 		idVec3 cachedPoint( cached.point.x, cached.point.y, cached.point.z );
 		idVec3 cachedNormal( cached.normal.x, cached.normal.y, cached.normal.z );
 		idVec3 anchorWorld( cached.anchor.x, cached.anchor.y, cached.anchor.z );
 		if ( other != gameLocal.world ) {
 			const idPhysics *otherPhysics = other->GetPhysics();
-			// id 0 is always allowed: a spline mover (a tram car) has a clip model but reports
-			// none, and GetContents( 0 ) is 0 for a physics that has no clip model
 			if ( !otherPhysics || cached.id < 0 || cached.id >= Max( 1, otherPhysics->GetNumClipModels() ) ||
 				 otherPhysics->GetContents( cached.id ) == 0 ) {
-				continue;		// hidden or no longer solid: nothing is there to rest on
+				continue;
 			}
 			const idVec3 &otherOrigin = otherPhysics->GetOrigin( cached.id );
 			const idMat3 &otherAxis = otherPhysics->GetAxis( cached.id );
@@ -368,8 +487,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		count++;
 	}
 
-	// build solver contacts (cache per-entity properties so multi-contact faces
-	// against the same rigid body or static obstacle avoid redundant matrix math)
 	struct otherBodyCache_t {
 		int							entityNum;
 		bool						isStatic;
@@ -386,8 +503,9 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	int numOtherCache = 0;
 
 	const idVec3 centerOfMassWorld = current.i.position + centerOfMass * current.i.orientation;
+	out.centerOfMassWorld = centerOfMassWorld;
 	const int islandRestFrames = rb_enhancedIslandRestFrames.GetInteger();
-	bool neighbourSettling = false;		// touches a moving body that is awake and not yet quiet
+	bool neighbourSettling = false;
 	bool touchesMoving = false;
 	bool owned[RB_CONTACTS_MAX];
 	for ( int i = 0; i < count; i++ ) {
@@ -463,12 +581,11 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 			c.otherVelocity = OpenQ4Physics::Vec3( impact.velocity.ToFloatPtr() );
 			touchesMoving |= impact.invMass > 0.0f;
 			if ( otherBody ) {
-				// a body with something behind it passes the load on instead of giving way
 				c.otherBacked = otherBody->EnhancedBackedAlong( infos[i].normal, impact.velocity );
 			}
 			if ( impact.invMass > 0.0f && !c.otherSleeping ) {
 				if ( otherBody ) {
-					const float up = -( infos[i].normal * gravityNormal );	// > 0: this body rests on the other
+					const float up = -( infos[i].normal * gravityNormal );
 					if ( ( up < -0.3f || ( up <= 0.3f && self->entityNumber > other->entityNumber ) ) && otherSolvesUs ) {
 						owned[i] = false;
 					}
@@ -476,23 +593,19 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 						neighbourSettling = true;
 					}
 				} else {
-					// a figure, an actor or a legacy body: nothing says it is settling
 					neighbourSettling = true;
 				}
 			}
 		}
 	}
+	out.neighbourSettling = neighbourSettling;
 
-	// the time of impact and the list of what the body touches use every contact;
-	// the solve only the owned, leading ones per surface
-	OpenQ4Physics::rigidContact_t all[RB_CONTACTS_MAX];
-	contactInfo_t allInfos[RB_CONTACTS_MAX];
-	const int allCount = count;
-	memcpy( all, solve, sizeof( solve[0] ) * count );
-	memcpy( allInfos, infos, sizeof( infos[0] ) * count );
+	out.allCount = count;
+	memcpy( out.all, solve, sizeof( solve[0] ) * count );
+	memcpy( out.allInfos, infos, sizeof( infos[0] ) * count );
 	{
 		bool keep[RB_CONTACTS_MAX];
-		OpenQ4Physics::MarkLeadingContacts( solve, count, 1.0f, [&infos]( int a, int b ) {
+		OpenQ4Physics::MarkLeadingContacts( solve, count, 1.0f, [infos]( int a, int b ) {
 			return infos[a].entityNum == infos[b].entityNum && infos[a].id == infos[b].id;
 		}, keep );
 		int kept = 0;
@@ -509,8 +622,8 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		}
 		count = kept;
 	}
+	out.count = count;
 
-	// warm start from last step's impulses; each cached contact starts one row
 	{
 		bool taken[ENHANCED_CACHE_SIZE];
 		memset( taken, 0, sizeof( taken ) );
@@ -538,7 +651,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	settings.rollingFriction = rb_enhancedRollingFriction.GetFloat();
 	settings.spinningFriction = rb_enhancedSpinningFriction.GetFloat();
 	settings.restitution = idMath::ClampFloat( 0.0f, 1.0f, bouncyness );
-	// a body never bounces off what gravity alone gave it in a couple of steps
 	settings.bounceThreshold = Max( 2.0f * STOP_SPEED, 2.0f * gravityVector.Length() * timeStep );
 	settings.slop = 0.1f;
 	settings.recoveryRate = 0.4f;
@@ -547,9 +659,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	settings.warmStart = 0.85f;
 	settings.restGap = 0.5f * settings.slop;
 	settings.impactFriction = idMath::ClampFloat( 0.0f, 1.0f, rb_enhancedImpactFrictionScale.GetFloat() );
-	// A body that touches another moving body does not rebound off its own
-	// support either: a stack that bounced on the loads its members hand each
-	// other never came to rest.
 	settings.bounceResting = rb_enhancedBounceResting.GetBool() && !touchesMoving;
 
 	OpenQ4Physics::rigidBody_t body;
@@ -560,11 +669,8 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	body.angularVelocity = OpenQ4Physics::Vec3( angularVelocity.ToFloatPtr() );
 	OpenQ4Physics::SolveRigidContacts( body, solve, count, settings );
 
-	// energy guard: contact resolution may only remove energy from the body and
-	// the bodies it shares contacts with, taken together; gravity and external
-	// forces may add the work they did over the step
 	{
-		const float work = Max( 0.0f, timeStep * ( ( mass * gravityVector + force ) * forceWorkVelocity + torque * preSolveAngularVelocity ) );
+		const float work = Max( 0.0f, timeStep * ( ( mass * gravityVector + force ) * out.forceWorkVelocity + torque * out.preSolveAngularVelocity ) );
 		const OpenQ4Physics::Vec3 momentum = OpenQ4Physics::AngularMomentumFor( solverInvInertia, body.angularVelocity );
 		const float energyAfter = 0.5f * mass * body.linearVelocity.LengthSqr() + 0.5f * body.angularVelocity.Dot( momentum );
 		const float given = OpenQ4Physics::OtherBodiesEnergyChange( solve, count );
@@ -572,23 +678,22 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		if ( scale < 1.0f ) {
 			body.linearVelocity *= scale;
 			body.angularVelocity *= scale;
-			telemetry.NoteCounter( OpenQ4Physics::COUNTER_ENERGY_CLAMPS );
+			out.energyClamps++;
 		}
 	}
 	linearVelocity.Set( body.linearVelocity.x, body.linearVelocity.y, body.linearVelocity.z );
 	angularVelocity.Set( body.angularVelocity.x, body.angularVelocity.y, body.angularVelocity.z );
+	out.linearVelocity = linearVelocity;
+	out.angularVelocity = angularVelocity;
 
 	// ---- 4. move: translate up to the time of impact, sweep large rotations ----
-	float fraction = OpenQ4Physics::MotionFraction( body, all, allCount, timeStep, settings.slop );
+	float fraction = OpenQ4Physics::MotionFraction( body, out.all, out.allCount, timeStep, settings.slop );
 	const idVec3 pseudoLinear( body.pseudoLinear.x, body.pseudoLinear.y, body.pseudoLinear.z );
 	const idVec3 pseudoAngular( body.pseudoAngular.x, body.pseudoAngular.y, body.pseudoAngular.z );
 	idVec3 translation = ( timeStep * fraction ) * ( linearVelocity + pseudoLinear );
 	if ( numSwept >= RB_CONTACTS_MAX && translation.LengthSqr() > Square( 0.01f ) ) {
-		// The contact query filled up, so it may have stopped before it reached
-		// everything in the body's path (the world's contacts come first). The
-		// motion is swept instead, as legacy sweeps every step.
 		trace_t path;
-		telemetry.NoteCounter( OpenQ4Physics::COUNTER_SWEPT );
+		out.sweptCounter++;
 		gameLocal.Translation( self, path, current.i.position, current.i.position + translation, clipModel, current.i.orientation,
 								RigidBodyClipMask( clipMask ), self );
 		if ( path.fraction < 1.0f ) {
@@ -602,20 +707,14 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	const float spinSpeed = spin.Normalize();
 	idMat3 newOrientation = current.i.orientation;
 	trace_t rotationCollision;
+	memset( &rotationCollision, 0, sizeof( rotationCollision ) );
 	bool rotationCollided = false;
 	if ( spinSpeed > 1e-6f ) {
-		// the articulated-figure integrator's convention: idMat3 rows are the
-		// body axes, so the axis turns by the negative angle on the right
 		idRotation turn( vec3_origin, spin, -RAD2DEG( spinSpeed * timeStep * fraction ) );
 		turn.Normalize180();
 		newOrientation = current.i.orientation * turn.ToMat3();
 		newOrientation.OrthoNormalizeSelf();
 		const float radius = clipModel->GetBounds().GetRadius();
-		// A turn this large can swing a corner into a surface the translation
-		// sweep did not see. The turned pose is tested per-model first: only
-		// the world or entity clip models that actually overlap the turned pose
-		// are rotation-swept, avoiding full-world BSP sweeps when a tumbling
-		// body only clips a single neighbour.
 		if ( spinSpeed * timeStep * fraction * radius > rb_enhancedRotationSweep.GetFloat() ) {
 			const idVec3 turnedPos = newCenter - centerOfMass * newOrientation;
 			const int mask = RigidBodyClipMask( clipMask );
@@ -662,7 +761,7 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 					idRotation rotation = axis.ToRotation();
 					rotation.SetOrigin( newCenter );
 					const idVec3 start = newCenter - centerOfMass * current.i.orientation;
-					telemetry.NoteCounter( OpenQ4Physics::COUNTER_SWEPT );
+					out.sweptCounter++;
 					if ( overflowed ) {
 						if ( gameLocal.Rotation( self, rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self ) ) {
 							rotationCollided = true;
@@ -678,10 +777,6 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 							clip->RotationModel( rotationCollision, start, rotation, clipModel, current.i.orientation, mask, worldModel, vec3_origin, mat3_identity );
 							rotationCollision.c.entityNum = rotationCollision.fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
 						}
-						// Sweep every large static mesh that overlapped the turned pose, plus
-						// any small trace-model neighbour (crates, barrels, debris) inside the
-						// rotation bounds so mid-arc stack contacts stay exact without sweeping
-						// unrelated world or terrain geometry.
 						idClipModel *sweepList[64];
 						idBounds rotBounds;
 						rotBounds.FromBoundsRotation( clipModel->GetBounds(), start, current.i.orientation, rotation );
@@ -744,10 +839,40 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		}
 	}
 
-	// A state that is not finite never reaches the clip world: the body goes
-	// back to where the step found it and rests there.
-	if ( !EnhancedIsFinite( newCenter ) || !EnhancedIsFinite( newOrientation ) || !EnhancedIsFinite( linearVelocity ) || !EnhancedIsFinite( angularVelocity ) ) {
-		current.i = startState;
+	out.fraction = fraction;
+	out.spinSpeed = spinSpeed;
+	out.newCenter = newCenter;
+	out.newOrientation = newOrientation;
+	out.rotationCollision = rotationCollision;
+	out.rotationCollided = rotationCollided;
+	out.finite = EnhancedIsFinite( newCenter ) && EnhancedIsFinite( newOrientation ) &&
+				 EnhancedIsFinite( linearVelocity ) && EnhancedIsFinite( angularVelocity );
+}
+
+/*
+================
+idPhysics_RigidBody::CommitEnhancedStep
+
+  Deterministic main-thread commit: flushes telemetry, updates clip links,
+  delivers impulses/callbacks, updates persistent manifold and sleep state.
+================
+*/
+bool idPhysics_RigidBody::CommitEnhancedStep( int timeStepMSec, int endTimeMSec, const rbEnhancedParallelResult_s &res ) {
+	(void)timeStepMSec;
+	(void)endTimeMSec;
+	const float timeStep = res.timeStep;
+	current.lastTimeStep = timeStep;
+
+	OpenQ4Physics::Telemetry &telemetry = OpenQ4Physics::GetTelemetry();
+	if ( res.energyClamps > 0 ) {
+		telemetry.NoteCounter( OpenQ4Physics::COUNTER_ENERGY_CLAMPS, res.energyClamps );
+	}
+	if ( res.sweptCounter > 0 ) {
+		telemetry.NoteCounter( OpenQ4Physics::COUNTER_SWEPT, res.sweptCounter );
+	}
+
+	if ( !res.finite ) {
+		current.i = res.startState;
 		clipModel->Link( self, clipModel->GetId(), current.i.position, current.i.orientation );
 		gameLocal.Warning( "enhanced rigid body step was not finite for entity '%s' type '%s' at (%s); put to rest",
 					self->name.c_str(), self->GetType()->classname, current.i.position.ToString( 0 ) );
@@ -761,18 +886,22 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 
 	const idVec3 oldPosition = current.i.position;
 	const idMat3 oldOrientation = current.i.orientation;
-	// what the body really did this step, position-only recovery included
+	const idVec3 &linearVelocity = res.linearVelocity;
+	const idVec3 &angularVelocity = res.angularVelocity;
+	const idVec3 &newCenter = res.newCenter;
+	const idMat3 &newOrientation = res.newOrientation;
+	const idVec3 &centerOfMassWorld = res.centerOfMassWorld;
 	const float movedSpeed = ( newCenter - centerOfMassWorld ).Length() / timeStep;
-	const float turnedSpeed = spinSpeed * fraction;
+	const float turnedSpeed = res.spinSpeed * res.fraction;
+
 	current.i.orientation = newOrientation;
 	current.i.position = newCenter - centerOfMass * newOrientation;
 	current.i.linearMomentum = mass * linearVelocity;
 	if ( angularVelocity.LengthSqr() == 0.0f ) {
 		current.i.angularMomentum.Zero();
 	} else {
-		// through the same inverse inertia the next step reads it with
 		const idMat3 newInvInertiaWorld = ( newOrientation == oldOrientation )
-			? invInertiaWorld
+			? res.invInertiaWorld
 			: RigidBodyInverseWorldInertiaTensor( newOrientation, inverseInertiaTensor );
 		const OpenQ4Physics::Vec3 momentum = OpenQ4Physics::AngularMomentumFor( OpenQ4Physics::Mat3( newInvInertiaWorld.ToFloatPtr() ),
 																			OpenQ4Physics::Vec3( angularVelocity.ToFloatPtr() ) );
@@ -784,8 +913,11 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	DebugDraw();
 
 	// ---- reactions, impact callbacks, contact bookkeeping ----
+	const int count = res.count;
+	const OpenQ4Physics::rigidContact_t *solve = res.solve;
+	const contactInfo_t *infos = res.infos;
 	bool supported = false;
-	float supportImpulse = 0.0f;		// what the contacts carry against gravity
+	float supportImpulse = 0.0f;
 	float strongestImpact = 0.0f;
 	int strongest = -1;
 	for ( int i = 0; i < count; i++ ) {
@@ -809,38 +941,30 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		const idVec3 impulse( -J.x, -J.y, -J.z );
 		other->ApplyImpulse( self, infos[i].id, infos[i].point, impulse );
 	}
-	// a body wedged between surfaces none of which faces up (a groove steeper
-	// than 45 degrees) is supported when they carry most of its weight together
 	if ( supportImpulse > 0.5f * mass * gravityVector.Length() * timeStep ) {
 		supported = true;
 	}
 
 	bool stoppedByCallback = false;
 	if ( strongest >= 0 && strongestImpact < -STOP_SPEED ) {
-		// the impact callback legacy issues for each collision: bounce sounds,
-		// impact damage, break-on-impact and explode-on-impact. A support that
-		// only carries the body's load is not one.
 		trace_t collision;
 		memset( &collision, 0, sizeof( collision ) );
 		collision.fraction = 0.0f;
 		collision.endpos = current.i.position;
 		collision.endAxis = current.i.orientation;
 		collision.c = infos[strongest];
-		// velocity at the contact point before the solve, relative to the other body
 		const idVec3 r = infos[strongest].point - centerOfMassWorld;
 		const idVec3 otherVelocity( solve[strongest].otherVelocity.x, solve[strongest].otherVelocity.y, solve[strongest].otherVelocity.z );
-		const idVec3 impactVelocity = forceWorkVelocity + preSolveAngularVelocity.Cross( r ) - otherVelocity;
+		const idVec3 impactVelocity = res.forceWorkVelocity + res.preSolveAngularVelocity.Cross( r ) - otherVelocity;
 		stoppedByCallback = self->Collide( collision, impactVelocity );
 	}
-	if ( rotationCollided && !stoppedByCallback ) {
-		idEntity *other = ( rotationCollision.c.entityNum >= 0 && rotationCollision.c.entityNum < MAX_GENTITIES ) ? gameLocal.entities[rotationCollision.c.entityNum] : NULL;
+	if ( res.rotationCollided && !stoppedByCallback ) {
+		idEntity *other = ( res.rotationCollision.c.entityNum >= 0 && res.rotationCollision.c.entityNum < MAX_GENTITIES ) ? gameLocal.entities[res.rotationCollision.c.entityNum] : NULL;
 		if ( other && other != gameLocal.world && !other->IsAtRest() ) {
-			other->ApplyImpulse( self, rotationCollision.c.id, rotationCollision.c.point, vec3_origin );
+			other->ApplyImpulse( self, res.rotationCollision.c.id, res.rotationCollision.c.point, vec3_origin );
 		}
 	}
 
-	// cache this step's contacts for warm starting and the persistent manifold:
-	// the ones that carried load first, when there are more than the cache holds
 	enhancedNumCached = 0;
 	for ( int pass = 0; pass < 2; pass++ ) {
 		for ( int i = 0; i < count && enhancedNumCached < ENHANCED_CACHE_SIZE; i++ ) {
@@ -853,54 +977,37 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 			cached.entityNum = infos[i].entityNum;
 			cached.id = infos[i].id;
 			cached.body = 0;
-			cached.age = ages[i];
-			cached.type = features[i] >= 0 ? types[i] : 0;
-			cached.feature = features[i];
+			cached.age = res.ages[i];
+			cached.type = res.features[i] >= 0 ? res.types[i] : 0;
+			cached.feature = res.features[i];
 			memcpy( cached.impulse, solve[i].impulse, sizeof( cached.impulse ) );
 			StoreEnhancedContactFrame( cached );
-			if ( ages[i] > 0 ) {
-				// kept, not reported: it stays anchored where a sweep last saw it
-				cached.anchor = OpenQ4Physics::Vec3( anchors[i].ToFloatPtr() );
+			if ( res.ages[i] > 0 ) {
+				cached.anchor = OpenQ4Physics::Vec3( res.anchors[i].ToFloatPtr() );
 			}
 		}
 	}
-	if ( rotationCollided && enhancedNumCached < ENHANCED_CACHE_SIZE ) {
+	if ( res.rotationCollided && enhancedNumCached < ENHANCED_CACHE_SIZE ) {
 		OpenQ4Physics::cachedContact_t &cached = enhancedCache[enhancedNumCached++];
 		memset( &cached, 0, sizeof( cached ) );
-		cached.point = OpenQ4Physics::Vec3( rotationCollision.c.point.ToFloatPtr() );
-		cached.normal = OpenQ4Physics::Vec3( rotationCollision.c.normal.ToFloatPtr() );
-		cached.entityNum = rotationCollision.c.entityNum;
-		cached.id = rotationCollision.c.id;
+		cached.point = OpenQ4Physics::Vec3( res.rotationCollision.c.point.ToFloatPtr() );
+		cached.normal = OpenQ4Physics::Vec3( res.rotationCollision.c.normal.ToFloatPtr() );
+		cached.entityNum = res.rotationCollision.c.entityNum;
+		cached.id = res.rotationCollision.c.id;
 		cached.feature = -1;
 		StoreEnhancedContactFrame( cached );
 	}
 
-	// The shared contact list (ground checks, contact entities, the rest test)
-	// holds what still touches, whoever solves it: a body leaning on one that
-	// owns their contact must still be woken when that body moves away.
 	ClearContacts();
-	if ( allCount > 0 ) {
-		if ( numVertices ) {
-			if ( current.i.orientation != oldOrientation ) {
-				for ( int i = 0; i < numVertices; i++ ) {
-					const idVec3 world = current.i.position + trm->verts[i] * current.i.orientation;
-					vertices[i * 3 + 0] = world.x;
-					vertices[i * 3 + 1] = world.y;
-					vertices[i * 3 + 2] = world.z;
-				}
-			} else if ( current.i.position != oldPosition ) {
-				const idVec3 deltaPos = current.i.position - oldPosition;
-				for ( int i = 0; i < numVertices; i++ ) {
-					vertices[i * 3 + 0] += deltaPos.x;
-					vertices[i * 3 + 1] += deltaPos.y;
-					vertices[i * 3 + 2] += deltaPos.z;
-				}
-			}
-		}
-		for ( int i = 0; i < allCount; i++ ) {
-			const float gap = numVertices ? OpenQ4Physics::PlaneSeparation( vertices, numVertices, all[i].normal, all[i].point ) : 0.0f;
+	if ( res.allCount > 0 ) {
+		enhancedShape_t postShape;
+		postShape.Set( clipModel, current.i.position, current.i.orientation );
+		for ( int i = 0; i < res.allCount; i++ ) {
+			const float gap = postShape.numVertices
+				? OpenQ4Physics::PlaneSeparation( postShape.vertices, postShape.numVertices, res.all[i].normal, res.all[i].point )
+				: 0.0f;
 			if ( gap <= CONTACT_EPSILON * 4.0f ) {
-				contacts.Append( allInfos[i] );
+				contacts.Append( res.allInfos[i] );
 			}
 		}
 	}
@@ -911,58 +1018,36 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	sleep.linearSpeed = rb_enhancedSleepSpeed.GetFloat();
 	sleep.angularSpeed = rb_enhancedSleepAngularSpeed.GetFloat();
 	sleep.quietFrames = Max( 1, rb_enhancedSleepFrames.GetInteger() );
-	// quiet is judged on the larger of the velocity and the motion the step
-	// made: a body being pushed out of an overlap moves without any velocity
 	const float quietLinear = Max( linearVelocity.Length(), movedSpeed );
 	const float quietAngular = Max( angularVelocity.Length(), turnedSpeed );
+	const int islandRestFrames = rb_enhancedIslandRestFrames.GetInteger();
 	bool cameToRest = false;
 	if ( quietLinear > sleep.linearSpeed || quietAngular > sleep.angularSpeed ) {
 		enhancedUndisturbed = false;
 	}
 	if ( rb_enhancedDebug.GetString()[0] && self && EnhancedDebugMatches( self->name.c_str(), rb_enhancedDebug.GetString() ) ) {
 		gameLocal.Printf( "RB_ENHANCED %s t=%d swept=%d contacts=%d supported=%d v=%.3f w=%.3f quiet=%d undisturbed=%d settling=%d blocked=%d fraction=%.3f pos=%s\n",
-			self->name.c_str(), gameLocal.time, numSwept, count, supported ? 1 : 0, linearVelocity.Length(), angularVelocity.Length(),
-			enhancedQuietFrames, enhancedUndisturbed ? 1 : 0, neighbourSettling ? 1 : 0, enhancedEarlyRestBlocked ? 1 : 0, fraction, current.i.position.ToString( 2 ) );
+			self->name.c_str(), gameLocal.time, res.numSwept, count, supported ? 1 : 0, linearVelocity.Length(), angularVelocity.Length(),
+			enhancedQuietFrames, enhancedUndisturbed ? 1 : 0, res.neighbourSettling ? 1 : 0, enhancedEarlyRestBlocked ? 1 : 0, res.fraction, current.i.position.ToString( 2 ) );
 		for ( int i = 0; i < count; i++ ) {
 			gameLocal.Printf( "  c%d ent=%d n=%s sep=%.3f appr=%.2f impact=%.2f imp=%.3f age=%d type=%d feature=%d shared=%d\n", i, infos[i].entityNum, infos[i].normal.ToString( 2 ),
-				solve[i].separation, solve[i].approachSpeed, solve[i].impactSpeed, solve[i].impulse[0], ages[i], types[i], features[i], solve[i].sharesMass ? 2 : ( solve[i].reacts ? 1 : 0 ) );
+				solve[i].separation, solve[i].approachSpeed, solve[i].impactSpeed, solve[i].impulse[0], res.ages[i], res.types[i], res.features[i], solve[i].sharesMass ? 2 : ( solve[i].reacts ? 1 : 0 ) );
 		}
 	}
 	if ( stoppedByCallback ) {
-		// as legacy: the callback stopped the body
 		Rest();
 		cameToRest = true;
 	} else if ( OpenQ4Physics::UpdateSleep( enhancedQuietFrames, quietLinear, quietAngular, supported, sleep ) ) {
 		Rest();
 		cameToRest = true;
 	} else if ( enhancedUndisturbed && rb_enhancedRestTest.GetBool() && supported && TestIfAtRest() ) {
-		// Legacy's own test: three contacts around the centre of mass and almost
-		// no motion. A body placed in a map passes it on its first step and never
-		// simulates, in either mode. Waiting for the quiet window instead let a
-		// pickup balanced on its perch lose the support contacts its sweep no
-		// longer reported, tip over and fall out of reach. Only a body that has
-		// not moved since it was created rests this way: one that has been
-		// knocked about waits for the quiet window, or a settling pile would put
-		// its members to rest and wake them again every few steps, as legacy does.
 		Rest();
 		cameToRest = true;
 	} else if ( islandRestFrames > 0 && !enhancedEarlyRestBlocked && enhancedQuietFrames >= islandRestFrames && supported &&
-				!neighbourSettling && TestIfAtRest() ) {
-		// A quiet island rests early. The quiet window exists because a body
-		// that rests while its neighbours still move is woken by them a step
-		// later, over and over. When every moving body this one touches is
-		// asleep or has been quiet as long as it has, nothing is left to wake
-		// it, and a body that also passes legacy's test (three contacts around
-		// its centre of mass) stands where it is: a stack that has been bumped
-		// and has stopped goes back to sleep together after these few steps
-		// instead of the whole window each. A body that fails the test (a
-		// barrel on its side, a crate on an edge) waits for the window, and so
-		// does one whose last rest did not hold (Activate).
+				!res.neighbourSettling && TestIfAtRest() ) {
 		Rest();
 		cameToRest = true;
 	}
-	// island sleeping: only a body that is still moving wakes what it touches; a
-	// quiet one settling next to a neighbour lets both go to sleep together
 	if ( !cameToRest && current.atRest < 0 && enhancedQuietFrames == 0 ) {
 		ActivateContactEntities();
 	}
@@ -979,4 +1064,50 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 	}
 
 	return current.i.position != oldPosition || current.i.orientation != oldOrientation || !cameToRest;
+}
+
+/*
+================
+idPhysics_RigidBody::EvaluateEnhanced
+================
+*/
+bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
+	// rest, drop-to-floor placement and zero steps behave exactly as legacy
+	if ( current.atRest >= 0 || timeStepMSec <= 0 || dropToFloor ) {
+		return EvaluateLegacy( timeStepMSec, endTimeMSec );
+	}
+
+	if ( parallelResult != NULL &&
+		 parallelPreparedFrame == gameLocal.framenum &&
+		 parallelPreparedTimeStepMSec == timeStepMSec &&
+		 parallelPreparedGeneration == parallelStateGeneration ) {
+		parallelPreparedFrame = -1;
+		return CommitEnhancedStep( timeStepMSec, endTimeMSec, *parallelResult );
+	}
+
+	// Prune stale cached contacts against entities whose clip models disappeared or changed
+	// (keeping id 0 valid on spline movers that report 0 clip models).
+	int keptCached = 0;
+	for ( int c = 0; c < enhancedNumCached; c++ ) {
+		const OpenQ4Physics::cachedContact_t &cached = enhancedCache[c];
+		if ( cached.entityNum >= 0 && cached.entityNum < MAX_GENTITIES ) {
+			idEntity *other = gameLocal.entities[cached.entityNum];
+			if ( other && other != gameLocal.world && gameLocal.spawnIds[cached.entityNum] == cached.serial ) {
+				const idPhysics *otherPhysics = other->GetPhysics();
+				if ( !otherPhysics || cached.id < 0 || cached.id >= Max( 1, otherPhysics->GetNumClipModels() ) ||
+					 otherPhysics->GetContents( cached.id ) == 0 ) {
+					continue;
+				}
+			}
+		}
+		if ( keptCached != c ) {
+			enhancedCache[keptCached] = cached;
+		}
+		keptCached++;
+	}
+	enhancedNumCached = keptCached;
+
+	rbEnhancedParallelResult_s localRes;
+	ComputeEnhancedStep( timeStepMSec, localRes );
+	return CommitEnhancedStep( timeStepMSec, endTimeMSec, localRes );
 }

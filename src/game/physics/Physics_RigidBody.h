@@ -4,6 +4,9 @@
 
 #include "EnhancedSolver.h"
 
+namespace openq4 { namespace physics { struct IslandBodyDesc; } }
+struct rbEnhancedParallelResult_s;
+
 /*
 ===================================================================================
 
@@ -132,6 +135,12 @@ public:	// common physics interface
 	void					WriteToSnapshot( idBitMsgDelta &msg ) const;
 	void					ReadFromSnapshot( const idBitMsgDelta &msg );
 
+	// CORE-19: Deterministic parallel island solve hooks (enhanced mode only).
+	bool					CanRunEnhancedParallel( int timeStepMSec ) const;
+	void					GatherIslandDesc( openq4::physics::IslandBodyDesc &out, int timeStepMSec, int overrideEntityNum = -1 ) const;
+	void					ComputeEnhancedStepParallel( int timeStepMSec, int endTimeMSec );
+	void					InvalidateParallelStep( void ) { parallelStateGeneration++; }
+
 protected:
 
 	// state of the rigid body
@@ -179,6 +188,9 @@ private:
 	bool					EvaluateLegacy( int timeStepMSec, int endTimeMSec );
 							// enhanced simulation for passive bodies (EnhancedRigidBody.inl)
 	bool					EvaluateEnhanced( int timeStepMSec, int endTimeMSec );
+	void					ComputeEnhancedStep( int timeStepMSec, rbEnhancedParallelResult_s &out ) const;
+	bool					CommitEnhancedStep( int timeStepMSec, int endTimeMSec, const rbEnhancedParallelResult_s &res );
+	static void				DeleteParallelResult( rbEnhancedParallelResult_s *ptr );
 	bool					UsesEnhancedPhysics( void ) const;
 							// drops the manifold and the quiet count after anything but the step moved the body
 	void					ResetEnhancedState( void );
@@ -198,6 +210,12 @@ private:
 	bool					enhancedEarlyRestBlocked;	// the last rest did not hold: wait for the whole quiet window
 	int						enhancedNumCached;
 	OpenQ4Physics::cachedContact_t enhancedCache[ENHANCED_CACHE_SIZE];	// last step's contacts and impulses
+	// CORE-19 transient parallel compute buffer (never saved or networked)
+	rbEnhancedParallelResult_s * parallelResult;
+	int						parallelPreparedFrame;
+	int						parallelPreparedTimeStepMSec;
+	unsigned int			parallelPreparedGeneration;
+	unsigned int			parallelStateGeneration;
 // openQ4 END
 };
 

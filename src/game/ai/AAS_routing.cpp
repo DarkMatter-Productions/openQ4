@@ -368,6 +368,7 @@ idAASLocal::ShutdownRouting
 ============
 */
 void idAASLocal::ShutdownRouting( void ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	DeleteAreaTravelTimes();
 	ShutdownRoutingCache();
 }
@@ -378,6 +379,7 @@ idAASLocal::RoutingStats
 ============
 */
 void idAASLocal::RoutingStats( void ) const {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	idRoutingCache *cache;
 	int numAreaCache, numPortalCache;
 	int totalAreaCacheMemory, totalPortalCacheMemory;
@@ -504,6 +506,7 @@ idAASLocal::SetAreaState
 ============
 */
 bool idAASLocal::SetAreaState( const idBounds &bounds, const int areaContents, bool disabled ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	idBounds expBounds;
 
 	if ( !file ) {
@@ -615,6 +618,7 @@ idAASLocal::SetReachabilityState
 ============
 */
 void idAASLocal::SetReachabilityState( idReachability* reach, bool enable ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	if ( !file || !reach ) {
 		return;
 	}
@@ -649,6 +653,7 @@ idAASLocal::AddObstacle
 ============
 */
 aasHandle_t idAASLocal::AddObstacle( const idBounds &bounds ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	idRoutingObstacle *obstacle;
 
 	if ( !file ) {
@@ -677,6 +682,7 @@ idAASLocal::RemoveObstacle
 ============
 */
 void idAASLocal::RemoveObstacle( const aasHandle_t handle ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	if ( !file ) {
 		return;
 	}
@@ -694,6 +700,7 @@ idAASLocal::RemoveAllObstacles
 ============
 */
 void idAASLocal::RemoveAllObstacles( void ) {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	int i;
 
 	if ( !file ) {
@@ -1143,6 +1150,7 @@ idAASLocal::RouteToGoalArea
 ============
 */
 bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int &travelTime, idReachability **reach ) const {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	int clusterNum, goalClusterNum, portalNum, i, clusterAreaNum;
 	unsigned short int t, bestTime;
 	const aasPortal_t *portal;
@@ -1397,6 +1405,7 @@ idAASLocal::FindNearestGoal
 ============
 */
 bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 origin, const idVec3 &target, int travelFlags, float minDistance, float maxDistance, aasObstacle_t *obstacles, int numObstacles, idAASCallback &callback ) const {
+	std::lock_guard<std::recursive_mutex> lock( routingMutex );
 	int i, k, badTravelFlags, nextAreaNum;
 	aasGoal_t			bestGoal;
 	unsigned short t, bestTravelTime;

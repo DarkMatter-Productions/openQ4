@@ -1151,6 +1151,9 @@ public:
 	virtual bool				PlayEffect( class rvRenderEffectLocal *def, float time ) { return false; }
 	virtual bool				ServiceEffect( class rvRenderEffectLocal *def, float ownerTime, float presentationTime ) { return false; }
 	virtual idRenderModel *		RenderEffect( class rvRenderEffectLocal *def, const struct viewDef_s *view ) { return NULL; }
+	virtual void				RenderEffectsBatch( class rvRenderEffectLocal *const *defs, int count, const struct viewDef_s *view ) {
+		(void)defs; (void)count; (void)view;
+	}
 	virtual void				StopEffect( rvRenderEffectLocal *def ) { }
 	virtual bool				IsEffectStopped( const rvRenderEffectLocal *def ) const { return false; }
 	virtual void				SetEffectStopped( rvRenderEffectLocal *def, bool stopped ) { }
@@ -8419,9 +8422,12 @@ static void Common_EndFrameWork(int frame) {
 	Common_WriteFrameWorkTrace();
 }
 
+extern void CM_AdvanceFrame( void );
+
 void idCommonLocal::Frame( void ) {
 	try {
 		jobSystem.ResetFrameScratch();
+		CM_AdvanceFrame();
 		Common_FlushOffMainThreadPrints();
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();

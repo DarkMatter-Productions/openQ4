@@ -2,6 +2,8 @@
 #ifndef __CLIP_H__
 #define __CLIP_H__
 
+#include <atomic>
+
 // RAVEN BEGIN
 // ddynerman: SD's clip sector code
 const int CLIPSECTOR_DEPTH				= 6;
@@ -268,16 +270,26 @@ public:
 								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, const idEntity *passEntity2 = 0 );
 // RAVEN END
 	bool					Rotation( trace_t &results, const idVec3 &start, const idRotation &rotation,
-								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
+								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, const idEntity *passEntity2 = 0 );
 	bool					Motion( trace_t &results, const idVec3 &start, const idVec3 &end, const idRotation &rotation,
-								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
+								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, const idEntity *passEntity2 = 0 );
 	int						Contacts( contactInfo_t *contacts, const int maxContacts, const idVec3 &start, const idVec6 &dir, const float depth,
-								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
+								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, const idEntity *passEntity2 = 0 );
+	int						OmniContacts( contactInfo_t *contacts, const int maxContacts, const idVec3 &start, const idVec3 &primaryDir, const float depth,
+								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, const idEntity *passEntity2 = 0,
+								bool reduceManifold = true, int maxPerCluster = 3 );
 // RAVEN BEGIN
 // AReis: Added ability to get the entity that was touched as well.
 	int						Contents( const idVec3 &start, 
-								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, idEntity **touchedEntity = NULL );
+								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity, idEntity **touchedEntity = NULL, const idEntity *passEntity2 = 0 );
 // RAVEN END
+
+	// CORE-16 / CORE-19: Flush deferred sector dirty flags and mark clip queries read-only
+	// so worker threads can run Translation/Rotation/Motion/Contacts/Contents lock-free.
+	void					FlushStaleDynamicContents( void );
+	void					BeginParallelReadOnly( void );
+	void					EndParallelReadOnly( void );
+	bool					IsParallelReadOnly( void ) const { return parallelReadOnlyDepth.load( std::memory_order_acquire ) > 0; }
 
 	// special case translations versus the rest of the world
 	bool					TracePoint( trace_t &results, const idVec3 &start, const idVec3 &end,
@@ -366,13 +378,14 @@ private:
 	idClipModel				temporaryClipModel;
 
 	mutable int				touchCount;
+	std::atomic<int>		parallelReadOnlyDepth;
 							// statistics
-	int						numTranslations;
-	int						numRotations;
-	int						numMotions;
-	int						numRenderModelTraces;
-	int						numContents;
-	int						numContacts;
+	mutable std::atomic<int> numTranslations;
+	mutable std::atomic<int> numRotations;
+	mutable std::atomic<int> numMotions;
+	mutable std::atomic<int> numRenderModelTraces;
+	mutable std::atomic<int> numContents;
+	mutable std::atomic<int> numContacts;
 
 private:
 	bool					TranslationTrm( trace_t &results, const idVec3 &start, const idVec3 &end,
@@ -390,6 +403,20 @@ private:
 // ddynerman: SD's clip sector code
 	void					GetClipSectorsStaticContents( void );
 // RAVEN END
+};
+
+class idClipScopedParallelReadOnly {
+public:
+	explicit idClipScopedParallelReadOnly( idClip &clipWorld ) : clip( clipWorld ) {
+		clip.BeginParallelReadOnly();
+	}
+	~idClipScopedParallelReadOnly() {
+		clip.EndParallelReadOnly();
+	}
+private:
+	idClipScopedParallelReadOnly( const idClipScopedParallelReadOnly & ) = delete;
+	idClipScopedParallelReadOnly &operator=( const idClipScopedParallelReadOnly & ) = delete;
+	idClip &clip;
 };
 
 
