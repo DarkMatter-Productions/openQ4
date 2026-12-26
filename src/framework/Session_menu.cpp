@@ -4532,7 +4532,7 @@ void idSessionLocal::HandleRestartMenuCommands( const char *menuCommand ) {
 
 		if ( !idStr::Icmp( cmd, "disconnect" ) ) {
 			const char *target = args.Argc() - icmd >= 1 ? args.Argv( icmd ) : "";
-			if ( target[ 0 ] != '\0' && idStr::Icmp( target, "mainmenu" ) != 0 ) {
+			if ( target[ 0 ] != '\0' && idStr::Cmp( target, ";" ) != 0 && idStr::Icmp( target, "mainmenu" ) != 0 ) {
 				continue;
 			}
 
@@ -4543,7 +4543,7 @@ void idSessionLocal::HandleRestartMenuCommands( const char *menuCommand ) {
 			Stop();
 			StartMenu();
 
-			if ( guiMainMenu && args.Argc() - icmd >= 1 ) {
+			if ( guiMainMenu && args.Argc() - icmd >= 1 && idStr::Cmp( args.Argv( icmd ), ";" ) != 0 ) {
 				idStr mainMenuEvent = args.Argv( icmd++ );
 				if ( mainMenuEvent.Length() > 0 ) {
 					guiMainMenu->HandleNamedEvent( mainMenuEvent.c_str() );
@@ -4559,14 +4559,36 @@ void idSessionLocal::HandleRestartMenuCommands( const char *menuCommand ) {
 		}
 
 		if ( !idStr::Icmp ( cmd, "exec" ) ) {
-			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, args.Argv( icmd++ ) );
+			if ( icmd < args.Argc() ) {
+				const char *execTarget = args.Argv( icmd++ );
+				// Stock gameover.gui fades end-credits music with "exec fadeSound 40 10".
+				// Handle the music fade directly so it works without cheats in single-player
+				// and never leaves an unterminated command in the buffer ahead of disconnect.
+				if ( !idStr::Icmp( execTarget, "fadeSound" ) && args.Argc() - icmd >= 2 ) {
+					const float fadeDB = static_cast<float>( atof( args.Argv( icmd++ ) ) );
+					const float fadeTime = static_cast<float>( atof( args.Argv( icmd++ ) ) );
+					if ( sw != NULL ) {
+						sw->FadeSoundClasses( SOUND_CLASS_MUSICAL, -fadeDB, fadeTime );
+					}
+					continue;
+				}
+				idStr execCmd( execTarget );
+				if ( execCmd.Length() > 0 ) {
+					if ( execCmd[ execCmd.Length() - 1 ] != '\n' ) {
+						execCmd += '\n';
+					}
+					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, execCmd.c_str() );
+				}
+			}
 			continue;
 		}
 
 		if ( !idStr::Icmp( cmd, "play" ) ) {
 			if ( args.Argc() - icmd >= 1 ) {
 				idStr snd = args.Argv(icmd++);
-				sw->PlayShaderDirectly(snd);
+				if ( sw != NULL ) {
+					sw->PlayShaderDirectly(snd);
+				}
 			}
 			continue;
 		}
@@ -5797,16 +5819,19 @@ void idSessionLocal::HandleInGameCommands( const char *menuCommand ) {
 
 	args.TokenizeString( menuCommand, false );
 
-	const char *cmd = args.Argv( 0 );
-	if ( !idStr::Icmp( cmd, "close" ) ) {
-		if ( guiActive ) {
-			sysEvent_t  ev;
-			ev.evType = SE_NONE;
-			const char	*cmd;
-			cmd = guiActive->HandleEvent( &ev, common->GetPresentationTime() );
-			guiActive->Activate( false, common->GetPresentationTime() );
-			openq4::NativeInputBeforeSessionChange();
-			guiActive = NULL;
+	for ( int i = 0; i < args.Argc(); ) {
+		const char *cmd = args.Argv( i++ );
+		if ( !idStr::Icmp( cmd, "close" ) ) {
+			if ( guiActive ) {
+				sysEvent_t  ev;
+				memset( &ev, 0, sizeof( ev ) );
+				ev.evType = SE_NONE;
+				guiActive->HandleEvent( &ev, common->GetPresentationTime() );
+				guiActive->Activate( false, common->GetPresentationTime() );
+				openq4::NativeInputBeforeSessionChange();
+				guiActive = NULL;
+			}
+			continue;
 		}
 	}
 }

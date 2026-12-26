@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 SESSION = r'''
 #include <cstring>
-namespace openq4 { void NativeInputBeforeSessionChange() noexcept {} }
+namespace openq4 { constexpr int MAX_SPLITSCREEN_SEATS = 4; void NativeInputBeforeSessionChange() noexcept {} }
+struct Splitscreen { bool IsActive() const { return false; } bool IsSeatMenuOpen(int) const { return false; } } *splitscreen = nullptr;
 using HandleGuiCommand_t = bool (*)(const char*);
 static idUserInterfaceManagerLocal* uiManager=&uiManagerLocal;
 static int Sys_Milliseconds() { return 100; }
@@ -29,7 +30,7 @@ static void RetainedUI_Close() { previewOpen=false; }
 static void RetainedUI_FrameInput() { ++previewFrames; }
 static void ClearMenuControllerRepeatState() {}
 struct Console { bool open=false; bool Active() const { return open; } } consoleObject,*console=&consoleObject;
-struct UserCommands { bool inhibited=false; void InhibitUsercmd(int,bool value) { inhibited=value; } } userCommands,*usercmdGen=&userCommands;
+struct UserCommands { bool inhibited=false; void InhibitUsercmd(int,bool value) { inhibited=value; } void InhibitUsercmdForSeat(int,int,bool) {} } userCommands,*usercmdGen=&userCommands;
 struct SoundWorld { bool paused=true; bool IsPaused() const { return paused; } void UnPause() { paused=false; } } sound;
 struct Game { const char* HandleGuiCommands(const char*) { assert(false); return ""; } } *game=nullptr;
 struct idSessionLocal {
@@ -88,6 +89,7 @@ struct idSessionLocal {
     void UpdateBrowserTooltip() {}
     // The controller's notices, test panel and on-screen keyboard (PAD-01, PAD-07, PAD-05) have their own tests.
     void UpdateControllerNotices() {}
+    void ProcessSplitscreenSeatEvents() {}
     void UpdateControllerTestPanel() {}
     void UpdateOnScreenKeyboard() {}
     bool OnScreenKeyboardEvent(const sysEvent_t*) { return false; }
@@ -269,6 +271,244 @@ int main() {
 }
 '''
 
+GAMEOVER_HARNESS = r'''
+#include <cassert>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace openq4 { constexpr int MAX_SPLITSCREEN_SEATS = 4; void NativeInputBeforeSessionChange() noexcept {} }
+struct Splitscreen { bool IsActive() const { return false; } bool IsSeatMenuOpen(int) const { return false; } } *splitscreen = nullptr;
+enum { SE_NONE = 0, CMD_EXEC_APPEND = 2, LOADGAME_FAILURE_RESTORE = 2 };
+static constexpr int SOUND_CLASS_MUSICAL = 3;
+
+struct idStr : std::string {
+    using std::string::string;
+    using std::string::operator=;
+    operator const char*() const { return c_str(); }
+    int Length() const { return static_cast<int>(size()); }
+    static int Cmp(const char* a, const char* b) { return std::strcmp(a, b); }
+    static int Icmp(const char* a, const char* b) {
+        while (*a && *b) {
+            int d = std::tolower(static_cast<unsigned char>(*a++)) - std::tolower(static_cast<unsigned char>(*b++));
+            if (d) return d;
+        }
+        return std::tolower(static_cast<unsigned char>(*a)) - std::tolower(static_cast<unsigned char>(*b));
+    }
+};
+
+struct idDict {
+    const char* GetString(const char*, const char* fallback = "") const { return fallback; }
+    bool GetBool(const char*, const char* fallback = "0") const { return std::atoi(fallback) != 0; }
+};
+
+struct sysEvent_t { int evType = 0, evValue = 0, evValue2 = 0; };
+
+struct idUserInterface {
+    idDict state;
+    bool active = true;
+    int handleEventCalls = 0, activateFalseCalls = 0;
+    std::vector<std::string> namedEvents;
+    const idDict& State() const { return state; }
+    const char* HandleEvent(const sysEvent_t* ev, int) {
+        assert(ev && ev->evType == SE_NONE);
+        ++handleEventCalls;
+        return "";
+    }
+    const char* Activate(bool value, int) {
+        active = value;
+        if (!value) ++activateFalseCalls;
+        return "";
+    }
+    void HandleNamedEvent(const char* name) { namedEvents.emplace_back(name); }
+};
+
+struct idCmdArgs {
+    std::vector<std::string> tokens;
+    void TokenizeString(const char* text, bool) {
+        tokens.clear();
+        if (!text) return;
+        const char* p = text;
+        while (*p) {
+            while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+            if (!*p) break;
+            if (*p == '"') {
+                ++p;
+                std::string tok;
+                while (*p && *p != '"') tok.push_back(*p++);
+                if (*p == '"') ++p;
+                tokens.push_back(std::move(tok));
+            } else {
+                std::string tok;
+                while (*p && !std::isspace(static_cast<unsigned char>(*p))) tok.push_back(*p++);
+                tokens.push_back(std::move(tok));
+            }
+        }
+    }
+    int Argc() const { return static_cast<int>(tokens.size()); }
+    const char* Argv(int i) const { return (i >= 0 && i < Argc()) ? tokens[i].c_str() : ""; }
+};
+
+static const char* va(const char* fmt, int value) {
+    static char buf[64];
+    std::snprintf(buf, sizeof(buf), fmt, value);
+    return buf;
+}
+
+struct CmdSystem {
+    std::string buffer;
+    void BufferCommandText(int exec, const char* text) {
+        assert(exec == CMD_EXEC_APPEND && text);
+        buffer += text;
+    }
+} cmdSystemObject, *cmdSystem = &cmdSystemObject;
+
+struct Common {
+    int quits = 0;
+    void Quit() { ++quits; }
+    void DPrintf(const char*, ...) {}
+    int GetPresentationTime() const { return 4321; }
+} commonObject, *common = &commonObject;
+
+struct SoundWorld {
+    int fadeCalls = 0, lastSoundClass = -1;
+    float lastFadeDB = 0.0f, lastFadeTime = 0.0f;
+    std::vector<std::string> played;
+    void FadeSoundClasses(int soundClass, float to, float over) {
+        ++fadeCalls; lastSoundClass = soundClass; lastFadeDB = to; lastFadeTime = over;
+    }
+    void PlayShaderDirectly(const char* name) { played.emplace_back(name); }
+} soundWorldObject;
+
+struct Game { const char* HandleGuiCommands(const char*) { assert(false); return ""; } } *game = nullptr;
+static bool UI_DispatchApplicationActions(idUserInterface*, const char*, bool&) { return false; }
+static bool UI_TakeSessionRequest(idUserInterface*, const char*, idStr&) { return false; }
+using HandleGuiCommand_t = bool (*)(const char*);
+
+struct idSessionLocal {
+    idUserInterface *guiActive = nullptr, *guiMainMenu = nullptr, *guiRestartMenu = nullptr,
+        *guiGameOver = nullptr, *guiMsg = nullptr, *guiDemoMenu = nullptr, *guiIntro = nullptr,
+        *guiTakeNotes = nullptr, *guiSystem = nullptr, *guiTest = nullptr,
+        *guiRetainedHome = nullptr, *guiRetainedMultiplayer = nullptr, *guiRetainedRestartMenu = nullptr;
+    HandleGuiCommand_t guiHandle = nullptr;
+    SoundWorld* sw = &soundWorldObject;
+    struct { idDict serverInfo; } mapSpawnData;
+    bool levelStartAutoSaveAvailable = false;
+    int lastCheckPoint = -1, loadGameFailure = 0, stops = 0, startMenus = 0, exits = 0;
+    struct Arena { bool IsGui(idUserInterface*) { return false; } void HandleGuiCommand(const char*) { assert(false); } } arenaCampaign;
+
+    bool HandleStockCampaignCommand(idUserInterface*, const char*) { return false; }
+    bool HandleSaveGameMenuCommand(idCmdArgs&, int&) { return false; }
+    void HandleRetainedSessionRequest(idUserInterface*, const char*) { assert(false); }
+    void HandleRetainedMultiplayerRequest(idUserInterface*, const char*) { assert(false); }
+    void ReturnSystemSettings() { assert(false); }
+    void TestGUI(const char*) { assert(false); }
+    void ExitMenu() { ++exits; }
+    void HandleMainMenuCommands(const char*) { assert(false); }
+    void HandleDemoMenuCommand(const char*) { assert(false); }
+    void HandleIntroMenuCommands(const char*) { assert(false); }
+    void HandleMsgCommands(const char*) { assert(false); }
+    void HandleNoteCommands(const char*) { assert(false); }
+    void HandleGameMenuReturn(const char*) { assert(false); }
+    void FinishPendingSave(bool) {}
+    bool LoadGame(const char*) { return false; }
+    const char* GetAutoSaveName(const char*) { return "auto"; }
+    void MoveToNewMap(const char*) {}
+    void Stop() { ++stops; }
+    void StartMenu() { ++startMenus; }
+
+    void DispatchCommand(idUserInterface* gui, const char* menuCommand, bool doIngame = true);
+    void HandleRestartMenuCommands(const char* menuCommand);
+    void HandleInGameCommands(const char* menuCommand);
+};
+'''
+
+GAMEOVER_MAIN = r'''
+int main() {
+    idSessionLocal s;
+    idUserInterface mainMenu, restartGui, gameOverGui, ingameGui;
+    s.guiMainMenu = &mainMenu;
+    s.guiRestartMenu = &restartGui;
+    s.guiGameOver = &gameOverGui;
+
+    // End-of-credits onTime pendingCmd (" ; exec disconnect") must route from
+    // guiGameOver and append a newline-terminated disconnect command.
+    s.guiActive = &gameOverGui;
+    s.DispatchCommand(&gameOverGui, " ; exec disconnect");
+    assert(cmdSystemObject.buffer == "disconnect\n");
+
+    // Pressing Escape during credits ("exec disconnect") must also terminate with \n.
+    cmdSystemObject.buffer.clear();
+    s.DispatchCommand(&gameOverGui, "exec disconnect");
+    assert(cmdSystemObject.buffer == "disconnect\n");
+
+    // Stock gameover.gui fades credits music via " ; exec fadeSound 40 10" on
+    // p_screen9; handle it directly on sw without emitting a cheat console cmd.
+    cmdSystemObject.buffer.clear();
+    s.DispatchCommand(&gameOverGui, " ; exec fadeSound 40 10");
+    assert(cmdSystemObject.buffer.empty());
+    assert(soundWorldObject.fadeCalls == 1 && soundWorldObject.lastSoundClass == SOUND_CLASS_MUSICAL);
+    assert(std::fabs(soundWorldObject.lastFadeDB - (-40.0f)) < 1e-4f && std::fabs(soundWorldObject.lastFadeTime - 10.0f) < 1e-4f);
+
+    // Chained commands on the same frame must never concatenate without newlines.
+    cmdSystemObject.buffer.clear();
+    s.DispatchCommand(&gameOverGui, " ; exec fadeSound 40 10 ; exec disconnect");
+    assert(soundWorldObject.fadeCalls == 2);
+    assert(cmdSystemObject.buffer == "disconnect\n");
+
+    cmdSystemObject.buffer.clear();
+    s.DispatchCommand(&gameOverGui, " ; exec firstCmd ; exec disconnect");
+    assert(cmdSystemObject.buffer == "firstCmd\ndisconnect\n");
+
+    // Trailing bare "exec" with no argument must not crash or corrupt buffer.
+    cmdSystemObject.buffer.clear();
+    s.DispatchCommand(&gameOverGui, "exec");
+    assert(cmdSystemObject.buffer.empty());
+
+    // Restart menu disconnect followed by ";" and another command must still disconnect.
+    s.DispatchCommand(&restartGui, "disconnect ; play main_menu_selection");
+    assert(s.stops == 1 && s.startMenus == 1 && mainMenu.namedEvents.empty());
+    assert(soundWorldObject.played.size() == 1 && soundWorldObject.played.back() == "main_menu_selection");
+
+    // Restart menu "disconnect mainmenu <event>" continues to forward its named event.
+    s.DispatchCommand(&restartGui, "disconnect mainmenu fromRestart_toLoad");
+    assert(s.stops == 2 && s.startMenus == 2);
+    assert(mainMenu.namedEvents.size() == 1 && mainMenu.namedEvents.back() == "fromRestart_toLoad");
+
+    // Timed in-game GUI " ; close" commands (from pendingCmd) must close guiActive.
+    s.guiActive = &ingameGui;
+    ingameGui.active = true;
+    s.DispatchCommand(&ingameGui, " ; close");
+    assert(s.guiActive == nullptr && !ingameGui.active && ingameGui.handleEventCalls == 1 && ingameGui.activateFalseCalls == 1);
+
+    std::puts("Gameover credits dispatch: guiGameOver exec disconnect, fadeSound music fade, newline framing and timed close passed");
+}
+'''
+
+
+def verify_gameover_contracts(session_source: str) -> None:
+    gameover_gui = (ROOT / 'content/baseoq4/pak0/guis/gameover.gui').read_bytes().decode('latin-1')
+    for needle in (
+        'onESC {\n\t\tset "cmd" "exec disconnect" ;',
+        'set "cmd" "exec fadeSound 40 10" ;',
+        'onTime +1500 {\n\t\t\tset "cmd" "exec disconnect" ;',
+    ):
+        assert needle in gameover_gui, f'missing expected gameover.gui directive: {needle!r}'
+    end_idx = session_source.find('!idStr::Icmp( args.Argv(0), "endOfGame" )')
+    assert end_idx != -1, 'endOfGame session command branch missing in Session.cpp'
+    end_block = session_source[end_idx:end_idx + 450]
+    for needle in (
+        'soundSystem->SetMute( false );',
+        'if ( guiGameOver )',
+        'SetGUI( guiGameOver, NULL );',
+        'stoprecording ; disconnect',
+    ):
+        assert needle in end_block, f'Session.cpp endOfGame branch missing {needle!r}'
+
 
 def main():
     source = (ROOT / 'src/framework/Session_menu.cpp').read_text(encoding='utf-8')
@@ -282,7 +522,15 @@ def main():
     )
     implementation = '\n'.join(function_body(source, signature) for signature in signatures)
     session_source = (ROOT / 'src/framework/Session.cpp').read_text(encoding='utf-8')
+    verify_gameover_contracts(session_source)
     implementation += '\n' + function_body(session_source, 'void idSessionLocal::TestGUI(')
+    gameover_impl = '\n'.join(
+        function_body(source, signature) for signature in (
+            'void idSessionLocal::HandleRestartMenuCommands(',
+            'void idSessionLocal::HandleInGameCommands(',
+            'void idSessionLocal::DispatchCommand(',
+        )
+    )
     compiler = next((path for name in ('clang++', 'g++', 'c++') if (path := shutil.which(name))), None)
     if not compiler:
         raise RuntimeError('C++ compiler required')
@@ -293,6 +541,12 @@ def main():
         test.write_text(production_source() + SESSION + implementation + MAIN, encoding='utf-8')
         subprocess.run([compiler, '-std=c++20', '-I', str(ROOT), str(test), str(ROOT / 'src/ui/retained/TextInput.cpp'), str(ROOT / 'src/ui/retained/ColorText.cpp'), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
+
+        gameover_test = Path(directory) / 'gameover_dispatch.cpp'
+        gameover_bin = Path(directory) / 'gameover_dispatch.exe'
+        gameover_test.write_text(GAMEOVER_HARNESS + gameover_impl + GAMEOVER_MAIN, encoding='utf-8')
+        subprocess.run([compiler, '-std=c++20', str(gameover_test), '-o', str(gameover_bin)], check=True)
+        subprocess.run([str(gameover_bin)], check=True)
 
 
 if __name__ == '__main__':

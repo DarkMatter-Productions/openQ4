@@ -12325,6 +12325,9 @@ void idSessionLocal::RunGameTic() {
 		} else if ( !idStr::Icmp( args.Argv(0), "objectiveFailed" ) ) {
 			objectiveFailed = true;
 		} else if ( !idStr::Icmp( args.Argv(0), "endOfGame" ) ) {
+			if ( soundSystem ) {
+				soundSystem->SetMute( false );
+			}
 			if ( guiGameOver ) {
 				SetGUI( guiGameOver, NULL );
 			} else {
