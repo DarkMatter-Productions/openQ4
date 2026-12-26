@@ -16,6 +16,14 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Retail distance comparison closes AUD-01, 26 December 2026
+
+- [x] AUD-01: The focused rendered comparison between retail Quake 4 1.4.2 and openQ4 passes all 21 audible placements and all 6 silent placements across three original looping shaders (`weapon_lightninggun_fireloop`, `weapon_lightninggun_hum`, `ambient_light_hum01`) in Hangar 1's portal-sky room, closing AUD-01 (`.tmp/aud01/dec25-openq4-r3/` and `.tmp/aud01/dec25-retail-r2/`, client SHA-256 `e371d466faf7183c6b055066fcce32da87c47e7b854e76101be560ef4ea761a4`, `game_x64.dll` SHA-256 `0f17df789fdd6e53ef79b850b05c5282d1a1f4b85b51e13566d0e09130314a82`, zero focus interruptions).
+- **Harness hardening (`tools/tests/sound_distance_retail_compare.py`, `tools/tests/sound_distance_retail.py`):**
+  - Removed the remaining spawn-room/steam loops (`speaker_3`, `speaker_13`, `speaker_46`, `Start_Drone001`, `Start_Battle_001`, `speaker_0`, `speaker_1`, `speaker_2`, `light_7564`) and the overhead portal-sky flyover ships/airburst (`fx_flyer_damage`, bound `fx_air_*`, parent `mvr_fx_*`) in both games; raised retail's `s_decompressionLimit` to 5 so the 4.089 s `ambient_light_hum01` preloads instead of starving on stream.
+  - Selected the cleaner pass by combined placement+gap power (`on + background`), pre-armed `god`/`notarget`/`noclip` once before retail's wait-for-focus hover loop to prevent slow-load fall damage, and replaced in-place wait-script overwrites with write-once `vstr cmp_loop` handoff configs to eliminate Windows sharing-violation stalls.
+- **Measured results:** All 54 quiet gaps and all 6 at/beyond-maximum placements are digitally silent (`-inf dB`) in both engines; pass spreads stay ≤ 0.23 dB; retail matches the authored linear curve within 0.10 dB; openQ4 matches retail within 0.61 dB relative beyond minimum distance (far-field absolute deltas 0.00–0.39 dB) and within 0.91 dB relative / 1.54 dB absolute inside minimum distance. See [audio modernization](audio-modernization.md#running-the-distance-comparison-22-december-2026) and `tools/tests/sound_distance_retail.py` (19/19 passing).
+
 ## Multiplayer buying mode audit & Horde warmup fix, 26 December 2026
 
 - **Fixed Horde and non-buying modes getting stuck forever in warmup when Buying (or Team Damage) was previously enabled:**

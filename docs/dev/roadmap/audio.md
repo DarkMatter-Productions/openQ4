@@ -9,7 +9,7 @@ Sources: [audio implementation and remaining limits](../audio-modernization.md),
 
 ## AUD completion checkpoints
 
-**Estimate: 80%; 0/7 tasks closed.** Open checkboxes here predominantly reflect
+**Estimate: 85%; 1/7 tasks closed.** Open checkboxes here predominantly reflect
 qualification debt rather than missing core implementations. However, mobile
 memory bounds are substantive outstanding scope, not automatically satisfied by
 a listening pass. Subtitles now cover nearly every campaign line from installed data
@@ -19,7 +19,7 @@ the non-verbal remainder is marked for players rather than counted as covered.
 
 | Task / state | Completed points and evidence | Remaining completion subpoints |
 | --- | --- | --- |
-| AUD-01 — Partial | 54 emitter/OpenAL distance measurements validate current map-unit curves; no speculative unit conversion needed. A rendered retail/openQ4 comparison harness is implemented; openQ4's rendered half follows the authored curve within 0.6 dB and is silent at and beyond the maximum. | One focused run of the retail half (retail mutes itself while unfocused) passing the comparison. |
+| AUD-01 — Closed | 54 emitter/OpenAL distance measurements and the focused rendered comparison against retail Quake 4 1.4.2 (`.tmp/aud01/dec25-retail-r2/`, reusing `.tmp/aud01/dec25-openq4-r3/`) pass all 21 audible placements (within 0.61 dB relative beyond minimum distance, 0.00–0.39 dB far-field absolute, 0.91 dB relative inside minimum) and all 6 silent placements over digital silence; no speculative unit conversion needed. | None. |
 | AUD-02 — Partial | Simulated endpoint recovery, scene-clock save/load repair, Linux checks and repeated-map audio residency evidence exist. | Physical endpoint loss/hotplug, audible pause/cinematics, long sessions and target-OS breadth including macOS. |
 | AUD-03 — Partial | Aggregate payload budgets/backpressure, bounded compressed streaming, recycled-source fix and exactly-once low-memory trim implemented; Windows/Linux measurements recorded. Android notices are answered in the background at their `onTrimMemory` level, per-device-class payload/decode/stream budgets and provider allowances are declared and reported, and the Android emulator qualifies a mid-load background trim, foreground trims, time scale and save/restore. Engineering complete. | Physical phones only: a genuine low-memory `onTrimMemory` on a 4 GiB-or-less phone and a larger one, provider memory there under the silent baseline, loading time at the phone decode budget, thermal behavior (AND-02 sustain) and device breadth beyond the Galaxy S25. |
 | AUD-04 — Partial | Center routing, HRTF/stereo fallback, live layout changes and mod wet-send rolloff measured with loopback audio; real-device harness passes on real stereo endpoints, including a forced layout and a mid-line device switch. | Run `audio_surround_endpoint.py` on a real 5.1/7.1 endpoint and listen on speakers; preserve positional mix and stock zero-rolloff behavior. |
@@ -29,7 +29,7 @@ the non-verbal remainder is marked for players rather than counted as covered.
 
 ## AUD task evidence and acceptance
 
-- [ ] **AUD-01 — P1, investigation and qualification: retail distance semantics.**
+- [x] **AUD-01 — P1, investigation and qualification: retail distance semantics.**
   Audit listener/source radius and authored range units against retail audible
   fixtures and distance curves before changing attenuation defaults. Both
   `DOOM_TO_METERS` and `METERS_TO_DOOM` in `src/sound/sound.h` are currently 1.0;
@@ -74,6 +74,25 @@ the non-verbal remainder is marked for players rather than counted as covered.
   (off by default); its droop and images match repetition within 0.5 dB in the
   engine, for resident and streamed sounds.
   [Fidelity audit](../audio-modernization.md#resampler-passband-and-a-fidelity-audit-november-27).
+  December 26, closed: after clearing the Hangar 1 steam/spawn-room loops
+  (`speaker_3`, `speaker_13`, `speaker_46`, `Start_Drone001`, `Start_Battle_001`,
+  `speaker_0`, `speaker_1`, `speaker_2`, `light_7564`) and overhead portal-sky
+  flyover ships/airburst (`fx_flyer_damage`, `fx_air_*`, `mvr_fx_*`), raising
+  retail's `s_decompressionLimit` to 5 so the 4.089 s light hum preloads,
+  selecting the cleaner pass by combined placement+gap power, pre-arming
+  `god`/`notarget`/`noclip` before retail's idle hover loop, and switching
+  retail script handoffs to write-once `vstr cmp_loop` files, the focused
+  retail comparison passes cleanly in `.tmp/aud01/dec25-retail-r2/` (reusing
+  `.tmp/aud01/dec25-openq4-r3/`, client SHA-256
+  `e371d466faf7183c6b055066fcce32da87c47e7b854e76101be560ef4ea761a4`,
+  `game_x64.dll` SHA-256
+  `0f17df789fdd6e53ef79b850b05c5282d1a1f4b85b51e13566d0e09130314a82`, zero focus
+  interruptions). All 54 quiet gaps and all 6 at/beyond-maximum placements are
+  digitally silent (`-inf dB`) in both games; all 21 audible placements pass
+  (largest relative delta beyond minimum distance 0.61 dB against 1.0 dB
+  tolerance, far-field absolute level deltas 0.00–0.39 dB, inner-radius deltas
+  within 0.91 dB relative / 1.54 dB absolute, pass spreads ≤ 0.23 dB).
+  [Passing focused comparison](../audio-modernization.md#running-the-distance-comparison-22-december-2026).
 - [ ] **AUD-02 — P1, qualification: physical device and timing lifecycle.** Test
   default/selected endpoint loss and return, hotplug, pause/resume/slow motion,
   cinematics, map/restart and long sessions on target OSes. Verify audible output,

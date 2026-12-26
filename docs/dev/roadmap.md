@@ -14,13 +14,13 @@ Status reconciled on 29 November 2026 against the task checkboxes, the UI regist
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **85 / 207** (122 open) |
+| Roadmap tasks closed | **86 / 207** (121 open) |
 | Categories | 21: 1 complete, 19 partial, 1 not started; the nine OPT decisions are not scored |
 | UI requirements | 0 / 317 verified (120 partial, 197 pending); 0 / 358 migration variants and 0 / 7 final gates accepted |
 | Quality frame-time gate | Failing: p99 of 7.30-8.40 ms on Vulkan and 9.25-10.90 ms on OpenGL against 6.67 ms (28 November) |
 | Preset frame rates | Every tier meets its refresh class at 2560x1440 on GL and Vulkan; Ultra runs at 136-193 fps on GL and 123-198 fps on Vulkan on the reference laptop (29 November; [performance report](performance-report.md)) |
 | Release acceptance | 0 / 4 REL tasks closed; 0.15.0 is the available release |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 2 / 34 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 3 / 34 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
@@ -39,7 +39,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
 | [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 98% | 5 / 6 | macOS, Android and real ARM64 hardware verification |
 | [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
-| [Audio and voice (AUD)](#audio-and-voice) | 80% | 0 / 7 | Listening, device and subtitle checks |
+| [Audio and voice (AUD)](#audio-and-voice) | 85% | 1 / 7 | Listening, device, mobile memory and subtitle checks |
 | [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
 | [Steam (STEAM)](#steam-integration) | 0% | 0 / 6 | Identity, licence and distribution decisions first |
@@ -262,15 +262,16 @@ Checkpoints, acceptance and evidence: [roadmap/multiplayer.md](roadmap/multiplay
 
 ## Audio and voice
 
-Implementation is far along but no task is formally closed. Open: listening, microphone and device checks, mobile memory, and dialogue and subtitle coverage.
+AUD-01 (retail distance semantics) is closed by rendered comparison against retail Quake 4 1.4.2; the remaining audio and voice tasks are implemented and awaiting physical/device qualification. Open: listening, microphone and device checks, mobile memory, and dialogue and subtitle coverage.
 
-- **AUD-01** Retail distance semantics. *P1, partial.*
 - **AUD-02** Physical device and timing lifecycle. *P1, partial.*
 - **AUD-03** Bounded decode and compressed streaming. *P2, partial.*
 - **AUD-04** Surround and mod reverb. *P2, partial.*
 - **AUD-05** Functional multiplayer voice. *P1, partial.*
 - **AUD-06** Independent dialogue volume. *P2, partial.*
 - **AUD-07** Dialogue subtitles. *P1, partial.*
+
+Closed: AUD-01.
 
 Checkpoints, acceptance and evidence: [roadmap/audio.md](roadmap/audio.md).
 

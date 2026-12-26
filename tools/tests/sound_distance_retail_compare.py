@@ -16,8 +16,8 @@ distance curve as its default software mixer, which multiplies that volume
 into its speaker gains. Installed archives are read-only; every write goes to
 the output directory. No mouse or keyboard events are sent.
 
-The listener sits in the map's portal-sky room with the four map sounds that
-reach it removed, so each placement plays over digital silence. Retail mutes
+The listener sits in the map's portal-sky room with interfering map speakers
+removed. Each placement includes a separate background measurement. Retail mutes
 itself and sleeps while it is not the active application. The retail half
 waits for focus, discards any interrupted placement and repeats it in full
 after focus returns. openQ4 runs first, unattended;
@@ -54,11 +54,22 @@ FIXTURE = "cmp_fixture"
 # positional speaker. Retail mixes nothing while the listener is outside the
 # map, so the comparison cannot use the void.
 LISTENER = (-1344.0, -8336.0, 374.0)
-# The only map sounds that reach that room: a speaker authored with a
-# 30984-unit range and the script-triggered global cannon. Removing them in
-# both games leaves the rendered floor far under the quietest fixture. The map
-# script ends its cannon loop when they are gone.
-QUIET = ("Blinky_Lights001", "ad_biggun_fire_close", "ad_biggun_fire_mid", "ad_biggun_fire_far")
+# Remove the 30984-unit speaker and the script-triggered global cannon; the
+# three sources of loop_o2hiss_01 plus the spawn-room loops (after a focus
+# interruption in retail, a spawn-room preloaded loop persisted in the left
+# channel); and the portal-sky flyover ships and airburst explosion that pass
+# within 1200-2000 units above the listener and disturb quiet gaps in both games.
+# Remove bound fx entities before their parent movers so neither engine logs
+# "entity not found".
+QUIET = (
+    "Blinky_Lights001", "ad_biggun_fire_close", "ad_biggun_fire_mid", "ad_biggun_fire_far",
+    "speaker_3", "speaker_13", "speaker_46",
+    "Start_Drone001", "Start_Battle_001", "speaker_0", "speaker_1", "speaker_2", "light_7564",
+    "fx_flyer_damage",
+    "fx_air_strogg_fighter_1", "fx_air_strogg_fighter_2", "fx_air_strogg_fighter_7", "fx_air_strogg_fighter_8",
+    "fx_air_marine_fighter_1", "fx_air_marine_fighter_2", "fx_air_marine_fighter_7", "fx_air_marine_fighter_8",
+    "mvr_fx_strogg_flyer_1", "mvr_fx_strogg_flyer_2", "mvr_fx_marine_flyer_1", "mvr_fx_marine_flyer_2",
+)
 # Seconds: settle after spawning a fixture; after stopping it, the pause before
 # the gap that records the floor it played over; and that gap.
 SETTLE, CLEAR, GAP = .6, .6, 1.0
@@ -261,8 +272,9 @@ def measure(wav: dict, markers: dict[str, int], cases: list[dict]) -> list[dict]
         runs = measured[case["tag"]]
         if len(runs) != len(passes):
             raise ValueError(f"Missing passes for {case['tag']}")
-        # A disturbance only adds power: keep the quieter pass.
-        on, background = min(runs, key=lambda run: run[0])
+        # A disturbance only adds power (either during the placement or during
+        # its trailing quiet gap): keep the pass with lower combined power.
+        on, background = min(runs, key=lambda run: run[0] + run[1])
         levels = [db(run[0]) for run in runs]
         net = on - background
         results.append({**case, "on_power": on, "background_power": background,
@@ -465,7 +477,10 @@ def retail_launch(install: Path, runtime: Path, save: Path) -> tuple[list[str], 
     # Retail tokenizes the whole command line into one 64-argument idCmdArgs.
     # With 21 +set triples, +devmap was the last token to fit, losing both the
     # map name and the stage script. Set the live mix controls before the map.
-    mix = {"s_useOcclusion": "0", "s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0"}
+    # OpenAL initialization sets the decode limit to four seconds. Predecode
+    # the 4.089 s light hum too, so stream starvation cannot mute part of its loop.
+    mix = {"s_useOcclusion": "0", "s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0",
+           "s_decompressionLimit": "5"}
     settings = {
         # Lower-case search paths: retail prints a warning per path otherwise.
         "fs_basepath": str(install).lower(), "fs_savepath": str(save).lower(), "fs_cdpath": "",
@@ -481,12 +496,26 @@ def retail_launch(install: Path, runtime: Path, save: Path) -> tuple[list[str], 
     return command, {**settings, **mix}, [f"set {k} {v}" for k, v in mix.items()] + ["echo CMP_MIX_READY"]
 
 
-class RetailProbe:
-    """Feed retail one complete placement at a time, including its quiet gap."""
+def wait_loop_script(loop_name: str, next_name: str, body: list[str]) -> list[str]:
+    """Write-once polling loop that never overwrites a file retail is reading."""
+    return [f'set cmp_loop "exec {loop_name}"', *body, f"exec {next_name}", "vstr cmp_loop"]
 
-    def __init__(self, stage: Path, cases: list[dict]):
+
+class RetailProbe:
+    """Feed retail one complete placement at a time, including its quiet gap.
+
+    Every .cfg file is written once and never modified while retail is polling:
+    each wait loop calls `exec cmp_next_<slot>.cfg` followed by `vstr cmp_loop`,
+    and each published step finishes with `set cmp_loop "exec cmp_wait_<next>.cfg"`.
+    """
+
+    def __init__(self, stage: Path, cases: list[dict], prearmed: bool = False):
         self.stage = stage
         self.steps = list(probe_steps(cases, lambda s: f"wait {max(1, round(s * 60))}"))
+        if prearmed and self.steps and self.steps[0][:3] == ["god", "notarget", "noclip"]:
+            # run_retail arms god/notarget/noclip once before entering the idle
+            # hover loop so slow loads cannot drop the player to fatal fall damage.
+            self.steps[0] = self.steps[0][3:]
         self.index = 0
         self.running = False
         self.done = False
@@ -527,7 +556,7 @@ class RetailProbe:
                 self.index += 1
             self.running = False
         if self.index == len(self.steps):
-            write_script(self.stage, ["echo CMP_COMPLETE", "wait 18", "quit"])
+            write_script(self.stage, ["echo CMP_COMPLETE", "wait 18", "quit", 'set cmp_loop ""'])
             self.done = True
             return
         if not focused:
@@ -541,12 +570,14 @@ class RetailProbe:
         views = re.findall(r"(?m)^\(([-\d.]+) ([-\d.]+) [-\d.]+\) [-\d.]+\s*$", recent)
         if not views or math.dist(tuple(map(float, views[-1])), LISTENER[:2]) >= 1.0:
             return
-        # A fresh waiting file prevents a slow log poll from playing the same
-        # step twice. Publish it before linking it from the current script.
-        following = self.stage.with_name(f"cmp_wait_{self.index + len(self.discarded)}.cfg")
-        write_script(following, ["wait 6", "getviewpos", f"exec {following.name}"])
-        write_script(self.stage, [*self.steps[self.index], f"exec {following.name}"])
-        self.stage = following
+        # Publish the immutable wait file for the next slot before publishing
+        # this slot's one-shot trigger file so no file is ever overwritten live.
+        slot = self.index + len(self.discarded) + 1
+        next_wait = self.stage.with_name(f"cmp_wait_{slot}.cfg")
+        next_trigger = self.stage.with_name(f"cmp_next_{slot}.cfg")
+        write_script(next_wait, wait_loop_script(next_wait.name, next_trigger.name, ["wait 6", "getviewpos"]))
+        write_script(self.stage, [*self.steps[self.index], f'set cmp_loop "exec {next_wait.name}"'])
+        self.stage = next_trigger
         self.running = True
 
 
@@ -558,11 +589,16 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
     command, settings, mix = retail_launch(install, runtime, save)
     write_script(game / "cmp_mix.cfg", mix)
     stage = game / "cmp_stage.cfg"
-    probe = RetailProbe(stage, cases)
+    arm_trigger = game / "cmp_arm.cfg"
+    idle_stage = game / "cmp_idle.cfg"
+    first_trigger = game / "cmp_next_0.cfg"
+    probe = RetailProbe(first_trigger, cases, prearmed=True)
     # Retail runs command-line commands while the map is still loading, and it
-    # has no after-load hook. Spin on a self-repeating file until the log shows
-    # the map loaded, then publish the probe into it.
-    write_script(stage, ["wait 15", "exec cmp_stage.cfg"])
+    # has no after-load hook. Spin on an immutable loop file until the log shows
+    # the map loaded, then publish cmp_arm.cfg once to arm god/notarget/noclip
+    # and hand off to the immutable hover loop so no script is overwritten live
+    # and slow frames cannot drop the player to fatal fall damage.
+    write_script(stage, wait_loop_script(stage.name, arm_trigger.name, ["wait 15"]))
     conf = root / "alsoft.ini"
     conf.write_text(ALSOFT.format(file=root / "mix.wav"), encoding="utf-8")
     env = {**os.environ, "ALSOFT_CONF": str(conf), "ALSOFT_DRIVERS": "wave",
@@ -578,7 +614,10 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
     # printing the drawn view. Retail only draws, and so only moves that view,
     # while it is the active application: the printed position is its own
     # confirmation that it is active, independent of the foreground check.
-    idle = [f"setviewpos {x:g} {y:g} {z - .5:g} 0", "wait 20", "getviewpos", "exec cmp_stage.cfg"]
+    idle = wait_loop_script(idle_stage.name, first_trigger.name,
+                            [f"setviewpos {x:g} {y:g} {z - .5:g} 0", "wait 20", "getviewpos"])
+    arm = ["god", "notarget", "noclip", f"setviewpos {x:g} {y:g} {z - .5:g} 0",
+           f'set cmp_loop "exec {idle_stage.name}"']
 
     def on_text(text: str) -> None:
         # Never let retail play aloud: without OpenAL it opens DirectSound on
@@ -598,7 +637,8 @@ def run_retail(output: Path, install: Path, runtime: Path, cases: list[dict]) ->
         if state["loaded"] is None or time.monotonic() - state["loaded"] < 3:
             return
         if not state["idle"]:
-            write_script(stage, idle)
+            write_script(idle_stage, idle)
+            write_script(arm_trigger, arm)
             state["idle"] = True
         probe.poll(current, foreground_pid() == current.process.pid, time.monotonic())
 

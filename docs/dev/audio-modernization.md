@@ -180,9 +180,11 @@ What makes the retail side comparable:
 - **A quiet listener.** Hangar 1 has no playable spot beyond every speaker's
   range, and retail mixes nothing while the listener is outside the map. The
   listener sits in the map's portal-sky room, a real area thousands of units from
-  every positional speaker. Four map sounds still reach it: a speaker authored with
-  a 30,984-unit range and the script's global cannon. Both games remove them by
-  name, and each placement then plays over digital silence.
+  every ordinary positional speaker. Both games remove the speaker with a
+  30,984-unit range, the three global cannon speakers, the steam and spawn-room
+  loops that leaked across a retail focus interruption, and the portal-sky
+  flyover ships and airburst explosion that pass overhead within range of the
+  sky room. A quiet gap after each placement measures the remaining background.
 - **Clean placements.** A speaker is stopped with `trigger` before it is
   removed; removing it alone lets the sound fade over several seconds. Each
   window covers one whole loop of the shader's sample, because
@@ -226,7 +228,7 @@ write their mixes to disk. There is no need to change the system volume.
 
 The first December launch reached the console and stayed there. Retail's
 64-argument limit cut off the map name and script from a 67-argument command.
-The test now sets four mix controls in `cmp_mix.cfg` before starting Hangar 1,
+The test now sets the mix controls in `cmp_mix.cfg` before starting Hangar 1,
 leaving 57 arguments. Both games start each speaker at the beginning of its
 loop (`s_diversity 0`). With random starts, two of the first six retail
 placements had enough leading silence to give a zero median.
@@ -235,13 +237,75 @@ Retail must hold focus for two seconds and report a view in the sky room.
 If another window takes focus, the harness lets the speaker stop and discards
 that attempt. Once Quake 4 regains focus and reports its view again, the
 harness repeats the placement and its quiet gap. The report lists discarded
-attempts separately.
-Both complete passes are required. For a retail retry, `--openq4-report`
+attempts separately. Both complete passes are required. For a retail retry, `--openq4-report`
 can reuse the levels and build hashes from a matching openQ4 capture.
 
 On a shared machine, peers' `meson_setup.ps1 install` closes clients running
 from `.install`. Qualify a fixed copy instead, such as `.tmp/runtime/audio/` with
 its large packs hard-linked, and pass it with `--runtime-dir`.
+
+**First focused comparison.** Both lightning-gun loops passed in
+`.tmp/aud01/dec22-retail/`, but retail's light hum dropped to silence for
+part of the first pass. After a focus interruption the quiet gaps also
+contained a left-panned hiss at about −50 dB. Its 1.836 s period and waveform
+matched `loop_o2hiss_01.ogg` in the installed archives. The test removes
+all three speakers that play it (`speaker_3`, `speaker_13` and `speaker_46`)
+plus the remaining spawn-room loops (`Start_Drone001`, `Start_Battle_001`,
+`speaker_0`, `speaker_1`, `speaker_2` and `light_7564`) in both sessions.
+Retail's test profile sets `s_decompressionLimit 5` after OpenAL starts so the
+4.089 s light hum qualifies for preloading alongside the two shorter loops (the
+four-second limit had left it streaming).
+
+Follow-up runs in `.tmp/aud01/dec22-isolated/` and `.tmp/aud01/dec25-retail/`
+isolated three more harness hazards, all now fixed and unit-tested in
+`tools/tests/sound_distance_retail.py`:
+
+- **Portal-sky flyovers.** Hangar 1's `maintainStroggFlyerSprite` script flies
+  `fx_air_strogg_fighter_*` / `fx_air_marine_fighter_*` (`convoy_large_ship_loop1/2`,
+  1,200-unit range) and triggers `fx_flyer_damage` (`effects_explosion_nodebris`,
+  2,000-unit range) 1,162–1,177 units above the listener, causing intermittent
+  −32 dB bursts in both engines' quiet gaps. Both sessions now remove the bound
+  flyer effects before their parent movers and `fx_flyer_damage`, and `measure()`
+  selects the cleaner pass by combined placement and gap power (`on + background`)
+  so an isolated gap burst does not discard an undisturbed pass while dual-pass
+  disturbances still fail.
+- **Idle fall protection.** While waiting for focus, retail's idle `setviewpos`
+  loop previously ran without `god`/`noclip`, allowing slow loads to drop the
+  player 484 units to the sky-room floor (`dec22-isolated`). Retail now arms
+  `god`, `notarget` and `noclip` once before entering the hover loop and omits
+  those toggles from step 0 so it never toggles them back off.
+- **Lock-free script handoff.** Overwriting an actively polled `cmp_wait_*.cfg`
+  in place on Windows hit a sharing conflict on the final placement of
+  `dec25-retail` (`couldn't exec cmp_wait_56.cfg`). Every wait and step config
+  is now write-once via `exec cmp_next_<slot>.cfg` + `vstr cmp_loop`, so no
+  file is ever overwritten while retail reads it.
+
+**Passing focused comparison (26 December 2026).** Qualifying the isolated
+runtime copy in `.tmp/runtime/audio/` (client SHA-256
+`e371d466faf7183c6b055066fcce32da87c47e7b854e76101be560ef4ea761a4`, `game_x64.dll`
+SHA-256 `0f17df789fdd6e53ef79b850b05c5282d1a1f4b85b51e13566d0e09130314a82`,
+OpenAL Soft 1.25.1 x64 `c5b7aa0c5237c4d202f798fe7825f59af5bb4b9a1ac1e654e7011908843fbb83`
+and x86 `08a8dda5b436bb6301e98615b252f1ebc6ba9e05c031dc1a499b3e1b6fa8250b`,
+`stale_runtime_override: false`) passes all 21 audible placements and all 6
+silent placements across both passes with zero focus interruptions. Evidence is
+retained in `.tmp/aud01/dec25-openq4-r3/` (openQ4 capture) and
+`.tmp/aud01/dec25-retail-r2/` (focused retail comparison reusing that openQ4
+report):
+
+- **Clean floor and silence.** All 54 trailing quiet gaps and all 6 placements
+  at and beyond the authored maximum are digitally silent (`-inf dB`) in both
+  engines. Pass-to-pass spread across all 21 audible placements is at most
+  0.22 dB in retail and 0.23 dB in openQ4.
+- **Distance curve parity.** Retail matches the authored linear curve within
+  0.10 dB everywhere. Beyond the authored minimum distance, openQ4 matches
+  retail within 0.61 dB relative (1.0 dB tolerance), with far-field absolute
+  levels (`d > minDistance`) within 0.00–0.39 dB (`weapon_lightninggun_fireloop`
+  +0.02 to +0.06 dB, `weapon_lightninggun_hum` −0.12 to +0.04 dB,
+  `ambient_light_hum01` +0.23 to +0.39 dB). At `d = minDistance` openQ4 is
+  +0.49 to +0.77 dB louder because `AL_SOURCE_RADIUS = 0.5 * minDistance` still
+  subtends a 30° arc where retail's OpenAL path renders a point source; inside
+  `minDistance`, openQ4 spreads smoothly within 0.91 dB relative and 1.54 dB
+  absolute (2.0 / 2.5 dB inner-radius tolerances). This closes AUD-01.
 
 ### Mixing and timing
 
@@ -898,13 +962,15 @@ decode admits the largest track whole. `listSounds` prints the class
   tooltip, in all 12 languages; the translations are not reviewed by native
   speakers). The behaviour is checked on the simulated headset only.
 
-- **Audible distance units.** Current `DOOM_TO_METERS` and `METERS_TO_DOOM` are both
-  `1.0f` in `src/sound/sound.h`; the earlier claim that the mixer necessarily converts
-  map units to metres is stale. The current distance audit above establishes the
-  dry-path attenuation and source radius on Windows; the source reference distance
-  is the authored minimum and matters only to mod room rolloff. Human
-  audibility remains pending under AUD-01. Reverb and HRTF retain their separate
-  qualifications; camera shake already has its separate game-unit path.
+- **Audible distance units (closed under AUD-01).** Current `DOOM_TO_METERS` and
+  `METERS_TO_DOOM` are both `1.0f` in `src/sound/sound.h`; the earlier claim that
+  the mixer necessarily converts map units to metres is stale. The dry-path
+  distance audit and the 26 December 2026 focused rendered comparison against
+  retail Quake 4 1.4.2 (`.tmp/aud01/dec25-retail-r2/`) confirm distance-curve
+  parity across all 21 audible and 6 silent placements; the source reference
+  distance is the authored minimum and matters only to mod room rolloff. Reverb
+  and HRTF retain their separate qualifications; camera shake already has its
+  separate game-unit path.
 - **Whole-process/mobile audio memory.** A 256 MiB managed-payload budget now
   jointly admits retained CPU/OpenAL data, WAV/ADPCM/RoQ loading, decoder arenas,
   envelopes and conservative queues, and an operating-system low-memory notice

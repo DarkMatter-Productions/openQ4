@@ -22,11 +22,12 @@ def authored(case):
     return case["expected_gain"]
 
 
-def synth(cases, gain=authored, floor=FLOOR, seed=1, drop=None, offset=68, disturb=None):
+def synth(cases, gain=authored, floor=FLOOR, seed=1, drop=None, offset=68, disturb=None, disturb_gap=None):
     """Render a marker timeline like the engines': loop noise at each gain.
 
     `disturb` maps a pass-qualified tag to an extra amplitude played over that
-    placement's whole window, like an unrelated map sound.
+    placement's whole window, like an unrelated map sound. `disturb_gap` maps a
+    pass-qualified tag to an extra amplitude played over its trailing quiet gap.
     """
     rng = random.Random(seed)
     samples, markers = array("f"), {}
@@ -49,13 +50,14 @@ def synth(cases, gain=authored, floor=FLOOR, seed=1, drop=None, offset=68, distu
         for case in cases:
             tag = f"{case['tag']}_P{number}"
             level = gain(case) + (disturb or {}).get(tag, 0)
+            gap_level = (disturb_gap or {}).get(tag, 0)
             play(SETTLE, level)
             mark(f"CMP_ON_{tag}")
             play(window_for(case["shader"]), level)
             mark(f"CMP_OFF_{tag}")
             play(CLEAR, 0)
             mark(f"CMP_GAP_{tag}")
-            play(GAP, 0)
+            play(GAP, gap_level)
             mark(f"CMP_GAPEND_{tag}")
     return {"rate": RATE, "channels": 2, "data_offset": offset, "samples": samples}, markers
 
@@ -170,6 +172,19 @@ class RetailComparisonTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.compare(disturb={"0_6_P1": .05, "0_6_P2": .05})
 
+    def test_disturbed_gap_on_one_pass_keeps_clean_pass_but_not_both(self):
+        # An unrelated burst during one pass's trailing quiet gap (louder than
+        # the fixture) must not discard the undisturbed pass, whichever pass has
+        # the slightly lower on-window power; bursts in both passes still fail.
+        for disturbed in ("1_2_P1", "1_2_P2"):
+            with self.subTest(disturbed=disturbed):
+                summary = self.compare(disturb_gap={disturbed: .5})
+                row = next(r for r in summary["rows"] if r["tag"] == "1_2")
+                self.assertEqual(row["kind"], "compared")
+                self.assertGreater(row["openq4_snr_db"], 10)
+        with self.assertRaisesRegex(AssertionError, "under the measurement floor"):
+            self.compare(disturb_gap={"1_2_P1": .5, "1_2_P2": .5})
+
     def test_retail_launch_fits_command_line_and_sets_mix_before_map(self):
         command, settings, mix = retail_launch(Path("Quake 4"), Path("runtime"), Path("save"))
         # WinMain passes only the arguments after Quake4.exe to idCmdArgs.
@@ -178,7 +193,7 @@ class RetailComparisonTest(unittest.TestCase):
                                         "+exec", "cmp_stage.cfg"])
         self.assertEqual(mix[-1], "echo CMP_MIX_READY")
         for key, value in {"s_volume": "1", "s_speakerFraction": ".65", "s_quadraticFalloff": "0",
-                           "s_useOcclusion": "0"}.items():
+                           "s_useOcclusion": "0", "s_decompressionLimit": "5"}.items():
             self.assertIn(f"set {key} {value}", mix)
             self.assertEqual(settings[key], value)
         for key in ("com_skipLevelLoadPause", "s_useOpenAL"):
@@ -238,12 +253,47 @@ class RetailComparisonTest(unittest.TestCase):
             self.assertTrue(retry.read_text().startswith("setviewpos "))
             self.assertIn("echo CMP_BG_END", retry.read_text())
 
+    @patch("builtins.print")
+    def test_prearmed_retail_probe_keeps_noclip_and_removes_quiet_entities(self, _print):
+        view = "(-1344 -8336 374) 0.0\n"
+        session = SimpleNamespace(text=view, markers={}, wav_size=lambda: 123)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage = root / "cmp_next_0.cfg"
+            probe = RetailProbe(stage, self.cases[:1], prearmed=True)
+            probe.poll(session, True, 0)
+            probe.poll(session, True, 2)
+            lines = stage.read_text().splitlines()
+            for toggle in ("god", "notarget", "noclip"):
+                self.assertNotIn(toggle, lines)
+            self.assertIn("remove fx_flyer_damage", lines)
+            self.assertIn("remove speaker_2", lines)
+            self.assertIn("echo CMP_READY", lines)
+            self.assertEqual(lines[-1], 'set cmp_loop "exec cmp_wait_1.cfg"')
+            wait_lines = (root / "cmp_wait_1.cfg").read_text().splitlines()
+            self.assertEqual(wait_lines[0], 'set cmp_loop "exec cmp_wait_1.cfg"')
+            self.assertEqual(wait_lines[-2:], ["exec cmp_next_1.cfg", "vstr cmp_loop"])
+            # Every subsequent wait and trigger file is write-once (never overwritten).
+            seen = {stage, root / "cmp_wait_1.cfg"}
+            session.markers["CMP_BG_END"] = 200
+            probe.poll(session, True, 5)
+            self.assertNotIn(probe.stage, seen)
+            self.assertTrue((root / "cmp_next_1.cfg").is_file())
+            self.assertTrue((root / "cmp_wait_2.cfg").is_file())
+
     def test_commands_share_one_sequence(self):
         retail = probe_commands(self.cases, lambda s: f"wait {round(s * 60)}")
         openq4 = probe_commands(self.cases, lambda s: f"waitMsec {round(s * 1000)}")
         self.assertEqual(len(retail), len(openq4))
         strip = lambda lines: [line for line in lines if not line.startswith("wait")]
         self.assertEqual(strip(retail), strip(openq4))
+        setup = retail[:retail.index("echo CMP_READY")]
+        for source in ("speaker_3", "speaker_13", "speaker_46", "speaker_2",
+                       "fx_flyer_damage", "fx_air_strogg_fighter_1", "mvr_fx_strogg_flyer_1"):
+            self.assertIn(f"remove {source}", setup)
+        # Bound skybox FX entities must be removed before their parent movers.
+        self.assertLess(setup.index("remove fx_air_strogg_fighter_1"), setup.index("remove mvr_fx_strogg_flyer_1"))
+        self.assertLess(setup.index("remove fx_air_marine_fighter_1"), setup.index("remove mvr_fx_marine_flyer_1"))
         self.assertTrue(any(line.startswith("setviewpos ") and len(line.split()) == 5 for line in retail))
         self.assertEqual(sum(line.startswith("spawn ") for line in retail), len(self.cases) * PASSES)
         # Every placement is stopped before it is removed, so no fade fills the gap.
