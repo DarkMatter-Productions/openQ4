@@ -25,6 +25,10 @@ GUI state and answer with the same three verbs:
 
 #include <string>
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#endif
+
 #ifndef ID_DEDICATED
 namespace {
 
@@ -92,7 +96,11 @@ idStr Gigabytes( int megabytes ) {
 }
 
 void Publish( idUserInterface *gui, const openq4::PerformancePresetCheck &check, bool retained ) {
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+	const char *body = check.matches ? "#str_235006" : check.neverChecked ? "#str_235005" : "#str_235004";
+#else
 	const char *body = check.matches ? "#str_232003" : check.neverChecked ? "#str_232002" : "#str_232001";
+#endif
 	gui->SetStateString( "check_body", Localized( body ) );
 	gui->SetStateString( "check_primary", Localized( check.matches ? "#str_232027" : "#str_232011" ) );
 	gui->SetStateString( "check_gpu", AdapterName( check.adapter ) );

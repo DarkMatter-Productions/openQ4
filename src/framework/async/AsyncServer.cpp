@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Rcon2Protocol.h"
 
 #include "../Session_local.h"
+#include "../SplitscreenSystem.h"
 #include "../../sys/NetworkEndpoint.h"
 
 #include <cstdint>
@@ -162,6 +163,10 @@ const int CLIENT_GAME_MESSAGE_RATE		= 60;		// messages a second
 // for the chat and changes of a busy server after that.
 const int JOIN_USERINFO_RESERVE_BYTES	= 6144;
 const int PENDING_USERINFO_RESERVE_BYTES	= 2048;
+// openQ4 (MP-25): a multiplexed splitscreen primary shares one reliable queue across up to
+// 4 local seats, so hold 8 KiB headroom while draining pending userinfo for multi-seat bursts
+// (identity, auto-join, bot kicks, match-view/spawn updates) on high-RTT/lossy links.
+const int SPLITSCREEN_PENDING_USERINFO_RESERVE_BYTES = 8192;
 
 // openQ4: unreadable packets carrying a client's tag (NoteMalformedPacket)
 const int CLIENT_MALFORMED_MAX			= 8;
@@ -180,6 +185,8 @@ const int GAME_INIT_RESEND_TIME			= 250;
 const int COMMAND_SLACK_NONE			= 32767;
 const int COMMAND_SLACK_LIMIT			= 30000;
 
+#include "../ConfigSafety.h"
+
 static bool AsyncServer_UserInfoWithinLimits( const idDict &info ) {
 	const int numKeyVals = info.GetNumKeyVals();
 	if ( numKeyVals > CLIENT_USERINFO_MAX_KEYS ) {
@@ -188,6 +195,8 @@ static bool AsyncServer_UserInfoWithinLimits( const idDict &info ) {
 	int bytes = 0;
 	for ( int i = 0; i < numKeyVals; i++ ) {
 		const idKeyValue *keyValue = info.GetKeyVal( i );
+		if ( !oq4config::ValidValue( keyValue->GetKey() ) ||
+			 !oq4config::ValidValue( keyValue->GetValue() ) ) return false;
 		bytes += keyValue->GetKey().Length() + keyValue->GetValue().Length() + 2;
 	}
 	return bytes <= CLIENT_USERINFO_MAX_BYTES;
@@ -454,8 +463,7 @@ void idAsyncServer::Kill( void ) {
 		const serverClientState_t priorState = client.clientState;
 		client.clientState = SCS_ZOMBIE;
 		client.pendingUserInfo = 0;
-		if ( priorState >= SCS_PUREWAIT && i != localClientNum &&
-			 client.channel.GetRemoteAddress().type != NA_BOT ) {
+		if ( priorState >= SCS_PUREWAIT && !IsNetworklessClient( i ) ) {
 			idBitMsg	msg;
 			byte		msgBuf[MAX_MESSAGE_SIZE];
 			msg.Init( msgBuf, sizeof( msgBuf ) );
@@ -487,8 +495,7 @@ void idAsyncServer::Kill( void ) {
 		for ( j = 0; j < 4; j++ ) {
 			for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 				if ( clients[i].clientState == SCS_ZOMBIE &&
-					 i != localClientNum &&
-					 clients[i].channel.GetRemoteAddress().type != NA_BOT ) {
+					 !IsNetworklessClient( i ) ) {
 					if ( clients[i].channel.UnsentFragmentsLeft() ) {
 						clients[i].channel.SendNextFragment( serverPort, serverTime );
 					} else {
@@ -507,6 +514,9 @@ void idAsyncServer::Kill( void ) {
 	AsyncServer_ClearChallenges( challenges );
 	memset( userCmds, 0, sizeof( userCmds ) );
 	localClientNum = -1;
+	if ( splitscreen != NULL ) {
+		splitscreen->EndMatch();
+	}
 	gameInitId = GAME_INIT_ID_INVALID;
 	serverId = 0;
 	serverReloadingEngine = false;
@@ -690,7 +700,7 @@ void idAsyncServer::ExecuteMapChange( void ) {
 		// one to restart, the other one to set paks right ( with addon for instance )
 		// can fix by reconnecting without reloading and waiting for the server to tell..
 		for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-			if ( clients[ i ].clientState >= SCS_PUREWAIT && i != localClientNum ) {
+			if ( clients[ i ].clientState >= SCS_PUREWAIT && !IsNetworklessClient( i ) ) {
 				msg.Init( msgBuf, sizeof( msgBuf ) );
 				msg.WriteByte( SERVER_RELIABLE_MESSAGE_RELOAD );
 				SendReliableMessage( i, msg );
@@ -743,8 +753,31 @@ void idAsyncServer::ExecuteMapChange( void ) {
 
 	if ( idAsyncNetwork::serverDedicated.GetInteger() == 0 ) {
 		InitLocalClient( 0, false );
+		if ( splitscreen != NULL ) {
+			splitscreen->SyncFromCVars();
+			const int maxPlayers = Max( 1, sessLocal.mapSpawnData.serverInfo.GetInt( "si_maxPlayers", "8" ) );
+			int desiredSeats = Min( splitscreen->DesiredSeatCount(), maxPlayers );
+			if ( desiredSeats > 1 && !splitscreen->CanActivateSplitscreen() ) {
+				desiredSeats = 1;
+			}
+			if ( desiredSeats > 1 ) {
+				splitscreen->BeginMatch( desiredSeats );
+				splitscreen->SetSeatClientNum( 0, 0 );
+				for ( int seat = 1; seat < desiredSeats; ++seat ) {
+					if ( InitLocalSeatClient( seat ) < 0 ) {
+						break;
+					}
+				}
+			} else {
+				splitscreen->EndMatch();
+				splitscreen->SetSeatClientNum( 0, 0 );
+			}
+		}
 	} else {
 		localClientNum = -1;
+		if ( splitscreen != NULL ) {
+			splitscreen->EndMatch();
+		}
 	}
 
 	// openQ4: a bot has no remote end to announce itself on the new map, and
@@ -778,9 +811,31 @@ void idAsyncServer::ExecuteMapChange( void ) {
 		common->Warning( "si_motd is longer than 256 bytes; the loading screen shows the first 256" );
 	}
 
+	// openQ4 (MP-25): preserve multiplexed remote splitscreen guest bindings across map changes.
+	bool		remoteSplitGuest[MAX_ASYNC_CLIENTS];
+	int			remoteSplitOwner[MAX_ASYNC_CLIENTS];
+	int			remoteSplitSeat[MAX_ASYNC_CLIENTS];
+	netadr_t	remoteSplitAddr[MAX_ASYNC_CLIENTS];
+	char		remoteSplitGuid[MAX_ASYNC_CLIENTS][12];
+	int			remoteSplitOS[MAX_ASYNC_CLIENTS];
+	idDict		remoteSplitUserInfo[MAX_ASYNC_CLIENTS];
+	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		remoteSplitGuest[i] = ( clients[i].clientState >= SCS_PUREWAIT && clients[i].isSplitGuest &&
+								clients[i].splitOwnerClientNum >= 0 && clients[i].splitOwnerClientNum < MAX_ASYNC_CLIENTS &&
+								clients[clients[i].splitOwnerClientNum].clientState >= SCS_PUREWAIT );
+		remoteSplitOwner[i] = clients[i].splitOwnerClientNum;
+		remoteSplitSeat[i] = clients[i].splitSeatIndex;
+		remoteSplitAddr[i] = clients[i].channel.GetRemoteAddress();
+		idStr::Copynz( remoteSplitGuid[i], clients[i].guid, sizeof( remoteSplitGuid[i] ) );
+		remoteSplitOS[i] = clients[i].OS;
+		if ( remoteSplitGuest[i] ) {
+			remoteSplitUserInfo[i] = sessLocal.mapSpawnData.userInfo[i];
+		}
+	}
+
 	// re-initialize all connected clients for the new map
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-		if ( clients[i].clientState >= SCS_PUREWAIT && i != localClientNum ) {
+		if ( clients[i].clientState >= SCS_PUREWAIT && !IsLocalSeatClient( i ) && !clients[i].isSplitGuest ) {
 
 			InitClient( i, clients[i].clientId, clients[i].clientRate );
 
@@ -790,6 +845,26 @@ void idAsyncServer::ExecuteMapChange( void ) {
 				clients[ i ].clientState = SCS_PUREWAIT;
 			}
 		}
+	}
+
+	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		if ( !remoteSplitGuest[i] ) {
+			continue;
+		}
+		const int owner = remoteSplitOwner[i];
+		if ( owner < 0 || owner >= MAX_ASYNC_CLIENTS || clients[owner].clientState < SCS_PUREWAIT ) {
+			ClearClient( i );
+			continue;
+		}
+		clients[i].channel.Init( remoteSplitAddr[i], serverId );
+		clients[i].OS = remoteSplitOS[i];
+		idStr::Copynz( clients[i].guid, remoteSplitGuid[i], sizeof( clients[i].guid ) );
+		InitClient( i, clients[owner].clientId, clients[owner].clientRate );
+		clients[i].isSplitGuest = true;
+		clients[i].splitOwnerClientNum = owner;
+		clients[i].splitSeatIndex = remoteSplitSeat[i];
+		clients[i].clientState = clients[owner].clientState;
+		sessLocal.mapSpawnData.userInfo[i] = remoteSplitUserInfo[i];
 	}
 
 	// setup the game pak checksums
@@ -1110,7 +1185,7 @@ bool idAsyncServer::CopyClientAddress( int clientNum, char *out, int outSize ) c
 		return false;
 	}
 	out[ 0 ] = '\0';
-	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || clientNum == localClientNum ||
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || IsLocalSeatClient( clientNum ) ||
 		clients[ clientNum ].clientState == SCS_FREE ) {
 		return false;
 	}
@@ -1200,8 +1275,7 @@ void idAsyncServer::CountLateUsercmds( int frame ) {
 	const usercmd_t *frameCmds = userCmds[frame & ( MAX_USERCMD_BACKUP - 1 )];
 	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
-		if ( !counting || client.clientState != SCS_INGAME || i == localClientNum ||
-			 client.channel.GetRemoteAddress().type == NA_BOT ) {
+		if ( !counting || client.clientState != SCS_INGAME || IsNetworklessClient( i ) ) {
 			client.lateUsercmdsFrom = -1;
 			continue;
 		}
@@ -1230,6 +1304,7 @@ void idAsyncServer::ClearClient( int clientNum ) {
 	serverClient_t &client = clients[clientNum];
 	client.voiceMailbox.Clear();
 	client.clientId = 0;
+	client.dropPending = false;
 	client.clientState = SCS_FREE;
 	client.clientPrediction = 0;
 	client.clientAheadTime = 0;
@@ -1266,6 +1341,11 @@ void idAsyncServer::ClearClient( int clientNum ) {
 	client.statsSendsRefusedByRate = 0;
 	client.statsLateUsercmds = 0;
 	client.lateUsercmdsFrom = -1;
+	client.isLocalSeat = false;
+	client.localSeatIndex = -1;
+	client.isSplitGuest = false;
+	client.splitOwnerClientNum = -1;
+	client.splitSeatIndex = 0;
 }
 
 /*
@@ -1283,6 +1363,7 @@ void idAsyncServer::InitClient( int clientNum, int clientId, int clientRate ) {
 	serverClient_t &client = clients[clientNum];
 	client.voiceMailbox.Clear();
 	client.clientId = clientId;
+	client.dropPending = false;
 	client.clientState = SCS_CONNECTED;
 	client.clientPrediction = 0;
 	client.clientAheadTime = 0;
@@ -1324,6 +1405,11 @@ void idAsyncServer::InitClient( int clientNum, int clientId, int clientRate ) {
 	client.numDuplicatedUsercmds = 0;
 	client.statsLateUsercmds = 0;
 	client.lateUsercmdsFrom = -1;
+	client.isLocalSeat = false;
+	client.localSeatIndex = -1;
+	client.isSplitGuest = false;
+	client.splitOwnerClientNum = -1;
+	client.splitSeatIndex = 0;
 
 	// clear the user commands
 	for ( i = 0; i < MAX_USERCMD_BACKUP; i++ ) {
@@ -1353,11 +1439,121 @@ void idAsyncServer::InitLocalClient( int clientNum, bool isBot ) {
 	{
 		badAddress.type = NA_BAD;
 		localClientNum = clientNum;
+		clients[clientNum].isLocalSeat = true;
+		clients[clientNum].localSeatIndex = 0;
 	}
 // jmarshall end
 	clients[clientNum].channel.Init( badAddress, serverId );
 	clients[clientNum].clientState = SCS_INGAME;
 	sessLocal.mapSpawnData.userInfo[clientNum] = *cvarSystem->MoveCVarsToDict( CVAR_USERINFO );
+}
+
+int idAsyncServer::GetLocalSeatClients( int outClients[4] ) const {
+	int count = 0;
+	for ( int seat = 0; seat < openq4::MAX_SPLITSCREEN_SEATS; ++seat ) {
+		for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+			if ( clients[i].clientState == SCS_INGAME && clients[i].isLocalSeat && clients[i].localSeatIndex == seat ) {
+				outClients[count++] = i;
+				break;
+			}
+		}
+	}
+	if ( count == 0 && localClientNum >= 0 && localClientNum < MAX_ASYNC_CLIENTS ) {
+		outClients[count++] = localClientNum;
+	}
+	return count;
+}
+
+int idAsyncServer::GetSplitGroupClients( int primaryClientNum, int outClients[4] ) const {
+	int count = 0;
+	if ( primaryClientNum < 0 || primaryClientNum >= MAX_ASYNC_CLIENTS ) {
+		return 0;
+	}
+	outClients[count++] = primaryClientNum;
+	for ( int seat = 1; seat < openq4::MAX_SPLITSCREEN_SEATS && count < openq4::MAX_SPLITSCREEN_SEATS; ++seat ) {
+		for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+			if ( clients[i].clientState >= SCS_CONNECTED && clients[i].isSplitGuest &&
+				 clients[i].splitOwnerClientNum == primaryClientNum && clients[i].splitSeatIndex == seat ) {
+				outClients[count++] = i;
+				break;
+			}
+		}
+	}
+	return count;
+}
+
+int idAsyncServer::InitLocalSeatClient( int seatIndex ) {
+	if ( seatIndex <= 0 || seatIndex >= openq4::MAX_SPLITSCREEN_SEATS || splitscreen == NULL ) {
+		return -1;
+	}
+	int slot = -1;
+	for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+		if ( clients[i].clientState == SCS_FREE ) {
+			slot = i;
+			break;
+		}
+	}
+	if ( slot < 0 ) {
+		common->Warning( "InitLocalSeatClient: no free client slot for splitscreen seat %d", seatIndex );
+		return -1;
+	}
+	netadr_t badAddress;
+	memset( &badAddress, 0, sizeof( badAddress ) );
+	badAddress.type = NA_BAD;
+	InitClient( slot, 0, 0 );
+	clients[slot].channel.Init( badAddress, serverId );
+	clients[slot].clientState = SCS_INGAME;
+	clients[slot].isLocalSeat = true;
+	clients[slot].localSeatIndex = seatIndex;
+	splitscreen->BuildSeatUserInfo( seatIndex, sessLocal.mapSpawnData.userInfo[slot] );
+	splitscreen->SetSeatClientNum( seatIndex, slot );
+	return slot;
+}
+
+bool idAsyncServer::UpdateLocalSeatUserInfoKey( int seatIndex, const char *key, const char *value ) {
+	if ( !active || seatIndex < 0 || seatIndex >= openq4::MAX_SPLITSCREEN_SEATS || key == NULL || value == NULL ) {
+		return false;
+	}
+	int targetSlot = -1;
+	if ( seatIndex == 0 ) {
+		targetSlot = localClientNum;
+	} else {
+		for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+			if ( clients[i].clientState >= SCS_CONNECTED && clients[i].isLocalSeat && clients[i].localSeatIndex == seatIndex ) {
+				targetSlot = i;
+				break;
+			}
+		}
+	}
+	if ( targetSlot < 0 || targetSlot >= MAX_ASYNC_CLIENTS ) {
+		return false;
+	}
+	idDict updated = sessLocal.mapSpawnData.userInfo[targetSlot];
+	updated.Set( key, value );
+	SendUserInfoBroadcast( targetSlot, updated, true );
+	return true;
+}
+
+bool idAsyncServer::DropLocalSeat( int seatIndex ) {
+	if ( seatIndex <= 0 || seatIndex >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return false;
+	}
+	for ( int i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+		if ( clients[i].clientState >= SCS_CONNECTED && clients[i].isLocalSeat && clients[i].localSeatIndex == seatIndex ) {
+			DropClient( i, "#str_07138" );
+			clients[i].clientState = SCS_FREE;
+			clients[i].isLocalSeat = false;
+			clients[i].localSeatIndex = -1;
+			if ( splitscreen != NULL ) {
+				splitscreen->SetSeatClientNum( seatIndex, -1 );
+			}
+			int seatClients[openq4::MAX_SPLITSCREEN_SEATS];
+			const int count = GetLocalSeatClients( seatClients );
+			game->SetLocalClients( seatClients, count, localClientNum );
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -1366,9 +1562,17 @@ idAsyncServer::BeginLocalClient
 ==================
 */
 void idAsyncServer::BeginLocalClient( void ) {
-	game->SetLocalClient( localClientNum );
-	game->SetUserInfo( localClientNum, sessLocal.mapSpawnData.userInfo[localClientNum], false );
-	game->ServerClientBegin( localClientNum, false, NULL );
+	int seatClients[openq4::MAX_SPLITSCREEN_SEATS];
+	const int seatCount = GetLocalSeatClients( seatClients );
+	game->SetLocalClients( seatClients, seatCount, localClientNum );
+	for ( int s = 0; s < seatCount; ++s ) {
+		const int slot = seatClients[s];
+		game->SetUserInfo( slot, sessLocal.mapSpawnData.userInfo[slot], false );
+		game->ServerClientBegin( slot, false, NULL );
+		if ( s > 0 ) {
+			SendUserInfoBroadcast( slot, sessLocal.mapSpawnData.userInfo[slot], true );
+		}
+	}
 }
 
 /*
@@ -1384,15 +1588,22 @@ void idAsyncServer::LocalClientInput( void ) {
 	}
 
 	index = gameFrame & ( MAX_USERCMD_BACKUP - 1 );
-	userCmds[index][localClientNum] = usercmdGen->GetDirectUsercmd();
-	userCmds[index][localClientNum].gameFrame = gameFrame;
-	userCmds[index][localClientNum].gameTime = gameTime;
-	if ( idAsyncNetwork::UsercmdInputChanged( userCmds[( gameFrame - 1 ) & ( MAX_USERCMD_BACKUP - 1 )][localClientNum], userCmds[index][localClientNum] ) ) {
-		clients[localClientNum].lastInputTime = serverTime;
+	const int prevIndex = ( gameFrame - 1 ) & ( MAX_USERCMD_BACKUP - 1 );
+	int seatClients[openq4::MAX_SPLITSCREEN_SEATS];
+	const int seatCount = GetLocalSeatClients( seatClients );
+	for ( int s = 0; s < seatCount; ++s ) {
+		const int slot = seatClients[s];
+		const int seatIdx = clients[slot].isLocalSeat ? clients[slot].localSeatIndex : 0;
+		userCmds[index][slot] = usercmdGen->GetDirectUsercmdForSeat( seatIdx );
+		userCmds[index][slot].gameFrame = gameFrame;
+		userCmds[index][slot].gameTime = gameTime;
+		if ( idAsyncNetwork::UsercmdInputChanged( userCmds[prevIndex][slot], userCmds[index][slot] ) ) {
+			clients[slot].lastInputTime = serverTime;
+		}
+		clients[slot].gameFrame = gameFrame;
+		clients[slot].gameTime = gameTime;
+		clients[slot].lastPacketTime = serverTime;
 	}
-	clients[localClientNum].gameFrame = gameFrame;
-	clients[localClientNum].gameTime = gameTime;
-	clients[localClientNum].lastPacketTime = serverTime;
 }
 
 /*
@@ -1450,6 +1661,7 @@ void idAsyncServer::DropClient( int clientNum, const char *reason ) {
 	// discover another failed queue and recursively request a drop; the zombie
 	// state makes every slot's teardown an exactly-once operation.
 	const serverClientState_t priorState = client.clientState;
+	client.dropPending = false;
 	client.clientState = SCS_ZOMBIE;
 	client.pendingUserInfo = 0;
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
@@ -1481,6 +1693,16 @@ void idAsyncServer::DropClient( int clientNum, const char *reason ) {
 
 	// remove the player from the game
 	game->ServerClientDisconnect( clientNum );
+
+	// openQ4 (MP-25): dropping a primary multiplexed splitscreen client drops all of its guest seats atomically.
+	if ( !client.isSplitGuest ) {
+		for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+			if ( i != clientNum && clients[i].isSplitGuest && clients[i].splitOwnerClientNum == clientNum &&
+				 clients[i].clientState > SCS_ZOMBIE ) {
+				DropClient( i, reason );
+			}
+		}
+	}
 }
 
 /*
@@ -1489,14 +1711,18 @@ idAsyncServer::SendReliableMessage
 ==================
 */
 void idAsyncServer::SendReliableMessage( int clientNum, const idBitMsg &msg ) {
-	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || clientNum == localClientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || IsLocalSeatClient( clientNum ) ) {
 		return;
 	}
 // jmarshall
 	if (clients[clientNum].channel.GetRemoteAddress().type == NA_BOT)
 		return;
 // jmarshall end
+	if ( clients[clientNum].isSplitGuest ) {
+		return;
+	}
 
+	if ( clients[ clientNum ].dropPending ) return;
 	if ( !clients[ clientNum ].channel.SendReliableMessage( msg ) ) {
 		// openQ4: the queue is cleared to make room for the disconnect message, which
 		// restarts its numbering, and a client that had already taken reliable
@@ -1518,7 +1744,9 @@ void idAsyncServer::SendReliableMessage( int clientNum, const idBitMsg &msg ) {
 			serverPort.SendPacket( to, outMsg.GetData(), outMsg.GetSize() );
 		}
 		clients[ clientNum ].channel.ClearReliableMessages();
-		DropClient( clientNum, "#str_07136" );
+		// A player method may be on the stack. Dropping here would
+		// destroy its receiver before it returned to the game.
+		clients[ clientNum ].dropPending = clients[ clientNum ].clientState > SCS_ZOMBIE;
 	}
 }
 
@@ -1536,7 +1764,11 @@ void idAsyncServer::CheckClientTimeouts( void ) {
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
 
-		if ( i == localClientNum ) {
+		if ( IsLocalSeatClient( i ) || clients[i].isSplitGuest ) {
+			if ( client.clientState == SCS_ZOMBIE ) {
+				client.channel.Shutdown();
+				client.clientState = SCS_FREE;
+			}
 			continue;
 		}
 
@@ -1678,11 +1910,29 @@ void idAsyncServer::SendUserInfoBroadcast( int userInfoNum, const idDict &info, 
 	}
 
 	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-		if ( clients[i].clientState >= SCS_CONNECTED && ( sendToAll || i != userInfoNum || gameModifiedInfo ) ) {
+		if ( clients[i].isSplitGuest ) {
+			continue;
+		}
+		const bool isUnchangedSplitOwner = !sendToAll && !gameModifiedInfo &&
+			clients[userInfoNum].isSplitGuest && clients[userInfoNum].splitOwnerClientNum == i;
+		if ( clients[i].clientState >= SCS_CONNECTED && ( sendToAll || i != userInfoNum || gameModifiedInfo ) && !isUnchangedSplitOwner ) {
 			// openQ4: a client still waiting for this user info gets it whole, as it
 			// is then, and has no copy a delta could apply to
 			if ( clients[i].pendingUserInfo & ( 1u << userInfoNum ) ) {
 				continue;
+			}
+			// openQ4 (MP-25): if a remote client's reliable queue is tight (for example
+			// during a 4-seat splitscreen join burst), defer into pendingUserInfo so
+			// SendPendingUserInfo delivers the current full copy once ACK space opens.
+			if ( !IsNetworklessClient( i ) ) {
+				int seatGroup[openq4::MAX_SPLITSCREEN_SEATS];
+				const int reserve = GetSplitGroupClients( i, seatGroup ) > 1
+					? SPLITSCREEN_PENDING_USERINFO_RESERVE_BYTES
+					: PENDING_USERINFO_RESERVE_BYTES;
+				if ( clients[i].channel.GetReliableSpaceLeft() < msg.GetSize() + 8 + reserve ) {
+					clients[i].pendingUserInfo |= 1u << userInfoNum;
+					continue;
+				}
 			}
 			SendReliableMessage( i, msg );
 		}
@@ -1753,8 +2003,7 @@ reliable queue keeps reserveBytes free. The rest waits for a later frame.
 */
 void idAsyncServer::SendPendingUserInfo( int clientNum, int reserveBytes ) {
 	serverClient_t &client = clients[ clientNum ];
-	if ( client.clientState < SCS_CONNECTED || clientNum == localClientNum ||
-		client.channel.GetRemoteAddress().type == NA_BOT ) {
+	if ( client.clientState < SCS_CONNECTED || IsNetworklessClient( clientNum ) ) {
 		client.pendingUserInfo = 0;
 		return;
 	}
@@ -1889,10 +2138,14 @@ bool idAsyncServer::SendEmptyToClient( int clientNum, bool force ) {
 }
 
 bool idAsyncServer::LocalClientSendVoiceMessage( const idBitMsg &msg ) {
-	if ( localClientNum < 0 || localClientNum >= MAX_ASYNC_CLIENTS ||
-		clients[localClientNum].clientState != SCS_INGAME || msg.GetSize() <= 0 || msg.GetSize() > 384 ) return false;
+	return LocalClientSendVoiceMessageForClient( localClientNum, msg );
+}
+
+bool idAsyncServer::LocalClientSendVoiceMessageForClient( int clientNum, const idBitMsg &msg ) {
+	if ( !IsLocalSeatClient( clientNum ) ||
+		clients[clientNum].clientState != SCS_INGAME || msg.GetSize() <= 0 || msg.GetSize() > 384 ) return false;
 	msg.BeginReading();
-	game->ServerReceiveVoice( localClientNum, msg );
+	game->ServerReceiveVoice( clientNum, msg );
 	return true;
 }
 
@@ -1900,9 +2153,14 @@ bool idAsyncServer::SendVoiceMessage( int clientNum, const idBitMsg &payload ) {
 	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || payload.GetSize() <= 0 || payload.GetSize() > 384 ) return false;
 	serverClient_t& client = clients[clientNum];
 	if ( client.clientState != SCS_INGAME ) return false;
-	if ( clientNum == localClientNum ) {
-		payload.BeginReading();
-		game->ClientReceiveVoice( payload );
+	if ( IsLocalSeatClient( clientNum ) ) {
+		if ( clientNum == localClientNum ) {
+			payload.BeginReading();
+			game->ClientReceiveVoice( payload );
+		}
+		return true;
+	}
+	if ( client.isSplitGuest ) {
 		return true;
 	}
 	return client.voiceMailbox.Push( payload.GetData(), payload.GetSize(), uint32_t( Sys_Milliseconds() ) );
@@ -2074,13 +2332,22 @@ bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
 	// game true forever - the hit confirm bit latched on and the client retriggered the
 	// hit feedback on every single snapshot for the rest of the life.
 	memset( clientInPVS, 0, sizeof( clientInPVS ) );
-	game->ServerWriteSnapshot( clientNum, client.snapshotSequence, msg, clientInPVS, MAX_ASYNC_CLIENTS, client.lastSnapshotGameFrame );
+	int splitGroupClients[openq4::MAX_SPLITSCREEN_SEATS];
+	const int splitGroupCount = GetSplitGroupClients( clientNum, splitGroupClients );
+	if ( splitGroupCount > 1 ) {
+		game->ServerWriteMultiSeatSnapshot( clientNum, splitGroupClients, splitGroupCount, client.snapshotSequence, msg, clientInPVS, MAX_ASYNC_CLIENTS, client.lastSnapshotGameFrame );
+	} else {
+		game->ServerWriteSnapshot( clientNum, client.snapshotSequence, msg, clientInPVS, MAX_ASYNC_CLIENTS, client.lastSnapshotGameFrame );
+	}
 
 	// write the latest user commands from the other clients in the PVS to the snapshot
 	for ( last = NULL, i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
 
 		if ( client.clientState == SCS_FREE || i == clientNum ) {
+			continue;
+		}
+		if ( splitGroupCount > 1 && client.isSplitGuest && client.splitOwnerClientNum == clientNum ) {
 			continue;
 		}
 
@@ -2230,19 +2497,19 @@ void idAsyncServer::ProcessUnreliableClientMessage( int clientNum, const idBitMs
 		client.clientState = SCS_INGAME;
 		client.deferredServerInfo = false;
 
-		// send the user info of other clients
-		// openQ4: all of it went into the reliable queue in this frame. Thirty-one
-		// user infos near the 2 KiB limit are four times the 16 KiB queue, and an
-		// overflow drops the joiner. What the queue can take goes now; the rest
-		// follows as acknowledgements free room (RunFrame), each copy current
-		// when it leaves.
+		// openQ4: record all other clients' user info as pending before the critical
+		// join burst so any SendUserInfoBroadcast triggered inside ServerClientBegin
+		// skips duplicates, and send the critical join messages (synced cvars,
+		// enter-game, primary + splitscreen guest spawns and initial reliable state)
+		// FIRST while the 16 KiB reliable queue is empty. Previously SendPendingUserInfo
+		// ran before them with only 6 KiB reserved, which overflowed when a 4-seat
+		// splitscreen client joined a server with bots/players on an impaired link.
 		client.pendingUserInfo = 0;
 		for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 			if ( clients[i].clientState >= SCS_CONNECTED && i != clientNum ) {
 				client.pendingUserInfo |= 1u << i;
 			}
 		}
-		SendPendingUserInfo( clientNum, JOIN_USERINFO_RESERVE_BYTES );
 
 		// send synchronized cvars to client
 		SendSyncedCvarsToClient( clientNum, sessLocal.mapSpawnData.syncedCVars );
@@ -2255,6 +2522,9 @@ void idAsyncServer::ProcessUnreliableClientMessage( int clientNum, const idBitMs
 		if ( client.clientState != SCS_INGAME ) {
 			return;
 		}
+		if ( client.dropPending ) {
+			return;
+		}
 
 		// get the client running in the game
 		client.gameBegun = true;
@@ -2262,6 +2532,47 @@ void idAsyncServer::ProcessUnreliableClientMessage( int clientNum, const idBitMs
 
 		// write any reliable messages to initialize the client game state
 		game->ServerWriteInitialReliableMessages( clientNum );
+
+		// openQ4 (MP-25): transition all owned multiplexed splitscreen guest seats into the game
+		// alongside their primary. Shared world/match initial reliables were already sent once
+		// for primary above, so guests only begin their player slots and publish their userinfo.
+		int splitGuestCount = 0;
+		for ( int g = 0; g < MAX_ASYNC_CLIENTS; ++g ) {
+			if ( client.clientState != SCS_INGAME || client.dropPending ) {
+				break;
+			}
+			if ( clients[g].isSplitGuest && clients[g].splitOwnerClientNum == clientNum &&
+				 clients[g].clientState == SCS_CONNECTED && !clients[g].gameBegun ) {
+				splitGuestCount++;
+				clients[g].clientState = SCS_INGAME;
+				clients[g].deferredServerInfo = false;
+				clients[g].gameBegun = true;
+				clients[g].lastPacketTime = serverTime;
+				clients[g].lastInputTime = serverTime;
+				if ( sessLocal.mapSpawnData.userInfo[g].GetNumKeyVals() > 0 ) {
+					const idDict *gameInfo = game->SetUserInfo( g, sessLocal.mapSpawnData.userInfo[g], false );
+					if ( gameInfo != NULL ) {
+						sessLocal.mapSpawnData.userInfo[g] = *gameInfo;
+					}
+					idAsyncNetwork::multiViewDemo.CaptureUserInfo( g, sessLocal.mapSpawnData.userInfo[g] );
+					for ( int other = 0; other < MAX_ASYNC_CLIENTS; ++other ) {
+						if ( clients[other].clientState >= SCS_CONNECTED && !clients[other].isSplitGuest &&
+							 ( other != clientNum || gameInfo != NULL ) ) {
+							clients[other].pendingUserInfo |= 1u << g;
+						}
+					}
+				}
+				game->ServerClientBegin( g, false, NULL );
+			}
+		}
+
+		if ( client.clientState == SCS_INGAME && !client.dropPending ) {
+			if ( splitGuestCount == 0 ) {
+				SendPendingUserInfo( clientNum, JOIN_USERINFO_RESERVE_BYTES );
+			} else {
+				SendPendingUserInfo( clientNum, SPLITSCREEN_PENDING_USERINFO_RESERVE_BYTES );
+			}
+		}
 	} else if ( client.clientState == SCS_INGAME ) {
 
 		// apply the last snapshot the client received
@@ -2375,6 +2686,79 @@ void idAsyncServer::ProcessUnreliableClientMessage( int clientNum, const idBitMs
 			}
 			break;
 		}
+		case CLIENT_UNRELIABLE_MESSAGE_MULTISEAT_USERCMD: {
+			if ( msg.GetRemainingReadBits() < 16 + 32 + 8 ) {
+				DropClient( clientNum, "#str_07138" );
+				return;
+			}
+			client.clientPrediction = msg.ReadShort();
+			clientGameFrame = msg.ReadLong();
+			const int seatCount = msg.ReadByte();
+			if ( seatCount < 1 || seatCount > openq4::MAX_SPLITSCREEN_SEATS || clientGameFrame < 0 ) {
+				DropClient( clientNum, "#str_07138" );
+				return;
+			}
+			if ( static_cast<int64>( clientGameFrame ) > static_cast<int64>( gameFrame ) + MAX_USERCMD_BACKUP ) {
+				return;
+			}
+			unsigned int seenSlots = 0;
+			for ( int seatIter = 0; seatIter < seatCount; ++seatIter ) {
+				if ( msg.GetRemainingReadBits() < 16 ) {
+					DropClient( clientNum, "#str_07138" );
+					return;
+				}
+				const int targetSlot = msg.ReadByte();
+				numUsercmds = msg.ReadByte();
+				const bool ownsSlot = ( targetSlot == clientNum ) ||
+					( targetSlot >= 0 && targetSlot < MAX_ASYNC_CLIENTS &&
+					  clients[targetSlot].clientState >= SCS_CONNECTED &&
+					  clients[targetSlot].isSplitGuest &&
+					  clients[targetSlot].splitOwnerClientNum == clientNum );
+				if ( !ownsSlot || ( seenSlots & ( 1u << targetSlot ) ) != 0 ||
+					 numUsercmds < 1 || numUsercmds > MAX_USERCMD_PACKET_COMMANDS ||
+					 clientGameFrame < numUsercmds - 1 ) {
+					DropClient( clientNum, "#str_07138" );
+					return;
+				}
+				seenSlots |= ( 1u << targetSlot );
+				const int firstClientGameFrame = clientGameFrame - numUsercmds + 1;
+				if ( static_cast<int64>( firstClientGameFrame ) <= static_cast<int64>( gameFrame ) - MAX_USERCMD_BACKUP ) {
+					return;
+				}
+				serverClient_t &seatClient = clients[targetSlot];
+				last = NULL;
+				for ( int commandIndex = 0; commandIndex < numUsercmds; commandIndex++ ) {
+					i = firstClientGameFrame + commandIndex;
+					index = i & ( MAX_USERCMD_BACKUP - 1 );
+					if ( !idAsyncNetwork::ReadUserCmdDelta( msg, userCmds[index][targetSlot], last ) ) {
+						DropClient( clientNum, "#str_07138" );
+						return;
+					}
+					userCmds[index][targetSlot].gameFrame = i;
+					userCmds[index][targetSlot].gameTime = i * common->GetUserCmdMSec();
+					userCmds[index][targetSlot].duplicateCount = 0;
+					if ( idAsyncNetwork::UsercmdInputChanged( userCmds[( i - 1 ) & ( MAX_USERCMD_BACKUP - 1 )][targetSlot], userCmds[index][targetSlot] ) ) {
+						seatClient.lastInputTime = serverTime;
+					}
+					last = &userCmds[index][targetSlot];
+				}
+				if ( last ) {
+					seatClient.gameFrame = last->gameFrame;
+					seatClient.gameTime = last->gameTime;
+					seatClient.lastPacketTime = serverTime;
+					if ( targetSlot == clientNum ) {
+						const std::int64_t slack = static_cast<std::int64_t>( client.gameTime ) -
+							static_cast<std::int64_t>( gameTime ) - static_cast<std::int64_t>( gameTimeResidual );
+						const int clamped = slack < -COMMAND_SLACK_LIMIT ? -COMMAND_SLACK_LIMIT :
+							( slack > COMMAND_SLACK_LIMIT ? COMMAND_SLACK_LIMIT : static_cast<int>( slack ) );
+						if ( client.commandSlack == COMMAND_SLACK_NONE || clamped < client.commandSlack ) {
+							client.commandSlack = clamped;
+						}
+					}
+				}
+			}
+			break;
+		}
 		default: {
 			if ( idAsyncNetwork::verbose.GetBool() ) {
 				common->Printf( "unknown unreliable message %d from client %d\n", id, clientNum );
@@ -2396,6 +2780,12 @@ void idAsyncServer::ProcessReliableClientMessages( int clientNum ) {
 	byte		id;
 
 	serverClient_t &client = clients[clientNum];
+	int splitGroupClients[openq4::MAX_SPLITSCREEN_SEATS];
+	const int splitGroupCount = Max( 1, GetSplitGroupClients( clientNum, splitGroupClients ) );
+	const int maxUserInfoBudget = openq4::ScaleMultiseatBudget( CLIENT_USERINFO_BUDGET_BYTES, splitGroupCount, CLIENT_USERINFO_BUDGET_BYTES * openq4::MAX_SPLITSCREEN_SEATS );
+	const int maxUserInfoRate = openq4::ScaleMultiseatBudget( CLIENT_USERINFO_BUDGET_RATE, splitGroupCount, CLIENT_USERINFO_BUDGET_RATE * openq4::MAX_SPLITSCREEN_SEATS );
+	const int maxGameMsgBurst = openq4::ScaleMultiseatBudget( CLIENT_GAME_MESSAGE_BURST, splitGroupCount, CLIENT_GAME_MESSAGE_BURST * openq4::MAX_SPLITSCREEN_SEATS );
+	const int maxGameMsgRate = openq4::ScaleMultiseatBudget( CLIENT_GAME_MESSAGE_RATE, splitGroupCount, CLIENT_GAME_MESSAGE_RATE * openq4::MAX_SPLITSCREEN_SEATS );
 
 	msg.Init( msgBuf, sizeof( msgBuf ) );
 
@@ -2412,24 +2802,43 @@ void idAsyncServer::ProcessReliableClientMessages( int clientNum ) {
 			return;
 		}
 		switch( id ) {
-			case CLIENT_RELIABLE_MESSAGE_CLIENTINFO: {
+			case CLIENT_RELIABLE_MESSAGE_CLIENTINFO:
+			case CLIENT_RELIABLE_MESSAGE_SEAT_CLIENTINFO: {
+				int targetSlot = clientNum;
+				if ( id == CLIENT_RELIABLE_MESSAGE_SEAT_CLIENTINFO ) {
+					if ( msg.GetRemainingReadBits() < 8 ) {
+						DropClient( clientNum, "#str_07138" );
+						return;
+					}
+					targetSlot = msg.ReadByte();
+					const bool ownsSlot = ( targetSlot == clientNum ) ||
+						( targetSlot >= 0 && targetSlot < MAX_ASYNC_CLIENTS &&
+						  clients[targetSlot].clientState >= SCS_CONNECTED &&
+						  clients[targetSlot].isSplitGuest &&
+						  clients[targetSlot].splitOwnerClientNum == clientNum );
+					if ( !ownsSlot ) {
+						common->Printf( "client %d sent seat user info for unowned slot %d\n", clientNum, targetSlot );
+						DropClient( clientNum, "#str_07138" );
+						return;
+					}
+				}
 				idDict info;
-				msg.ReadDeltaDict( info, &sessLocal.mapSpawnData.userInfo[clientNum] );
+				msg.ReadDeltaDict( info, &sessLocal.mapSpawnData.userInfo[targetSlot] );
 				if ( msg.IsReadOverflowed() ) {
 					DropClient( clientNum, "#str_07138" );
 					return;
 				}
 				if ( !AsyncServer_UserInfoWithinLimits( info ) ) {
-					common->Printf( "client %d sent oversized user info (%d keys)\n", clientNum, info.GetNumKeyVals() );
+					common->Printf( "client %d sent oversized user info (%d keys)\n", targetSlot, info.GetNumKeyVals() );
 					DropClient( clientNum, "#str_07138" );
 					return;
 				}
-				// openQ4: see CLIENT_USERINFO_BUDGET_BYTES
+				// openQ4: see CLIENT_USERINFO_BUDGET_BYTES (scaled cleanly for multiplexed splitscreen seats)
 				{
 					const int elapsed = idMath::ClampInt( 0, 60000, serverTime - client.userInfoBudgetTime );
 					client.userInfoBudgetTime = serverTime;
-					client.userInfoBudget = Min( CLIENT_USERINFO_BUDGET_BYTES,
-						client.userInfoBudget + elapsed * CLIENT_USERINFO_BUDGET_RATE / 1000 );
+					client.userInfoBudget = Min( maxUserInfoBudget,
+						client.userInfoBudget + elapsed * maxUserInfoRate / 1000 );
 					client.userInfoBudget -= msg.GetSize();
 					if ( client.userInfoBudget < 0 ) {
 						common->Printf( "client %d changes its user info too fast\n", clientNum );
@@ -2437,7 +2846,11 @@ void idAsyncServer::ProcessReliableClientMessages( int clientNum ) {
 						return;
 					}
 				}
-				SendUserInfoBroadcast( clientNum, info );
+				if ( id == CLIENT_RELIABLE_MESSAGE_SEAT_CLIENTINFO ) {
+					SendUserInfoBroadcast( targetSlot, info );
+				} else {
+					SendUserInfoBroadcast( clientNum, info );
+				}
 				break;
 			}
 			case CLIENT_RELIABLE_MESSAGE_PRINT: {
@@ -2454,14 +2867,52 @@ void idAsyncServer::ProcessReliableClientMessages( int clientNum ) {
 				ProcessReliablePure( clientNum, msg );
 				break;
 			}
-			default: {
-				// openQ4: see CLIENT_GAME_MESSAGE_BURST
+			case CLIENT_RELIABLE_MESSAGE_SEAT_GAME: {
+				if ( msg.GetRemainingReadBits() < 8 ) {
+					DropClient( clientNum, "#str_07138" );
+					return;
+				}
+				const int targetSlot = msg.ReadByte();
+				const bool ownsSlot = ( targetSlot == clientNum ) ||
+					( targetSlot >= 0 && targetSlot < MAX_ASYNC_CLIENTS &&
+					  clients[targetSlot].clientState >= SCS_CONNECTED &&
+					  clients[targetSlot].isSplitGuest &&
+					  clients[targetSlot].splitOwnerClientNum == clientNum );
+				if ( !ownsSlot ) {
+					common->Printf( "client %d sent reliable game message for unowned slot %d\n", clientNum, targetSlot );
+					DropClient( clientNum, "#str_07138" );
+					return;
+				}
 				{
 					const int elapsed = idMath::ClampInt( 0, 60000, serverTime - client.gameMessageBudgetTime );
-					const int earned = elapsed * CLIENT_GAME_MESSAGE_RATE / 1000;
+					const int earned = elapsed * maxGameMsgRate / 1000;
 					if ( earned > 0 ) {
 						client.gameMessageBudgetTime = serverTime;
-						client.gameMessageBudget = Min( CLIENT_GAME_MESSAGE_BURST, client.gameMessageBudget + earned );
+						client.gameMessageBudget = Min( maxGameMsgBurst, client.gameMessageBudget + earned );
+					}
+					if ( client.gameMessageBudget <= 0 ) {
+						if ( ( client.gameMessagesDiscarded++ & 1023 ) == 0 ) {
+							common->Printf( "client %d sends reliable game messages too fast; discarding them\n", clientNum );
+						}
+						break;
+					}
+					client.gameMessageBudget--;
+				}
+				idBitMsg seatSubMsg;
+				seatSubMsg.Init( msg.GetReadData(), msg.GetRemainingData() );
+				seatSubMsg.SetSize( msg.GetRemainingData() );
+				seatSubMsg.BeginReading();
+				game->ServerProcessReliableMessage( targetSlot, seatSubMsg );
+				break;
+			}
+			default: {
+				// openQ4: see CLIENT_GAME_MESSAGE_BURST (scaled cleanly for multiplexed splitscreen seats)
+				{
+					const int elapsed = idMath::ClampInt( 0, 60000, serverTime - client.gameMessageBudgetTime );
+					const int earned = elapsed * maxGameMsgRate / 1000;
+					if ( earned > 0 ) {
+						client.gameMessageBudgetTime = serverTime;
+						client.gameMessageBudget = Min( maxGameMsgBurst, client.gameMessageBudget + earned );
 					}
 					if ( client.gameMessageBudget <= 0 ) {
 						if ( ( client.gameMessagesDiscarded++ & 1023 ) == 0 ) {
@@ -3205,12 +3656,113 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 	// openQ4: after the field no server reads (it once carried PunkBuster's
 	// state), a client may name what it can take (OutOfBandReply.h).
 	int capabilities = 0;
+	int requestedSeats = 1;
+	idStr requestedGuestNames[openq4::MAX_SPLITSCREEN_SEATS];
+	idStr requestedGuestModels[openq4::MAX_SPLITSCREEN_SEATS];
 	if ( msg.GetRemainingData() >= 2 + 8 ) {
 		msg.ReadShort();
 		if ( msg.ReadLong() == idOutOfBandReply::CAPABILITY_TAG ) {
 			capabilities = msg.ReadLong() & idOutOfBandReply::CAPABILITIES;
+			if ( ( capabilities & idOutOfBandReply::CAPABILITY_SPLITSCREEN ) != 0 && msg.GetRemainingData() >= 1 ) {
+				requestedSeats = msg.ReadByte();
+				if ( requestedSeats > 1 && requestedSeats <= openq4::MAX_SPLITSCREEN_SEATS ) {
+					for ( int s = 1; s < requestedSeats; ++s ) {
+						char guestNameBuf[MAX_NICKLEN];
+						char guestModelBuf[64];
+						guestNameBuf[0] = '\0';
+						guestModelBuf[0] = '\0';
+						if ( msg.GetRemainingData() > 0 ) {
+							msg.ReadString( guestNameBuf, sizeof( guestNameBuf ) );
+						}
+						if ( msg.GetRemainingData() > 0 ) {
+							msg.ReadString( guestModelBuf, sizeof( guestModelBuf ) );
+						}
+						if ( msg.IsReadOverflowed() ) {
+							idCrypto::SecureZero( password, sizeof( password ) );
+							common->DPrintf( "connect from %s rejected: truncated splitscreen guest metadata\n", Sys_NetAdrToString( from ) );
+							return;
+						}
+						requestedGuestNames[s] = guestNameBuf;
+						requestedGuestModels[s] = guestModelBuf;
+					}
+				}
+			}
 		}
 	}
+
+	// openQ4 (MP-25 D2): enforce atomic multi-seat admission against si_allowSplitscreen,
+	// si_splitscreenMaxGuests, si_maxPlayers, and net_serverMaxClientsPerAddress before allocating any slot.
+	if ( requestedSeats != 1 ) {
+		int reconnectOwnedMask = 0;
+		for ( i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+			const serverClient_t &existing = clients[i];
+			if ( existing.clientState < SCS_PUREWAIT || existing.isSplitGuest ) {
+				continue;
+			}
+			const netadr_t held = existing.channel.GetRemoteAddress();
+			if ( Sys_CompareNetAdrBase( from, held ) && ( clientId == existing.clientId || from.port == held.port ) ) {
+				reconnectOwnedMask |= ( 1 << i );
+				for ( int g = 0; g < MAX_ASYNC_CLIENTS; ++g ) {
+					if ( clients[g].clientState >= SCS_PUREWAIT && clients[g].isSplitGuest && clients[g].splitOwnerClientNum == i ) {
+						reconnectOwnedMask |= ( 1 << g );
+					}
+				}
+			}
+		}
+		int activeExclReconnect = 0;
+		int sameAddressExclReconnect = 0;
+		for ( i = 0; i < MAX_ASYNC_CLIENTS; ++i ) {
+			if ( clients[i].clientState < SCS_PUREWAIT || ( reconnectOwnedMask & ( 1 << i ) ) != 0 ) {
+				continue;
+			}
+			activeExclReconnect++;
+			if ( AsyncServer_SameSubscriber( from, clients[i].channel.GetRemoteAddress() ) ) {
+				sameAddressExclReconnect++;
+			}
+		}
+		const int maxPlayers = Max( 1, sessLocal.mapSpawnData.serverInfo.GetInt( "si_maxPlayers", "12" ) );
+		openq4::SplitscreenServerPolicy splitPolicy = ( splitscreen != NULL )
+			? splitscreen->GetServerPolicy( maxPlayers, perAddressLimit )
+			: openq4::SplitscreenServerPolicy{ true, openq4::MAX_SPLITSCREEN_SEATS - 1, maxPlayers, perAddressLimit };
+		const openq4::SplitscreenConnectDecision decision = openq4::EvaluateSplitscreenConnect(
+			requestedSeats, activeExclReconnect, sameAddressExclReconnect, splitPolicy );
+		if ( decision != openq4::SplitscreenConnectDecision::Allow ) {
+			idCrypto::SecureZero( password, sizeof( password ) );
+			const char *denyKey = "#str_234424";
+			const char *denyTag = "disabled";
+			switch ( decision ) {
+				case openq4::SplitscreenConnectDecision::SplitscreenDisabled:
+					denyKey = "#str_234424";
+					denyTag = "si_allowSplitscreen=0";
+					break;
+				case openq4::SplitscreenConnectDecision::GuestCapExceeded:
+					denyKey = "#str_234426";
+					denyTag = "si_splitscreenMaxGuests";
+					break;
+				case openq4::SplitscreenConnectDecision::PerAddressLimitExceeded:
+					denyKey = "#str_234427";
+					denyTag = "net_serverMaxClientsPerAddress";
+					break;
+				case openq4::SplitscreenConnectDecision::ServerFull:
+				case openq4::SplitscreenConnectDecision::InvalidSeatCount:
+				default:
+					denyKey = "#str_234425";
+					denyTag = "si_maxPlayers";
+					break;
+			}
+			common->Printf( "splitscreen connect (%d seats) from %s denied (%s)\n",
+				requestedSeats, Sys_NetAdrToString( from ), denyTag );
+			outMsg.Init( msgBuf, sizeof( msgBuf ) );
+			outMsg.WriteShort( CONNECTIONLESS_MESSAGE_ID );
+			outMsg.WriteString( "print" );
+			outMsg.WriteLong( SERVER_PRINT_GAMEDENY );
+			outMsg.WriteLong( ALLOW_NO );
+			outMsg.WriteString( denyKey );
+			serverPort.SendPacket( from, outMsg.GetData(), outMsg.GetSize() );
+			return;
+		}
+	}
+
 	char reason[MAX_STRING_CHARS];
 	allowReply_t reply = game->ServerAllowClient(clientId, numClients, Sys_NetAdrToString( from ), guid, password, password, reason );
 	idCrypto::SecureZero( password, sizeof( password ) );
@@ -3261,6 +3813,9 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 	for ( islot = 0; islot < 3; islot++ ) {
 		for ( clientNum = 0; clientNum < MAX_ASYNC_CLIENTS; clientNum++ ) {
 			serverClient_t &client = clients[ clientNum ];
+			if ( client.isSplitGuest ) {
+				continue;
+			}
 
 			if ( islot == 0 ) {
 				// if this slot uses the same IP and port
@@ -3308,6 +3863,46 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 		return;
 	}
 
+	// openQ4 (MP-25): reserve all requested guest slots atomically before emitting connectResponse.
+	int allocatedGuestSlots[openq4::MAX_SPLITSCREEN_SEATS] = { clientNum, -1, -1, -1 };
+	int allocatedSeatCount = 1;
+	if ( requestedSeats > 1 ) {
+		for ( int s = 1; s < requestedSeats; ++s ) {
+			int guestSlot = -1;
+			for ( int candidate = 0; candidate < MAX_ASYNC_CLIENTS; ++candidate ) {
+				if ( candidate == clientNum || clients[candidate].clientState != SCS_FREE ) {
+					continue;
+				}
+				bool alreadyPicked = false;
+				for ( int prev = 1; prev < s; ++prev ) {
+					if ( allocatedGuestSlots[prev] == candidate ) {
+						alreadyPicked = true;
+						break;
+					}
+				}
+				if ( !alreadyPicked ) {
+					guestSlot = candidate;
+					break;
+				}
+			}
+			if ( guestSlot < 0 ) {
+				ClearClient( clientNum );
+				common->Printf( "splitscreen connect (%d seats) from %s denied (insufficient free slots)\n",
+					requestedSeats, Sys_NetAdrToString( from ) );
+				outMsg.Init( msgBuf, sizeof( msgBuf ) );
+				outMsg.WriteShort( CONNECTIONLESS_MESSAGE_ID );
+				outMsg.WriteString( "print" );
+				outMsg.WriteLong( SERVER_PRINT_GAMEDENY );
+				outMsg.WriteLong( ALLOW_NO );
+				outMsg.WriteString( "#str_234425" );
+				serverPort.SendPacket( from, outMsg.GetData(), outMsg.GetSize() );
+				return;
+			}
+			allocatedGuestSlots[s] = guestSlot;
+			allocatedSeatCount++;
+		}
+	}
+
 	// openQ4: a client that can take it gets a reply that fits one packet on a
 	// 1280-byte path (OutOfBandReply.h): no game-init id, so it loads nothing
 	// yet, the keys its loading screen names and the roster that fits. The full
@@ -3329,15 +3924,53 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 	if ( deferred ) {
 		AsyncServer_WriteFittedDict( outMsg, sessLocal.mapSpawnData.serverInfo, idOutOfBandReply::LOADING_KEYS,
 			idOutOfBandReply::LOADING_KEY_COUNT, true, 0 );
+		if ( allocatedSeatCount > 1 ) {
+			outMsg.WriteLong( idOutOfBandReply::SPLITSCREEN_CONNECT_TAG );
+			outMsg.WriteByte( allocatedSeatCount );
+			for ( int s = 1; s < allocatedSeatCount; ++s ) {
+				outMsg.WriteByte( allocatedGuestSlots[s] );
+			}
+		}
 		AsyncServer_WriteConnectRoster( outMsg, clients, clientNum, idOutOfBandReply::BUDGET_BYTES );
 	} else {
 		outMsg.WriteDeltaDict( sessLocal.mapSpawnData.serverInfo, NULL );
+		if ( allocatedSeatCount > 1 ) {
+			outMsg.WriteLong( idOutOfBandReply::SPLITSCREEN_CONNECT_TAG );
+			outMsg.WriteByte( allocatedSeatCount );
+			for ( int s = 1; s < allocatedSeatCount; ++s ) {
+				outMsg.WriteByte( allocatedGuestSlots[s] );
+			}
+		}
 		AsyncServer_WriteConnectRoster( outMsg, clients, clientNum );
 	}
 
 	serverPort.SendPacket( from, outMsg.GetData(), outMsg.GetSize() );
 
 	InitClient( clientNum, clientId, clientRate );
+
+	for ( int s = 1; s < allocatedSeatCount; ++s ) {
+		const int guestSlot = allocatedGuestSlots[s];
+		clients[guestSlot].channel.Init( from, serverId, challenge );
+		clients[guestSlot].OS = OS;
+		idStr::snPrintf( clients[guestSlot].guid, sizeof( clients[guestSlot].guid ), "%.9s#%d", guid, s );
+		InitClient( guestSlot, clientId, clientRate );
+		clients[guestSlot].isSplitGuest = true;
+		clients[guestSlot].splitOwnerClientNum = clientNum;
+		clients[guestSlot].splitSeatIndex = s;
+		clients[guestSlot].gameInitSequence = 1;
+		clients[guestSlot].snapshotSequence = 1;
+		if ( requestedGuestNames[s].Length() > 0 ) {
+			sessLocal.mapSpawnData.userInfo[guestSlot].Set( "ui_name", requestedGuestNames[s].c_str() );
+		} else {
+			sessLocal.mapSpawnData.userInfo[guestSlot].Set( "ui_name", va( "Player %d", s + 1 ) );
+		}
+		if ( requestedGuestModels[s].Length() > 0 ) {
+			sessLocal.mapSpawnData.userInfo[guestSlot].Set( "model", requestedGuestModels[s].c_str() );
+		}
+	}
+	if ( allocatedSeatCount > 1 ) {
+		common->Printf( "splitscreen client %d admitted with %d total seats\n", clientNum, allocatedSeatCount );
+	}
 
 	clients[clientNum].gameInitSequence = 1;
 	clients[clientNum].snapshotSequence = 1;
@@ -4023,7 +4656,7 @@ bool idAsyncServer::ProcessMessage( const netadr_t from, idBitMsg &msg ) {
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
 
-		if ( client.clientState == SCS_FREE ) {
+		if ( client.clientState == SCS_FREE || client.isSplitGuest ) {
 			continue;
 		}
 
@@ -4104,7 +4737,21 @@ void idAsyncServer::SendReliableGameMessage( int clientNum, const idBitMsg &msg,
 	// asked to exclude.
 	if ( clientNum >= 0 ) {
 		if ( clientNum < MAX_ASYNC_CLIENTS && clients[clientNum].clientState == SCS_INGAME ) {
-			SendReliableMessage( clientNum, outMsg );
+			if ( clients[clientNum].isSplitGuest ) {
+				const int owner = clients[clientNum].splitOwnerClientNum;
+				if ( owner >= 0 && owner < MAX_ASYNC_CLIENTS && clients[owner].clientState == SCS_INGAME &&
+					 msg.GetSize() <= MAX_MESSAGE_SIZE - 2 ) {
+					idBitMsg seatMsg;
+					byte seatBuf[MAX_MESSAGE_SIZE];
+					seatMsg.Init( seatBuf, sizeof( seatBuf ) );
+					seatMsg.WriteByte( SERVER_RELIABLE_MESSAGE_SEAT_GAME );
+					seatMsg.WriteByte( clientNum );
+					seatMsg.WriteData( msg.GetData(), msg.GetSize() );
+					SendReliableMessage( owner, seatMsg );
+				}
+			} else {
+				SendReliableMessage( clientNum, outMsg );
+			}
 		}
 		return;
 	}
@@ -4159,11 +4806,15 @@ idAsyncServer::LocalClientSendReliableMessage
 ==================
 */
 void idAsyncServer::LocalClientSendReliableMessage( const idBitMsg &msg ) {
-	if ( localClientNum < 0 ) {
-		common->Printf( "LocalClientSendReliableMessage: no local client\n" );
+	LocalClientSendReliableMessageForClient( localClientNum, msg );
+}
+
+void idAsyncServer::LocalClientSendReliableMessageForClient( int clientNum, const idBitMsg &msg ) {
+	if ( clientNum < 0 || !IsLocalSeatClient( clientNum ) ) {
+		common->Printf( "LocalClientSendReliableMessageForClient: invalid local seat client %d\n", clientNum );
 		return;
 	}
-	game->ServerProcessReliableMessage( localClientNum, msg );
+	game->ServerProcessReliableMessage( clientNum, msg );
 }
 
 /*
@@ -4345,6 +4996,16 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 	MasterHeartbeat();
 
 	// check for clients that timed out
+	// No game callback is on the stack here. ClearClient and InitClient
+	// cancel stale requests when a slot is recycled.
+	for ( int slot = 0; slot < MAX_ASYNC_CLIENTS; ++slot ) {
+		if ( clients[ slot ].dropPending ) {
+			clients[ slot ].dropPending = false;
+			if ( clients[ slot ].clientState > SCS_ZOMBIE ) {
+				DropClient( slot, "#str_07136" );
+			}
+		}
+	}
 	CheckClientTimeouts();
 
 	if ( idAsyncNetwork::idleServer.GetBool() == ( !GetNumClients() || GetNumIdleClients() != GetNumClients()  ) ) {
@@ -4425,14 +5086,9 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
 
-		if ( client.clientState == SCS_FREE || i == localClientNum ) {
+		if ( client.clientState == SCS_FREE || IsNetworklessClient( i ) ) {
 			continue;
 		}
-
-// jmarshall - Don't send update packets to bots.
-		if (client.channel.GetRemoteAddress().type == NA_BOT)
-			continue;
-// jmarshall end
 
 		// modify maximum rate if necesary
 		if ( idAsyncNetwork::serverMaxClientRate.IsModified() ) {
@@ -4447,7 +5103,12 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 
 		// openQ4: the rest of a join's user info, as the queue frees room
 		if ( client.pendingUserInfo != 0 ) {
-			SendPendingUserInfo( i, PENDING_USERINFO_RESERVE_BYTES );
+			int seatGroup[openq4::MAX_SPLITSCREEN_SEATS];
+			if ( GetSplitGroupClients( i, seatGroup ) > 1 ) {
+				SendPendingUserInfo( i, SPLITSCREEN_PENDING_USERINFO_RESERVE_BYTES );
+			} else {
+				SendPendingUserInfo( i, PENDING_USERINFO_RESERVE_BYTES );
+			}
 			if ( client.clientState <= SCS_ZOMBIE ) {
 				continue;
 			}
@@ -4494,7 +5155,7 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 		if ( statsDue ) {
 			for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 				serverClient_t &statsClient = clients[i];
-				if ( statsClient.clientState != SCS_INGAME || i == localClientNum ) {
+				if ( statsClient.clientState != SCS_INGAME || IsNetworklessClient( i ) ) {
 					continue;
 				}
 				if ( statsClient.statsSnapshotsSent > 0 || statsClient.statsSendsRefusedByRate > 0 ) {
@@ -4559,7 +5220,7 @@ void idAsyncServer::PacifierUpdate( void ) {
 	realTime = Sys_Milliseconds();
 	ProcessConnectionLessMessages( true );
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-		if ( clients[i].clientState >= SCS_PUREWAIT ) {
+		if ( clients[i].clientState >= SCS_PUREWAIT && !IsNetworklessClient( i ) ) {
 			if ( clients[i].channel.UnsentFragmentsLeft() ) {
 				clients[i].channel.SendNextFragment( serverPort, serverTime );
 			} else {

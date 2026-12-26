@@ -305,12 +305,15 @@ protected:
 	void				UpdatePresentationViewModelState( const idVec3 &playerOrigin, const idMat3 &playerAxis, const idVec3 &origin, const idMat3 &axis );
 	void				GetPresentationViewModelTransform( idVec3 &origin, idMat3 &axis ) const;
 	void				GetPresentationEye( idVec3 &origin, idMat3 &axis ) const;
+	void				MeasureViewModelHold( void ) const;
+	void				ApplyViewWeaponHand( const idVec3 &eye, const idMat3 &view, idVec3 &origin, idMat3 &axis ) const;
 
 public:
 
 	void				ApplyPresentationViewModelTransform( void );
 	void				RestoreAuthoritativeViewModelTransform( void );
 	virtual void		UpdatePresentationEffects	( void );
+	void				AdjustViewEffect( idVec3 &origin, idMat3 *directionBasis = NULL ) const;
 	void				InitLights					( void );
 	void				InitWorldModel				( void );
 	void				InitViewModel				( void );
@@ -521,7 +524,7 @@ protected:
 
 	float							viewModelForeshorten;
 
-	// openQ4 VR: the hold GetVRHold measured from the current view model
+	// Cached idle pose shared by centered placement and VR hand aiming.
 	mutable bool					vrHoldKnown;
 	mutable bool					vrPistolGrip;
 	mutable idVec3					vrHoldBarrel;

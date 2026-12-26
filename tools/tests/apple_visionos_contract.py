@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import plistlib
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -450,6 +451,15 @@ def check_visionos_sources() -> None:
             fail(f"openq4_vision_3d.m missing required lifecycle token: {token}")
 
 
+def read_png_header(path: Path) -> tuple[int, int, int]:
+    """Return (width, height, color_type) from a PNG IHDR chunk."""
+    data = path.read_bytes()
+    if len(data) < 29 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        fail(f"{path.relative_to(REPO_ROOT)} is not a valid PNG image")
+    width, height, _bit_depth, color_type = struct.unpack(">IIBB", data[16:26])
+    return width, height, color_type
+
+
 def check_asset_catalogs() -> None:
     manifests = [
         APPLE_DIR / "Assets.xcassets" / "Contents.json",
@@ -457,13 +467,95 @@ def check_asset_catalogs() -> None:
         APPLE_DIR / "Assets-visionos.xcassets" / "Contents.json",
         APPLE_DIR / "Assets-visionos.xcassets" / "AppIcon.solidimagestack" / "Contents.json",
     ]
+    parsed: dict[Path, dict] = {}
     for path in manifests:
         if not path.is_file():
             fail(f"missing asset catalog manifest: {path.relative_to(REPO_ROOT)}")
         try:
-            json.loads(path.read_text(encoding="utf-8"))
+            parsed[path] = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             fail(f"invalid JSON in {path.relative_to(REPO_ROOT)}: {exc}")
+
+    # iOS AppIcon: must assign a 1024x1024 opaque RGB PNG (color type 2, no alpha).
+    ios_appicon_dir = APPLE_DIR / "Assets.xcassets" / "AppIcon.appiconset"
+    ios_images = parsed[ios_appicon_dir / "Contents.json"].get("images") or []
+    if not ios_images or not ios_images[0].get("filename"):
+        fail("Assets.xcassets/AppIcon.appiconset/Contents.json must reference a 1024x1024 PNG filename")
+    ios_png = ios_appicon_dir / ios_images[0]["filename"]
+    if not ios_png.is_file():
+        fail(f"missing iOS AppIcon image: {ios_png.relative_to(REPO_ROOT)}")
+    w, h, color_type = read_png_header(ios_png)
+    if (w, h) != (1024, 1024):
+        fail(f"iOS AppIcon {ios_png.name} must be 1024x1024, got {w}x{h}")
+    if color_type != 2:
+        fail(f"iOS AppIcon {ios_png.name} must be opaque RGB (PNG color type 2, no alpha), got {color_type}")
+
+    # visionOS solidimagestack: every referenced .solidimagestacklayer must exist with
+    # valid layer Contents.json, Content.imageset/Contents.json, and a 1024x1024 PNG
+    # (Back opaque RGB; Middle/Front RGBA).
+    vis_stack_dir = APPLE_DIR / "Assets-visionos.xcassets" / "AppIcon.solidimagestack"
+    layers = parsed[vis_stack_dir / "Contents.json"].get("layers") or []
+    layer_names = [entry.get("filename") for entry in layers]
+    expected_layers = [
+        "Front.solidimagestacklayer",
+        "Middle.solidimagestacklayer",
+        "Back.solidimagestacklayer",
+    ]
+    if layer_names != expected_layers:
+        fail(f"visionOS AppIcon.solidimagestack layers must be {expected_layers}, got {layer_names}")
+    for layer_name in expected_layers:
+        layer_dir = vis_stack_dir / layer_name
+        layer_manifest = layer_dir / "Contents.json"
+        imageset_dir = layer_dir / "Content.imageset"
+        imageset_manifest = imageset_dir / "Contents.json"
+        for p in (layer_manifest, imageset_manifest):
+            if not p.is_file():
+                fail(f"missing visionOS icon manifest: {p.relative_to(REPO_ROOT)}")
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                fail(f"invalid JSON in {p.relative_to(REPO_ROOT)}: {exc}")
+            if p == imageset_manifest:
+                imgs = data.get("images") or []
+                if not imgs or not imgs[0].get("filename"):
+                    fail(f"{p.relative_to(REPO_ROOT)} must reference a PNG filename")
+                png_path = imageset_dir / imgs[0]["filename"]
+                if not png_path.is_file():
+                    fail(f"missing visionOS icon layer image: {png_path.relative_to(REPO_ROOT)}")
+                lw, lh, lct = read_png_header(png_path)
+                if (lw, lh) != (1024, 1024):
+                    fail(f"{png_path.relative_to(REPO_ROOT)} must be 1024x1024, got {lw}x{lh}")
+                if layer_name == "Back.solidimagestacklayer" and lct != 2:
+                    fail(f"visionOS Back icon layer must be opaque RGB (color type 2), got {lct}")
+                if layer_name != "Back.solidimagestacklayer" and lct != 6:
+                    fail(f"visionOS {layer_name} must be RGBA with transparency (color type 6), got {lct}")
+
+
+def check_apple_mobile_source_guards() -> None:
+    """Catch iOS/visionOS compile and touch-cancellation regressions statically."""
+    for path in sorted((REPO_ROOT / "src").rglob("*")):
+        if path.suffix not in (".c", ".cc", ".cpp", ".m", ".mm", ".h", ".hpp", ".inl") or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if ("TARGET_OS_IPHONE" in text or "TARGET_OS_VISION" in text) and "TargetConditionals.h" not in text:
+            fail(f"{path.relative_to(REPO_ROOT)} checks TARGET_OS_IPHONE/VISION without including <TargetConditionals.h>")
+
+    common_src = (REPO_ROOT / "src" / "framework" / "Common.cpp").read_text(encoding="utf-8", errors="replace")
+    if not re.search(
+        r"#if[^\n]*TARGET_OS_IPHONE[^\n]*\r?\n#include\s+<SDL3/SDL_system\.h>",
+        common_src,
+    ):
+        fail("src/framework/Common.cpp must include <SDL3/SDL_system.h> on iOS for SDL_IsTablet()")
+
+    misc_src = (REPO_ROOT / "src" / "sys" / "macos" / "macos_misc.mm").read_text(encoding="utf-8", errors="replace")
+    if "OPENQ4_APPLE_RESTORED_INFINITY" not in misc_src:
+        fail("src/sys/macos/macos_misc.mm must guard INFINITY across #import <UIKit/UIKit.h>")
+
+    touch_src = (APPLE_DIR / "shell" / "openq4_apple_touch.m").read_text(encoding="utf-8")
+    if "[self finishTouches:touches allowTap:NO];" not in touch_src:
+        fail("mobile/apple/shell/openq4_apple_touch.m touchesCancelled: must pass allowTap:NO")
+    if "[self finishTouches:touches allowTap:YES];" not in touch_src:
+        fail("mobile/apple/shell/openq4_apple_touch.m touchesEnded: must pass allowTap:YES")
 
 
 def main() -> int:
@@ -475,8 +567,9 @@ def main() -> int:
     check_shell_settings()
     check_visionos_sources()
     check_asset_catalogs()
+    check_apple_mobile_source_guards()
     print("apple_visionos_contract: ok (plists, project.yml, shell C bridges, URL commands, shell settings, "
-          "visionOS shell/compositor, asset catalogs)")
+          "visionOS shell/compositor, asset catalogs, source guards)")
     return 0
 
 

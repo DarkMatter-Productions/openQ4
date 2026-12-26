@@ -45,6 +45,7 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #include "../WindowSettings.h"
 #include "../DisplayModeRule.h"
 #include "../ControllerRoster.h"
+#include "../ControllerHaptics.h"
 #include "../KeyEventMetadata.h"
 #include "../MouseMotionRun.h"
 #include "../EventQueueContinuity.h"
@@ -57,7 +58,11 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #include "../../framework/FileSystem.h"
 #include "../../framework/licensee.h"
 #include "openq4_build_id_generated.h"
+#if defined(MACOS_X)
+#include "openq4_macos_bridge.h"
+#endif
 #include "../../framework/Session.h"
+#include "../../framework/SplitscreenSystem.h"
 #include "../../ui/RetainedUI.h"
 #include "../../ui/Rectangle.h"
 #include "../../renderer/tr_local.h"
@@ -183,6 +188,13 @@ static SDL_Gamepad *s_sdlGamepad = NULL;
 static SDL_Joystick *s_sdlJoystick = NULL;
 static SDL_JoystickID s_sdlGamepadId = 0;
 static SDL_JoystickID s_sdlJoystickId = 0;
+// openQ4 (PAD-10): optional co-pilot controller driving the same local player
+// alongside the primary controller. Prompts, Confirm/Back and glyph family stay
+// anchored to the primary so they never flicker between two pads.
+static SDL_Gamepad *s_sdlCopilotGamepad = NULL;
+static SDL_Joystick *s_sdlCopilotJoystick = NULL;
+static SDL_JoystickID s_sdlCopilotGamepadId = 0;
+static SDL_JoystickID s_sdlCopilotJoystickId = 0;
 // openQ4 (PAD-01): every connected controller is open, and the roster decides
 // which one is active. s_sdlGamepad or s_sdlJoystick above is that active
 // device, so the buttons, axes, prompts, rumble, gyro, touchpad and battery all
@@ -233,10 +245,15 @@ int Sys_SDL_GamepadGlyphFamily(int faceLabels[4]);
 static idCVar in_joystickDevice("in_joystickDevice", "", CVAR_SYSTEM | CVAR_ARCHIVE,
 	"the controller to use: empty = automatic, the last one used; otherwise a device identity from listControllers, "
 	"which keeps charge while that device is connected");
-// The Controller page's device row: Automatic, or keep the controller in use
-// now. It reads and writes in_joystickDevice, which holds the device.
-static idCVar in_joystickDevicePin("in_joystickDevicePin", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NOCHEAT,
-	"the menu's controller choice: 1 keeps the controller in use now as the one to use (it writes in_joystickDevice), 0 is automatic");
+// The Controller page's device row: Automatic, keep the controller in use now,
+// or Co-Pilot (two controllers driving one player, PAD-10). Syncs with
+// in_joystickDevice and in_joystickCopilot.
+static idCVar in_joystickDevicePin("in_joystickDevicePin", "0", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT,
+	"the menu's controller choice: 0 automatic, 1 keep this controller (writes in_joystickDevice), 2 co-pilot (writes in_joystickCopilot)", 0, 2);
+static idCVar in_joystickCopilot("in_joystickCopilot", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"co-pilot play (PAD-10): allow a second connected controller to drive the single local player alongside the primary controller");
+static idCVar in_joystickCopilotDevice("in_joystickCopilotDevice", "", CVAR_SYSTEM | CVAR_ARCHIVE,
+	"optional saved co-pilot controller identity from listControllers; empty = automatic (the next connected controller)");
 static idCVar in_joystickLowBatteryNotice("in_joystickLowBatteryNotice", "15", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
 	"controller battery percent at which a notice is shown (0 = never)", 0, 100);
 // What the active controller is, for the menus' and the HUD's notices and the
@@ -244,6 +261,9 @@ static idCVar in_joystickLowBatteryNotice("in_joystickLowBatteryNotice", "15", C
 static idCVar in_gamepadInstance("in_gamepadInstance", "0", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT | CVAR_INTEGER,
 	"instance number of the active controller; 0 while there is none");
 static idCVar in_gamepadName("in_gamepadName", "", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT, "name of the active controller");
+static idCVar in_gamepadCopilotInstance("in_gamepadCopilotInstance", "0", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT | CVAR_INTEGER,
+	"instance number of the active co-pilot controller (PAD-10); 0 while there is none");
+static idCVar in_gamepadCopilotName("in_gamepadCopilotName", "", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT, "name of the active co-pilot controller");
 static idCVar in_gamepadCount("in_gamepadCount", "0", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT | CVAR_INTEGER, "number of connected controllers");
 static idCVar in_gamepadPower("in_gamepadPower", "unknown", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT,
 	"power state of the active controller: unknown, battery, charging, charged or wired");
@@ -271,7 +291,11 @@ static idCVar in_joystickYawSpeed("in_joystickYawSpeed", "0", CVAR_SYSTEM | CVAR
 static idCVar in_joystickPitchSpeed("in_joystickPitchSpeed", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "controller look up and down speed at full stick, in degrees per second (0 = take it from in_joystickLookSensitivity)", 0.0f, 720.0f);
 static idCVar in_joystickTurnBoost("in_joystickTurnBoost", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "extra controller turn speed, in degrees per second, once the look stick is held near full sideways travel; 0 = off; never applied while zoomed", 0.0f, 720.0f);
 static idCVar in_joystickTurnBoostRamp("in_joystickTurnBoostRamp", "0.3", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "seconds the turn boost takes to reach in_joystickTurnBoost", 0.0f, 2.0f);
-static idCVar in_joystickResponse("in_joystickResponse", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "controller stick response preset, setting the look curve, the dead zones and the turn boost together: 1 classic, 2 precise, 3 dynamic; 0 = custom, shown after any of them is edited", 0, 3);
+static idCVar in_joystickResponse("in_joystickResponse", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "controller stick response mode: 1 classic, 2 precise, 3 dynamic, 4 flick stick (PAD-10); 0 = custom, shown after a rate preset is edited", 0, 4);
+static idCVar in_joystickFlickThreshold("in_joystickFlickThreshold", "0.75", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "flick stick radial deflection (0.2..0.98) that triggers an initial heading flick", 0.2f, 0.98f);
+static idCVar in_joystickFlickTime("in_joystickFlickTime", "0.10", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "seconds an initial flick stick turn eases over (0 = instant)", 0.0f, 0.5f);
+static idCVar in_joystickFlickSmooth("in_joystickFlickSmooth", "0.0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "optional low-pass smoothing time constant (seconds) for flick stick rim rotation (0 = direct)", 0.0f, 0.25f);
+static idCVar in_joystickFlickForwardDeadZone("in_joystickFlickForwardDeadZone", "0.0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "optional forward-cone half-angle (degrees) where flick stick starts sweeping without an initial snap", 0.0f, 45.0f);
 static idCVar in_joystickInvertLook("in_joystickInvertLook", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "invert controller look pitch");
 static idCVar in_joystickSouthpaw("in_joystickSouthpaw", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "swap controller movement and look sticks");
 static idCVar in_joystickUseDedicatedLookAxes("in_joystickUseDedicatedLookAxes", "-1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "raw joystick look axes mode (-1 = auto, 0 = off, 1 = on)", -1, 1);
@@ -281,7 +305,7 @@ static idCVar in_joystickLookAxisX("in_joystickLookAxisX", "-1", CVAR_SYSTEM | C
 static idCVar in_joystickLookAxisY("in_joystickLookAxisY", "-1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "raw joystick vertical look axis (-1 = auto)", -1, 31);
 static idCVar in_joystickUpAxis("in_joystickUpAxis", "-1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "raw joystick positive vertical/throttle axis (-1 = auto)", -1, 31);
 static idCVar in_joystickUpAxisNegative("in_joystickUpAxisNegative", "-1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "raw joystick negative vertical/throttle axis (-1 = auto)", -1, 31);
-static idCVar in_joystickRumble("in_joystickRumble", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "enable controller rumble/haptic feedback");
+static idCVar in_joystickRumble("in_joystickRumble", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "controller rumble/haptic feedback: 0 off, 1 standard rumble, 2 HD haptics on DualSense and Switch (falls back to standard on other pads)", 0, 2);
 static idCVar in_joystickRumbleScale("in_joystickRumbleScale", "1.0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "controller rumble strength scale", 0.0f, 2.0f);
 // openQ4 (PAD-08): haptics and lights beyond the two motors, each where the
 // controller has it. The haptic ones answer to in_joystickRumble as well.
@@ -426,6 +450,8 @@ static sdlJoystickAxisEvent_t s_polledJoystick[MAX_JOYSTICK_AXIS];
 static int s_polledJoystickCount = 0;
 
 static int s_joystickAxisState[MAX_JOYSTICK_AXIS] = { 0 };
+static bool s_primaryStickHeld = false;
+static bool s_copilotStickHeld = false;
 #if defined(OPENQ4_SIGMATOUCH)
 static int s_touchAxisState[MAX_JOYSTICK_AXIS] = { 0 };
 static int SDL3_ReadJoystickAxis(int axis) {
@@ -445,6 +471,9 @@ static int SDL3_ReadJoystickAxis(int axis) { return s_joystickAxisState[axis]; }
 static bool s_gamepadButtonsDown[SDL_GAMEPAD_BUTTON_COUNT] = { false };
 static bool s_gamepadLeftTriggerDown = false;
 static bool s_gamepadRightTriggerDown = false;
+static bool s_copilotGamepadButtonsDown[SDL_GAMEPAD_BUTTON_COUNT] = { false };
+static bool s_copilotGamepadLeftTriggerDown = false;
+static bool s_copilotGamepadRightTriggerDown = false;
 static bool s_joystickRumbleActive = false;
 // PAD-08: what the trigger motors last got, what the game last said about the
 // player, and what the active controller's light and triggers last showed.
@@ -458,7 +487,20 @@ static int s_feedbackTeam = -1;
 static int s_feedbackStateTime = 0;
 static int s_feedbackSentFeel = -1;
 static int s_feedbackSentColor = -1;
+static int s_copilotFeedbackSentFeel = -1;
+static int s_copilotFeedbackSentColor = -1;
 static int s_feedbackColorTime = 0;
+// PAD-10: HD haptics synthesis state (DualSense USB audio VCM / HID VCM, Switch LRA).
+static openq4::HapticMixer s_hdHapticMixer;
+static openq4::HapticStereoFrame s_hdHapticLastFrame;
+static int s_hdHapticLastFrameTime = 0;
+static int s_hdHapticLastSendTime = 0;
+static bool s_hdHapticActive = false;
+static SDL_AudioStream *s_dualsenseHapticStream = NULL;
+static SDL_AudioDeviceID s_dualsenseHapticAudioId = 0;
+static bool s_sdlAudioHapticsSubsysInit = false;
+static bool s_dualsenseAudioProbeAttempted = false;
+static openq4::DualSenseAudioPhase s_dualsenseAudioPhase;
 static Uint16 s_joystickRumbleLow = 0;
 static Uint16 s_joystickRumbleHigh = 0;
 static int s_joystickRumbleUntilTime = 0;
@@ -468,7 +510,136 @@ static int s_lowBatteryRumblePercent = -1;
 static const int SDL3_RUMBLE_DEBOUNCE_MSEC = 40;
 static const int SDL3_MAX_JOYSTICK_BUTTONS = 48;
 static bool s_joystickButtonsDown[SDL3_MAX_JOYSTICK_BUTTONS] = { false };
+
+// openQ4 (MP-25): per-seat controller input, gyro, and feedback state for splitscreen
+// seats 1..3 (Seat 0 continues to use the legacy PAD-01/PAD-08 path directly so
+// single-player and 1-player multiplayer remain bit-for-bit identical).
+struct sdlSeatUIKeyEvent_t {
+	int		seat = 0;
+	int		key = 0;
+	bool	down = false;
+};
+static const int SDL3_SEAT_UI_QUEUE_SIZE = 256;
+static const int SDL3_SEAT_UI_QUEUE_MASK = SDL3_SEAT_UI_QUEUE_SIZE - 1;
+static sdlSeatUIKeyEvent_t s_seatUIKeyQueue[SDL3_SEAT_UI_QUEUE_SIZE];
+static int s_seatUIKeyHead = 0;
+static int s_seatUIKeyTail = 0;
+
+struct sdlSeatInputState_t {
+	sdlKeyboardEvent_t		keyQueue[SDL3_INPUT_QUEUE_SIZE];
+	int						keyHead = 0;
+	int						keyTail = 0;
+	sdlKeyboardEvent_t		polledKey[SDL3_INPUT_QUEUE_SIZE];
+	int						polledKeyCount = 0;
+	sdlJoystickAxisEvent_t	polledJoy[MAX_JOYSTICK_AXIS];
+	int						polledJoyCount = 0;
+	int						axisState[MAX_JOYSTICK_AXIS] = {};
+	bool					gamepadButtonsDown[SDL_GAMEPAD_BUTTON_COUNT] = {};
+	bool					leftTriggerDown = false;
+	bool					rightTriggerDown = false;
+	Uint64					gyroLastTimestamp = 0;
+	openq4::GyroFilterState	gyroFilter;
+	openq4::GyroGravity		gyroGravity;
+	openq4::GyroVector		gyroAccel;
+	bool					gyroHaveAccel = false;
+	float					gyroLookYaw = 0.0f;
+	float					gyroLookPitch = 0.0f;
+	int						feedbackFeel = 0;
+	int						feedbackHealth = -1;
+	int						feedbackTeam = -1;
+	int						feedbackStateTime = 0;
+	int						feedbackSentColor = -1;
+	int						feedbackColorTime = 0;
+};
+static sdlSeatInputState_t s_seatInput[openq4::MAX_SPLITSCREEN_SEATS];
+
+static bool SDL3_SplitscreenSeatRoutingActive(void) {
+	return splitscreen != NULL && (splitscreen->IsActive() || splitscreen->IsLobbyOpen() || splitscreen->DesiredSeatCount() > 1);
+}
+
+static void SDL3_QueueSeatUIKeyEvent(int seat, int key, bool down) {
+	if (seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || key <= 0) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	const int next = (s_seatUIKeyHead + 1) & SDL3_SEAT_UI_QUEUE_MASK;
+	if (next != s_seatUIKeyTail) {
+		s_seatUIKeyQueue[s_seatUIKeyHead] = { seat, key, down };
+		s_seatUIKeyHead = next;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+static void SDL3_QueueSeatKeyInput(int seat, int key, bool down, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || key <= 0 || key >= K_LAST_KEY) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	const int next = (st.keyHead + 1) & SDL3_INPUT_QUEUE_MASK;
+	if (next != st.keyTail) {
+		st.keyQueue[st.keyHead] = { key, down, eventTime };
+		st.keyHead = next;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	SDL3_QueueSeatUIKeyEvent(seat, key, down);
+}
+
+static void SDL3_ClearSeatInputState(int seat, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+		if (st.gamepadButtonsDown[b]) {
+			st.gamepadButtonsDown[b] = false;
+			// Map directly to K_JOY* release
+			SDL3_QueueSeatKeyInput(seat, K_JOY1 + b, false, eventTime);
+		}
+	}
+	if (st.leftTriggerDown) {
+		st.leftTriggerDown = false;
+		SDL3_QueueSeatKeyInput(seat, K_JOY16, false, eventTime);
+	}
+	if (st.rightTriggerDown) {
+		st.rightTriggerDown = false;
+		SDL3_QueueSeatKeyInput(seat, K_JOY15, false, eventTime);
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	memset(st.axisState, 0, sizeof(st.axisState));
+	st.gyroLookYaw = 0.0f;
+	st.gyroLookPitch = 0.0f;
+	st.gyroLastTimestamp = 0;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+static sdlController_t *SDL3_FindControllerForSeat(int seat) {
+	if (seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || splitscreen == NULL) {
+		return NULL;
+	}
+	const std::uint32_t devId = splitscreen->Table().Seat(seat).deviceId;
+	if (devId == 0) {
+		return NULL;
+	}
+	for (int i = 0; i < s_controllerCount; ++i) {
+		if (static_cast<std::uint32_t>(s_controllers[i].id) == devId) {
+			return &s_controllers[i];
+		}
+	}
+	return NULL;
+}
 static Uint8 s_joystickHatState = SDL_HAT_CENTERED;
+static bool s_copilotJoystickButtonsDown[SDL3_MAX_JOYSTICK_BUTTONS] = { false };
+static Uint8 s_copilotJoystickHatState = SDL_HAT_CENTERED;
+static bool s_copilotGyroEnabled = false;
+static bool s_copilotAccelEnabled = false;
+static Uint64 s_copilotGyroLastTimestamp = 0;
+static openq4::GyroCalibration s_copilotGyroCalibration;
+static openq4::GyroFilterState s_copilotGyroFilter;
+static openq4::GyroGravity s_copilotGyroGravity;
+static openq4::GyroVector s_copilotGyroAccel;
+static bool s_copilotGyroHaveAccel = false;
+static char s_copilotGyroIdentity[openq4::CONTROLLER_IDENTITY_CHARS] = { 0 };
 static bool s_gamepadGyroEnabled = false;
 static Uint64 s_gamepadGyroLastTimestamp = 0;
 static float s_gamepadGyroRemainderX = 0.0f;	// the gyro menu pointer's sub-pixel remainders
@@ -2227,7 +2398,9 @@ static openq4::StickShape SDL3_LookStickShape(void) {
 	openq4::StickShape shape;
 	shape.innerDeadZone = SDL3_StickDeadZone(in_joystickLookDeadZone);
 	shape.outerDeadZone = in_joystickLookOuterDeadZone.GetFloat();
-	shape.curve = in_joystickLookCurve.GetFloat();
+	// PAD-10: Flick Stick needs an un-curved linear radial map so stick angle
+	// and engagement radius match physical deflection while honoring dead zones.
+	shape.curve = (in_joystickResponse.GetInteger() == openq4::STICK_RESPONSE_FLICK) ? 1.0f : in_joystickLookCurve.GetFloat();
 	return shape;
 }
 
@@ -2288,26 +2461,34 @@ static bool SDL3_ShouldUseDedicatedJoystickLookAxes(int numAxes) {
 		SDL3_ResolveJoystickAxis(in_joystickLookAxisY, 3, numAxes));
 }
 
-static Sint16 SDL3_GetJoystickAxisOrZero(int axis) {
-	return axis >= 0 ? SDL_GetJoystickAxis(s_sdlJoystick, axis) : 0;
+static Sint16 SDL3_GetJoystickAxisOrZeroFor(SDL_Joystick *joystick, int axis) {
+	return (joystick != NULL && axis >= 0) ? SDL_GetJoystickAxis(joystick, axis) : 0;
 }
 
-static void SDL3_NormalizeJoystickAxisPair(int axisX, int axisY, const openq4::StickShape &shape, int &outX, int &outY) {
+static Sint16 SDL3_GetJoystickAxisOrZero(int axis) {
+	return SDL3_GetJoystickAxisOrZeroFor(s_sdlJoystick, axis);
+}
+
+static void SDL3_NormalizeJoystickAxisPairFor(SDL_Joystick *joystick, int axisX, int axisY, const openq4::StickShape &shape, int &outX, int &outY) {
 	outX = 0;
 	outY = 0;
 
 	if (axisX >= 0 && axisY >= 0) {
 		SDL3_NormalizeStickAxes(
-			SDL3_GetJoystickAxisOrZero(axisX),
-			SDL3_GetJoystickAxisOrZero(axisY),
+			SDL3_GetJoystickAxisOrZeroFor(joystick, axisX),
+			SDL3_GetJoystickAxisOrZeroFor(joystick, axisY),
 			shape,
 			outX,
 			outY);
 	} else if (axisX >= 0) {
-		outX = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZero(axisX), shape);
+		outX = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(joystick, axisX), shape);
 	} else if (axisY >= 0) {
-		outY = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZero(axisY), shape);
+		outY = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(joystick, axisY), shape);
 	}
+}
+
+static void SDL3_NormalizeJoystickAxisPair(int axisX, int axisY, const openq4::StickShape &shape, int &outX, int &outY) {
+	SDL3_NormalizeJoystickAxisPairFor(s_sdlJoystick, axisX, axisY, shape, outX, outY);
 }
 
 static const int s_joyKeys[32] = {
@@ -2382,18 +2563,245 @@ static void SDL3_ResetRumbleState(void) {
 	s_joystickRumbleLastUpdateTime = 0;
 }
 
+static bool SDL3_IsVirtualControllerId(SDL_JoystickID id);
+
+static bool SDL3_GamepadHasCap(SDL_Gamepad *pad, const char *capability) {
+	return pad != NULL && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), capability, false);
+}
+
+static bool SDL3_ActiveGamepadHas(const char *capability) {
+	return SDL3_GamepadHasCap(s_sdlGamepad, capability);
+}
+
+static bool SDL3_GamepadIsDualSense(SDL_Gamepad *pad) {
+	return pad != NULL && SDL_GetRealGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5;
+}
+
+static bool SDL3_GamepadIsSwitchHD(SDL_Gamepad *pad) {
+	if (pad == NULL) {
+		return false;
+	}
+	const SDL_GamepadType realType = SDL_GetRealGamepadType(pad);
+	return realType == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
+		realType == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
+		realType == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
+		realType == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
+}
+
+static bool SDL3_GamepadSupportsHDHaptics(SDL_Gamepad *pad) {
+	return SDL3_GamepadIsDualSense(pad) || SDL3_GamepadIsSwitchHD(pad);
+}
+
+static bool SDL3_HDHapticsEnabled(void) {
+	return in_joystick.GetBool() && in_joystickRumble.GetInteger() == 2;
+}
+
+static void SDL3_CloseDualSenseAudioHaptics(bool quitSubsystem) {
+	if (s_dualsenseHapticStream != NULL) {
+		SDL_ClearAudioStream(s_dualsenseHapticStream);
+		SDL_DestroyAudioStream(s_dualsenseHapticStream);
+		s_dualsenseHapticStream = NULL;
+	}
+	s_dualsenseHapticAudioId = 0;
+	s_dualsenseAudioPhase.Reset();
+	s_dualsenseAudioProbeAttempted = false;
+	if (quitSubsystem && s_sdlAudioHapticsSubsysInit) {
+		SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		s_sdlAudioHapticsSubsysInit = false;
+	}
+}
+
+static bool SDL3_AnyRealDualSenseActive(void) {
+	if (SDL3_GamepadIsDualSense(s_sdlGamepad) && !SDL3_IsVirtualControllerId(s_sdlGamepadId)) {
+		return true;
+	}
+	if (SDL3_GamepadIsDualSense(s_sdlCopilotGamepad) && !SDL3_IsVirtualControllerId(s_sdlCopilotGamepadId)) {
+		return true;
+	}
+	return false;
+}
+
+// Lazily opens the DualSense USB 4-channel 48 kHz audio haptics endpoint
+// (ch 0..1 silent headphones, ch 2..3 Left/Right VCM actuators). Strictly
+// guarded by device name + 4-channel check so audio haptics can never route
+// to stereo speakers or headphones, and never runs for virtual controllers.
+static bool SDL3_EnsureDualSenseAudioHaptics(void) {
+	if (s_dualsenseHapticStream != NULL) {
+		return true;
+	}
+	if (!SDL3_HDHapticsEnabled() || !SDL3_AnyRealDualSenseActive() || s_dualsenseAudioProbeAttempted) {
+		return false;
+	}
+	s_dualsenseAudioProbeAttempted = true;
+
+	if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
+		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+			return false;
+		}
+		s_sdlAudioHapticsSubsysInit = true;
+	}
+
+	int count = 0;
+	SDL_AudioDeviceID *devices = SDL_GetAudioPlaybackDevices(&count);
+	if (devices == NULL) {
+		return false;
+	}
+	SDL_AudioDeviceID match = 0;
+	for (int i = 0; i < count; ++i) {
+		const char *name = SDL_GetAudioDeviceName(devices[i]);
+		SDL_AudioSpec nativeSpec;
+		memset(&nativeSpec, 0, sizeof(nativeSpec));
+		if (SDL_GetAudioDeviceFormat(devices[i], &nativeSpec, NULL) &&
+			openq4::IsDualSenseHapticAudioDevice(name, nativeSpec.channels)) {
+			match = devices[i];
+			break;
+		}
+	}
+	SDL_free(devices);
+	if (match == 0) {
+		return false;
+	}
+
+	SDL_AudioSpec want;
+	want.format = SDL_AUDIO_F32;
+	want.channels = 4;
+	want.freq = 48000;
+	s_dualsenseHapticStream = SDL_OpenAudioDeviceStream(match, &want, NULL, NULL);
+	if (s_dualsenseHapticStream == NULL) {
+		return false;
+	}
+	s_dualsenseHapticAudioId = match;
+	s_dualsenseAudioPhase.Reset();
+	(void)SDL_ResumeAudioStreamDevice(s_dualsenseHapticStream);
+	common->Printf("controller: DualSense USB 4-channel VCM audio haptics active (%s)\n",
+		SDL_GetAudioDeviceName(match) != NULL ? SDL_GetAudioDeviceName(match) : "DualSense");
+	return true;
+}
+
+static void SDL3_SendHDHapticsToPad(SDL_Gamepad *pad, SDL_JoystickID padId, const openq4::HapticStereoFrame &frame, bool forceSilence) {
+	if (pad == NULL || !SDL_GamepadConnected(pad)) {
+		return;
+	}
+	const openq4::HapticStereoFrame zero;
+	const openq4::HapticStereoFrame &effective = forceSilence ? zero : frame;
+	if (SDL3_GamepadIsSwitchHD(pad)) {
+		const openq4::SwitchHDRumblePacket packet = openq4::EncodeSwitchHDRumblePacket(effective);
+		(void)SDL_SendGamepadEffect(pad, packet.bytes, static_cast<int>(sizeof(packet.bytes)));
+	} else if (SDL3_GamepadIsDualSense(pad)) {
+		const bool useAudio = !SDL3_IsVirtualControllerId(padId) && s_dualsenseHapticStream != NULL;
+		if (!useAudio) {
+			const openq4::DualSenseHIDReport report = openq4::BuildDualSenseHIDReport(effective, false);
+			(void)SDL_SendGamepadEffect(pad, report.bytes, static_cast<int>(sizeof(report.bytes)));
+		} else if (forceSilence) {
+			const openq4::DualSenseHIDReport report = openq4::BuildDualSenseHIDReport(zero, true);
+			(void)SDL_SendGamepadEffect(pad, report.bytes, static_cast<int>(sizeof(report.bytes)));
+		}
+	}
+}
+
+static void SDL3_StopHDHaptics(void) {
+	s_hdHapticMixer.Clear();
+	s_hdHapticLastFrame = openq4::HapticStereoFrame();
+	if (s_dualsenseHapticStream != NULL) {
+		SDL_ClearAudioStream(s_dualsenseHapticStream);
+		s_dualsenseAudioPhase.Reset();
+	}
+	if (s_hdHapticActive) {
+		const openq4::HapticStereoFrame zero;
+		SDL3_SendHDHapticsToPad(s_sdlGamepad, s_sdlGamepadId, zero, true);
+		SDL3_SendHDHapticsToPad(s_sdlCopilotGamepad, s_sdlCopilotGamepadId, zero, true);
+		s_hdHapticActive = false;
+	}
+	s_hdHapticLastSendTime = 0;
+}
+
+static void SDL3_UpdateHDHaptics(void) {
+	const int now = Sys_Milliseconds();
+	if (s_rumbleTestStart != 0) {
+		s_hdHapticLastFrameTime = now;
+		return;
+	}
+	const bool anyHDPad = SDL3_GamepadSupportsHDHaptics(s_sdlGamepad) || SDL3_GamepadSupportsHDHaptics(s_sdlCopilotGamepad);
+	const bool activeAllowed = SDL3_HDHapticsEnabled() && anyHDPad && !SDL3_ShouldRouteMenuMouse() && !s_sdlAppInBackground;
+	if (!activeAllowed) {
+		if (s_hdHapticActive) {
+			SDL3_StopHDHaptics();
+		}
+		if (!SDL3_HDHapticsEnabled() || !SDL3_AnyRealDualSenseActive()) {
+			SDL3_CloseDualSenseAudioHaptics(false);
+		}
+		s_hdHapticLastFrameTime = now;
+		return;
+	}
+
+	if (SDL3_AnyRealDualSenseActive()) {
+		(void)SDL3_EnsureDualSenseAudioHaptics();
+	} else {
+		SDL3_CloseDualSenseAudioHaptics(false);
+	}
+
+	const float dtSec = s_hdHapticLastFrameTime > 0 ?
+		SDL3_ClampRange(static_cast<float>(now - s_hdHapticLastFrameTime) * 0.001f, 0.0f, 0.05f) : (1.0f / 60.0f);
+	s_hdHapticLastFrameTime = now;
+
+	const float scale = SDL3_GetEffectiveRumbleScale();
+	const openq4::HapticStereoFrame frame = s_hdHapticMixer.Sample(dtSec, scale);
+	s_hdHapticLastFrame = frame;
+	const bool silent = frame.IsSilent();
+
+	if (silent) {
+		if (s_hdHapticActive) {
+			SDL3_StopHDHaptics();
+		}
+		return;
+	}
+
+	// Keep USB 4-channel VCM audio topped up (~20 ms chunks, max ~35 ms queued).
+	if (s_dualsenseHapticStream != NULL) {
+		const int queuedBytes = SDL_GetAudioStreamQueued(s_dualsenseHapticStream);
+		const int maxQueuedBytes = 1680 * 4 * static_cast<int>(sizeof(float)); // ~35 ms at 48 kHz
+		if (queuedBytes < maxQueuedBytes) {
+			float samples[960 * 4]; // 20 ms at 48 kHz
+			openq4::SynthesizeDualSenseAudioHaptics(s_dualsenseAudioPhase, frame, samples, 960, 48000.0f);
+			(void)SDL_PutAudioStreamData(s_dualsenseHapticStream, samples, static_cast<int>(sizeof(samples)));
+		}
+	}
+
+	// Throttle HID HD packets to ~25 ms to respect Switch & DualSense report rates.
+	if (!s_hdHapticActive || now - s_hdHapticLastSendTime >= 25) {
+		SDL3_SendHDHapticsToPad(s_sdlGamepad, s_sdlGamepadId, frame, false);
+		SDL3_SendHDHapticsToPad(s_sdlCopilotGamepad, s_sdlCopilotGamepadId, frame, false);
+		s_hdHapticActive = true;
+		s_hdHapticLastSendTime = now;
+	}
+}
+
 static bool SDL3_HasRumbleTarget(void) {
-	return s_sdlGamepad != NULL || s_sdlJoystick != NULL;
+	return s_sdlGamepad != NULL || s_sdlJoystick != NULL || s_sdlCopilotGamepad != NULL || s_sdlCopilotJoystick != NULL;
 }
 
 static bool SDL3_SendControllerRumble(Uint16 low, Uint16 high, Uint32 durationMsec) {
+	bool sent = false;
+	const bool hdMode = SDL3_HDHapticsEnabled();
 	if (s_sdlGamepad) {
-		return SDL_RumbleGamepad(s_sdlGamepad, low, high, durationMsec);
+		if (!hdMode || !SDL3_GamepadSupportsHDHaptics(s_sdlGamepad)) {
+			sent = SDL_RumbleGamepad(s_sdlGamepad, low, high, durationMsec) || sent;
+		} else {
+			sent = true;
+		}
+	} else if (s_sdlJoystick) {
+		sent = SDL_RumbleJoystick(s_sdlJoystick, low, high, durationMsec) || sent;
 	}
-	if (s_sdlJoystick) {
-		return SDL_RumbleJoystick(s_sdlJoystick, low, high, durationMsec);
+	if (s_sdlCopilotGamepad) {
+		if (!hdMode || !SDL3_GamepadSupportsHDHaptics(s_sdlCopilotGamepad)) {
+			sent = SDL_RumbleGamepad(s_sdlCopilotGamepad, low, high, durationMsec) || sent;
+		} else {
+			sent = true;
+		}
+	} else if (s_sdlCopilotJoystick) {
+		sent = SDL_RumbleJoystick(s_sdlCopilotJoystick, low, high, durationMsec) || sent;
 	}
-	return false;
+	return sent;
 }
 
 static void SDL3_ResetExpiredRumbleState(int now) {
@@ -2403,20 +2811,27 @@ static void SDL3_ResetExpiredRumbleState(int now) {
 }
 
 static void SDL3_StopControllerRumble(void) {
-	if (SDL3_HasRumbleTarget()) {
-		(void)SDL3_SendControllerRumble(0, 0, 0);
+	if (s_sdlGamepad) {
+		(void)SDL_RumbleGamepad(s_sdlGamepad, 0, 0, 0);
+	} else if (s_sdlJoystick) {
+		(void)SDL_RumbleJoystick(s_sdlJoystick, 0, 0, 0);
+	}
+	if (s_sdlCopilotGamepad) {
+		(void)SDL_RumbleGamepad(s_sdlCopilotGamepad, 0, 0, 0);
+	} else if (s_sdlCopilotJoystick) {
+		(void)SDL_RumbleJoystick(s_sdlCopilotJoystick, 0, 0, 0);
 	}
 	if (s_sdlGamepad && (s_triggerRumbleLeft != 0 || s_triggerRumbleRight != 0)) {
 		(void)SDL_RumbleGamepadTriggers(s_sdlGamepad, 0, 0, 0);
 	}
+	if (s_sdlCopilotGamepad && (s_triggerRumbleLeft != 0 || s_triggerRumbleRight != 0)) {
+		(void)SDL_RumbleGamepadTriggers(s_sdlCopilotGamepad, 0, 0, 0);
+	}
 	s_triggerRumbleLeft = 0;
 	s_triggerRumbleRight = 0;
 	s_triggerRumbleUntilTime = 0;
+	SDL3_StopHDHaptics();
 	SDL3_ResetRumbleState();
-}
-
-static bool SDL3_ActiveGamepadHas(const char *capability) {
-	return s_sdlGamepad != NULL && SDL_GetBooleanProperty(SDL_GetGamepadProperties(s_sdlGamepad), capability, false);
 }
 
 /*
@@ -2432,8 +2847,8 @@ Effect 0x05 clears, 0x01 is resistance from a start position at a force, and
 triggers get the weapon's feel; the one not firing is zoom, lighter.
 ===============
 */
-static void SDL3_SendTriggerFeel(int feel) {
-	if (!s_sdlGamepad || SDL_GetRealGamepadType(s_sdlGamepad) != SDL_GAMEPAD_TYPE_PS5) {
+static void SDL3_SendTriggerFeelForPad(SDL_Gamepad *pad, int feel) {
+	if (!pad || SDL_GetRealGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) {
 		return;
 	}
 	static const Uint8 effects[4][11] = {
@@ -2451,7 +2866,11 @@ static void SDL3_SendTriggerFeel(int feel) {
 	state[0] = 0x04 | 0x08;
 	memcpy(state + 10, leftFires ? clear : effects[index], 11);
 	memcpy(state + 21, leftFires ? effects[index] : clear, 11);
-	(void)SDL_SendGamepadEffect(s_sdlGamepad, state, sizeof(state));
+	(void)SDL_SendGamepadEffect(pad, state, sizeof(state));
+}
+
+static void SDL3_SendTriggerFeel(int feel) {
+	SDL3_SendTriggerFeelForPad(s_sdlGamepad, feel);
 }
 
 // Before the active controller stops being it, and when play stops: the
@@ -2462,6 +2881,14 @@ static void SDL3_ClearControllerFeedback(void) {
 	}
 	s_feedbackSentFeel = -1;
 	s_feedbackSentColor = -1;
+}
+
+static void SDL3_ClearCopilotFeedback(void) {
+	if (s_sdlCopilotGamepad && s_copilotFeedbackSentFeel > 0 && SDL_GamepadConnected(s_sdlCopilotGamepad)) {
+		SDL3_SendTriggerFeelForPad(s_sdlCopilotGamepad, CONTROLLER_FEEL_NONE);
+	}
+	s_copilotFeedbackSentFeel = -1;
+	s_copilotFeedbackSentColor = -1;
 }
 
 /*
@@ -2476,42 +2903,60 @@ nothing in a menu, the console or once the game stops saying.
 ===============
 */
 static void SDL3_UpdateControllerFeedback(void) {
-	if (!s_sdlGamepad) {
+	if (!s_sdlGamepad && !s_sdlCopilotGamepad) {
 		return;
 	}
 	const int now = Sys_Milliseconds();
 	const bool playing = now - s_feedbackStateTime < 500 && !SDL3_ShouldRouteMenuMouse();
 
-	if (in_joystickLight.GetBool() && SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN)) {
-		int red = 255, green = 96, blue = 0;
-		if (playing && s_feedbackTeam == 0) {
-			red = 40; green = 255; blue = 40;		// Marine
-		} else if (playing && s_feedbackTeam == 1) {
-			red = 255; green = 60; blue = 0;		// Strogg
-		} else if (playing && s_feedbackHealth >= 0) {
-			const float health = idMath::ClampFloat(0.0f, 1.0f, s_feedbackHealth / 100.0f);
-			red = health >= 0.5f ? static_cast<int>(255.0f * (1.0f - health) * 2.0f) : 255;
-			green = health >= 0.5f ? 255 : static_cast<int>(255.0f * health * 2.0f);
-			// coarse steps: a light that changes with every point of health floods the controller
-			red = (red / 32) * 32;
-			green = (green / 32) * 32;
-			blue = 0;
-		}
-		const int color = (red << 16) | (green << 8) | blue;
-		if (color != s_feedbackSentColor && now - s_feedbackColorTime >= 150) {
+	int red = 255, green = 96, blue = 0;
+	if (playing && s_feedbackTeam == 0) {
+		red = 40; green = 255; blue = 40;		// Marine
+	} else if (playing && s_feedbackTeam == 1) {
+		red = 255; green = 60; blue = 0;		// Strogg
+	} else if (playing && s_feedbackHealth >= 0) {
+		const float health = idMath::ClampFloat(0.0f, 1.0f, s_feedbackHealth / 100.0f);
+		red = health >= 0.5f ? static_cast<int>(255.0f * (1.0f - health) * 2.0f) : 255;
+		green = health >= 0.5f ? 255 : static_cast<int>(255.0f * health * 2.0f);
+		// coarse steps: a light that changes with every point of health floods the controller
+		red = (red / 32) * 32;
+		green = (green / 32) * 32;
+		blue = 0;
+	}
+	const int color = (red << 16) | (green << 8) | blue;
+	const bool allowColorStep = now - s_feedbackColorTime >= 150;
+	bool sentAnyColor = false;
+	if (in_joystickLight.GetBool()) {
+		if (s_sdlGamepad && SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN) &&
+			color != s_feedbackSentColor && allowColorStep) {
 			(void)SDL_SetGamepadLED(s_sdlGamepad, static_cast<Uint8>(red), static_cast<Uint8>(green), static_cast<Uint8>(blue));
 			s_feedbackSentColor = color;
+			sentAnyColor = true;
+		}
+		if (s_sdlCopilotGamepad && SDL3_GamepadHasCap(s_sdlCopilotGamepad, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN) &&
+			color != s_copilotFeedbackSentColor && allowColorStep) {
+			(void)SDL_SetGamepadLED(s_sdlCopilotGamepad, static_cast<Uint8>(red), static_cast<Uint8>(green), static_cast<Uint8>(blue));
+			s_copilotFeedbackSentColor = color;
+			sentAnyColor = true;
+		}
+		if (sentAnyColor) {
 			s_feedbackColorTime = now;
 		}
 	}
 
 	const int feel = (playing && in_joystick.GetBool() && in_joystickRumble.GetBool() && in_joystickAdaptiveTriggers.GetBool()) ?
 		s_feedbackFeel : CONTROLLER_FEEL_NONE;
-	if (feel != s_feedbackSentFeel) {
+	if (s_sdlGamepad && feel != s_feedbackSentFeel) {
 		if (feel != CONTROLLER_FEEL_NONE || s_feedbackSentFeel > 0) {
 			SDL3_SendTriggerFeel(feel);
 		}
 		s_feedbackSentFeel = feel;
+	}
+	if (s_sdlCopilotGamepad && feel != s_copilotFeedbackSentFeel) {
+		if (feel != CONTROLLER_FEEL_NONE || s_copilotFeedbackSentFeel > 0) {
+			SDL3_SendTriggerFeelForPad(s_sdlCopilotGamepad, feel);
+		}
+		s_copilotFeedbackSentFeel = feel;
 	}
 }
 
@@ -2592,6 +3037,8 @@ static void SDL3_NoteControllerAxesSampled(SDL_JoystickID device) {
 
 static void SDL3_ClearJoystickAxisStateUnlocked(void) {
 	memset(s_joystickAxisState, 0, sizeof(s_joystickAxisState));
+	s_primaryStickHeld = false;
+	s_copilotStickHeld = false;
 	// cleared axes are no longer the device's: the next axis event samples it again
 	s_controllerAxesDevice = 0;
 }
@@ -2632,6 +3079,49 @@ static void SDL3_PostControllerKeyEvent(int key, bool down, int eventTime) {
 	SDL3_QueueKeyboardInput(key, down, eventTime);
 }
 
+// Co-pilot logical-OR key helper (PAD-10): whether the primary (checkCopilot == false)
+// or co-pilot (checkCopilot == true) controller currently holds `key`. A key releases
+// only when neither controller holds it, and never double-presses when both hold it.
+static bool SDL3_ControllerKeyHeldBySlot(int key, bool checkCopilot) {
+	if (key == 0) {
+		return false;
+	}
+	const bool hasPad = checkCopilot ? (s_sdlCopilotGamepad != NULL) : (s_sdlGamepad != NULL);
+	const bool hasJoy = checkCopilot ? (s_sdlCopilotJoystick != NULL) : (s_sdlJoystick != NULL);
+	if (hasPad) {
+		const bool *buttons = checkCopilot ? s_copilotGamepadButtonsDown : s_gamepadButtonsDown;
+		const bool leftTrig = checkCopilot ? s_copilotGamepadLeftTriggerDown : s_gamepadLeftTriggerDown;
+		const bool rightTrig = checkCopilot ? s_copilotGamepadRightTriggerDown : s_gamepadRightTriggerDown;
+		if (key == K_JOY16 && leftTrig) {
+			return true;
+		}
+		if (key == K_JOY15 && rightTrig) {
+			return true;
+		}
+		for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i) {
+			if (buttons[i] && SDL3_MapGamepadButton(static_cast<Uint8>(i)) == key) {
+				return true;
+			}
+		}
+	}
+	if (hasJoy) {
+		const bool *buttons = checkCopilot ? s_copilotJoystickButtonsDown : s_joystickButtonsDown;
+		const Uint8 hat = checkCopilot ? s_copilotJoystickHatState : s_joystickHatState;
+		if ((key == K_JOY9 && (hat & SDL_HAT_UP) != 0) ||
+			(key == K_JOY10 && (hat & SDL_HAT_DOWN) != 0) ||
+			(key == K_JOY11 && (hat & SDL_HAT_RIGHT) != 0) ||
+			(key == K_JOY12 && (hat & SDL_HAT_LEFT) != 0)) {
+			return true;
+		}
+		for (int i = 0; i < SDL3_MAX_JOYSTICK_BUTTONS; ++i) {
+			if (buttons[i] && SDL3_JoyKeyFromOrdinal(i) == key) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static bool SDL3_TriggerButtonIsDown(int triggerValue, bool wasDown, int pressThreshold) {
 	if (pressThreshold <= 0) {
 		return triggerValue > 0;
@@ -2649,11 +3139,120 @@ static void SDL3_UpdateTriggerButtons(int leftTrigger, int rightTrigger, int eve
 
 	if (leftDown != s_gamepadLeftTriggerDown) {
 		s_gamepadLeftTriggerDown = leftDown;
-		SDL3_PostControllerKeyEvent(K_JOY16, leftDown, eventTime);
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY16, true)) {
+			SDL3_PostControllerKeyEvent(K_JOY16, leftDown, eventTime);
+		}
 	}
 	if (rightDown != s_gamepadRightTriggerDown) {
 		s_gamepadRightTriggerDown = rightDown;
-		SDL3_PostControllerKeyEvent(K_JOY15, rightDown, eventTime);
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY15, true)) {
+			SDL3_PostControllerKeyEvent(K_JOY15, rightDown, eventTime);
+		}
+	}
+}
+
+static void SDL3_UpdateCopilotTriggerButtons(int leftTrigger, int rightTrigger, int eventTime) {
+	const float threshold = SDL3_ClampUnit(in_joystickTriggerThreshold.GetFloat());
+	const int pressThreshold = static_cast<int>(roundf(threshold * 127.0f));
+	const bool leftDown = SDL3_TriggerButtonIsDown(leftTrigger, s_copilotGamepadLeftTriggerDown, pressThreshold);
+	const bool rightDown = SDL3_TriggerButtonIsDown(rightTrigger, s_copilotGamepadRightTriggerDown, pressThreshold);
+
+	if (leftDown != s_copilotGamepadLeftTriggerDown) {
+		s_copilotGamepadLeftTriggerDown = leftDown;
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY16, false)) {
+			SDL3_PostControllerKeyEvent(K_JOY16, leftDown, eventTime);
+		}
+	}
+	if (rightDown != s_copilotGamepadRightTriggerDown) {
+		s_copilotGamepadRightTriggerDown = rightDown;
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY15, false)) {
+			SDL3_PostControllerKeyEvent(K_JOY15, rightDown, eventTime);
+		}
+	}
+}
+
+static void SDL3_SampleCopilotAxes(int eventTime, int &moveX, int &moveY, int &lookX, int &lookY, int &up,
+	Sint16 &rawLookX, Sint16 &rawLookY, bool &hasDedicatedLook) {
+	moveX = 0;
+	moveY = 0;
+	lookX = 0;
+	lookY = 0;
+	up = 0;
+	rawLookX = 0;
+	rawLookY = 0;
+	hasDedicatedLook = false;
+	s_copilotStickHeld = false;
+
+	const bool flickMode = in_joystickResponse.GetInteger() == openq4::STICK_RESPONSE_FLICK;
+	if (s_sdlCopilotGamepad) {
+		const bool southpaw = in_joystickSouthpaw.GetBool();
+		const SDL_GamepadAxis moveAxisX = southpaw ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX;
+		const SDL_GamepadAxis moveAxisY = southpaw ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY;
+		const SDL_GamepadAxis lookAxisX = southpaw ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_RIGHTX;
+		const SDL_GamepadAxis lookAxisY = southpaw ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY;
+		rawLookX = SDL_GetGamepadAxis(s_sdlCopilotGamepad, lookAxisX);
+		rawLookY = SDL_GetGamepadAxis(s_sdlCopilotGamepad, lookAxisY);
+
+		SDL3_NormalizeStickAxes(
+			SDL_GetGamepadAxis(s_sdlCopilotGamepad, moveAxisX),
+			SDL_GetGamepadAxis(s_sdlCopilotGamepad, moveAxisY),
+			SDL3_MoveStickShape(),
+			moveX,
+			moveY);
+		SDL3_NormalizeStickAxes(
+			rawLookX,
+			rawLookY,
+			SDL3_LookStickShape(),
+			lookX,
+			lookY);
+		moveY = -moveY;
+		if (!flickMode && in_joystickInvertLook.GetBool()) {
+			lookY = -lookY;
+		}
+		const int leftTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+		const int rightTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+		SDL3_UpdateCopilotTriggerButtons(leftTrigger, rightTrigger, eventTime);
+		hasDedicatedLook = true;
+		s_copilotStickHeld = (moveX != 0 || moveY != 0 || lookX != 0 || lookY != 0);
+	} else if (s_sdlCopilotJoystick) {
+		const openq4::StickShape loneAxis = SDL3_LoneAxisShape();
+		const int numAxes = SDL_GetNumJoystickAxes(s_sdlCopilotJoystick);
+		int moveAxisX = SDL3_ResolveJoystickAxis(in_joystickMoveAxisX, 0, numAxes);
+		int moveAxisY = SDL3_ResolveJoystickAxis(in_joystickMoveAxisY, 1, numAxes);
+		int lookAxisX = SDL3_ResolveJoystickAxis(in_joystickLookAxisX, 2, numAxes);
+		int lookAxisY = SDL3_ResolveJoystickAxis(in_joystickLookAxisY, 3, numAxes);
+		const int upAxis = SDL3_ResolveJoystickAxis(in_joystickUpAxis, 4, numAxes);
+		const int upAxisNegative = SDL3_ResolveJoystickAxis(in_joystickUpAxisNegative, 5, numAxes);
+		hasDedicatedLook = SDL3_ShouldUseDedicatedJoystickLookAxes(lookAxisX, lookAxisY);
+
+		if (hasDedicatedLook && in_joystickSouthpaw.GetBool()) {
+			const int oldMoveX = moveAxisX;
+			const int oldMoveY = moveAxisY;
+			moveAxisX = lookAxisX;
+			moveAxisY = lookAxisY;
+			lookAxisX = oldMoveX;
+			lookAxisY = oldMoveY;
+		}
+		rawLookX = SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, hasDedicatedLook ? lookAxisX : moveAxisX);
+		rawLookY = SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, hasDedicatedLook ? lookAxisY : moveAxisY);
+		SDL3_NormalizeJoystickAxisPairFor(s_sdlCopilotJoystick, moveAxisX, moveAxisY, SDL3_MoveStickShape(), moveX, moveY);
+		moveY = -moveY;
+		if (hasDedicatedLook) {
+			SDL3_NormalizeJoystickAxisPairFor(s_sdlCopilotJoystick, lookAxisX, lookAxisY, SDL3_LookStickShape(), lookX, lookY);
+			if (!flickMode && in_joystickInvertLook.GetBool()) {
+				lookY = -lookY;
+			}
+		}
+		if (upAxis >= 0 && upAxisNegative >= 0 && upAxis != upAxisNegative) {
+			const int upPositive = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, upAxis), loneAxis);
+			const int upNegative = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, upAxisNegative), loneAxis);
+			up = SDL3_ClampJoystickValue(upPositive - upNegative);
+		} else if (upAxis >= 0) {
+			up = SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, upAxis), loneAxis);
+		} else if (upAxisNegative >= 0) {
+			up = -SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZeroFor(s_sdlCopilotJoystick, upAxisNegative), loneAxis);
+		}
+		s_copilotStickHeld = (moveX != 0 || moveY != 0 || lookX != 0 || lookY != 0);
 	}
 }
 
@@ -2668,9 +3267,8 @@ static void SDL3_UpdateGamepadAxes(int eventTime) {
 	const SDL_GamepadAxis moveAxisY = southpaw ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY;
 	const SDL_GamepadAxis lookAxisX = southpaw ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_RIGHTX;
 	const SDL_GamepadAxis lookAxisY = southpaw ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY;
-	const Sint16 rawLookX = SDL_GetGamepadAxis(s_sdlGamepad, lookAxisX);
-	const Sint16 rawLookY = SDL_GetGamepadAxis(s_sdlGamepad, lookAxisY);
-	SDL3_PublishRadialStick(rawLookX, rawLookY);
+	Sint16 rawLookX = SDL_GetGamepadAxis(s_sdlGamepad, lookAxisX);
+	Sint16 rawLookY = SDL_GetGamepadAxis(s_sdlGamepad, lookAxisY);
 	int moveX = 0;
 	int moveY = 0;
 	int lookX = 0;
@@ -2690,9 +3288,42 @@ static void SDL3_UpdateGamepadAxes(int eventTime) {
 		lookY);
 
 	moveY = -moveY;
-	if (in_joystickInvertLook.GetBool()) {
+	const bool flickMode = in_joystickResponse.GetInteger() == openq4::STICK_RESPONSE_FLICK;
+	if (!flickMode && in_joystickInvertLook.GetBool()) {
 		lookY = -lookY;
 	}
+	s_primaryStickHeld = (moveX != 0 || moveY != 0 || lookX != 0 || lookY != 0);
+
+	int cpMoveX = 0, cpMoveY = 0, cpLookX = 0, cpLookY = 0, cpUp = 0;
+	Sint16 cpRawLookX = 0, cpRawLookY = 0;
+	bool cpDedicatedLook = false;
+	if (s_sdlCopilotGamepad || s_sdlCopilotJoystick) {
+		SDL3_SampleCopilotAxes(eventTime, cpMoveX, cpMoveY, cpLookX, cpLookY, cpUp, cpRawLookX, cpRawLookY, cpDedicatedLook);
+		moveX = SDL3_ClampJoystickValue(moveX + cpMoveX);
+		moveY = SDL3_ClampJoystickValue(moveY + cpMoveY);
+		if (flickMode) {
+			const int priSq = lookX * lookX + lookY * lookY;
+			const int cpSq = cpLookX * cpLookX + cpLookY * cpLookY;
+			if (cpSq > priSq) {
+				lookX = cpLookX;
+				lookY = cpLookY;
+			}
+		} else {
+			lookX = SDL3_ClampJoystickValue(lookX + cpLookX);
+			lookY = SDL3_ClampJoystickValue(lookY + cpLookY);
+		}
+		const float priRawSq = static_cast<float>(rawLookX) * static_cast<float>(rawLookX) +
+			static_cast<float>(rawLookY) * static_cast<float>(rawLookY);
+		const float cpRawSq = static_cast<float>(cpRawLookX) * static_cast<float>(cpRawLookX) +
+			static_cast<float>(cpRawLookY) * static_cast<float>(cpRawLookY);
+		if (cpRawSq > priRawSq) {
+			rawLookX = cpRawLookX;
+			rawLookY = cpRawLookY;
+		}
+	} else {
+		s_copilotStickHeld = false;
+	}
+	SDL3_PublishRadialStick(rawLookX, rawLookY);
 
 	const int leftTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(s_sdlGamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
 	const int rightTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(s_sdlGamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
@@ -2702,7 +3333,7 @@ static void SDL3_UpdateGamepadAxes(int eventTime) {
 	s_joystickAxisState[AXIS_FORWARD] = lookY;
 	// Keep SDL gamepad triggers available as modern digital binds (LT/RT) instead of
 	// also folding them into the legacy vertical movement axis.
-	s_joystickAxisState[AXIS_UP] = 0;
+	s_joystickAxisState[AXIS_UP] = cpUp;
 	s_joystickAxisState[AXIS_ROLL] = 127;
 	s_joystickAxisState[AXIS_YAW] = moveX;
 	s_joystickAxisState[AXIS_PITCH] = moveY;
@@ -2712,6 +3343,59 @@ static void SDL3_UpdateGamepadAxes(int eventTime) {
 	const int activity = Max(Max(idMath::Abs(moveX), idMath::Abs(moveY)), Max(idMath::Abs(lookX), idMath::Abs(lookY)));
 	SDL3_QueueControllerActivity(eventTime, activity);
 	SDL3_NoteControllerAxesSampled(s_sdlGamepadId);
+}
+
+static void SDL3_UpdateSeatGamepadAxes(int seat, SDL_Gamepad *pad, int eventTime) {
+	if (seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || pad == NULL) {
+		return;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	openq4::StickShape moveShape = SDL3_MoveStickShape();
+	openq4::StickShape lookShape = SDL3_LookStickShape();
+	moveShape.innerDeadZone = prof.moveDeadZone;
+	lookShape.innerDeadZone = prof.lookDeadZone;
+
+	int moveX = 0, moveY = 0, lookX = 0, lookY = 0;
+	SDL3_NormalizeStickAxes(
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
+		moveShape, moveX, moveY);
+	SDL3_NormalizeStickAxes(
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
+		SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
+		lookShape, lookX, lookY);
+	moveY = -moveY;
+	if (prof.invertLook) {
+		lookY = -lookY;
+	}
+
+	const int leftTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+	const int rightTrigger = SDL3_NormalizeTriggerAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.axisState[AXIS_SIDE] = lookX;
+	st.axisState[AXIS_FORWARD] = lookY;
+	st.axisState[AXIS_UP] = 0;
+	st.axisState[AXIS_ROLL] = 127;
+	st.axisState[AXIS_YAW] = moveX;
+	st.axisState[AXIS_PITCH] = moveY;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+
+	const float threshold = SDL3_ClampUnit(in_joystickTriggerThreshold.GetFloat());
+	const int pressThreshold = static_cast<int>(roundf(threshold * 127.0f));
+	const bool leftDown = SDL3_TriggerButtonIsDown(leftTrigger, st.leftTriggerDown, pressThreshold);
+	const bool rightDown = SDL3_TriggerButtonIsDown(rightTrigger, st.rightTriggerDown, pressThreshold);
+	if (leftDown != st.leftTriggerDown) {
+		st.leftTriggerDown = leftDown;
+		SDL3_QueueSeatKeyInput(seat, K_JOY16, leftDown, eventTime);
+	}
+	if (rightDown != st.rightTriggerDown) {
+		st.rightTriggerDown = rightDown;
+		SDL3_QueueSeatKeyInput(seat, K_JOY15, rightDown, eventTime);
+	}
 }
 
 static void SDL3_UpdateJoystickAxes(void) {
@@ -2728,7 +3412,7 @@ static void SDL3_UpdateJoystickAxes(void) {
 	int lookAxisY = SDL3_ResolveJoystickAxis(in_joystickLookAxisY, 3, numAxes);
 	const int upAxis = SDL3_ResolveJoystickAxis(in_joystickUpAxis, 4, numAxes);
 	const int upAxisNegative = SDL3_ResolveJoystickAxis(in_joystickUpAxisNegative, 5, numAxes);
-	const bool hasDedicatedLookAxis = SDL3_ShouldUseDedicatedJoystickLookAxes(lookAxisX, lookAxisY);
+	bool hasDedicatedLookAxis = SDL3_ShouldUseDedicatedJoystickLookAxes(lookAxisX, lookAxisY);
 
 	if (hasDedicatedLookAxis && in_joystickSouthpaw.GetBool()) {
 		const int oldMoveAxisX = moveAxisX;
@@ -2744,9 +3428,8 @@ static void SDL3_UpdateJoystickAxes(void) {
 	int lookX = 0;
 	int lookY = 0;
 	int up = 0;
-	SDL3_PublishRadialStick(
-		SDL3_GetJoystickAxisOrZero(hasDedicatedLookAxis ? lookAxisX : moveAxisX),
-		SDL3_GetJoystickAxisOrZero(hasDedicatedLookAxis ? lookAxisY : moveAxisY));
+	Sint16 rawLookX = SDL3_GetJoystickAxisOrZero(hasDedicatedLookAxis ? lookAxisX : moveAxisX);
+	Sint16 rawLookY = SDL3_GetJoystickAxisOrZero(hasDedicatedLookAxis ? lookAxisY : moveAxisY);
 
 	SDL3_NormalizeJoystickAxisPair(
 		moveAxisX,
@@ -2756,6 +3439,7 @@ static void SDL3_UpdateJoystickAxes(void) {
 		moveY);
 	moveY = -moveY;
 
+	const bool flickMode = in_joystickResponse.GetInteger() == openq4::STICK_RESPONSE_FLICK;
 	if (hasDedicatedLookAxis) {
 		SDL3_NormalizeJoystickAxisPair(
 			lookAxisX,
@@ -2763,7 +3447,7 @@ static void SDL3_UpdateJoystickAxes(void) {
 			SDL3_LookStickShape(),
 			lookX,
 			lookY);
-		if (in_joystickInvertLook.GetBool()) {
+		if (!flickMode && in_joystickInvertLook.GetBool()) {
 			lookY = -lookY;
 		}
 	}
@@ -2777,6 +3461,41 @@ static void SDL3_UpdateJoystickAxes(void) {
 	} else if (upAxisNegative >= 0) {
 		up = -SDL3_NormalizeSignedAxis(SDL3_GetJoystickAxisOrZero(upAxisNegative), loneAxis);
 	}
+	s_primaryStickHeld = (moveX != 0 || moveY != 0 || lookX != 0 || lookY != 0);
+
+	const int eventTime = Sys_Milliseconds();
+	if (s_sdlCopilotGamepad || s_sdlCopilotJoystick) {
+		int cpMoveX = 0, cpMoveY = 0, cpLookX = 0, cpLookY = 0, cpUp = 0;
+		Sint16 cpRawLookX = 0, cpRawLookY = 0;
+		bool cpDedicatedLook = false;
+		SDL3_SampleCopilotAxes(eventTime, cpMoveX, cpMoveY, cpLookX, cpLookY, cpUp, cpRawLookX, cpRawLookY, cpDedicatedLook);
+		moveX = SDL3_ClampJoystickValue(moveX + cpMoveX);
+		moveY = SDL3_ClampJoystickValue(moveY + cpMoveY);
+		up = SDL3_ClampJoystickValue(up + cpUp);
+		hasDedicatedLookAxis = hasDedicatedLookAxis || cpDedicatedLook;
+		if (flickMode) {
+			const int priSq = lookX * lookX + lookY * lookY;
+			const int cpSq = cpLookX * cpLookX + cpLookY * cpLookY;
+			if (cpSq > priSq) {
+				lookX = cpLookX;
+				lookY = cpLookY;
+			}
+		} else {
+			lookX = SDL3_ClampJoystickValue(lookX + cpLookX);
+			lookY = SDL3_ClampJoystickValue(lookY + cpLookY);
+		}
+		const float priRawSq = static_cast<float>(rawLookX) * static_cast<float>(rawLookX) +
+			static_cast<float>(rawLookY) * static_cast<float>(rawLookY);
+		const float cpRawSq = static_cast<float>(cpRawLookX) * static_cast<float>(cpRawLookX) +
+			static_cast<float>(cpRawLookY) * static_cast<float>(cpRawLookY);
+		if (cpRawSq > priRawSq) {
+			rawLookX = cpRawLookX;
+			rawLookY = cpRawLookY;
+		}
+	} else {
+		s_copilotStickHeld = false;
+	}
+	SDL3_PublishRadialStick(rawLookX, rawLookY);
 
 	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
 	s_joystickAxisState[AXIS_SIDE] = lookX;
@@ -2789,7 +3508,7 @@ static void SDL3_UpdateJoystickAxes(void) {
 
 	const int activity = Max(Max(idMath::Abs(moveX), idMath::Abs(moveY)),
 		Max(Max(idMath::Abs(lookX), idMath::Abs(lookY)), idMath::Abs(up)));
-	SDL3_QueueControllerActivity(Sys_Milliseconds(), activity);
+	SDL3_QueueControllerActivity(eventTime, activity);
 	SDL3_NoteControllerAxesSampled(s_sdlJoystickId);
 }
 
@@ -2905,7 +3624,9 @@ static bool SDL3_UpdateStickResponseSettings(void) {
 		return false;
 	}
 
-	in_joystickResponse.SetInteger(openq4::StickResponsePresetFor(SDL3_CurrentStickResponse()));
+	if (in_joystickResponse.GetInteger() != openq4::STICK_RESPONSE_FLICK) {
+		in_joystickResponse.SetInteger(openq4::StickResponsePresetFor(SDL3_CurrentStickResponse()));
+	}
 
 	// The classic settings follow where one value can still say it: the dead
 	// zone while both sticks agree, Look Sensitivity for the turn speed.
@@ -2949,20 +3670,45 @@ static void SDL3_SetJoystickHat(Uint8 newHat, int eventTime) {
 	const bool newRight = (newHat & SDL_HAT_RIGHT) != 0;
 	const bool newLeft = (newHat & SDL_HAT_LEFT) != 0;
 
-	if (oldUp != newUp) {
+	s_joystickHatState = newHat;
+	if (oldUp != newUp && !SDL3_ControllerKeyHeldBySlot(K_JOY9, true)) {
 		SDL3_PostControllerKeyEvent(K_JOY9, newUp, eventTime);
 	}
-	if (oldDown != newDown) {
+	if (oldDown != newDown && !SDL3_ControllerKeyHeldBySlot(K_JOY10, true)) {
 		SDL3_PostControllerKeyEvent(K_JOY10, newDown, eventTime);
 	}
-	if (oldRight != newRight) {
+	if (oldRight != newRight && !SDL3_ControllerKeyHeldBySlot(K_JOY11, true)) {
 		SDL3_PostControllerKeyEvent(K_JOY11, newRight, eventTime);
 	}
-	if (oldLeft != newLeft) {
+	if (oldLeft != newLeft && !SDL3_ControllerKeyHeldBySlot(K_JOY12, true)) {
 		SDL3_PostControllerKeyEvent(K_JOY12, newLeft, eventTime);
 	}
+}
 
-	s_joystickHatState = newHat;
+static void SDL3_SetCopilotJoystickHat(Uint8 newHat, int eventTime) {
+	const Uint8 oldHat = s_copilotJoystickHatState;
+	const bool oldUp = (oldHat & SDL_HAT_UP) != 0;
+	const bool oldDown = (oldHat & SDL_HAT_DOWN) != 0;
+	const bool oldRight = (oldHat & SDL_HAT_RIGHT) != 0;
+	const bool oldLeft = (oldHat & SDL_HAT_LEFT) != 0;
+	const bool newUp = (newHat & SDL_HAT_UP) != 0;
+	const bool newDown = (newHat & SDL_HAT_DOWN) != 0;
+	const bool newRight = (newHat & SDL_HAT_RIGHT) != 0;
+	const bool newLeft = (newHat & SDL_HAT_LEFT) != 0;
+
+	s_copilotJoystickHatState = newHat;
+	if (oldUp != newUp && !SDL3_ControllerKeyHeldBySlot(K_JOY9, false)) {
+		SDL3_PostControllerKeyEvent(K_JOY9, newUp, eventTime);
+	}
+	if (oldDown != newDown && !SDL3_ControllerKeyHeldBySlot(K_JOY10, false)) {
+		SDL3_PostControllerKeyEvent(K_JOY10, newDown, eventTime);
+	}
+	if (oldRight != newRight && !SDL3_ControllerKeyHeldBySlot(K_JOY11, false)) {
+		SDL3_PostControllerKeyEvent(K_JOY11, newRight, eventTime);
+	}
+	if (oldLeft != newLeft && !SDL3_ControllerKeyHeldBySlot(K_JOY12, false)) {
+		SDL3_PostControllerKeyEvent(K_JOY12, newLeft, eventTime);
+	}
 }
 
 static void SDL3_ReleaseGamepadState(int eventTime) {
@@ -2972,16 +3718,23 @@ static void SDL3_ReleaseGamepadState(int eventTime) {
 			continue;
 		}
 		s_gamepadButtonsDown[i] = false;
-		SDL3_PostControllerKeyEvent(SDL3_MapGamepadButton(static_cast<Uint8>(i)), false, eventTime);
+		const int key = SDL3_MapGamepadButton(static_cast<Uint8>(i));
+		if (!SDL3_ControllerKeyHeldBySlot(key, true)) {
+			SDL3_PostControllerKeyEvent(key, false, eventTime);
+		}
 	}
 
 	if (s_gamepadLeftTriggerDown) {
 		s_gamepadLeftTriggerDown = false;
-		SDL3_PostControllerKeyEvent(K_JOY16, false, eventTime);
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY16, true)) {
+			SDL3_PostControllerKeyEvent(K_JOY16, false, eventTime);
+		}
 	}
 	if (s_gamepadRightTriggerDown) {
 		s_gamepadRightTriggerDown = false;
-		SDL3_PostControllerKeyEvent(K_JOY15, false, eventTime);
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY15, true)) {
+			SDL3_PostControllerKeyEvent(K_JOY15, false, eventTime);
+		}
 	}
 }
 
@@ -2992,10 +3745,50 @@ static void SDL3_ReleaseJoystickState(int eventTime) {
 			continue;
 		}
 		s_joystickButtonsDown[i] = false;
-		SDL3_PostControllerKeyEvent(SDL3_JoyKeyFromOrdinal(i), false, eventTime);
+		const int key = SDL3_JoyKeyFromOrdinal(i);
+		if (!SDL3_ControllerKeyHeldBySlot(key, true)) {
+			SDL3_PostControllerKeyEvent(key, false, eventTime);
+		}
 	}
 
 	SDL3_SetJoystickHat(SDL_HAT_CENTERED, eventTime);
+}
+
+static void SDL3_ReleaseCopilotState(int eventTime) {
+	for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i) {
+		if (!s_copilotGamepadButtonsDown[i]) {
+			continue;
+		}
+		s_copilotGamepadButtonsDown[i] = false;
+		const int key = SDL3_MapGamepadButton(static_cast<Uint8>(i));
+		if (!SDL3_ControllerKeyHeldBySlot(key, false)) {
+			SDL3_PostControllerKeyEvent(key, false, eventTime);
+		}
+	}
+	if (s_copilotGamepadLeftTriggerDown) {
+		s_copilotGamepadLeftTriggerDown = false;
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY16, false)) {
+			SDL3_PostControllerKeyEvent(K_JOY16, false, eventTime);
+		}
+	}
+	if (s_copilotGamepadRightTriggerDown) {
+		s_copilotGamepadRightTriggerDown = false;
+		if (!SDL3_ControllerKeyHeldBySlot(K_JOY15, false)) {
+			SDL3_PostControllerKeyEvent(K_JOY15, false, eventTime);
+		}
+	}
+	for (int i = 0; i < SDL3_MAX_JOYSTICK_BUTTONS; ++i) {
+		if (!s_copilotJoystickButtonsDown[i]) {
+			continue;
+		}
+		s_copilotJoystickButtonsDown[i] = false;
+		const int key = SDL3_JoyKeyFromOrdinal(i);
+		if (!SDL3_ControllerKeyHeldBySlot(key, false)) {
+			SDL3_PostControllerKeyEvent(key, false, eventTime);
+		}
+	}
+	SDL3_SetCopilotJoystickHat(SDL_HAT_CENTERED, eventTime);
+	s_copilotStickHeld = false;
 }
 
 /*
@@ -3264,7 +4057,60 @@ informs the calibration and Player Space.
 ===============
 */
 static void SDL3_HandleGamepadSensorEvent(const SDL_GamepadSensorEvent &event, int eventTime) {
-	if (!in_joystick.GetBool() || !s_sdlGamepad || event.which != s_sdlGamepadId) {
+	if (!in_joystick.GetBool()) {
+		return;
+	}
+	// Route gyro/accel updates for seated splitscreen guest controllers (Seats 1..3).
+	if (SDL3_SplitscreenSeatRoutingActive()) {
+		const int seat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.which));
+		if (seat >= 1 && seat < openq4::MAX_SPLITSCREEN_SEATS) {
+			sdlSeatInputState_t &st = s_seatInput[seat];
+			if (event.sensor == SDL_SENSOR_ACCEL) {
+				st.gyroAccel.x = event.data[0];
+				st.gyroAccel.y = event.data[1];
+				st.gyroAccel.z = event.data[2];
+				st.gyroHaveAccel = openq4::GyroFinite(st.gyroAccel);
+				return;
+			}
+			if (event.sensor != SDL_SENSOR_GYRO || !in_gyro.GetBool()) {
+				return;
+			}
+			const Uint64 ts = SDL3_GamepadSensorTimestamp(event);
+			if (ts == 0 || st.gyroLastTimestamp == 0 || ts <= st.gyroLastTimestamp) {
+				st.gyroLastTimestamp = ts;
+				return;
+			}
+			const float dt = SDL3_ClampRange(static_cast<float>(static_cast<double>(ts - st.gyroLastTimestamp) / 1000000000.0), 0.0f, 0.050f);
+			st.gyroLastTimestamp = ts;
+			if (dt <= 0.0f) {
+				return;
+			}
+			openq4::GyroVector raw{ event.data[0], event.data[1], event.data[2] };
+			if (!openq4::GyroFinite(raw)) {
+				return;
+			}
+			if (st.gyroHaveAccel) {
+				openq4::UpdateGyroGravity(st.gyroGravity, raw, st.gyroAccel, dt);
+			}
+			openq4::GyroFilterSettings filterSettings;
+			filterSettings.tightening = SDL3_ClampRange(in_gyroDeadZone.GetFloat(), 0.0f, 2.0f);
+			filterSettings.smoothing = SDL3_ClampRange(in_gyroSmoothing.GetFloat(), 0.0f, 0.5f);
+			const openq4::GyroVector filtered = openq4::FilterGyro(st.gyroFilter, raw, dt, filterSettings);
+			openq4::GyroLookSettings lookSettings;
+			lookSettings.yawRatio = in_gyroYawRatio.GetFloat() > 0.0f ? in_gyroYawRatio.GetFloat() : 1.0f;
+			lookSettings.pitchRatio = in_gyroPitchRatio.GetFloat() > 0.0f ? in_gyroPitchRatio.GetFloat() : 1.0f;
+			lookSettings.invertYaw = in_gyroInvertYaw.GetBool();
+			lookSettings.invertPitch = in_gyroInvertPitch.GetBool();
+			const openq4::GyroTurn look = openq4::ComputeGyroLook(
+				openq4::ComputeGyroTurn(filtered, st.gyroGravity, in_gyroSpace.GetInteger()), dt, lookSettings);
+			Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+			st.gyroLookYaw += look.yaw;
+			st.gyroLookPitch += look.pitch;
+			Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+			return;
+		}
+	}
+	if (!s_sdlGamepad || event.which != s_sdlGamepadId) {
 		return;
 	}
 	if (event.sensor == SDL_SENSOR_ACCEL) {
@@ -3388,6 +4234,129 @@ static void SDL3_HandleGamepadSensorEvent(const SDL_GamepadSensorEvent &event, i
 
 	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
 	// what the usercmd has not taken stays bounded: a stalled frame must not spin the view
+	s_gyroLookYaw = idMath::ClampFloat(-360.0f, 360.0f, s_gyroLookYaw + look.yaw);
+	s_gyroLookPitch = idMath::ClampFloat(-180.0f, 180.0f, s_gyroLookPitch + look.pitch);
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	if (deliberate) {
+		SDL3_QueueControllerActivity(eventTime, 127);
+	}
+}
+
+static void SDL3_UpdateCopilotSensorState(void) {
+	s_copilotGyroEnabled = false;
+	s_copilotAccelEnabled = false;
+	s_copilotGyroLastTimestamp = 0;
+	s_copilotGyroFilter = openq4::GyroFilterState();
+
+	if (!s_sdlCopilotGamepad) {
+		return;
+	}
+	const bool hasGyro = SDL_GamepadHasSensor(s_sdlCopilotGamepad, SDL_SENSOR_GYRO);
+	const bool hasAccel = SDL_GamepadHasSensor(s_sdlCopilotGamepad, SDL_SENSOR_ACCEL);
+	if (!hasGyro) {
+		return;
+	}
+
+	const sdlController_t *controller = SDL3_FindController(s_sdlCopilotGamepadId);
+	char identity[openq4::CONTROLLER_IDENTITY_CHARS] = { 0 };
+	if (controller != NULL) {
+		SDL3_ControllerIdentity(*controller, identity, sizeof(identity));
+	}
+	if (idStr::Cmp(identity, s_copilotGyroIdentity) != 0) {
+		idStr::Copynz(s_copilotGyroIdentity, identity, sizeof(s_copilotGyroIdentity));
+		s_copilotGyroCalibration = openq4::GyroCalibration();
+		s_copilotGyroGravity = openq4::GyroGravity();
+		s_copilotGyroHaveAccel = false;
+		openq4::GyroVector stored;
+		if (SDL3_FindGyroCalibration(identity, stored)) {
+			s_copilotGyroCalibration.offset = stored;
+			s_copilotGyroCalibration.measured = true;
+		}
+	}
+
+	const bool wantsGyro = in_joystick.GetBool() && (in_gyro.GetBool() || in_gyroMenuPointer.GetBool());
+	if (!SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_GYRO, wantsGyro)) {
+		return;
+	}
+	s_copilotGyroEnabled = wantsGyro;
+	if (hasAccel && SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_ACCEL, wantsGyro)) {
+		s_copilotAccelEnabled = wantsGyro;
+	}
+}
+
+static void SDL3_HandleCopilotSensorEvent(const SDL_GamepadSensorEvent &event, int eventTime) {
+	if (!in_joystick.GetBool() || !s_sdlCopilotGamepad || event.which != s_sdlCopilotGamepadId) {
+		return;
+	}
+	if (event.sensor == SDL_SENSOR_ACCEL) {
+		s_copilotGyroAccel.x = event.data[0];
+		s_copilotGyroAccel.y = event.data[1];
+		s_copilotGyroAccel.z = event.data[2];
+		s_copilotGyroHaveAccel = openq4::GyroFinite(s_copilotGyroAccel);
+		return;
+	}
+	if (event.sensor != SDL_SENSOR_GYRO || !(in_gyro.GetBool() || in_gyroMenuPointer.GetBool())) {
+		return;
+	}
+	if (!s_copilotGyroEnabled) {
+		SDL3_UpdateCopilotSensorState();
+		if (!s_copilotGyroEnabled) {
+			return;
+		}
+	}
+
+	const Uint64 sensorTimestamp = SDL3_GamepadSensorTimestamp(event);
+	if (sensorTimestamp == 0 || s_copilotGyroLastTimestamp == 0 || sensorTimestamp <= s_copilotGyroLastTimestamp) {
+		s_copilotGyroLastTimestamp = sensorTimestamp;
+		return;
+	}
+	const Uint64 deltaNs = sensorTimestamp - s_copilotGyroLastTimestamp;
+	s_copilotGyroLastTimestamp = sensorTimestamp;
+
+	const float deltaSeconds = SDL3_ClampRange(static_cast<float>(static_cast<double>(deltaNs) / 1000000000.0), 0.0f, 0.050f);
+	if (deltaSeconds <= 0.0f) {
+		return;
+	}
+
+	openq4::GyroVector raw;
+	raw.x = event.data[0];
+	raw.y = event.data[1];
+	raw.z = event.data[2];
+	if (!openq4::GyroFinite(raw)) {
+		return;
+	}
+
+	static const openq4::GyroCalibrationSettings calibrationSettings;
+	const openq4::GyroCalibrationEvent calibrationEvent = openq4::UpdateGyroCalibration(s_copilotGyroCalibration, raw,
+		s_copilotGyroHaveAccel ? &s_copilotGyroAccel : NULL, deltaSeconds, calibrationSettings);
+	if (calibrationEvent == openq4::GyroCalibrationEvent::RestCorrected) {
+		SDL3_StoreGyroCalibration(s_copilotGyroIdentity, s_copilotGyroCalibration.offset);
+	}
+
+	const openq4::GyroVector calibrated = openq4::ApplyGyroCalibration(s_copilotGyroCalibration, raw);
+	if (s_copilotGyroHaveAccel) {
+		openq4::UpdateGyroGravity(s_copilotGyroGravity, calibrated, s_copilotGyroAccel, deltaSeconds);
+	}
+
+	openq4::GyroFilterSettings filterSettings;
+	filterSettings.tightening = SDL3_ClampRange(in_gyroDeadZone.GetFloat(), 0.0f, 2.0f);
+	filterSettings.smoothing = SDL3_ClampRange(in_gyroSmoothing.GetFloat(), 0.0f, 0.5f);
+	const openq4::GyroVector filtered = openq4::FilterGyro(s_copilotGyroFilter, calibrated, deltaSeconds, filterSettings);
+
+	openq4::GyroLookSettings lookSettings;
+	lookSettings.yawRatio = in_gyroYawRatio.GetFloat() > 0.0f ? in_gyroYawRatio.GetFloat() : 1.0f;
+	lookSettings.pitchRatio = in_gyroPitchRatio.GetFloat() > 0.0f ? in_gyroPitchRatio.GetFloat() : 1.0f;
+	lookSettings.invertYaw = in_gyroInvertYaw.GetBool();
+	lookSettings.invertPitch = in_gyroInvertPitch.GetBool();
+	const openq4::GyroTurn look = openq4::ComputeGyroLook(
+		openq4::ComputeGyroTurn(filtered, s_copilotGyroGravity, in_gyroSpace.GetInteger()), deltaSeconds, lookSettings);
+
+	const bool deliberate = openq4::GyroLength(filtered) > 0.35f;
+	if (SDL3_ShouldRouteMenuMouse() || !in_gyro.GetBool()) {
+		return;
+	}
+
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
 	s_gyroLookYaw = idMath::ClampFloat(-360.0f, 360.0f, s_gyroLookYaw + look.yaw);
 	s_gyroLookPitch = idMath::ClampFloat(-180.0f, 180.0f, s_gyroLookPitch + look.pitch);
 	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
@@ -3785,6 +4754,7 @@ static void SDL3_ReleaseFocusInputState(int eventTime) {
 	SDL3_StopControllerRumble();
 	SDL3_ReleaseGamepadState(eventTime);
 	SDL3_ReleaseJoystickState(eventTime);
+	SDL3_ReleaseCopilotState(eventTime);
 	SDL3_ClearJoystickState();
 }
 
@@ -3982,6 +4952,14 @@ static void SDL3_HandleAppBackgroundTransition(int eventTime, const char *reason
 		(void)SDL_SetGamepadSensorEnabled(s_sdlGamepad, SDL_SENSOR_ACCEL, false);
 		s_gamepadAccelEnabled = false;
 	}
+	if (s_sdlCopilotGamepad && s_copilotGyroEnabled) {
+		(void)SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_GYRO, false);
+		s_copilotGyroEnabled = false;
+	}
+	if (s_sdlCopilotGamepad && s_copilotAccelEnabled) {
+		(void)SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_ACCEL, false);
+		s_copilotAccelEnabled = false;
+	}
 	SDL3_UpdateCursorVisibility();
 	if (session != NULL) {
 		session->SetPlayingSoundWorld();
@@ -4024,6 +5002,9 @@ static void SDL3_HandleAppForegroundTransition(int eventTime, const char *reason
 
 	common->Printf("SDL3: application returned to foreground (%s); reacquiring input.\n", reason);
 	SDL3_OpenAllControllers();
+	if (s_sdlCopilotGamepad) {
+		SDL3_UpdateCopilotSensorState();
+	}
 	if (s_sdlGamepad) {
 		SDL3_UpdateGamepadSensorState(false);
 		SDL3_UpdateGamepadAxes(eventTime);
@@ -4118,7 +5099,15 @@ static void SDL3_PublishControllerState(void) {
 		return;
 	}
 	const sdlController_t *controller = SDL3_FindController(s_controllerRoster.Active());
+	const sdlController_t *copilot = s_controllerRoster.CopilotEnabled() ? SDL3_FindController(s_controllerRoster.Copilot()) : NULL;
 	in_gamepadCount.SetInteger(s_controllerCount);
+	if (copilot != NULL && (s_sdlCopilotGamepad || s_sdlCopilotJoystick)) {
+		in_gamepadCopilotInstance.SetInteger(static_cast<int>(copilot->id));
+		in_gamepadCopilotName.SetString(SDL3_ControllerName(*copilot));
+	} else {
+		in_gamepadCopilotInstance.SetInteger(0);
+		in_gamepadCopilotName.SetString("");
+	}
 	if (controller == NULL || (!s_sdlGamepad && !s_sdlJoystick)) {
 		in_gamepadInstance.SetInteger(0);
 		in_gamepadName.SetString("");
@@ -4172,6 +5161,94 @@ static void SDL3_ActivateController(SDL_JoystickID id, int eventTime) {
 	common->Printf("controller: '%s' is the active controller\n", SDL3_ControllerName(*controller));
 }
 
+static void SDL3_DeactivateCopilot(int eventTime) {
+	if (!s_sdlCopilotGamepad && !s_sdlCopilotJoystick) {
+		return;
+	}
+	if (s_sdlCopilotGamepad) {
+		if (SDL_GamepadConnected(s_sdlCopilotGamepad)) {
+			(void)SDL_RumbleGamepad(s_sdlCopilotGamepad, 0, 0, 0);
+			(void)SDL_RumbleGamepadTriggers(s_sdlCopilotGamepad, 0, 0, 0);
+			if (s_hdHapticActive) {
+				const openq4::HapticStereoFrame zero;
+				SDL3_SendHDHapticsToPad(s_sdlCopilotGamepad, s_sdlCopilotGamepadId, zero, true);
+			}
+			if (in_joystickPlayerLight.GetBool()) {
+				(void)SDL_SetGamepadPlayerIndex(s_sdlCopilotGamepad, -1);
+			}
+		}
+		if (s_copilotGyroEnabled) {
+			(void)SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_GYRO, false);
+		}
+		if (s_copilotAccelEnabled) {
+			(void)SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_ACCEL, false);
+		}
+	} else if (s_sdlCopilotJoystick && SDL_JoystickConnected(s_sdlCopilotJoystick)) {
+		(void)SDL_RumbleJoystick(s_sdlCopilotJoystick, 0, 0, 0);
+	}
+	SDL3_ClearCopilotFeedback();
+	SDL3_ReleaseCopilotState(eventTime);
+	s_sdlCopilotGamepad = NULL;
+	s_sdlCopilotGamepadId = 0;
+	s_sdlCopilotJoystick = NULL;
+	s_sdlCopilotJoystickId = 0;
+	s_copilotGyroEnabled = false;
+	s_copilotAccelEnabled = false;
+	s_copilotGyroLastTimestamp = 0;
+	s_copilotStickHeld = false;
+	// Re-sample primary alone so co-pilot stick deflection clears immediately.
+	if (s_sdlGamepad) {
+		SDL3_UpdateGamepadAxes(eventTime);
+	} else if (s_sdlJoystick) {
+		SDL3_UpdateJoystickAxes();
+	}
+}
+
+static void SDL3_ActivateCopilot(SDL_JoystickID id, int eventTime) {
+	sdlController_t *controller = SDL3_FindController(id);
+	if (controller == NULL || id == s_sdlGamepadId || id == s_sdlJoystickId) {
+		return;
+	}
+	memset(s_copilotGamepadButtonsDown, 0, sizeof(s_copilotGamepadButtonsDown));
+	s_copilotGamepadLeftTriggerDown = false;
+	s_copilotGamepadRightTriggerDown = false;
+	memset(s_copilotJoystickButtonsDown, 0, sizeof(s_copilotJoystickButtonsDown));
+	s_copilotJoystickHatState = SDL_HAT_CENTERED;
+	s_copilotStickHeld = false;
+	if (controller->pad) {
+		s_sdlCopilotGamepad = controller->pad;
+		s_sdlCopilotGamepadId = id;
+		SDL3_UpdateCopilotSensorState();
+		if (in_joystickPlayerLight.GetBool()) {
+			(void)SDL_SetGamepadPlayerIndex(controller->pad, 1);
+		}
+		s_copilotFeedbackSentFeel = -1;
+		s_copilotFeedbackSentColor = -1;
+	} else {
+		s_sdlCopilotJoystick = controller->joystick;
+		s_sdlCopilotJoystickId = id;
+	}
+	if (s_sdlGamepad) {
+		SDL3_UpdateGamepadAxes(eventTime);
+	} else if (s_sdlJoystick) {
+		SDL3_UpdateJoystickAxes();
+	}
+	common->Printf("controller: '%s' is the co-pilot controller\n", SDL3_ControllerName(*controller));
+}
+
+static void SDL3_SyncCopilotController(int eventTime) {
+	const SDL_JoystickID desired = s_controllerRoster.CopilotEnabled() ? static_cast<SDL_JoystickID>(s_controllerRoster.Copilot()) : 0;
+	const SDL_JoystickID current = s_sdlCopilotGamepadId != 0 ? s_sdlCopilotGamepadId : s_sdlCopilotJoystickId;
+	if (desired == current) {
+		return;
+	}
+	SDL3_DeactivateCopilot(eventTime);
+	if (desired != 0 && desired != s_sdlGamepadId && desired != s_sdlJoystickId) {
+		SDL3_ActivateCopilot(desired, eventTime);
+	}
+	SDL3_PublishControllerState();
+}
+
 static void SDL3_ApplyControllerChange(openq4::ControllerChange change, int eventTime) {
 	if (change == openq4::ControllerChange::None) {
 		return;
@@ -4179,10 +5256,16 @@ static void SDL3_ApplyControllerChange(openq4::ControllerChange change, int even
 	// the outgoing device's held buttons and axes release before the new one speaks
 	SDL3_DeactivateController(eventTime);
 	if (change == openq4::ControllerChange::Lost) {
+		SDL3_DeactivateCopilot(eventTime);
 		in_gamepadFamily.SetString("none");
 		common->Printf("controller: the active controller disconnected and no other is connected\n");
 	} else {
+		const SDL_JoystickID nextActive = static_cast<SDL_JoystickID>(s_controllerRoster.Active());
+		if (nextActive != 0 && (nextActive == s_sdlCopilotGamepadId || nextActive == s_sdlCopilotJoystickId)) {
+			SDL3_DeactivateCopilot(eventTime);
+		}
 		SDL3_ActivateController(s_controllerRoster.Active(), eventTime);
+		SDL3_SyncCopilotController(eventTime);
 	}
 	SDL3_PublishControllerState();
 }
@@ -4231,6 +5314,9 @@ static bool SDL3_OpenController(SDL_JoystickID id, int eventTime) {
 	s_controllers[s_controllerCount++] = controller;
 
 	if (controller.pad) {
+		if (SDL3_GamepadIsDualSense(controller.pad) && !SDL3_IsVirtualControllerId(id)) {
+			s_dualsenseAudioProbeAttempted = false;
+		}
 		common->Printf("controller: opened SDL gamepad '%s'\n", SDL3_ControllerName(controller));
 	} else {
 		const int numAxes = SDL_GetNumJoystickAxes(controller.joystick);
@@ -4239,6 +5325,11 @@ static bool SDL3_OpenController(SDL_JoystickID id, int eventTime) {
 			SDL_GetNumJoystickHats(controller.joystick), SDL3_ShouldUseDedicatedJoystickLookAxes(numAxes) ? "yes" : "no");
 	}
 	SDL3_ApplyControllerChange(change, eventTime);
+	SDL3_SyncCopilotController(eventTime);
+	if (splitscreen != NULL) {
+		const char *family = controller.pad != NULL ? SDL3_GamepadFamily(controller.pad) : "generic";
+		(void)splitscreen->HandleControllerConnected(static_cast<std::uint32_t>(id), identity, family);
+	}
 	SDL3_PublishControllerState();
 	return true;
 }
@@ -4260,6 +5351,16 @@ static void SDL3_CloseController(SDL_JoystickID id, int eventTime) {
 	if (id == s_sdlGamepadId || id == s_sdlJoystickId) {
 		SDL3_DeactivateController(eventTime);
 	}
+	if (id == s_sdlCopilotGamepadId || id == s_sdlCopilotJoystickId) {
+		SDL3_DeactivateCopilot(eventTime);
+	}
+	if (splitscreen != NULL) {
+		const int seat = splitscreen->SeatForController(static_cast<std::uint32_t>(id));
+		if (seat >= 1) {
+			SDL3_ClearSeatInputState(seat, eventTime);
+		}
+		(void)splitscreen->HandleControllerDisconnected(static_cast<std::uint32_t>(id));
+	}
 	if (controller->pad) {
 		SDL_CloseGamepad(controller->pad);
 	} else {
@@ -4271,15 +5372,17 @@ static void SDL3_CloseController(SDL_JoystickID id, int eventTime) {
 	}
 	--s_controllerCount;
 	SDL3_ApplyControllerChange(s_controllerRoster.Remove(static_cast<std::uint32_t>(id)), eventTime);
+	SDL3_SyncCopilotController(eventTime);
 	SDL3_PublishControllerState();
 }
 
 static void SDL3_CloseAllControllers(int eventTime) {
-	if (s_controllerCount == 0 && !s_sdlGamepad && !s_sdlJoystick) {
+	if (s_controllerCount == 0 && !s_sdlGamepad && !s_sdlJoystick && !s_sdlCopilotGamepad && !s_sdlCopilotJoystick) {
 		// nothing was open: leave the cvars alone, as shutdown runs this late
 		s_controllerRoster.Clear();
 		return;
 	}
+	SDL3_DeactivateCopilot(eventTime);
 	SDL3_DeactivateController(eventTime);
 	for (int i = 0; i < s_controllerCount; ++i) {
 		if (s_controllers[i].pad) {
@@ -4303,6 +5406,8 @@ static void SDL3_OpenAllControllers(void) {
 	}
 	const int eventTime = Sys_Milliseconds();
 	(void)s_controllerRoster.SetPreference(in_joystickDevice.GetString());
+	(void)s_controllerRoster.SetCopilotPreference(in_joystickCopilotDevice.GetString());
+	(void)s_controllerRoster.SetCopilotEnabled(in_joystickCopilot.GetBool());
 
 	int gamepadCount = 0;
 	SDL_JoystickID *gamepads = SDL_GetGamepads(&gamepadCount);
@@ -4323,6 +5428,7 @@ static void SDL3_OpenAllControllers(void) {
 		}
 		SDL_free(joysticks);
 	}
+	SDL3_SyncCopilotController(eventTime);
 }
 
 // Whether the active controller holds anything now: a button, a trigger past
@@ -4350,10 +5456,32 @@ static bool SDL3_ActiveControllerHolding(void) {
 	} else {
 		return false;
 	}
-	// The event thread is the only writer of the axis state. A throttle
-	// (AXIS_UP) resting off centre is not holding, as it is not use.
-	return s_joystickAxisState[AXIS_SIDE] != 0 || s_joystickAxisState[AXIS_FORWARD] != 0 ||
-		s_joystickAxisState[AXIS_YAW] != 0 || s_joystickAxisState[AXIS_PITCH] != 0;
+	return s_primaryStickHeld;
+}
+
+static bool SDL3_CopilotControllerHolding(void) {
+	if (s_sdlCopilotGamepad) {
+		for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i) {
+			if (s_copilotGamepadButtonsDown[i]) {
+				return true;
+			}
+		}
+		if (s_copilotGamepadLeftTriggerDown || s_copilotGamepadRightTriggerDown) {
+			return true;
+		}
+	} else if (s_sdlCopilotJoystick) {
+		for (int i = 0; i < SDL3_MAX_JOYSTICK_BUTTONS; ++i) {
+			if (s_copilotJoystickButtonsDown[i]) {
+				return true;
+			}
+		}
+		if (s_copilotJoystickHatState != SDL_HAT_CENTERED) {
+			return true;
+		}
+	} else {
+		return false;
+	}
+	return s_copilotStickHeld;
 }
 
 // Use is a button press, or a stick or trigger moved past its dead zone. Use
@@ -4371,7 +5499,8 @@ static void SDL3_NoteControllerUse(SDL_JoystickID id, int eventTime) {
 		return;
 	}
 	const std::uint32_t twinBefore = s_controllerRoster.ActiveTwin();
-	const openq4::ControllerChange change = s_controllerRoster.NoteUse(static_cast<std::uint32_t>(id), eventTime, SDL3_ActiveControllerHolding());
+	const openq4::ControllerChange change = s_controllerRoster.NoteUse(static_cast<std::uint32_t>(id), eventTime,
+		SDL3_ActiveControllerHolding(), SDL3_CopilotControllerHolding());
 	const std::uint32_t twin = s_controllerRoster.ActiveTwin();
 	if (change == openq4::ControllerChange::None && twin != 0 && twin != twinBefore) {
 		const sdlController_t *active = SDL3_FindController(static_cast<SDL_JoystickID>(s_controllerRoster.Active()));
@@ -4380,6 +5509,7 @@ static void SDL3_NoteControllerUse(SDL_JoystickID id, int eventTime) {
 			active != NULL ? SDL3_ControllerName(*active) : "?");
 	}
 	SDL3_ApplyControllerChange(change, eventTime);
+	SDL3_SyncCopilotController(eventTime);
 }
 
 static bool SDL3_GamepadAxisIsUse(SDL_Gamepad *pad, Uint8 axis) {
@@ -4525,12 +5655,27 @@ static void SDL3_PrintActiveGamepadDetails(void) {
 	int powerPercent = -1;
 	const SDL_PowerState powerState = SDL_GetGamepadPowerInfo(s_sdlGamepad, &powerPercent);
 	SDL3_PrintControllerPowerLine("    power: ", powerState, powerPercent);
-	common->Printf("    haptics and lights: rumble=%s triggerMotors=%s adaptiveTriggers=%s light=%s playerLights=%s\n",
+	const char *hdHapticsStatus = "no";
+	if (SDL3_GamepadSupportsHDHaptics(s_sdlGamepad)) {
+		if (SDL3_HDHapticsEnabled()) {
+			if (SDL3_GamepadIsSwitchHD(s_sdlGamepad)) {
+				hdHapticsStatus = "yes (switch-lra)";
+			} else if (s_dualsenseHapticStream != NULL) {
+				hdHapticsStatus = "yes (dualsense-audio)";
+			} else {
+				hdHapticsStatus = "yes (dualsense-hid)";
+			}
+		} else {
+			hdHapticsStatus = "yes (off)";
+		}
+	}
+	common->Printf("    haptics and lights: rumble=%s triggerMotors=%s adaptiveTriggers=%s light=%s playerLights=%s hdHaptics=%s\n",
 		SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN) ? "yes" : "no",
 		SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN) ? (in_joystickTriggerRumble.GetBool() ? "yes" : "yes (off)") : "no",
 		SDL_GetRealGamepadType(s_sdlGamepad) == SDL_GAMEPAD_TYPE_PS5 ? (in_joystickAdaptiveTriggers.GetBool() ? "yes" : "yes (off)") : "no",
 		SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN) ? (in_joystickLight.GetBool() ? "yes" : "yes (off)") : "no",
-		SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_PLAYER_LED_BOOLEAN) ? (in_joystickPlayerLight.GetBool() ? "yes" : "yes (off)") : "no");
+		SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_PLAYER_LED_BOOLEAN) ? (in_joystickPlayerLight.GetBool() ? "yes" : "yes (off)") : "no",
+		hdHapticsStatus);
 
 	const int touchpadCount = SDL_GetNumGamepadTouchpads(s_sdlGamepad);
 	common->Printf("    touchpads: %d\n", touchpadCount);
@@ -4633,8 +5778,10 @@ static void SDL3_ListControllers_f(const idCmdArgs &args) {
 	common->Printf("  touchscreen route: %s activeFinger=%s\n",
 		in_touchscreen.GetBool() ? "on" : "off",
 		s_touchscreenFingerActive ? "yes" : "no");
-	common->Printf("  rumble: enabled=%s scale=%.3f lowBatteryThreshold=%d lowBatteryScale=%.3f lowBatteryCapActive=%s\n",
+	static const char *const rumbleModes[3] = { "off", "standard", "hd" };
+	common->Printf("  rumble: enabled=%s mode=%s scale=%.3f lowBatteryThreshold=%d lowBatteryScale=%.3f lowBatteryCapActive=%s\n",
 		in_joystickRumble.GetBool() ? "yes" : "no",
+		rumbleModes[idMath::ClampInt(0, 2, in_joystickRumble.GetInteger())],
 		in_joystickRumbleScale.GetFloat(),
 		in_joystickLowBatteryRumbleThreshold.GetInteger(),
 		in_joystickLowBatteryRumbleScale.GetFloat(),
@@ -4671,10 +5818,19 @@ static void SDL3_ListControllers_f(const idCmdArgs &args) {
 		const sdlController_t &controller = s_controllers[i];
 		char identity[openq4::CONTROLLER_IDENTITY_CHARS];
 		SDL3_ControllerIdentity(controller, identity, sizeof(identity));
+		const char *role = "";
+		if (static_cast<std::uint32_t>(controller.id) == s_controllerRoster.Active()) {
+			role = " active";
+		} else if (s_controllerRoster.CopilotEnabled() && static_cast<std::uint32_t>(controller.id) == s_controllerRoster.Copilot()) {
+			role = " copilot";
+		}
 		common->Printf("    [%d] id=%u%s %s name=%s identity=%s\n", i, static_cast<unsigned int>(controller.id),
-			static_cast<std::uint32_t>(controller.id) == s_controllerRoster.Active() ? " active" : "",
-			controller.pad ? "gamepad" : "joystick", SDL3_ControllerName(controller), identity);
+			role, controller.pad ? "gamepad" : "joystick", SDL3_ControllerName(controller), identity);
 	}
+	const sdlController_t *copilotCtrl = s_controllerRoster.CopilotEnabled() ? SDL3_FindController(s_controllerRoster.Copilot()) : NULL;
+	common->Printf("  co-pilot: enabled=%s active=%s\n",
+		s_controllerRoster.CopilotEnabled() ? "yes" : "no",
+		copilotCtrl != NULL ? SDL3_ControllerName(*copilotCtrl) : "none");
 
 	SDL3_PrintActiveGamepadDetails();
 	SDL3_PrintActiveJoystickDetails();
@@ -4752,6 +5908,7 @@ static void SDL3_InitControllerSubsystems(void) {
 
 static void SDL3_ShutdownControllerSubsystems(void) {
 	SDL3_CloseAllControllers(Sys_Milliseconds());
+	SDL3_CloseDualSenseAudioHaptics(true);
 	SDL3_DetachVirtualControllers();
 
 	if (s_sdlGamepadSubsystemActive) {
@@ -6775,7 +7932,15 @@ static bool SDL3_ApplyScreenParms(glimpParms_t parms) {
 			common->Printf("SDL3: failed to set border mode: %s\n", SDL_GetError());
 		}
 
-		if (useBorderlessWindow) {
+		if (parms.hiddenWindow) {
+			// A batch render has no desktop placement. Keep its requested extent
+			// even when it exceeds the monitor's usable area.
+			if (!SDL_SetWindowSize(s_sdlWindow, parms.width, parms.height)) {
+				common->Printf("SDL3: failed to resize hidden window: %s\n", SDL_GetError());
+				s_screenParmTransitionActive = false;
+				return false;
+			}
+		} else if (useBorderlessWindow) {
 			SDL_Rect bounds;
 			if (spanDisplays && SDL3_GetVirtualDisplayBounds(bounds)) {
 				if (!SDL_SetWindowSize(s_sdlWindow, bounds.w, bounds.h)) {
@@ -7357,37 +8522,60 @@ bool Sys_SDL_PumpEvents(void) {
 	}
 	SDL3_VirtualControllerFrame();
 	SDL3_UpdateControllerFeedback();
+	SDL3_UpdateHDHaptics();
 	SDL3_UpdateRumbleTest();
 	idKeyInput::UpdateControllerLayout();
 	if (in_joystickLight.IsModified() || in_joystickPlayerLight.IsModified()) {
 		s_feedbackSentColor = -1;
+		s_copilotFeedbackSentColor = -1;
 		if (s_sdlGamepad) {
 			(void)SDL_SetGamepadPlayerIndex(s_sdlGamepad, in_joystickPlayerLight.GetBool() ? 0 : -1);
+		}
+		if (s_sdlCopilotGamepad) {
+			(void)SDL_SetGamepadPlayerIndex(s_sdlCopilotGamepad, in_joystickPlayerLight.GetBool() ? 1 : -1);
 		}
 		in_joystickLight.ClearModified();
 		in_joystickPlayerLight.ClearModified();
 	}
 	if (in_joystickDevicePin.IsModified()) {
 		in_joystickDevicePin.ClearModified();
+		const int pinMode = in_joystickDevicePin.GetInteger();
 		const sdlController_t *active = SDL3_FindController(s_controllerRoster.Active());
-		if (in_joystickDevicePin.GetBool() && active != NULL) {
+		if (pinMode == 2) {
+			in_joystickCopilot.SetBool(true);
+		} else if (pinMode == 1 && active != NULL) {
+			in_joystickCopilot.SetBool(false);
 			char identity[openq4::CONTROLLER_IDENTITY_CHARS];
 			SDL3_ControllerIdentity(*active, identity, sizeof(identity));
 			in_joystickDevice.SetString(identity);
 		} else {
+			in_joystickCopilot.SetBool(false);
 			in_joystickDevice.SetString("");
 		}
 	}
-	if (in_joystickDevicePin.GetBool() != (in_joystickDevice.GetString()[0] != '\0')) {
-		// the row shows what in_joystickDevice says, however it was set
-		in_joystickDevicePin.SetBool(in_joystickDevice.GetString()[0] != '\0');
-		in_joystickDevicePin.ClearModified();
-	}
 	if (in_joystickDevice.IsModified()) {
 		// the saved device takes charge at once when it is connected
-		SDL3_ApplyControllerChange(s_controllerRoster.SetPreference(in_joystickDevice.GetString()), Sys_Milliseconds());
+		const int now = Sys_Milliseconds();
+		SDL3_ApplyControllerChange(s_controllerRoster.SetPreference(in_joystickDevice.GetString()), now);
+		SDL3_SyncCopilotController(now);
 		SDL3_PublishControllerState();
 		in_joystickDevice.ClearModified();
+	}
+	if (in_joystickCopilot.IsModified() || in_joystickCopilotDevice.IsModified() ||
+			s_controllerRoster.CopilotEnabled() != in_joystickCopilot.GetBool()) {
+		const int now = Sys_Milliseconds();
+		(void)s_controllerRoster.SetCopilotPreference(in_joystickCopilotDevice.GetString());
+		(void)s_controllerRoster.SetCopilotEnabled(in_joystickCopilot.GetBool());
+		SDL3_SyncCopilotController(now);
+		SDL3_PublishControllerState();
+		in_joystickCopilot.ClearModified();
+		in_joystickCopilotDevice.ClearModified();
+	}
+	const int expectedPin = in_joystickCopilot.GetBool() ? 2 : (in_joystickDevice.GetString()[0] != '\0' ? 1 : 0);
+	if (in_joystickDevicePin.GetInteger() != expectedPin) {
+		// the row shows what in_joystickDevice and in_joystickCopilot say, however they were set
+		in_joystickDevicePin.SetInteger(expectedPin);
+		in_joystickDevicePin.ClearModified();
 	}
 	if (in_joystickPowerProbe.IsModified()) {
 		SDL3_PublishControllerState();
@@ -7397,6 +8585,18 @@ bool Sys_SDL_PumpEvents(void) {
 			in_joystickLowBatteryRumbleThreshold.IsModified() || in_joystickLowBatteryRumbleScale.IsModified()) {
 		if (!in_joystickRumble.GetBool() || in_joystickRumbleScale.GetFloat() <= 0.0f) {
 			SDL3_StopControllerRumble();
+		} else if (!SDL3_HDHapticsEnabled()) {
+			SDL3_StopHDHaptics();
+			SDL3_CloseDualSenseAudioHaptics(false);
+		} else {
+			// Entering HD Haptics mode: stop any running legacy motor rumble and refresh USB audio probe.
+			if (s_sdlGamepad && SDL3_GamepadSupportsHDHaptics(s_sdlGamepad)) {
+				(void)SDL_RumbleGamepad(s_sdlGamepad, 0, 0, 0);
+			}
+			if (s_sdlCopilotGamepad && SDL3_GamepadSupportsHDHaptics(s_sdlCopilotGamepad)) {
+				(void)SDL_RumbleGamepad(s_sdlCopilotGamepad, 0, 0, 0);
+			}
+			s_dualsenseAudioProbeAttempted = false;
 		}
 		s_lowBatteryRumbleScaleActive = false;
 		s_lowBatteryRumblePercent = -1;
@@ -7411,6 +8611,7 @@ bool Sys_SDL_PumpEvents(void) {
 			in_touchscreen.IsModified()) {
 		// the sensors follow the two switches; the other gyro settings are read with each sample
 		SDL3_UpdateGamepadSensorState(false);
+		SDL3_UpdateCopilotSensorState();
 		s_gamepadTouchpadFingerActive = false;
 		s_gamepadTouchpadRemainderX = 0.0f;
 		s_gamepadTouchpadRemainderY = 0.0f;
@@ -7803,6 +9004,13 @@ bool Sys_SDL_PumpEvents(void) {
 				if (in_joystick.GetBool() && s_sdlGamepad && event.gdevice.which == s_sdlGamepadId) {
 					SDL3_UpdateGamepadSensorState(true);
 					SDL3_UpdateGamepadAxes(eventTime);
+				} else if (in_joystick.GetBool() && s_sdlCopilotGamepad && event.gdevice.which == s_sdlCopilotGamepadId) {
+					SDL3_UpdateCopilotSensorState();
+					if (s_sdlGamepad) {
+						SDL3_UpdateGamepadAxes(eventTime);
+					} else if (s_sdlJoystick) {
+						SDL3_UpdateJoystickAxes();
+					}
 				}
 				break;
 
@@ -7812,6 +9020,38 @@ bool Sys_SDL_PumpEvents(void) {
 					s_interface.gamepadUsed = true;
 				}
 				if (in_joystick.GetBool()) {
+					int splitSeat = -1;
+					if (SDL3_SplitscreenSeatRoutingActive()) {
+						splitSeat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.gbutton.which));
+						if (splitSeat < 0 && event.gbutton.down &&
+							(event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || event.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
+							const sdlController_t *src = SDL3_FindController(event.gbutton.which);
+							char idBuf[openq4::CONTROLLER_IDENTITY_CHARS] = {};
+							if (src != NULL) {
+								SDL3_ControllerIdentity(*src, idBuf, sizeof(idBuf));
+							}
+							const char *fam = (src != NULL && src->pad != NULL) ? SDL3_GamepadFamily(src->pad) : "generic";
+							std::uint32_t twinId = 0;
+							for (int r = 0; r < s_controllerRoster.Count(); ++r) {
+								if (s_controllerRoster.Entry(r).id == static_cast<std::uint32_t>(event.gbutton.which)) {
+									twinId = s_controllerRoster.Entry(r).twin;
+									break;
+								}
+							}
+							splitSeat = splitscreen->HandleControllerJoinButton(static_cast<std::uint32_t>(event.gbutton.which), idBuf, fam, twinId);
+						}
+					}
+					if (splitSeat >= 1 && splitSeat < openq4::MAX_SPLITSCREEN_SEATS) {
+						const int button = static_cast<int>(event.gbutton.button);
+						if (button >= 0 && button < SDL_GAMEPAD_BUTTON_COUNT) {
+							const bool down = event.gbutton.down;
+							if (s_seatInput[splitSeat].gamepadButtonsDown[button] != down) {
+								s_seatInput[splitSeat].gamepadButtonsDown[button] = down;
+								SDL3_QueueSeatKeyInput(splitSeat, SDL3_MapGamepadButton(event.gbutton.button), down, eventTime);
+							}
+						}
+						break;
+					}
 					if (event.gbutton.down) {
 						// a press on a waiting controller hands charge to it, then counts
 						SDL3_NoteControllerUse(event.gbutton.which, eventTime);
@@ -7822,7 +9062,22 @@ bool Sys_SDL_PumpEvents(void) {
 							const bool down = event.gbutton.down;
 							if (s_gamepadButtonsDown[button] != down) {
 								s_gamepadButtonsDown[button] = down;
-								SDL3_PostControllerKeyEvent(SDL3_MapGamepadButton(event.gbutton.button), down, eventTime);
+								const int key = SDL3_MapGamepadButton(event.gbutton.button);
+								if (!SDL3_ControllerKeyHeldBySlot(key, true)) {
+									SDL3_PostControllerKeyEvent(SDL3_MapGamepadButton(event.gbutton.button), down, eventTime);
+								}
+							}
+						}
+					} else if (s_sdlCopilotGamepad && event.gbutton.which == s_sdlCopilotGamepadId) {
+						const int button = static_cast<int>(event.gbutton.button);
+						if (button >= 0 && button < SDL_GAMEPAD_BUTTON_COUNT) {
+							const bool down = event.gbutton.down;
+							if (s_copilotGamepadButtonsDown[button] != down) {
+								s_copilotGamepadButtonsDown[button] = down;
+								const int key = SDL3_MapGamepadButton(event.gbutton.button);
+								if (!SDL3_ControllerKeyHeldBySlot(key, false)) {
+									SDL3_PostControllerKeyEvent(key, down, eventTime);
+								}
 							}
 						}
 					}
@@ -7831,11 +9086,28 @@ bool Sys_SDL_PumpEvents(void) {
 
 			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 				if (in_joystick.GetBool()) {
-					if (s_sdlGamepad && event.gaxis.which == s_sdlGamepadId) {
+					if (SDL3_SplitscreenSeatRoutingActive()) {
+						const int splitSeat = splitscreen->SeatForController(static_cast<std::uint32_t>(event.gaxis.which));
+						if (splitSeat >= 1 && splitSeat < openq4::MAX_SPLITSCREEN_SEATS) {
+							const sdlController_t *src = SDL3_FindController(event.gaxis.which);
+							if (src != NULL && src->pad != NULL) {
+								SDL3_UpdateSeatGamepadAxes(splitSeat, src->pad, eventTime);
+							}
+							break;
+						}
+					}
+					const bool isPrimaryPad = s_sdlGamepad && event.gaxis.which == s_sdlGamepadId;
+					const bool isCopilotPad = s_sdlCopilotGamepad && event.gaxis.which == s_sdlCopilotGamepadId;
+					if (isPrimaryPad || isCopilotPad) {
 						++s_controllerAxisEvents;
+						const SDL_JoystickID sampleKey = s_sdlGamepadId != 0 ? s_sdlGamepadId : (s_sdlJoystickId != 0 ? s_sdlJoystickId : event.gaxis.which);
 						// every axis event of the cycle reads the state its first one did
-						if (!SDL3_ControllerAxesCurrent(s_sdlGamepadId)) {
-							SDL3_UpdateGamepadAxes(eventTime);
+						if (!SDL3_ControllerAxesCurrent(sampleKey)) {
+							if (s_sdlGamepad) {
+								SDL3_UpdateGamepadAxes(eventTime);
+							} else if (s_sdlJoystick) {
+								SDL3_UpdateJoystickAxes();
+							}
 						}
 					}
 					// use of any controller, the active one included: it is how the roster knows rest
@@ -7854,6 +9126,7 @@ bool Sys_SDL_PumpEvents(void) {
 
 			case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
 				SDL3_HandleGamepadSensorEvent(event.gsensor, eventTime);
+				SDL3_HandleCopilotSensorEvent(event.gsensor, eventTime);
 				break;
 
 			case SDL_EVENT_JOYSTICK_ADDED:
@@ -7887,7 +9160,22 @@ bool Sys_SDL_PumpEvents(void) {
 							const bool down = event.jbutton.down;
 							if (s_joystickButtonsDown[button] != down) {
 								s_joystickButtonsDown[button] = down;
-								SDL3_PostControllerKeyEvent(SDL3_JoyKeyFromOrdinal(button), down, eventTime);
+								const int key = SDL3_JoyKeyFromOrdinal(button);
+								if (!SDL3_ControllerKeyHeldBySlot(key, true)) {
+									SDL3_PostControllerKeyEvent(key, down, eventTime);
+								}
+							}
+						}
+					} else if (s_sdlCopilotJoystick && event.jbutton.which == s_sdlCopilotJoystickId) {
+						const int button = static_cast<int>(event.jbutton.button);
+						if (button >= 0 && button < SDL3_MAX_JOYSTICK_BUTTONS) {
+							const bool down = event.jbutton.down;
+							if (s_copilotJoystickButtonsDown[button] != down) {
+								s_copilotJoystickButtonsDown[button] = down;
+								const int key = SDL3_JoyKeyFromOrdinal(button);
+								if (!SDL3_ControllerKeyHeldBySlot(key, false)) {
+									SDL3_PostControllerKeyEvent(key, down, eventTime);
+								}
 							}
 						}
 					}
@@ -7901,16 +9189,25 @@ bool Sys_SDL_PumpEvents(void) {
 					}
 					if (s_sdlJoystick && event.jhat.which == s_sdlJoystickId) {
 						SDL3_SetJoystickHat(event.jhat.value, eventTime);
+					} else if (s_sdlCopilotJoystick && event.jhat.which == s_sdlCopilotJoystickId) {
+						SDL3_SetCopilotJoystickHat(event.jhat.value, eventTime);
 					}
 				}
 				break;
 
 			case SDL_EVENT_JOYSTICK_AXIS_MOTION:
 				if (in_joystick.GetBool()) {
-					if (s_sdlJoystick && event.jaxis.which == s_sdlJoystickId) {
+					const bool isPrimaryJoy = s_sdlJoystick && event.jaxis.which == s_sdlJoystickId;
+					const bool isCopilotJoy = s_sdlCopilotJoystick && event.jaxis.which == s_sdlCopilotJoystickId;
+					if (isPrimaryJoy || isCopilotJoy) {
 						++s_controllerAxisEvents;
-						if (!SDL3_ControllerAxesCurrent(s_sdlJoystickId)) {
-							SDL3_UpdateJoystickAxes();
+						const SDL_JoystickID sampleKey = s_sdlGamepadId != 0 ? s_sdlGamepadId : (s_sdlJoystickId != 0 ? s_sdlJoystickId : event.jaxis.which);
+						if (!SDL3_ControllerAxesCurrent(sampleKey)) {
+							if (s_sdlGamepad) {
+								SDL3_UpdateGamepadAxes(eventTime);
+							} else if (s_sdlJoystick) {
+								SDL3_UpdateJoystickAxes();
+							}
 						}
 					}
 					const sdlController_t *source = SDL3_FindController(event.jaxis.which);
@@ -8835,6 +10132,28 @@ bool Sys_GetControllerTestState(controllerTestState_t &state) {
 			state.buttons |= 1u << (key - K_JOY1);
 		}
 	}
+	if (s_sdlCopilotGamepad) {
+		const float cpLeftX = SDL3_ClampRange(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f, -1.0f, 1.0f);
+		const float cpLeftY = SDL3_ClampRange(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f, -1.0f, 1.0f);
+		const float cpRightX = SDL3_ClampRange(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f, -1.0f, 1.0f);
+		const float cpRightY = SDL3_ClampRange(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f, -1.0f, 1.0f);
+		if (cpLeftX * cpLeftX + cpLeftY * cpLeftY > state.leftX * state.leftX + state.leftY * state.leftY) {
+			state.leftX = cpLeftX;
+			state.leftY = cpLeftY;
+		}
+		if (cpRightX * cpRightX + cpRightY * cpRightY > state.rightX * state.rightX + state.rightY * state.rightY) {
+			state.rightX = cpRightX;
+			state.rightY = cpRightY;
+		}
+		state.leftTrigger = Max(state.leftTrigger, SDL3_ClampUnit(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0f));
+		state.rightTrigger = Max(state.rightTrigger, SDL3_ClampUnit(SDL_GetGamepadAxis(s_sdlCopilotGamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0f));
+		for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+			const int key = SDL3_MapGamepadButton(static_cast<Uint8>(button));
+			if (key >= K_JOY1 && key - K_JOY1 < 32 && SDL_GetGamepadButton(s_sdlCopilotGamepad, static_cast<SDL_GamepadButton>(button))) {
+				state.buttons |= 1u << (key - K_JOY1);
+			}
+		}
+	}
 	// the triggers press as buttons past Trigger Press: the left is K_JOY16
 	const float threshold = SDL3_ClampUnit(in_joystickTriggerThreshold.GetFloat());
 	if (state.leftTrigger > 0.0f && state.leftTrigger >= threshold) {
@@ -8861,8 +10180,10 @@ bool Sys_SetJoystickTriggerRumble(float left, float right, int durationMsec) {
 	if (s_rumbleTestStart != 0) {
 		return false;
 	}
+	const bool primaryCap = SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN);
+	const bool copilotCap = SDL3_GamepadHasCap(s_sdlCopilotGamepad, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN);
 	if (!in_joystick.GetBool() || !in_joystickRumble.GetBool() || !in_joystickTriggerRumble.GetBool() || durationMsec <= 0 ||
-			!SDL3_ActiveGamepadHas(SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN)) {
+			(!primaryCap && !copilotCap)) {
 		return false;
 	}
 	const float scale = SDL3_GetEffectiveRumbleScale();
@@ -8875,7 +10196,14 @@ bool Sys_SetJoystickTriggerRumble(float left, float right, int durationMsec) {
 			untilTime <= s_triggerRumbleUntilTime + SDL3_RUMBLE_DEBOUNCE_MSEC) {
 		return true;
 	}
-	if (!SDL_RumbleGamepadTriggers(s_sdlGamepad, leftLevel, rightLevel, static_cast<Uint32>(durationMsec))) {
+	bool sent = false;
+	if (primaryCap) {
+		sent = SDL_RumbleGamepadTriggers(s_sdlGamepad, leftLevel, rightLevel, static_cast<Uint32>(durationMsec)) || sent;
+	}
+	if (copilotCap) {
+		sent = SDL_RumbleGamepadTriggers(s_sdlCopilotGamepad, leftLevel, rightLevel, static_cast<Uint32>(durationMsec)) || sent;
+	}
+	if (!sent) {
 		return false;
 	}
 	s_triggerRumbleLeft = leftLevel;
@@ -8939,6 +10267,304 @@ bool Sys_SetJoystickRumble(float lowFrequency, float highFrequency, int duration
 	s_joystickRumbleHigh = high;
 	s_joystickRumbleUntilTime = untilTime;
 	s_joystickRumbleLastUpdateTime = now;
+	return true;
+}
+
+void Sys_TriggerHDHapticPulse(int kind, float strength, float direction, int durationMsec, bool directional) {
+	if (s_rumbleTestStart != 0 || !SDL3_HDHapticsEnabled() || durationMsec <= 0) {
+		return;
+	}
+	if (!SDL3_GamepadSupportsHDHaptics(s_sdlGamepad) && !SDL3_GamepadSupportsHDHaptics(s_sdlCopilotGamepad)) {
+		return;
+	}
+	const openq4::HapticEventKind eventKind =
+		(kind >= static_cast<int>(openq4::HapticEventKind::ShotLight) && kind <= static_cast<int>(openq4::HapticEventKind::Hit))
+		? static_cast<openq4::HapticEventKind>(kind)
+		: openq4::HapticEventKind::ShotLight;
+	s_hdHapticMixer.Trigger(eventKind, strength, direction, static_cast<float>(durationMsec) * 0.001f, directional);
+}
+
+void Sys_SetHDHapticSound(float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec) {
+	if (s_rumbleTestStart != 0 || !SDL3_HDHapticsEnabled()) {
+		return;
+	}
+	if (!SDL3_GamepadSupportsHDHaptics(s_sdlGamepad) && !SDL3_GamepadSupportsHDHaptics(s_sdlCopilotGamepad)) {
+		return;
+	}
+	s_hdHapticMixer.SetSound(leftLow, leftHigh, rightLow, rightHigh,
+		durationMsec > 0 ? static_cast<float>(durationMsec) * 0.001f : 0.0f);
+}
+
+// =========================================================================
+// MP-25: Seat-Indexed Input, Player LEDs, Gyro, Rumble & Feedback
+// =========================================================================
+
+void Sys_SyncControllerSeatLeds(void) {
+	if (!in_joystick.GetBool()) {
+		return;
+	}
+	const bool showLeds = in_joystickPlayerLight.GetBool();
+	const bool seatMode = SDL3_SplitscreenSeatRoutingActive();
+	for (int i = 0; i < s_controllerCount; ++i) {
+		SDL_Gamepad *pad = s_controllers[i].pad;
+		if (pad == NULL) {
+			continue;
+		}
+		int playerIndex = -1;
+		if (showLeds) {
+			if (seatMode) {
+				playerIndex = splitscreen->Table().PlayerLedIndex(static_cast<std::uint32_t>(s_controllers[i].id));
+			} else if (s_controllers[i].id == s_sdlGamepadId) {
+				playerIndex = 0;
+			}
+		}
+		(void)SDL_SetGamepadPlayerIndex(pad, playerIndex);
+	}
+}
+
+int Sys_PollSeatKeyboardInputEvents(int seat) {
+	if (seat <= 0) {
+		return Sys_PollKeyboardInputEvents();
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.polledKeyCount = 0;
+	while (st.keyTail != st.keyHead && st.polledKeyCount < SDL3_INPUT_QUEUE_SIZE) {
+		st.polledKey[st.polledKeyCount++] = st.keyQueue[st.keyTail];
+		st.keyTail = (st.keyTail + 1) & SDL3_INPUT_QUEUE_MASK;
+	}
+	const int count = st.polledKeyCount;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return count;
+}
+
+int Sys_ReturnSeatKeyboardInputEvent(int seat, const int n, int &ch, bool &state) {
+	if (seat <= 0) {
+		return Sys_ReturnKeyboardInputEvent(n, ch, state);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		ch = 0;
+		state = false;
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	if (n < 0 || n >= st.polledKeyCount) {
+		Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+		ch = 0;
+		state = false;
+		return 0;
+	}
+	ch = st.polledKey[n].key;
+	state = st.polledKey[n].down;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return ch;
+}
+
+void Sys_EndSeatKeyboardInputEvents(int seat) {
+	if (seat <= 0) {
+		Sys_EndKeyboardInputEvents();
+		return;
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	s_seatInput[seat].polledKeyCount = 0;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+}
+
+int Sys_PollSeatJoystickInputEvents(int seat) {
+	if (seat <= 0) {
+		return Sys_PollJoystickInputEvents();
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool()) {
+		return 0;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.polledJoyCount = 0;
+	for (int axis = 0; axis < MAX_JOYSTICK_AXIS; ++axis) {
+		st.polledJoy[st.polledJoyCount].axis = axis;
+		st.polledJoy[st.polledJoyCount].value = st.axisState[axis];
+		st.polledJoyCount++;
+	}
+	const int count = st.polledJoyCount;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return count;
+}
+
+int Sys_ReturnSeatJoystickInputEvent(int seat, const int n, int &axis, int &value) {
+	if (seat <= 0) {
+		return Sys_ReturnJoystickInputEvent(n, axis, value);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		axis = 0;
+		value = 0;
+		return 0;
+	}
+	const sdlSeatInputState_t &st = s_seatInput[seat];
+	if (n < 0 || n >= st.polledJoyCount) {
+		axis = 0;
+		value = 0;
+		return 0;
+	}
+	axis = st.polledJoy[n].axis;
+	value = st.polledJoy[n].value;
+	return 1;
+}
+
+void Sys_EndSeatJoystickInputEvents(int seat) {
+	if (seat <= 0) {
+		Sys_EndJoystickInputEvents();
+	}
+}
+
+bool Sys_GetSeatJoystickAxisState(int seat, int axis, int &value) {
+	if (seat <= 0) {
+		return Sys_GetJoystickAxisState(axis, value);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || axis < 0 || axis >= MAX_JOYSTICK_AXIS) {
+		value = 0;
+		return false;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	value = s_seatInput[seat].axisState[axis];
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return true;
+}
+
+bool Sys_GetSeatGyroLook(int seat, float &yaw, float &pitch, bool consume) {
+	if (seat <= 0) {
+		return Sys_GetGyroLook(yaw, pitch, consume);
+	}
+	yaw = 0.0f;
+	pitch = 0.0f;
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || !in_gyro.GetBool()) {
+		return false;
+	}
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	yaw = st.gyroLookYaw;
+	pitch = st.gyroLookPitch;
+	if (consume) {
+		st.gyroLookYaw = 0.0f;
+		st.gyroLookPitch = 0.0f;
+	}
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	return yaw != 0.0f || pitch != 0.0f;
+}
+
+bool Sys_SetSeatJoystickRumble(int seat, float lowFrequency, float highFrequency, int durationMsec) {
+	if (seat <= 0) {
+		return Sys_SetJoystickRumble(lowFrequency, highFrequency, durationMsec);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || durationMsec < 0) {
+		return false;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	if (!prof.rumble) {
+		return false;
+	}
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL) {
+		return false;
+	}
+	const float scale = SDL3_ClampRange(prof.rumbleScale, 0.0f, 2.0f);
+	const Uint16 low = SDL3_ClampRumbleValue(SDL3_ClampUnit(lowFrequency) * scale);
+	const Uint16 high = SDL3_ClampRumbleValue(SDL3_ClampUnit(highFrequency) * scale);
+	if (ctrl->pad != NULL) {
+		return SDL_RumbleGamepad(ctrl->pad, low, high, static_cast<Uint32>(durationMsec));
+	}
+	if (ctrl->joystick != NULL) {
+		return SDL_RumbleJoystick(ctrl->joystick, low, high, static_cast<Uint32>(durationMsec));
+	}
+	return false;
+}
+
+bool Sys_SetSeatJoystickTriggerRumble(int seat, float left, float right, int durationMsec) {
+	if (seat <= 0) {
+		return Sys_SetJoystickTriggerRumble(left, right, durationMsec);
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_joystick.GetBool() || !in_joystickTriggerRumble.GetBool() || durationMsec <= 0) {
+		return false;
+	}
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile(seat)
+		: openq4::SplitscreenProfileValues();
+	if (!prof.rumble) {
+		return false;
+	}
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL || ctrl->pad == NULL) {
+		return false;
+	}
+	const float scale = SDL3_ClampRange(prof.rumbleScale, 0.0f, 2.0f);
+	return SDL_RumbleGamepadTriggers(
+		ctrl->pad,
+		SDL3_ClampRumbleValue(SDL3_ClampUnit(left) * scale),
+		SDL3_ClampRumbleValue(SDL3_ClampUnit(right) * scale),
+		static_cast<Uint32>(durationMsec));
+}
+
+void Sys_SetSeatControllerPlayerState(int seat, int weaponFeel, int health, int team) {
+	if (seat <= 0) {
+		Sys_SetControllerPlayerState(weaponFeel, health, team);
+		return;
+	}
+	if (seat >= openq4::MAX_SPLITSCREEN_SEATS) {
+		return;
+	}
+	sdlSeatInputState_t &st = s_seatInput[seat];
+	st.feedbackFeel = idMath::ClampInt(CONTROLLER_FEEL_NONE, CONTROLLER_FEEL_BEAM, weaponFeel);
+	st.feedbackHealth = health;
+	st.feedbackTeam = team;
+	st.feedbackStateTime = Sys_Milliseconds();
+	sdlController_t *ctrl = SDL3_FindControllerForSeat(seat);
+	if (ctrl == NULL || ctrl->pad == NULL || !in_joystickLight.GetBool()) {
+		return;
+	}
+	int red = 255, green = 96, blue = 0;
+	if (team == 0) {
+		red = 40; green = 255; blue = 40;
+	} else if (team == 1) {
+		red = 255; green = 60; blue = 0;
+	} else if (seat == 1) {
+		red = 40; green = 160; blue = 255;
+	} else if (seat == 2) {
+		red = 255; green = 220; blue = 40;
+	} else if (seat == 3) {
+		red = 200; green = 80; blue = 255;
+	}
+	const int color = (red << 16) | (green << 8) | blue;
+	const int now = st.feedbackStateTime;
+	if (color != st.feedbackSentColor && now - st.feedbackColorTime >= 150) {
+		(void)SDL_SetGamepadLED(ctrl->pad, static_cast<Uint8>(red), static_cast<Uint8>(green), static_cast<Uint8>(blue));
+		st.feedbackSentColor = color;
+		st.feedbackColorTime = now;
+	}
+}
+
+bool Sys_PopSeatUIKeyEvent(int &seat, int &key, bool &down) {
+	Sys_EnterCriticalSection(CRITICAL_SECTION_ONE);
+	if (s_seatUIKeyTail == s_seatUIKeyHead) {
+		Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+		seat = 0;
+		key = 0;
+		down = false;
+		return false;
+	}
+	const sdlSeatUIKeyEvent_t ev = s_seatUIKeyQueue[s_seatUIKeyTail];
+	s_seatUIKeyTail = (s_seatUIKeyTail + 1) & SDL3_SEAT_UI_QUEUE_MASK;
+	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
+	seat = ev.seat;
+	key = ev.key;
+	down = ev.down;
 	return true;
 }
 

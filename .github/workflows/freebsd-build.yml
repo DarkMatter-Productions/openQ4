@@ -1,0 +1,102 @@
+name: FreeBSD Build
+
+# Experimental FreeBSD x64 source-build verification using a hosted FreeBSD VM.
+# Runs on changes to platform/build files, weekly, and on demand.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**/meson.build"
+      - "meson_options.txt"
+      - "src/sys/linux/**"
+      - "src/sys/posix/**"
+      - "src/sys/sdl3/**"
+      - "src/sys/sys_public.h"
+      - "src/sys/sys_local.cpp"
+      - "src/idlib/precompiled.h"
+      - "src/idlib/Heap.cpp"
+      - "src/idlib/Lib.cpp"
+      - "tools/build/meson_sources.py"
+      - "tools/build/gamelibs_stage_path.py"
+      - ".github/workflows/freebsd-build.yml"
+  pull_request:
+    paths:
+      - "**/meson.build"
+      - "meson_options.txt"
+      - "src/sys/linux/**"
+      - "src/sys/posix/**"
+      - "src/sys/sdl3/**"
+      - "src/sys/sys_public.h"
+      - "src/sys/sys_local.cpp"
+      - "src/idlib/precompiled.h"
+      - "src/idlib/Heap.cpp"
+      - "src/idlib/Lib.cpp"
+      - "tools/build/meson_sources.py"
+      - "tools/build/gamelibs_stage_path.py"
+      - ".github/workflows/freebsd-build.yml"
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: freebsd-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  freebsd-x64:
+    name: FreeBSD x64 Build (SDL3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Build and stage openQ4 on FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          copyback: false
+          mem: 6144
+          cpu: 4
+          prepare: |
+            pkg install -y \
+              meson \
+              ninja \
+              pkgconf \
+              python3 \
+              sdl3 \
+              openal-soft \
+              mesa-libs \
+              libglvnd \
+              vulkan-headers \
+              vulkan-loader \
+              libX11 \
+              libXext \
+              git
+          run: |
+            set -eu
+            meson setup builddir \
+              --buildtype=release \
+              -Dplatform_backend=sdl3 \
+              -Dbuild_renderer_gl=true \
+              -Dbuild_renderer_vk=true
+            meson compile -C builddir
+            meson install -C builddir --no-rebuild --skip-subprojects
+            ls -la .install .install/baseoq4
+            test -x .install/openQ4-client_x64
+            test -x .install/openQ4-ded_x64
+            test -f .install/baseoq4/game_x64.so
+            test -f .install/renderer-gl_x64.so
+            test -f .install/renderer-vk_x64.so

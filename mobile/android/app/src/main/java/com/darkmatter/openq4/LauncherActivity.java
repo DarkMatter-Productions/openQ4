@@ -29,6 +29,8 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /** Setup runs before SDL loads. Every game launch remains an explicit player action. */
@@ -47,13 +49,17 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         final SetupTask<DocumentExport.Result> export = new SetupTask<>(callback -> delivery.post(callback));
         final SharedPreferences prefs;
         Uri source;
-        boolean consumed, exporting;
+        boolean consumed, exporting, persistentSource;
         int picking, notice;
+        SetupWork activeWork;
         PrivateExport.Kind exportKind;
         Session(Context context) {
             prefs = preferences(context);
             String stored = prefs.getString("source", "");
-            if (!stored.isEmpty()) source = Uri.parse(stored);
+            if (!stored.isEmpty()) {
+                source = Uri.parse(stored);
+                persistentSource = true;
+            }
             exporting = prefs.getBoolean("exporting", false);
             exportKind = "logs".equals(prefs.getString("export_kind", "")) ? PrivateExport.Kind.LOGS : PrivateExport.Kind.SAVES;
         }
@@ -64,6 +70,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private ScrollView scroll;
     private TextView status, detail, amount, sourceNotice;
     private ProgressBar progress;
+    private Spinner storageSpinner;
     private Button choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
     private boolean started;
     private boolean controlsPage;
@@ -282,6 +289,61 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private void dataPage(LinearLayout column) {
         column.addView(theme.text(R.string.setup_data, true));
         column.addView(theme.text(R.string.setup_data_help, false));
+        storageSpinner = null;
+        List<StorageVolumes.Volume> volumes = StorageVolumes.discover(this);
+        String savedVolumeId = session.prefs.getString(StorageVolumes.PREF_VOLUME, StorageVolumes.ID_PRIMARY);
+        boolean hasRemovable = StorageVolumes.isRemovableId(savedVolumeId);
+        for (StorageVolumes.Volume volume : volumes) {
+            if (volume.removable) { hasRemovable = true; break; }
+        }
+        if (hasRemovable && !volumes.isEmpty()) {
+            column.addView(theme.text(R.string.setup_storage_location, true));
+            column.addView(theme.text(R.string.setup_storage_location_help, false));
+            List<String> labels = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            int selectedIndex = 0;
+            for (StorageVolumes.Volume volume : volumes) {
+                String free = volume.availableBytes >= 0 ? Formatter.formatFileSize(this, volume.availableBytes) : "?";
+                labels.add(getString(volume.removable ? R.string.setup_storage_removable : R.string.setup_storage_internal, free));
+                ids.add(volume.id);
+                if (volume.id.equals(savedVolumeId)) selectedIndex = ids.size() - 1;
+            }
+            if (StorageVolumes.isRemovableId(savedVolumeId) && !ids.contains(savedVolumeId)) {
+                labels.add(getString(R.string.setup_storage_removable_missing));
+                ids.add(savedVolumeId);
+                selectedIndex = ids.size() - 1;
+            }
+            Spinner spinner = new Spinner(this);
+            spinner.setMinimumHeight(theme.dp(48));
+            spinner.setContentDescription(getString(R.string.setup_storage_location));
+            ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+                private View style(View view) {
+                    TextView text = (TextView) view;
+                    text.setTypeface(theme.body); text.setTextSize(16); text.setTextColor(SetupTheme.TEXT);
+                    text.setMinimumHeight(theme.dp(48));
+                    return text;
+                }
+                @Override public View getView(int position, View convertView, ViewGroup parent) { return style(super.getView(position, convertView, parent)); }
+                @Override public View getDropDownView(int position, View convertView, ViewGroup parent) { return style(super.getDropDownView(position, convertView, parent)); }
+            };
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            spinner.setAdapter(adapter);
+            int initialSelection = selectedIndex;
+            spinner.setSelection(initialSelection);
+            spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+                @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                    if (position < 0 || position >= ids.size() || !available()) return;
+                    String chosen = ids.get(position);
+                    if (chosen.equals(session.prefs.getString(StorageVolumes.PREF_VOLUME, StorageVolumes.ID_PRIMARY))) return;
+                    session.prefs.edit().putString(StorageVolumes.PREF_VOLUME, chosen).apply();
+                    session.consumed = false;
+                    changed(session.task.state());
+                }
+            });
+            storageSpinner = spinner;
+            column.addView(spinner);
+        }
         status = theme.text(R.string.setup_idle, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(status);
@@ -327,7 +389,9 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (importing && session.source == null) { chooseFolder(); return; }
         session.consumed = false; session.notice = 0; session.exporting = false;
         session.prefs.edit().putBoolean("pending", true).putBoolean("import", importing).putBoolean("exporting", false).apply();
-        session.task.start(new SetupWork(getApplicationContext(), importing ? session.source : null));
+        SetupWork work = new SetupWork(getApplicationContext(), importing ? session.source : null, importing && session.persistentSource);
+        session.activeWork = work;
+        session.task.start(work);
         scroll.smoothScrollTo(0, 0);
     }
 
@@ -395,6 +459,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             } catch (SecurityException lostGrant) { Log.w("openQ4", "Folder grant is temporary", lostGrant); }
         }
         session.source = uri;
+        session.persistentSource = persistent;
         session.prefs.edit().putString("source", persistent ? uri.toString() : "").apply();
         if (!previous.isEmpty() && !previous.equals(uri.toString())) {
             try { getContentResolver().releasePersistableUriPermission(Uri.parse(previous), Intent.FLAG_GRANT_READ_URI_PERMISSION); }
@@ -445,6 +510,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (!busy && operation.status != SetupTask.Status.IDLE && session.prefs.getBoolean("pending", false))
             session.prefs.edit().putBoolean("pending", false).apply();
         choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
+        if (storageSpinner != null) storageSpinner.setEnabled(available());
         saves.setEnabled(available()); logs.setEnabled(available());
         retry.setVisibility(operation.status == SetupTask.Status.IDLE && !session.prefs.getBoolean("pending", false) ? View.GONE : View.VISIBLE);
         cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -489,8 +555,13 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             }
         }
         detail.setText(findings); detail.setVisibility(findings.length() == 0 ? View.GONE : View.VISIBLE);
-        sourceNotice.setVisibility(session.notice == 0 ? View.GONE : View.VISIBLE);
-        if (session.notice != 0) sourceNotice.setText(session.notice);
+        int activeNotice = session.notice;
+        if (activeNotice == 0 && !busy && !session.exporting && ready && session.activeWork != null) {
+            if (session.activeWork.usedDirectSaf()) activeNotice = R.string.setup_saf_direct_notice;
+            else if (session.activeWork.fellBackFromDirectSaf()) activeNotice = R.string.setup_saf_fallback_notice;
+        }
+        sourceNotice.setVisibility(activeNotice == 0 ? View.GONE : View.VISIBLE);
+        if (activeNotice != 0) sourceNotice.setText(activeNotice);
         if (busy && operation.progress != null) showProgress(operation.progress);
         else amount.setText("");
     }
@@ -579,6 +650,10 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             RetailImport.Failure failure = (RetailImport.Failure) error;
             if (failure.code == RetailImport.Code.INSUFFICIENT_SPACE) return getString(R.string.setup_no_space,
                 exactSize(failure.requiredBytes), exactSize(failure.availableBytes));
+            if (failure.code == RetailImport.Code.DESTINATION_UNAVAILABLE &&
+                    StorageVolumes.isRemovableId(session.prefs.getString(StorageVolumes.PREF_VOLUME, StorageVolumes.ID_PRIMARY))) {
+                return getString(R.string.setup_storage_removable_missing);
+            }
             return getString(failureText(error), displayName(failure.name));
         }
         return getString(failureText(error));

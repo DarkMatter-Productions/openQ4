@@ -12,6 +12,18 @@
 #include "ModernLightGridGLSL.h"
 #include "../idlib/CryptoHash.h"
 
+static bool rg_shadowMomentsEnabled = true;
+
+static constexpr bool R_ModernGLShadowMomentsFit( int fragmentUnits ) {
+	return fragmentUnits >= 16 + 2 * RENDERER_SHADOW_TEXTURE_MOMENT_COUNT;
+}
+static_assert( !R_ModernGLShadowMomentsFit( 16 ) && R_ModernGLShadowMomentsFit( 22 ),
+	"Forward shader sampler budget changed" );
+
+bool R_ModernGLShaderLibrary_ShadowMomentsEnabled( void ) {
+	return rg_shadowMomentsEnabled;
+}
+
 static_assert( MATERIAL_RESOURCE_TABLE_TEXTURE_ARRAY_CAPACITY > 9,
 	"light-grid GLSL sampler-alias ABI drift" );
 static_assert( MODERN_SPECULAR_PROBE_ATLAS_SIZE == 2048,
@@ -1641,12 +1653,16 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"    return exp(-min(totalTau * fraction * max(uModernShadowMomentState.x, 0.0), 16.0));\n"
 		"}\n"
 		"float ModernClusterProjectedTranslucentVisibility(ModernClusterShadowDescriptor descriptor, vec2 uv, float depth) {\n"
+		"#ifdef MODERN_NO_SHADOW_MOMENTS\n"
+		"    return 1.0;\n"
+		"#else\n"
 		"    if (!ModernClusterShadowFlag(descriptor, MODERN_SHADOW_FLAG_TRANSLUCENT) || uModernShadowResourceState.z < 0.5) { return 1.0; }\n"
 		"    vec3 t = vec3(\n"
 		"        ModernClusterResolveMoments(texture(uModernTranslucentShadowMoments[0], uv), depth),\n"
 		"        ModernClusterResolveMoments(texture(uModernTranslucentShadowMoments[1], uv), depth),\n"
 		"        ModernClusterResolveMoments(texture(uModernTranslucentShadowMoments[2], uv), depth));\n"
 		"    return clamp(dot(t, vec3(0.333333)), 0.0, 1.0);\n"
+		"#endif\n"
 		"}\n"
 		"float ModernClusterSampleProjectedCascade(ModernClusterShadowDescriptor descriptor, int cascadeIndex, vec3 viewPosition, vec3 normal, vec3 lightDir) {\n"
 		"    float cosTheta = clamp(dot(normalize(normal), normalize(lightDir)), 0.0, 1.0);\n"
@@ -1830,12 +1846,16 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"    return (depth - bias <= storedDepth) ? 1.0 : 0.0;\n"
 		"}\n"
 		"float ModernClusterPointTranslucentVisibility(ModernClusterShadowDescriptor descriptor, vec3 direction, float depth) {\n"
+		"#ifdef MODERN_NO_SHADOW_MOMENTS\n"
+		"    return 1.0;\n"
+		"#else\n"
 		"    if (!ModernClusterShadowFlag(descriptor, MODERN_SHADOW_FLAG_TRANSLUCENT) || uModernShadowResourceState.w < 0.5) { return 1.0; }\n"
 		"    vec3 t = vec3(\n"
 		"        ModernClusterResolveMoments(texture(uModernPointTranslucentShadowMoments[0], direction), depth),\n"
 		"        ModernClusterResolveMoments(texture(uModernPointTranslucentShadowMoments[1], direction), depth),\n"
 		"        ModernClusterResolveMoments(texture(uModernPointTranslucentShadowMoments[2], direction), depth));\n"
 		"    return clamp(dot(t, vec3(0.333333)), 0.0, 1.0);\n"
+		"#endif\n"
 		"}\n"
 		"float ModernClusterSamplePointShadow(ModernClusterShadowDescriptor descriptor, ModernClusterLightRecord light, vec3 viewPosition, vec3 normal) {\n"
 		"    float pointFar = max(descriptor.projection.x, 1.0);\n"
@@ -2449,6 +2469,9 @@ static void R_ModernGLShaderLibrary_BuildFragmentSource( int glslVersion, modern
 		return;
 	}
 	idStr source( buffer, 0, static_cast<int>( body - buffer + 1 ) );
+	if ( !rg_shadowMomentsEnabled ) {
+		source += "#define MODERN_NO_SHADOW_MOMENTS 1\n";
+	}
 	source += OPENQ4_PBR_SCALAR_GLSL;
 	source += "\n// PBR colour samplers use sRGB storage: filtering and decode happen before shading.\n";
 	// Filter the NDF width by the pixel footprint of the final shading normal.
@@ -2847,7 +2870,7 @@ static bool R_ModernGLShaderLibrary_ReflectProgram( modernGLShaderProgramInfo_t 
 			MODERN_GL_SHADOW_TEXTURE_UNIT_PROJECTED_MOMENTS,
 			RENDERER_SHADOW_TEXTURE_MOMENT_COUNT,
 			GL_SAMPLER_2D,
-			true,
+			rg_shadowMomentsEnabled,
 			translucentShadowMomentsLocation >= 0 );
 		R_ModernGLShaderLibrary_AddReflectionRecord(
 			info.reflection.samplers,
@@ -2859,7 +2882,7 @@ static bool R_ModernGLShaderLibrary_ReflectProgram( modernGLShaderProgramInfo_t 
 			MODERN_GL_SHADOW_TEXTURE_UNIT_POINT_MOMENTS,
 			RENDERER_SHADOW_TEXTURE_MOMENT_COUNT,
 			GL_SAMPLER_CUBE,
-			true,
+			rg_shadowMomentsEnabled,
 			pointTranslucentShadowMomentsLocation >= 0 );
 		R_ModernGLShaderLibrary_AddReflectionRecord(
 			info.reflection.uniforms,
@@ -2895,7 +2918,7 @@ static bool R_ModernGLShaderLibrary_ReflectProgram( modernGLShaderProgramInfo_t 
 			-1,
 			1,
 			GL_FLOAT_VEC4,
-			true,
+			rg_shadowMomentsEnabled,
 			shadowMomentStateLocation >= 0 );
 	}
 	if ( info.reflection.usesSpecularProbes ) {
@@ -3262,11 +3285,10 @@ static bool R_ModernGLShaderLibrary_ReflectProgram( modernGLShaderProgramInfo_t 
 	if ( info.reflection.usesShadowTextures
 		&& ( shadowAtlasLocation < 0
 			|| pointShadowAtlasLocation < 0
-			|| translucentShadowMomentsLocation < 0
-			|| pointTranslucentShadowMomentsLocation < 0
 			|| shadowResourceStateLocation < 0
 			|| shadowSamplerStateLocation < 0
-			|| shadowMomentStateLocation < 0 ) ) {
+			|| ( rg_shadowMomentsEnabled && ( translucentShadowMomentsLocation < 0
+				|| pointTranslucentShadowMomentsLocation < 0 || shadowMomentStateLocation < 0 ) ) ) ) {
 		common->Warning(
 			"Modern GL program '%s' is missing shadow texture bindings (projectedAtlas=%d pointAtlas=%d projectedMoments=%d pointMoments=%d resource=%d sampler=%d moment=%d)",
 			info.name,
@@ -3724,6 +3746,18 @@ void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const render
 		return;
 	}
 
+#if defined( MACOS_X )
+	// The forward shaders use up to 22 fragment samplers. Apple's 4.1 core
+	// context can expose just 16. Keep opaque shadows and omit the two sets
+	// of three optional translucent maps. The legacy GL state cache caps its
+	// count at eight, so query the fragment stage directly.
+	GLint fragmentUnits = 0;
+	glGetIntegerv( GL_MAX_TEXTURE_IMAGE_UNITS, &fragmentUnits );
+	rg_shadowMomentsEnabled = R_ModernGLShadowMomentsFit( fragmentUnits );
+	if ( !rg_shadowMomentsEnabled ) {
+		common->Printf( "Modern GL: %d fragment samplers, translucent shadow moments disabled\n", fragmentUnits );
+	}
+#endif
 	rg_modernGLShaderLibraryStats.initialized = true;
 	// Every lookup draws with the highest tier that linked, so only that tier
 	// is built: with a cold driver cache the whole 56-program matrix took
@@ -4056,13 +4090,16 @@ bool RendererModernGLShaderLibrary_RunSelfTest( void ) {
 				"uModernShadowAtlas",
 				"uModernPointShadowAtlas",
 				"uModernCurrentPointShadowAtlas",
-				"uModernTranslucentShadowMoments[0]",
-				"uModernPointTranslucentShadowMoments[0]",
+				rg_shadowMomentsEnabled ? "uModernTranslucentShadowMoments[0]" : NULL,
+				rg_shadowMomentsEnabled ? "uModernPointTranslucentShadowMoments[0]" : NULL,
 				"uModernShadowResourceState",
 				"uModernShadowSamplerState",
-				"uModernShadowMomentState"
+				rg_shadowMomentsEnabled ? "uModernShadowMomentState" : NULL
 			};
 			for ( int uniformIndex = 0; uniformIndex < static_cast<int>( sizeof( shadowBindingUniforms ) / sizeof( shadowBindingUniforms[0] ) ); ++uniformIndex ) {
+				if ( shadowBindingUniforms[uniformIndex] == NULL ) {
+					continue;
+				}
 				const GLint location = glGetUniformLocation( program->program, shadowBindingUniforms[uniformIndex] );
 				if ( location < 0 ) {
 					common->Printf( "RendererModernGLShaderLibrary self-test failed: shadow texture reflection mismatch for %s missing %s\n", program->name, shadowBindingUniforms[uniformIndex] );

@@ -2827,9 +2827,11 @@ def validate_meson_contract() -> None:
     require(meson, "if not use_sdl3_backend\n        macos_framework_modules += ['Carbon']", "native macOS Carbon isolation")
     require(meson, "modules: macos_framework_modules", "macOS conditional framework dependency")
     reject(meson, "modules: ['Cocoa', 'OpenGL', 'ApplicationServices', 'Carbon']", "macOS SDL3 Carbon isolation")
-    require(meson, "-DOPENQ4_MACOS_METAL_BRIDGE=1", "Metal bridge compile define")
-    require(meson, "shared_objcpp_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']", "Metal bridge ObjC++ compile define")
-    require(meson, "shared_objc_args += ['-DOPENQ4_MACOS_METAL_BRIDGE=1']", "Metal bridge ObjC compile define")
+    require(meson, "bridge_config.set('OPENQ4_MACOS_METAL_BRIDGE', use_macos_metal_bridge)", "Metal bridge compile define")
+    require(meson, "configure_file(output: 'openq4_macos_bridge.h', configuration: bridge_config)", "bridge configuration")
+    reject(meson, "-DOPENQ4_MACOS_METAL_BRIDGE", "changing the bridge must not invalidate every object")
+    for path in ("src/sys/sdl3/sdl3_backend.cpp", "src/sys/posix/posix_syscon.cpp"):
+        require(read(path), '#include "openq4_macos_bridge.h"', "bridge config for " + path)
     require(meson, "-fstack-protector-strong", "macOS compile hardening")
     require(meson, "-D_FORTIFY_SOURCE=2", "macOS compile hardening")
     require(meson, "-Wl,-pie", "macOS executable hardening")
@@ -3862,6 +3864,15 @@ def validate_macos_workflow_security_contract() -> None:
     require(validation_runner, "macos_signoff_archive.py", "validation runner macOS signoff archive test")
 
     require(debug, "bash -n tools/macos/guest/openq4-macos-bootstrap.sh", "macOS debug workflow guest script syntax check")
+    for token in (
+        "inputs.source_checks == 'renderer' && inputs.retry_probe == 'modern' && '[\"opengl\"]'",
+        "setup --reconfigure builddir . -Dmacos_graphics_bridge=metal",
+        'test "$before" != "$(shasum -a 256 .install/openQ4-client_arm64)"',
+        "--output-dir .tmp/macos-debug-metal-renderer",
+        "steps.gl_probe.outcome != 'success'",
+        "inputs.bridge == 'both' && inputs.source_checks != 'renderer'",
+    ):
+        require(debug, token, "paired Apple composition retry")
     require(debug, "bash -n tools/macos/guest/openq4-macos-install-quake4-assets.sh", "macOS debug workflow asset script syntax check")
     require(debug, "bash -n tools/macos/guest/openq4-macos-sync-build-test.sh", "macOS debug workflow build script syntax check")
     for token in (

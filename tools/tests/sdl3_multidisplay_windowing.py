@@ -165,6 +165,13 @@ def validate_shared_backend_contract() -> None:
     require(screen_parms, "if (!hasClosestMode && parms.displayHz > 0) {", "macOS exact-pixel search only for an explicit rate the shared rule lacks")
     require(screen_parms, "SDL_SetWindowFullscreen(s_sdlWindow, true)", "fullscreen transition")
     require(screen_parms, "SDL3_SetWindowBorderedCompat(!useBorderlessWindow)", "borderless window transition")
+    windowed = screen_parms.split("SDL3_SetWindowBorderedCompat(!useBorderlessWindow)", 1)[1]
+    hidden = function_body(windowed, "if (parms.hiddenWindow) {")
+    require(hidden, "SDL_SetWindowSize(s_sdlWindow, parms.width, parms.height)", "hidden render extent")
+    reject(hidden, "s_windowedPlacement", "hidden window inheriting desktop placement")
+    reject(hidden, "SDL3_ConstrainWindowRectToBounds", "hidden window clamped to the desktop")
+    require_before(windowed, "} else if (useBorderlessWindow)", "SDL3_ConstrainWindowRectToBounds",
+                   "only visible windows use desktop placement")
     require(screen_parms, "SDL3_ConstrainWindowRectToBounds", "window restore bounds constraint")
     require(screen_parms, "SDL3_SyncWindowAfterScreenChange", "post-transition compositor sync")
     require(screen_parms, "reapplyDecoratedWindowPlacement", "post-composition decorated placement pass")

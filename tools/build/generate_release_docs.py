@@ -30,8 +30,8 @@ SAFE_LINK_SCHEMES = {
     "https",
     "mailto",
 }
-REPOSITORY_BLOB_BASE = "https://github.com/themuffinator/openQ4/blob/main/"
-REPOSITORY_TREE_BASE = "https://github.com/themuffinator/openQ4/tree/main/"
+REPOSITORY_BLOB_BASE = "https://github.com/openQ4/openQ4/blob/main/"
+REPOSITORY_TREE_BASE = "https://github.com/openQ4/openQ4/tree/main/"
 DEVELOPMENT_ROADMAP = Path("docs/dev/roadmap.md")
 
 
@@ -1151,7 +1151,7 @@ def render_doc_page(
             f'        <a class="button primary" href="{html.escape(docs_home_href)}">Docs Home</a>',
             f'        <a class="button" href="{html.escape(overview_href)}">Project Overview</a>',
             f'        <a class="button" href="{html.escape(package_home_href)}">Package Home</a>',
-            '        <a class="button" href="https://github.com/themuffinator/openQ4">GitHub</a>',
+            '        <a class="button" href="https://github.com/openQ4/openQ4">GitHub</a>',
             "      </div>",
             "    </header>",
             '    <div class="layout">',
@@ -1279,7 +1279,7 @@ def render_index_page(
             "    </section>",
             '    <footer class="footer">',
             '      <p>These pages are bundled directly into the release archive so the package remains self-documenting even when viewed offline.</p>',
-            '      <p><a href="../README.html">Package home</a> | <a href="https://github.com/themuffinator/openQ4">Repository</a> | <a href="https://www.darkmatter-quake.com">Website</a></p>',
+            '      <p><a href="../README.html">Package home</a> | <a href="https://github.com/openQ4/openQ4">Repository</a> | <a href="https://www.darkmatter-quake.com">Website</a></p>',
             "    </footer>",
             "  </div>",
             "</body>",

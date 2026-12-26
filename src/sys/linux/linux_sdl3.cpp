@@ -195,7 +195,11 @@ static bool Sys_PreferDrmSysfsBeforeX11VideoRam(void) {
 }
 
 bool Sys_GetDesktopResolution(int *width, int *height) {
+#if defined(__FreeBSD__)
+	return SDL3_QueryDesktopResolution(width, height, "SDL3 FreeBSD");
+#else
 	return SDL3_QueryDesktopResolution(width, height, "SDL3 Linux");
+#endif
 }
 
 int Sys_GetVideoRam(void) {

@@ -102,9 +102,20 @@ static bool VideoEncoder_IsProgram( const std::string &path ) {
 		return false;
 	}
 #if defined( _WIN32 )
-	const DWORD attributes = GetFileAttributesW( VideoEncoder_Wide( path ).c_str() );
+	// Never probe UNC/device names, mapped network drives or relative PATH entries.
+	if ( path.size() < 3 || path[1] != ':' || ( path[2] != '\\' && path[2] != '/' ) ||
+		 !( ( path[0] >= 'A' && path[0] <= 'Z' ) || ( path[0] >= 'a' && path[0] <= 'z' ) ) ) return false;
+	const wchar_t root[] = { static_cast<wchar_t>( path[0] ), L':', L'\\', 0 };
+	const UINT drive = GetDriveTypeW( root );
+	if ( drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK ) return false;
+	const std::wstring wide = VideoEncoder_Wide( path );
+	const size_t name = wide.find_last_of( L"/\\" );
+	if ( name == std::wstring::npos || _wcsicmp( wide.c_str() + name + 1, L"ffmpeg.exe" ) != 0 ) return false;
+	const DWORD attributes = GetFileAttributesW( wide.c_str() );
 	return attributes != INVALID_FILE_ATTRIBUTES && ( attributes & FILE_ATTRIBUTE_DIRECTORY ) == 0;
 #else
+	if ( path[0] != '/' || path.compare( 0, 2, "//" ) == 0 ||
+		 path.substr( path.find_last_of( '/' ) + 1 ) != "ffmpeg" ) return false;
 	struct stat info;
 	return stat( path.c_str(), &info ) == 0 && S_ISREG( info.st_mode ) && access( path.c_str(), X_OK ) == 0;
 #endif

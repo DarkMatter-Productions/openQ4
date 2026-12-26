@@ -398,7 +398,7 @@ float AndroidTouchControls_HudTop( void ) {
 
 float AndroidTouchControls_HudBottomEdge( void ) {
 	if ( touchOverlayHidden || !TouchControls_Active() ) return 0.0f;
-	return openq4::touch::HudBottomEdge( touchControls.GetLayout() );
+	return openq4::touch::HudBottomEdge( touchControls.GetLayout(), touchControls.VisibleButtons() );
 }
 
 /*

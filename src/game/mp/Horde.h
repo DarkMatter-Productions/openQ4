@@ -63,7 +63,10 @@ public:
 	void			MonsterHurtFighter( idAI* monster, idPlayer* victim, int damage );
 	// server: something hit a monster this mode owns (logged with g_hordeDebugDamage)
 	void			MonsterDamaged( idAI* monster, idEntity* attacker, int damage, const char* damageDefName );
-	// server: track auxiliary split monsters (e.g. Failed Transfer torso) under Horde rules
+	// server: gate, tune, and track auxiliary split/summoned monsters (e.g. Failed
+	// Transfer torso, Teleport Dropper pod spawns) under Horde rules
+	bool			CanSpawnAuxiliary( idAI *parent ) const;
+	void			PrepareAuxiliarySpawnArgs( const char *classname, idDict &args ) const;
 	void			RegisterAuxiliaryMonster( idAI *parent, idAI *child );
 	// server: console helpers for testing and hosting (hordeKillAll, hordeSkipWave)
 	void			KillAllMonsters( void );
@@ -378,6 +381,7 @@ private:
 	struct hordeDropMagnet_t;
 	static bool		PlayerCanUseDrop( idPlayer *p, const hordeDropMagnet_t &drop );
 	void			RecoverStalls( void );
+	void			ClearAuxiliarySpawners( void );
 	void			RemoveMonsters( bool everything );
 	void			GrantLives( void );
 	void			Rally( void );

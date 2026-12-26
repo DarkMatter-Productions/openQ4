@@ -100,9 +100,11 @@ def main() -> int:
     entity = ENTITY.read_text(encoding="latin-1")
     spawn = entity[entity.index("void idEntity::Spawn( void ) {"):]
     persona = spawn.find("spawnArgs.Copy ( *dict );")
+    identity = spawn.find("Awakening_RepairMarineIdentity( spawnArgs );")
     apply = spawn.find("Awakening_ApplySquadPatch( spawnArgs );")
     parse = spawn.find("gameEdit->ParseSpawnArgsToRenderEntity( &spawnArgs, &renderEntity );")
-    check(0 <= persona < apply < parse, "the squad patch must follow the persona and precede the skin's parse")
+    check(0 <= persona < identity < apply < parse,
+          "marine identity repairs must follow the persona copy and precede the squad patch and skin parse")
     repair = spawn.find("Awakening_RepairPersona( spawnArgs );")
     check(0 <= repair < persona, "the persona repair must run before the persona's keys are copied")
     m01 = re.search(r"void Awakening_RepairPersona\( idDict &args \) \{(.*?)\n\}", patches, re.S)
@@ -114,9 +116,31 @@ def main() -> int:
             check(key in body, f"the persona repair must use {key}")
     for cls in ("m01_navajas", "m01_navajas_unarmed"):
         check(f'"{cls}",' in patches, f"the persona repair must cover {cls}, whose m01 def names Darnell's persona")
+    razor = re.search(r"void Awakening_RepairMarineIdentity\( idDict &args \) \{(.*?)\n\}", patches, re.S)
+    check(razor is not None, "Awakening_RepairMarineIdentity is not defined in SquadPatches.inl")
+    if razor is not None:
+        body = razor.group(1)
+        for key in ("gameLocal.isMultiplayer", "FS_AwakeningActive()", '"persona_q4x_Garrett_pfc"',
+                    '"PFC Garrett"', '"SGT Garrett"', '"char_marine_npc_woundedmarine_m03"',
+                    '"PFC Ridge"', '"char_marinehead_gen_white_4"', '"razor3"',
+                    '"maps/game/m02_trianfac"', '"#str_107521"', '"Razor Squad"',
+                    '"char_marinehead_default"', "awakeningRidgeHead"):
+            check(key in body, f"the marine identity repair must check/set {key}")
+    check('"char_marinehead_gen_white_3"' in patches, "PFC Ridge must use the distinct generic face char_marinehead_gen_white_3")
+    precache = re.search(r"void Awakening_PrecacheMarineIdentity\( void \) \{(.*?)\n\}", patches, re.S)
+    check(precache is not None, "Awakening_PrecacheMarineIdentity is not defined in SquadPatches.inl")
+    if precache is not None:
+        body = precache.group(1)
+        for key in ("gameLocal.isMultiplayer", "FS_AwakeningActive()", '"maps/game/m02_trianfac"',
+                    '"maps/game/m03_airassault"', "awakeningRidgeHead"):
+            check(key in body, f"the marine identity precache must cover {key}")
     check('#include "awakening/SquadPatches.h"' in entity, "Entity.cpp must include SquadPatches.h")
-    check('#include "awakening/SquadPatches.inl"' in GAME_LOCAL.read_text(encoding="latin-1"),
+    game_local = GAME_LOCAL.read_text(encoding="latin-1")
+    check('#include "awakening/SquadPatches.h"' in game_local, "Game_local.cpp must include SquadPatches.h")
+    check('#include "awakening/SquadPatches.inl"' in game_local,
           "Game_local.cpp must compile SquadPatches.inl")
+    check(game_local.count("Awakening_PrecacheMarineIdentity();") == 2,
+          "Game_local.cpp must precache marine identity heads on both fresh map load and save restore")
 
     atlas_text = ATLAS.read_text(encoding="utf-8")
     atlas_match = re.search(r"A\.SQUADS\s*=\s*(\{.*?\});", atlas_text, re.S)

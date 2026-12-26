@@ -540,11 +540,25 @@ inline float HudTop( const Layout &layout, unsigned visible ) {
 	return bottom;
 }
 
-// Portrait: the window-coordinate edge the bottom readouts stay above, the
-// deck's top (section 13.6 raises them to the center screen's bottom edge);
-// 0 in landscape, where the readouts keep their place beside the cluster.
-inline float HudBottomEdge( const Layout &layout ) {
-	return layout.available ? layout.stickTop : 0.0f;
+// Portrait: the window-coordinate edge the bottom readouts stay above, clearing
+// both the thumb deck and any visible lower-half touch button that rises above
+// stickTop (such as the raised weapon control on narrow phones or at larger
+// sizes, or a player-raised control), without intruding into the crosshair
+// clearance zone; 0 in landscape, where the readouts keep their place beside
+// the cluster.
+inline float HudBottomEdge( const Layout &layout, unsigned visible = kAllButtons ) {
+	if ( !layout.available || layout.stickTop <= 0.0f ) return 0.0f;
+	float edge = layout.stickTop;
+	const float clearance = 8.0f * layout.nativeDp;
+	const float minEdge = layout.height * 0.5f + 24.0f * layout.nativeDp;
+	for ( int i = 0; i < BUTTON_COUNT; ++i ) {
+		if ( !( visible & ( 1u << i ) ) || ( layout.hidden & ( 1u << i ) ) || TopControl( layout, i ) ) continue;
+		const float buttonTop = layout.buttons[i].y - HitRadius( layout, i ) - clearance;
+		if ( buttonTop < edge ) {
+			edge = std::max( buttonTop, minEdge );
+		}
+	}
+	return edge;
 }
 
 /*

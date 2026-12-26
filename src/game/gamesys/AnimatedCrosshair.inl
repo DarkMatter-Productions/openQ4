@@ -2758,16 +2758,17 @@ static void XH_BuildFrame( xhFrame_t &f, bool calm, bool steady ) {
 	const float life = HitMarkerLifeFraction( gameLocal.time );
 	if ( life >= 0.0f ) {
 		static const float tierPunch[ HITMARKER_TIER_COUNT ] = { 0.45f, 0.7f, 1.0f, 1.25f };
-		const hitMarkerTierStyle_t &tier = hitMarkerTierStyles[ hitMarkerPulse.tier ];
+		const hitMarkerPulse_t &pulse = ActiveHitMarkerPulse();
+		const hitMarkerTierStyle_t &tier = hitMarkerTierStyles[ pulse.tier ];
 		const float fade = HitMarkerAlpha( life, tier.hold );
-		const bool mistake = ( hitMarkerPulse.flags & ( HITMARKER_SELF | HITMARKER_TEAM ) ) != 0;
+		const bool mistake = ( pulse.flags & ( HITMARKER_SELF | HITMARKER_TEAM ) ) != 0;
 
-		HitMarkerColorForFlags( hitMarkerPulse.flags, f.hitColor );
-		f.hitTier = hitMarkerPulse.tier;
-		f.kill = ( hitMarkerPulse.flags & HITMARKER_KILL ) != 0 && !mistake;
-		f.hitExpansion = HitMarkerExpansion( life, hitMarkerPulse.carry );
+		HitMarkerColorForFlags( pulse.flags, f.hitColor );
+		f.hitTier = pulse.tier;
+		f.kill = ( pulse.flags & HITMARKER_KILL ) != 0 && !mistake;
+		f.hitExpansion = HitMarkerExpansion( life, pulse.carry );
 		f.hitAlpha = tier.alpha * fade * ( mistake ? HITMARKER_MISTAKE_ALPHA : 1.0f );
-		f.punch = ( 1.0f - life ) * ( 1.0f - life ) * tierPunch[ hitMarkerPulse.tier ] * ( calm ? 0.3f : 1.0f );
+		f.punch = ( 1.0f - life ) * ( 1.0f - life ) * tierPunch[ pulse.tier ] * ( calm ? 0.3f : 1.0f );
 		f.hitMix = fade * tier.alpha * ( cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ? 0.45f : 0.9f );
 		// The marks carry the hit when they are docked in the design, so the
 		// design keeps the color the player chose for it.  It takes the whole

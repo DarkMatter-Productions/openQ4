@@ -139,6 +139,7 @@ typedef struct serverClient_s {
 	int					OS;
 	int					clientId;
 	serverClientState_t	clientState;
+	bool				dropPending;		// reliable failure, drained outside game callbacks
 	int					clientPrediction;
 	int					clientAheadTime;
 	int					clientRate;
@@ -199,6 +200,14 @@ typedef struct serverClient_s {
 
 	char				guid[12];  // Even Balance - M. Quinn
 
+	// openQ4 (MP-25): local listen-server splitscreen seats and multiplexed
+	// remote splitscreen guest seats.
+	bool				isLocalSeat;
+	int					localSeatIndex;
+	bool				isSplitGuest;
+	int					splitOwnerClientNum;
+	int					splitSeatIndex;
+
 } serverClient_t;
 
 
@@ -233,6 +242,26 @@ public:
 	bool				CopyClientAddress( int clientNum, char *out, int outSize ) const;
 	int					GetNumIdleClients( void ) const;
 	int					GetLocalClientNum( void ) const { return localClientNum; }
+	bool				IsLocalSeatClient( int clientNum ) const {
+		return clientNum >= 0 && clientNum < MAX_ASYNC_CLIENTS && ( clientNum == localClientNum || clients[clientNum].isLocalSeat );
+	}
+	int					GetClientTransportOwner( int clientNum ) const {
+		if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS || clients[clientNum].clientState == SCS_FREE ) {
+			return -1;
+		}
+		if ( clients[clientNum].isSplitGuest && clients[clientNum].splitOwnerClientNum >= 0 ) {
+			return clients[clientNum].splitOwnerClientNum;
+		}
+		return clientNum;
+	}
+	bool				IsNetworklessClient( int clientNum ) const {
+		return clientNum >= 0 && clientNum < MAX_ASYNC_CLIENTS &&
+			( clientNum == localClientNum || clients[clientNum].isLocalSeat ||
+			  clients[clientNum].isSplitGuest || clients[clientNum].channel.GetRemoteAddress().type == NA_BOT );
+	}
+	int					GetLocalSeatClients( int outClients[4] ) const;
+	int					GetSplitGroupClients( int primaryClientNum, int outClients[4] ) const;
+	bool				UpdateLocalSeatUserInfoKey( int seatIndex, const char *key, const char *value );
 	int					GetGameFrame( void ) const { return gameFrame; }
 	int					GetGameTime( void ) const { return gameTime; }
 
@@ -242,7 +271,11 @@ public:
 	void				SendReliableGameMessage( int clientNum, const idBitMsg &msg, bool captureDemo = true );
 	void				SendReliableGameMessageExcluding( int clientNum, const idBitMsg &msg, bool captureDemo = true );
 	void				LocalClientSendReliableMessage( const idBitMsg &msg );
+	void				LocalClientSendReliableMessageForClient( int clientNum, const idBitMsg &msg );
 	bool				LocalClientSendVoiceMessage( const idBitMsg &msg );
+	bool				LocalClientSendVoiceMessageForClient( int clientNum, const idBitMsg &msg );
+	int					InitLocalSeatClient( int seatIndex );
+	bool				DropLocalSeat( int seatIndex );
 	bool				SendVoiceMessage( int clientNum, const idBitMsg &msg );
 	void				FlushVoiceMessages();
 

@@ -2092,6 +2092,7 @@ voice asked again on its next update, one leaked filter per voice per frame.
 Drain first, and delete a handle whose creation still reported an error.
 ========================
 */
+#if OPENQ4_OPENAL_EFX_SUPPORTED
 static ALuint OpenQ4_GenUnityLowpassFilter()
 {
 	DrainALErrors();
@@ -2111,6 +2112,7 @@ static ALuint OpenQ4_GenUnityLowpassFilter()
 	CheckALErrors();
 	return filter;
 }
+#endif
 
 /*
 ========================

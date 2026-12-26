@@ -20,8 +20,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ===========================================================================
 */
 
-#if !defined( __linux__ ) || !defined( ID_DEDICATED )
-	#error "stub_openal.cpp is only for Linux dedicated-server builds"
+#if ( !defined( __linux__ ) && !defined( __FreeBSD__ ) ) || !defined( ID_DEDICATED )
+	#error "stub_openal.cpp is only for Linux/FreeBSD dedicated-server builds"
 #endif
 
 #define AL_ALEXT_PROTOTYPES

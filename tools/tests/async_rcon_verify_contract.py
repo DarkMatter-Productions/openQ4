@@ -128,6 +128,12 @@ struct Gui { std::string status; void SetStateString( const char *, const char *
 @RCON_CONSTANTS@
 @HELPERS@
 struct idAsyncClient {
+	char joinPassword[128]{};
+	netadr_t joinPasswordAddress{};
+	void ForgetJoinPassword() {
+		memset( joinPassword, 0, sizeof( joinPassword ) );
+		joinPasswordAddress = {};
+	}
 	struct Port {
 		int sent = 0;
 		void SendPacket( const netadr_t &, const byte *, int ) { ++sent; }

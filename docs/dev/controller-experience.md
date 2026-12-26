@@ -420,19 +420,44 @@ bound to attack. Menus, the console and a handover clear the trigger effect;
 focus loss stops all rumble. `GAME_API_VERSION` 62 added the three `idSys`
 calls the game uses for these.
 
-## PAD-10: recommendation, not yet decided
+## PAD-10: advanced and assistive input
 
-None of these is implemented, and none is credited.
+### Decision (25 December 2026)
 
-- **Flick stick**: worth offering once PAD-04 has had its hardware review,
-  because it only makes sense with gyro for vertical aim. It would be a fourth
-  response mode beside the presets and reuse `StickLookRate`'s inputs.
-- **Co-pilot** (two controllers driving one player): the roster already holds
-  every controller, so the engine side is small; the open question is how
-  prompts and handover behave with two active pads.
-- **HD haptics**: needs a decision on authoring. Quake 4's sounds would drive
-  them as they drive rumble today; without authored effects the gain over the
-  trigger and side-biased rumble is small.
+Offer all three opt-in features — **Flick Stick**, **Co-Pilot Play**, and **HD Haptics** — without changing defaults for fresh or upgraded profiles, honoring all five PAD rules (mouse/keyboard unchanged; existing profiles keep their feel; one shared look path for usercmd and HF-03 late look; contained in SDL3 + localized in all 12 language tables; asset-free native and virtual-controller tests first).
+
+### Flick Stick (depends on PAD-02, PAD-04)
+
+A fourth stick response mode (`in_joystickResponse 4`, shown as **Flick Stick** in **Settings > Controls > Aim > Response**). When active on a controller with dedicated look axes outside radial wheels:
+
+- **Direct heading snap + 1:1 rim sweep** (`openq4::AdvanceFlickStick` in `src/framework/ControllerLook.h`): pushing the right stick past `in_joystickFlickThreshold` (default `0.75`) snaps yaw toward the stick's compass direction relative to forward (up = `0°`, right = `-90°`, left = `+90°`, down = `±180°`), eased with a cubic ease-out over `in_joystickFlickTime` (default `0.10` s, `0` = instant). While held above the release threshold (hysteresis below engagement), rotating the stick around the rim sweeps yaw 1:1 with the stick angle. Releasing mid-flick still completes the in-flight snap cleanly.
+- **Vertical aim stays on gyro** (PAD-04): Flick Stick never pitches the view, ignores `in_joystickInvertLook` so compass heading stays physical, and disables rate-look tuning rows (**Turn Speed**, **Look Up/Down Speed**, **Look Curve**, **Invert Look**, **Turn Boost**, **Aim Assist**) on the **Aim** tab while selected.
+- **One look path (Rule 3)**: `idUsercmdGenLocal::StickFlickDelta` drives both `JoystickMove()` and `GetPresentationViewAngles()` (passing a copy of `FlickStickState` for HF-03 late-look preview).
+- **Console tuning**: `in_joystickFlickThreshold` (`0.2`–`0.98`, default `0.75`), `in_joystickFlickTime` (`0`–`0.5` s, default `0.10`), `in_joystickFlickSmooth` (`0`–`0.25` s, default `0`), `in_joystickFlickForwardDeadZone` (`0`–`45°`, default `0`). Selecting Flick Stick keeps the player's saved rate-preset CVars untouched so switching back restores them.
+
+### Co-Pilot Play (depends on PAD-01)
+
+Two connected controllers driving the single local player simultaneously for assisted or shared-control play (`in_joystickCopilot 1`, exposed as **Co-Pilot** in **Settings > Controls > Controller > Active Controller**, with optional saved identity `in_joystickCopilotDevice` and read-only telemetry `in_gamepadCopilotInstance` / `in_gamepadCopilotName`):
+
+- **Primary owns prompts and face layout**: `ControllerRoster` keeps the primary (`Active()`) anchored for glyph family, Confirm/Back, and notices while adding a second active seat (`Copilot()`). Use on the co-pilot never triggers a primary handover, and known remapper twins of the primary are never promoted into the co-pilot seat.
+- **Merged inputs and logical-OR release**: both pads' move sticks add and clamp cleanly; rate-look sticks add and clamp (in Flick Stick and radial-wheel modes, the larger deflection wins); both pads' gyro sensors contribute to `s_gyroLookYaw` / `s_gyroLookPitch`; buttons, triggers, and joystick hats use logical-OR tracking so a key stays held until neither controller holds it.
+- **Dual feedback and test panel**: player lights show Player 1 on primary and Player 2 on co-pilot; RGB lights, rumble, trigger rumble, adaptive triggers, and HD haptics mirror to both pads according to each pad's capabilities; **Test Controller** merges both pads' live state.
+- **Disconnect safety**: losing the co-pilot leaves the primary uninterrupted and never pauses; losing the primary promotes the connected co-pilot cleanly without triggering `ControllerChange::Lost` or pausing. A third waiting controller can claim the co-pilot seat after the current co-pilot rests unless `in_joystickCopilotDevice` is pinned and connected.
+
+### HD Haptics on DualSense and Nintendo Switch (depends on PAD-08)
+
+Opt-in via `in_joystickRumble 2` (**Settings > Controls > Controller > Rumble**: `0` Off, `1` Standard default, `2` HD Haptics). Asset-free frequency-shaped dual-actuator envelopes (`openq4::HapticMixer` in `src/sys/ControllerHaptics.h`) are synthesized from weapon shots (`ShotLight`, `ShotHeavy`), beams (`Beam`), directional hits (`Hit`), and stereo low/high-band sound-world rumble (`Sys_UpdateJoystickRumbleStereo` / `Sys_SetHDHapticSound`) without changing `idSys` or `GAME_API_VERSION`:
+
+- **Nintendo Switch Pro & Joy-Con**: independent left/right 4-byte dual-band LRA encodings inside SDL3's 10-byte `0x10` rumble packet via `SDL_SendGamepadEffect`.
+- **DualSense (USB)**: lazy 4-channel 48 kHz float32 `SDL_AudioStream` to the DualSense haptic endpoint (channels `0..1` strictly silent so headphones never receive haptic buzz; channels `2..3` carry synthesized left/right VCM waveforms), strictly guarded by `IsDualSenseHapticAudioDevice` (device name + exact 4-channel format check, never opened for virtual pads).
+- **DualSense (Bluetooth / fallback / virtual)**: 47-byte `DS5EffectsState_t` enhanced VCM haptic HID report (`bytes[0] = 0x02`, `bytes[38] = 0x04`) via `SDL_SendGamepadEffect`, never setting adaptive-trigger bits `0x04 | 0x08` so weapon trigger resistance stays intact without clicking.
+- **Non-HD controllers**: Xbox, DualShock 4, generic gamepads, and raw joysticks fall back seamlessly to standard `SDL_RumbleGamepad` / `SDL_RumbleJoystick` even when `in_joystickRumble 2` is selected.
+
+### Evidence
+
+- Native unit tests: `openq4-controller-look` (Flick Stick snaps, cubic ease-out, 360° rim sweep wrap, release hysteresis, forward dead zone, smoothing, HF-03 preview parity), `openq4-controller-roster` (Co-Pilot assignment, no handover, twin exclusion, third-pad seat handoff, pinned co-pilot reconnect, primary promotion, co-pilot disconnect), `openq4-controller-haptics` (envelopes, stereo panning, Switch 10-byte LRA neutral/frequency/amplitude encoding, DualSense 47-byte HID report, 4-channel 48 kHz PCM synthesis, strict USB device guard).
+- Virtual-controller gameplay runs (`tools/tests/controller_runtime.py`): `flickstick`, `copilot`, and `hdhaptics` on virtual DualSense, Switch Pro, and Xbox controllers.
+- Still open: real-hardware feel review on physical DualSense (USB + Bluetooth), Switch Pro / Joy-Con, and Xbox pads under PAD-09; stock-menu rows (`game.gui`).
 
 ## Still open
 
@@ -441,4 +466,4 @@ for the stock chat line and console, its harness for the player name and a
 server password, and typing-saving defaults (PAD-05), captures of the test
 panel for each controller family (PAD-07), hints on the held scoreboard for its context buttons, a multiplayer HUD capture of the loss
 notice, the server cap in the server details and browser, the feel reviews,
-and every physical run (PAD-09).
+and every physical run (PAD-09, including PAD-10 hardware checks).

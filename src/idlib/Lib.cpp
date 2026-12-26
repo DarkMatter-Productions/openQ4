@@ -6,7 +6,7 @@
 #include <windows.h>
 #endif
 
-#if defined( MACOS_X ) || defined( __linux__ )
+#if defined( MACOS_X ) || defined( __linux__ ) || defined( __FreeBSD__ )
 #include <signal.h>
 #endif
 
@@ -649,7 +649,7 @@ void AssertFailed( const char *file, int line, const char *expression ) {
 		__debugbreak();
 	}
 // RAVEN END
-#elif defined( __linux__ )
+#elif defined( __linux__ ) || defined( __FreeBSD__ )
 	raise( SIGTRAP );
 #elif defined( MACOS_X )
 	kill( getpid(), SIGINT );

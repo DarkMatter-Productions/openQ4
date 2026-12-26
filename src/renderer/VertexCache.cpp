@@ -539,7 +539,9 @@ void idVertexCache::Alloc( void *data, int size, vertCache_t **buffer, bool inde
 			if ( block->vbo == 0 ) {
 				glGenBuffersARB( 1, &block->vbo );
 			}
-			if ( indexBuffer ) {
+			// Core GL stores the element binding in the VAO. Upload storage via
+			// ARRAY_BUFFER until the draw has selected its own vertex array.
+			if ( indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE ) {
 				BindIndexBuffer( block->vbo );
 				glBufferDataARB( GL_ELEMENT_ARRAY_BUFFER_ARB, (GLsizeiptrARB)size, data, GL_STATIC_DRAW_ARB );
 			} else {
@@ -765,8 +767,9 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	block->vbo = tempBuffers[listNum]->vbo;
 
 	if ( block->vbo ) {
-		const GLenum target = indexBuffer ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
-		if ( indexBuffer ) {
+		const bool elementTarget = indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE;
+		const GLenum target = elementTarget ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
+		if ( elementTarget ) {
 			BindIndexBuffer( block->vbo );
 		} else {
 			BindArrayBuffer( block->vbo );
@@ -820,7 +823,10 @@ void idVertexCache::EndFrame() {
 	// and redundant-state filtering makes the zero-bind free when already set.
 #ifndef OPENQ4_RENDERER_VK_MODULE
 	BindArrayBuffer( 0 );
-	BindIndexBuffer( 0 );
+	// Core contexts cannot use client indices and have no default VAO.
+	if ( glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE ) {
+		BindIndexBuffer( 0 );
+	}
 #endif
 
 

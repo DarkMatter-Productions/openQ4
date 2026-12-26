@@ -17,12 +17,12 @@ The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
 | **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, Variable Refresh Rate (VRR), HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate, Low Latency (NVIDIA Reflex / AMD Anti-Lag on Vulkan) |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
-| **Effects** | Lighting: Shadows, character self-shadows, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
-| **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
+| **Effects** | Lighting: Shadows, Character Self-Shadows, Volumetric Lighting, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Reactive Decals, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
+| **Experimental** | After 0.15.0. Advanced lighting: Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning, Character Mesh Detail. See [Experimental features](#experimental-features) |
 
 **Frame Rate Cap**, **Anisotropic Filtering**, **Shadow Maps** and **Motion Blur** are not in 0.14.1, where only the presets and the console set them. Choosing a preset still sets all four; change one afterwards and the rest of the preset stays as it was.
 
-**After 0.15.0:** one **Shadows** list replaces the **Enable Shadows** and **Shadow Maps** switches, and a setting you change away from its preset is marked so you can put it back; see [Shadows](#shadows) and [Custom settings](#custom-settings). 0.15.0 and the classic menus keep the switches.
+**After 0.15.0:** one **Shadows** list replaces the **Enable Shadows** and **Shadow Maps** switches, **Volumetric Lighting** joins **Effects** as a preset-backed quality list, and any setting you change away from its preset is marked so you can put it back; see [Shadows](#shadows), [Volumetric lighting](#volumetric-lighting) and [Custom settings](#custom-settings). 0.15.0 and the classic menus keep the shadow switches.
 
 ## Performance presets
 
@@ -37,14 +37,15 @@ No preset, and not Auto-Detect, ever changes your resolution or your resolution 
 | `low` | PCs at the [minimum requirements](getting-started.md#system-requirements) | No anti-aliasing, no shadows, reduced textures, 60 FPS cap |
 | `performance` | Modest desktops, laptops and handhelds such as the Steam Deck | SMAA medium, original shadows, full-size textures, 60 FPS cap |
 | `balanced` | Most desktops; the default | 2x MSAA with SMAA medium, original shadows, 120 FPS cap |
-| `enhanced` | High-refresh play with modern effects | SMAA high, shadow maps for spotlights and sunlight (other lights keep the original shadows), bloom, SSAO, tone mapping, 144 FPS cap |
-| `quality` | Soft shadow maps on every light | 2x MSAA with SMAA high, soft shadow maps for every light with cascaded sun shadows (not in 0.14.1), bloom, SSAO, tone mapping, 144 FPS cap |
-| `ultra` | The best image that still plays smoothly on a strong graphics card | 4x MSAA with SMAA ultra, larger and softer shadow maps, more SSAO detail, 240 FPS cap |
-| `maximum` | Everything on, with no frame-rate target | As Ultra, plus 8x MSAA (not in 0.14.1, which asks for 16x), the largest shadow maps, cascades for spotlights as well as sunlight, and motion blur |
+| `enhanced` | High-refresh play with modern effects | SMAA high, shadow maps for spotlights and sunlight (other lights keep the original shadows), volumetric lighting (Low), bloom, SSAO, tone mapping, 144 FPS cap |
+| `quality` | Soft shadow maps on every light | 2x MSAA with SMAA high, soft shadow maps for every light with cascaded sun shadows (not in 0.14.1), volumetric lighting (Medium), bloom, SSAO, tone mapping, 144 FPS cap |
+| `ultra` | The best image that still plays smoothly on a strong graphics card | 4x MSAA with SMAA ultra, larger and softer shadow maps, volumetric lighting (High), more SSAO detail, 240 FPS cap |
+| `maximum` | Everything on, with no frame-rate target | As Ultra, plus 8x MSAA (not in 0.14.1, which asks for 16x), the largest shadow maps, cascades for spotlights as well as sunlight, full-resolution volumetric lighting (Ultra), and motion blur |
 
 What the effects are:
 
 - **Shadow maps** give soft, detailed shadows; see [Shadow mapping](shadow-mapping.md). Performance and Balanced keep the original game's sharp-edged shadows. Minimum, Low Power and Low draw no shadows at all, which on integrated graphics saves about as much as halving the number of pixels drawn.
+- **Volumetric lighting** (after 0.15.0) lets lamps, spotlights, sunlight and map fog patches cast shadowed light shafts through the air; see [Volumetric lighting](#volumetric-lighting). Balanced and lower presets leave it off. Enhanced turns it on at Low (half resolution, 8 slices, up to 8 lights), Quality steps up to Medium (12 slices, 16 lights, mirrors and cameras included), Ultra uses High (16 slices, 32 lights), and Maximum draws full-resolution Ultra with no light limit.
 - **Light grids** add openQ4's bounced light to maps that ship one. **New in 0.15.0:** Minimum and Low Power turn them off and use the original game's lighting. If you lower **Resolution Scale** yourself, their 30 FPS cap stretches the smaller scene instead of rebuilding it with [temporal upscaling](temporal-presentation.md#automatic-upscaling-default).
 - **Depth of Field** lets the game focus like a camera: the weapon wheel keeps your weapon and everything close by sharp while the distance softens, an in-world screen you are using stays crisp while the room behind it softens, and cutscenes that use it pull focus between characters. Enhanced and the presets above turn it on; see [Depth of field](#depth-of-field).
 - **Bloom** adds a glow around bright lights. **SSAO** (ambient occlusion) adds soft shading in corners and creases. **Tone mapping** balances very bright and dark areas. Presets below Enhanced leave these off.
@@ -69,6 +70,20 @@ Brightness, exposure, CRT emulation and the experimental rendering modes are sep
 
 The list reads **Custom** when your shadow settings match none of these, which only happens if you set the shadow console variables yourself. Choosing a level replaces them with that level's values. [Shadow mapping](shadow-mapping.md) explains each level's settings.
 
+### Volumetric lighting
+
+**After 0.15.0.** **Settings → Display → Effects → Volumetric Lighting** is one list with the same five levels the presets use, letting shadow-mapped lights and map fog volumes cast shafts through the air without the console:
+
+| Volumetric Lighting | What you get | Preset that uses it |
+|---|---|---|
+| **Off** | No volumetric shafts or lit haze. | Minimum, Low Power, Low, Performance, Balanced |
+| **Low** | Half-resolution volumetric lighting (8 slices, up to 8 lights, fog volumes lit, skipped in mirrors and security cameras). | Enhanced |
+| **Medium** | Half-resolution volumetric lighting with smoother shafts (12 slices, up to 16 lights, mirrors and security cameras included). | Quality |
+| **High** | Half-resolution volumetric lighting at full slice smoothness (16 slices, up to 32 lights, mirrors and security cameras included). | Ultra |
+| **Ultra** | Full-resolution volumetric lighting (16 slices, no light limit, mirrors and security cameras included). | Maximum |
+
+The list reads **Custom** when your volumetric console settings match none of these, or if stencil lights are forced to scatter (`r_volumetricStencilLights 1`). Choosing a level writes that level's recipe and keeps `r_volumetricStencilLights 0` so beams never shine through walls. The row waits while **Rendering Backend** is OpenGL ES, which does not draw volumetric lighting. [Advanced screen-space lighting](advanced-screen-space-lighting.md#volumetric-lighting) explains the finer console settings.
+
 **After 0.15.0: lighting refinements.** Four opt-in lighting controls on **Settings → Display → Effects** apply immediately without **Apply Changes** and are left alone by presets (all off by default):
 
 - **Contact Shadows** (`r_contactShadows 1`): adds short per-light screen-space shadows that ground small geometry — feet, pickups, pipes, trim and view-weapon crevices — where shadow-map resolution leaves small contact gaps. Automatically stands down when hardware ray-traced shadows (`r_rayTracing 1`) are active; waits on OpenGL ES.
@@ -79,7 +94,7 @@ The list reads **Custom** when your shadow settings match none of these, which o
 
 ### Custom settings
 
-**After 0.15.0.** A preset is only a starting point. Change any setting it fills (MSAA, Post AA Mode, Anisotropic Filtering, Shadows, the lighting and post-processing switches, specular, bump maps or the sky) and:
+**After 0.15.0.** A preset is only a starting point. Change any setting it fills (MSAA, Post AA Mode, Anisotropic Filtering, Shadows, Volumetric Lighting, the lighting and post-processing switches, specular, bump maps or the sky) and:
 
 - **Performance Preset** reads **Custom**. openQ4 still remembers the preset you chose.
 - Each setting you changed shows a small orange return arrow before its name. Click it, or move down onto it and press Accept, to put that one setting back to the preset's value.
@@ -275,8 +290,6 @@ This is in development builds after 0.15.0. **Settings → Display → Experimen
 
 | Row | What it does | Console setting |
 |---|---|---|
-| **Volumetric Lighting** | Lamps, spotlights and sunlight light up a thin haze, and their beams stop where something casts a shadow (under shadow-mapped lights: a **Soft** level of [Shadows](#shadows)). | `r_rendererFroxelVolumetrics` |
-| **Volumetric Detail** | **Half Resolution** draws the haze at half resolution and smooths it up; **Full Resolution** is sharper and slower. Waits for Volumetric Lighting. | `r_volumetricResolution` (`2` or `1`) |
 | **Screen-Space Reflections** | Surfaces reflect what is on screen. | `r_rendererSSR` |
 | **Screen-Space Bounce Light** | A little light bounces off nearby surfaces onto their surroundings. | `r_rendererSSGI` |
 | **Ray Tracing** | Hardware-accelerated Vulkan ray tracing (**Off**, **Hybrid**, **Path Traced**). **Hybrid** replaces shadows and ambient occlusion with ray-traced versions and adds ray-traced reflections over the classic frame. **Path Traced** replaces direct and bounce lighting with multi-bounce path tracing, ReSTIR-DI light sampling and SVGF denoising. Requires Vulkan and a ray-tracing-capable GPU (`VK_KHR_acceleration_structure` and `VK_KHR_ray_query`); otherwise the row disables itself and explains why. | `r_rayTracing` (`0`, `1`, `2`) |
@@ -285,7 +298,7 @@ This is in development builds after 0.15.0. **Settings → Display → Experimen
 | **GPU Skinning** | Animates characters on the graphics card instead of the processor. The picture is the same; Quake 4's own characters are light enough that it rarely helps, but heavily animated mods or **Character Mesh Detail** can gain. | `r_gpuSkinning` |
 | **Character Mesh Detail** | Rounds animated character silhouettes (heads, shoulders, Strogg flesh) using crease-preserving subdivision (**Off** [default], **Medium** 4× triangles, **High** 16× triangles) while keeping hard armor edges, flat panels, decals, shadows, and hit detection intact. Works on OpenGL, Vulkan, OpenGL ES, and MoltenVK without new assets. Fine-tuning: `r_md5SubdivisionCreaseAngle` (`45`), `r_md5SubdivisionStrength` (`0.55`), `r_md5SubdivisionScope` (`0` characters / `1` all MD5), and `rendererMd5RefinementStatus`. | `r_md5Subdivision` (`0`, `1`, `2`) |
 
-The three screen-space lighting rows wait while **Rendering Backend** is OpenGL ES, which can't draw them. **Ray Tracing** stays off by default, is left untouched by presets and Auto-Detect, and waits with an explanation on OpenGL, OpenGL ES, or Vulkan GPUs without hardware ray-tracing extensions; if a driver or allocation error occurs during play, openQ4 falls back to rasterized Vulkan for that session. [Advanced screen-space lighting](advanced-screen-space-lighting.md) explains the screen-space lighting effects and their finer console settings, [Temporal AA and dynamic resolution](temporal-presentation.md) the scaling, and [Vulkan ray tracing](../dev/vulkan-ray-tracing.md) the ray-tracing modes and console options (`r_rtShadows`, `r_rtAO`, `r_rtReflections`, `r_rtBounces`, `r_rtReSTIR`, `r_rtDenoise`, `rendererVulkanRTInfo`). The Vulkan render thread stays a console setting: see [Experimental: Vulkan render thread](#experimental-vulkan-render-thread).
+The two screen-space lighting rows wait while **Rendering Backend** is OpenGL ES, which can't draw them. **Volumetric Lighting** graduated from Experimental to **Settings → Display → Effects** and is now part of the Enhanced through Maximum presets; see [Volumetric lighting](#volumetric-lighting). **Ray Tracing** stays off by default, is left untouched by presets and Auto-Detect, and waits with an explanation on OpenGL, OpenGL ES, or Vulkan GPUs without hardware ray-tracing extensions; if a driver or allocation error occurs during play, openQ4 falls back to rasterized Vulkan for that session. [Advanced screen-space lighting](advanced-screen-space-lighting.md) explains the screen-space lighting effects and their finer console settings, [Temporal AA and dynamic resolution](temporal-presentation.md) the scaling, and [Vulkan ray tracing](../dev/vulkan-ray-tracing.md) the ray-tracing modes and console options (`r_rtShadows`, `r_rtAO`, `r_rtReflections`, `r_rtBounces`, `r_rtReSTIR`, `r_rtDenoise`, `rendererVulkanRTInfo`). The Vulkan render thread stays a console setting: see [Experimental: Vulkan render thread](#experimental-vulkan-render-thread).
 
 ### Smooth motion between game ticks
 
@@ -469,17 +482,22 @@ seta gui_textBackgroundPadding 2
 
 ## View weapon position and field of view
 
-These settings move and frame the weapon you hold on screen. They only change what you see, never gameplay. They are on **Settings → Game Options → View Weapon**, with **Show Gun** and **Gun Position** (in 0.14.1, on the **General** tab).
+Open **Settings → Game Options → View Weapon → Gun Position**. Choose **Centered** to line up the barrel under the crosshair, or **Left** to hold the weapon in your left hand. **Lower Right** restores the default view. **Right** moves the gun a little closer to the middle.
+
+The new positions work in the campaign and multiplayer. Your aim and the weapon other players see stay the same. In VR, use **Weapon Hand** instead.
+
+If you chose **Centered** in an older build, select it again once. Older configs saved a fixed offset. The new setting lines up each weapon individually.
 
 | Setting | Default | What it does |
 |---|---:|---|
-| `cl_gunfov` | `0` | Weapon field of view. `0` follows your view's field of view; other values are kept within a safe range. |
+| `cl_gunHand` | `0` | `0` right-handed, `1` centered, `2` left-handed. Both right-side presets use `0`. |
+| `cl_gunfov` | `0` | Weapon field of view. `0` follows your view's field of view. |
 | `cl_gunfov_adjust` | `1` | `1` keeps the classic 4:3 weapon framing on any screen shape; `0` converts the field of view directly for your screen. |
-| `cl_gun_x` | `0` | Moves the weapon right. |
-| `cl_gun_y` | `0` | Moves the weapon forward. |
+| `cl_gun_x` | `0` | Positive values move the weapon forward. |
+| `cl_gun_y` | `0` | Positive values move the weapon left. Set this to `0` for a centered barrel. |
 | `cl_gun_z` | `0` | Moves the weapon up. |
 
-`cl_gun_x/y/z` add to the original `g_gunX/Y/Z` offsets; use the `cl_gun_*` settings in your own config. openQ4 keeps `g_gunX` at `1` and `g_gunZ` at `-1` so the weapon stays clear of the screen edge on widescreen displays.
+Use the three `cl_gun_*` offsets for fine adjustments. They stay in place when you change **Gun Position**. Centered takes its starting position from the barrel and ignores the old `g_gunY` offset.
 
 ```cfg
 // Classic framing, slightly lower

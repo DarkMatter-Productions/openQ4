@@ -574,6 +574,8 @@ public:
 	int				HordeModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const;
 	bool			HordePlayerProtected( int clientNum ) const;
 	bool			HordeSelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles );
+	bool			HordeCanSpawnAuxiliary( idAI *parent ) const;
+	void			HordePrepareAuxiliarySpawnArgs( const char *classname, idDict &args ) const;
 	void			HordeRegisterAuxiliaryMonster( idAI *parent, idAI *child );
 	void			HordeOnMapLoad( void );
 	// openQ4 MP-26: the Horde state while Horde is the gametype, else NULL
@@ -2098,9 +2100,11 @@ private:
 	// chat buffer
 	idStr			chatHistory;
 
+	static const int MAX_LOCAL_HUD_SEATS = 4;
+
 	// openQ4: the Remastered kill feed and chat lines, timed like the stock
 	// ones and published to the multiplayer HUD as fields (ui-visual-design.md 14.9)
-	rvHudLines		remasteredKills;
+	rvHudLines		remasteredKills[ MAX_LOCAL_HUD_SEATS ];
 	rvHudLines		remasteredChat;
 	// the last 64 chat lines, untimed: the history the open input shows,
 	// eight at a time
@@ -2110,23 +2114,23 @@ private:
 	idStr			remasteredChatEntry;
 	int				remasteredChatCaret;
 	// the transmit displays last sent to the HUD (-1 unknown; the talker's client)
-	int				hudTransmitSelf;
-	int				hudTransmitOther;
+	int				hudTransmitSelf[ MAX_LOCAL_HUD_SEATS ];
+	int				hudTransmitOther[ MAX_LOCAL_HUD_SEATS ];
 	// the Remastered HUD's flag, clock-warning and match states last announced
 	// (oq4_flags and oq4_clockWarn start and stop its looping motion; oq4_state
 	// is for HUDs that follow the match state)
-	int				hudFlagStates[ 3 ];
-	int				hudClockWarn;
-	int				hudMatchState;
+	int				hudFlagStates[ MAX_LOCAL_HUD_SEATS ][ 3 ];
+	int				hudClockWarn[ MAX_LOCAL_HUD_SEATS ];
+	int				hudMatchState[ MAX_LOCAL_HUD_SEATS ];
 	// the respawn prompt last published (oq4_respawn fades it in as it appears)
-	int				hudRespawn;
+	int				hudRespawn[ MAX_LOCAL_HUD_SEATS ];
 	// Dead Zone's score pulse: the scores last seen on this map and when the
 	// pulse last faded, so it starts clean on each map and fades by time
 	// the HUD and game clocks PublishRemasteredHud last published for: a frame
 	// drawn again inside one tic publishes nothing
-	idUserInterface *hudPublishGui;
-	int				hudPublishRealTime;
-	int				hudPublishTime;
+	idUserInterface *hudPublishGui[ MAX_LOCAL_HUD_SEATS ];
+	int				hudPublishRealTime[ MAX_LOCAL_HUD_SEATS ];
+	int				hudPublishTime[ MAX_LOCAL_HUD_SEATS ];
 	bool			hudZoneScoresValid;
 	int				hudZoneScores[ 2 ];
 	int				hudZonePulseTime;
@@ -2143,8 +2147,8 @@ private:
 	void			PublishRemasteredChat( idUserInterface *_mphud, int now );
 	// openQ4 (MP-15): crosshair ammunition, item timers and the time of day, in every layout
 	void			PublishClientOptions( idUserInterface *_mphud, idPlayer *localPlayer );
-	idUserInterface *clientOptionsGui;
-	int				clientOptionsTime;
+	idUserInterface *clientOptionsGui[ MAX_LOCAL_HUD_SEATS ];
+	int				clientOptionsTime[ MAX_LOCAL_HUD_SEATS ];
 
 	// rcon buffer
 	idStr			rconHistory;
@@ -2203,8 +2207,8 @@ private:
 	idList<int>		privateClientIds;
 	uint32_t		privatePlayers;
 
-	// player who's rank info we're displaying
-	idEntityPtr<idPlayer>		rankTextPlayer;
+	// player who's rank info we're displaying (per local seat)
+	idEntityPtr<idPlayer>		rankTextPlayer[ MAX_LOCAL_HUD_SEATS ];
 
 	idEntityPtr<idEntity>		flagEntities[ MAX_CTF_FLAGS ];
 	idEntityPtr<idPlayer>		flagCarriers[ TEAM_MAX ];

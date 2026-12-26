@@ -159,6 +159,26 @@ class ContentPackReleaseTests(unittest.TestCase):
         result = run(script, "verify-update", "--previous-full", stale_old, "--update", delta, "--new-full", full)
         self.assertIn("left behind by the update and still loaded: baseoq4/pak7.pk4", result.stdout)
 
+    def test_retired_modules_require_a_matching_unified_replacement(self) -> None:
+        for ext in ("dll", "so"):
+            with self.subTest(ext=ext):
+                old = {f"baseoq4/game-{mode}_x64.{ext}": b"old" for mode in ("sp", "mp")}
+                new = {f"baseoq4/game_x64.{ext}": b"new", "VERSION.txt": b"2"}
+                previous = make_zip(self.work / "old.zip", old, "prev")
+
+                def check(full, delta):
+                    return run(BUILD / "content_pack_release.py", "verify-update",
+                               "--previous-full", previous, "--new-full", make_zip(self.work / "full.zip", full, "next"),
+                               "--update", make_zip(self.work / "update.zip", delta))
+
+                result = check(new, new)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(set(json.loads(result.stdout)["harmless_stale"]), set(old))
+                for full, delta in (({"VERSION.txt": b"2"}, {"VERSION.txt": b"2"}), (new, {**new, **old})):
+                    result = check(full, delta)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("left behind by the update", result.stdout)
+
     def test_verify_identity_finds_packs_in_every_package_layout(self) -> None:
         source = self.work / "source"
         make_sources(source)
@@ -168,6 +188,8 @@ class ContentPackReleaseTests(unittest.TestCase):
                            {f"baseoq4/{name}": data for name, data in packs.items()}, "openq4-0.20.0-windows-x64")
         apk = make_zip(self.work / "openq4-0.20.0-android-arm64.apk",
                        {f"assets/baseoq4/{name}": data for name, data in packs.items()})
+        ipa = make_zip(self.work / "openq4-0.20.0-iphoneos-arm64-unsigned.ipa",
+                       {f"Payload/openQ4.app/baseoq4/{name}": data for name, data in packs.items()})
         mac = make_zip(self.work / "openq4-0.20.0-macos-arm64.zip",
                        {f"openQ4.app/Contents/Resources/baseoq4/{name}": data for name, data in packs.items()}, "pkg")
         # an update archive carries every pack that is not bulk: pak0 and the Awakening's pak3
@@ -175,7 +197,7 @@ class ContentPackReleaseTests(unittest.TestCase):
                           {f"baseoq4/{spec.name}": packs[spec.name] for spec in openq4_pak.OPENQ4_CONTENT_PACKS if not spec.bulk})
         script = BUILD / "content_pack_release.py"
         result = run(script, "verify-identity", "--manifest", self.work / "r1" / "content-packs.json",
-                     "--archive", windows, "--archive", apk, "--archive", mac, "--archive", update)
+                     "--archive", windows, "--archive", apk, "--archive", ipa, "--archive", mac, "--archive", update)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         other = make_zip(self.work / "openq4-0.20.0-linux-x64.zip",
                          {f"baseoq4/{name}": (data if name != "pak1.pk4" else b"rebuilt") for name, data in packs.items()}, "x")

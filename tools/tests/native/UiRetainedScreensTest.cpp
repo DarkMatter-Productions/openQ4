@@ -127,7 +127,7 @@ struct ScreenHost final : Host {
 	bool RenderModelScene(std::uint64_t, const ModelScene&, int, int, double, std::string& image, std::string&) override {
 		image = "model-preview"; return true;
 	}
-	bool recordDraws = true;   // the pointer probe reads no submissions
+	bool recordDraws = true;
 	void Draw(const std::vector<Vertex>& vertices, const std::vector<int>& indices, std::uintptr_t material) override {
 		Check(indices.size()%3 == 0,"triangle topology");
 		for (int index : indices) Check(index >= 0 && static_cast<size_t>(index) < vertices.size(),"valid indices");
@@ -327,6 +327,7 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 	"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
+	"createSplitSeats","createSplitLayout","createAllowSplitscreen","createSplitMaxGuests",
 	"createCycleBounds","createCyclePreset","createCycleStepEnabled","createCycleStepGameType","createCycleStepPreset","createCycleStepScoreLimit","createCycleStepTimeLimit","createCycleStepMinPlayers","createCycleStepMaxPlayers",
 	"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 	"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage","storageScreenshotMode","storageVideoMode",
@@ -5225,6 +5226,28 @@ static void CheckControlsPage(ScreenHost& host, const char* path) {
 	runtime.TakeActions();
 	press(MenuInput::Right,1.03);
 	Check(std::get<double>(TakeOneAction(runtime,"set.in_promptStyle").arguments.at("value")) == 1,"Right offers the next prompt style");
+	// PAD-10: Rumble is a 3-way choice (Off, Standard, HD Haptics); Standard
+	// and HD Haptics keep Rumble Strength enabled while Off dims it.
+	host.cvars["in_joystickRumble"] = 0.0;
+	runtime.Frame(viewport,1.032);
+	Check(!runtime.FocusControl("controls_rumblescale",1.033),"Rumble Off dims Rumble Strength");
+	host.cvars["in_joystickRumble"] = 2.0;
+	runtime.Frame(viewport,1.034);
+	Check(runtime.FocusControl("controls_rumblescale",1.035),"Rumble HD Haptics keeps Rumble Strength enabled");
+	// PAD-10: Flick Stick (in_joystickResponse 4) dims rate-look rows on AIM
+	// while keeping Response and Gyro available.
+	Check(runtime.RunEvent("tab_aim",1.036,effects,error),"switch to AIM");
+	host.cvars["in_joystickResponse"] = 4.0;
+	runtime.Frame(viewport,1.037);
+	Check(runtime.FocusControl("controls_response",1.0375) && runtime.FocusControl("controls_gyro",1.0376) &&
+		!runtime.FocusControl("controls_turnspeed",1.0377) && !runtime.FocusControl("controls_lookcurve",1.0378) &&
+		!runtime.FocusControl("controls_invertlook",1.0379) && !runtime.FocusControl("controls_aimassist",1.038),
+		"Flick Stick dims rate-look rows while keeping Response and Gyro active");
+	host.cvars["in_joystickResponse"] = 1.0;
+	runtime.Frame(viewport,1.0385);
+	Check(runtime.FocusControl("controls_turnspeed",1.0386),"Classic restores rate-look rows");
+	Check(runtime.RunEvent("tab_controller",1.039,effects,error),"return to CONTROLLER");
+	runtime.Frame(viewport,1.0395);
 	// CONTROLLER TEST (PAD-07): the row opens the panel on TEST RUMBLE. What
 	// the session publishes moves a stick's dot, fills a trigger's bar and
 	// lights a held button; TEST RUMBLE asks the session for the motors and
@@ -5612,6 +5635,13 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	const auto showgun = bounds("game_showgun"), gunz = bounds("game_gunz"), gunfov = bounds("game_gunfov_row");
 	Check(std::abs(gunz.x-showgun.x) < .5f && gunz.y > showgun.y && gunfov.x > showgun.x+showgun.width,
 		"the offsets stand under Show Gun, the field of view beside them");
+	Check(runtime.FocusControl("game_gunposition",1.632),"focus Gun Position");
+	press(MenuInput::Right,1.633);
+	Check(std::get<double>(taken("gameGunPosition").arguments.at("value")) == 1,"Right advances to Centered");
+	Check(runtime.SetState({{"game.gunPosition",2.0}},error,1.634),"publish Lower Right");
+	runtime.Frame(viewport,1.634);
+	press(MenuInput::Right,1.634);
+	Check(std::get<double>(taken("gameGunPosition").arguments.at("value")) == 3,"Lower Right advances to Left");
 	// ACCESSIBILITY: the motion settings beside the visibility ones.
 	Check(runtime.RunEvent("onTabNext",1.635,effects,error),"the next tab");
 	runtime.Frame(viewport,1.636);
@@ -6169,9 +6199,10 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// The password rows follow Use password, as the stock popup's do; Set
 	// password dims and hides its text while Use password is off.
 	const auto usepass = bounds("create-usepass"), password = bounds("create-password"), rcon = bounds("create-rconpassword");
-	// ACCESS: Require Password, its Join Password, connections per address and
-	// the idle timeout; ADMINISTRATION's heading (22 u) then the remote console password.
-	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+(4*24+22)*u,1),
+	// ACCESS: Require Password, its Join Password, connections per address,
+	// splitscreen guest policy (allow/max guests) and the idle timeout;
+	// ADMINISTRATION's heading (22 u) then the remote console password.
+	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+(6*24+22)*u,1),
 		"the join password follows Require Password, and the remote console password leads ADMINISTRATION");
 	Check(runtime.GetControlState("create-password") == ControlState::Disabled && text("create-password-viewport","display") == "none" &&
 		runtime.GetControlState("create-rconpassword") != ControlState::Disabled,"without Use password, Set password is locked and its text hidden");
@@ -7738,6 +7769,17 @@ int main(int argc, char** argv) {
 	if (runs("menus")) CheckSchema();
 	ScreenHost host;
 	if (runs("menus")) CheckTransformedClip(host);
+	// Layout sweeps render hundreds of frames. Keep checking the topology
+	// and indices of every submission, but copy vertices only for the two
+	// title frames whose geometry we inspect.
+	host.draws.clear();
+	host.recordDraws = false;
+	const auto captureTitleFrame = [&](Runtime& runtime, const Viewport& view, double time) {
+		host.draws.clear();
+		host.recordDraws = true;
+		runtime.Frame(view,time);
+		host.recordDraws = false;
+	};
 	if (runs("menus")) CheckViewSource(host);
 	if (runs("menus")) CheckPromptGlyphs(host,argv[1]);
 	if (runs("mp-card")) CheckCardPromptGlyphs(host,argv[7]);
@@ -7778,7 +7820,7 @@ int main(int argc, char** argv) {
 		Check(runtime.Initialize(),"retained runtime");
 		Check(runtime.LoadDocument(source,"guis/menu/title.rui",diagnostics),"title loads into a runtime");
 		Viewport viewport; viewport.canvasHeight = 720;
-		runtime.Frame(viewport,1);
+		captureTitleFrame(runtime,viewport,1);
 		Bounds label, focus;
 		Check(runtime.GetBounds("nav_singleplayer-label",label),"navigation label laid out");
 		// 1280x720: the 4:3 canvas starts at 160 px; labels at 44 u (66 dp).
@@ -7900,8 +7942,8 @@ int main(int argc, char** argv) {
 				host.softened.empty() && runtime.Statistics().backdropFallbacks == 0,
 				"without soft focus the scrim and the stock glow column stand in, and no backdrop pass runs");
 			Check(runtime.FocusedControl().empty(),"focus waits for the contents");
-			host.draws.clear(); host.compositeOpacities.clear();
-			runtime.Frame(viewport,14.25);
+			host.compositeOpacities.clear();
+			captureTitleFrame(runtime,viewport,14.25);
 			const auto appeared = runtime.PresentedValue("exitModal-contents","display");
 			Check(appeared && appeared->text == "block" && runtime.FocusedControl() == "exitModal_no",
 				"the contents appear together at 200 ms and NO takes focus");
@@ -9126,9 +9168,14 @@ int main(int argc, char** argv) {
 	if (runs("mp-admin")) CheckAdmin(host,argv[7]);
 	if (runs("mp-settings-welcome")) CheckSettings(host,argv[7],argv[8]);
 	if (runs("mp-settings-welcome")) CheckWelcome(host,argv[8]);
-	if (runs("optics")) CheckScopes(host,argv+9);
-	if (runs("optics")) CheckContinuity(host,argv+12,argv[6]);
-	if (runs("optics")) CheckWeaponWheels(host,argv+15);
+	if (runs("optics")) {
+		host.draws.clear();
+		host.recordDraws = true;
+		CheckScopes(host,argv+9);
+		CheckContinuity(host,argv+12,argv[6]);
+		CheckWeaponWheels(host,argv+15);
+		host.recordDraws = false;
+	}
 	if (runs("pages")) CheckLoadPage(host,argv[19]);
 	if (runs("pages")) CheckSavePage(host,argv[20]);
 	if (runs("pages")) CheckRestartPage(host,argv[21]);

@@ -674,6 +674,11 @@ public:
 	void				LoadSession( const char *name );
 	void				SaveSession( const char *name );
 
+	// called by Draw when multiplayer splitscreen is active (MP-25)
+	bool				DrawSplitscreenGame( int presentationTime );
+	void				DrawSplitscreenSeatOverlay( int seatIndex );
+	void				ProcessSplitscreenSeatEvents();
+	int					splitSeatMenuSelection[4] = { 0, 0, 0, 0 };
 	// called by Draw when the scene to scene wipe is still running
 	void				DrawWipeModel();
 	void				StartWipe( const char *materialName, bool hold = false);

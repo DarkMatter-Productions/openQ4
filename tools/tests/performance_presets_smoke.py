@@ -88,6 +88,9 @@ def main():
                   'vid_restart', 'waitMsec 3000', 'viewpos', 'gfxInfo', 'r_fullscreen', 'r_screenFraction', 'r_mode',
                   'com_performancePreset', 'r_shadows', 'r_useShadowMap', 'r_ssao', 'r_hdrSceneTarget',
                   'r_ssaoSamples', 'r_shadowMapFilterTaps', 'r_shadowMapSize',
+                  'r_rendererFroxelVolumetrics', 'r_volumetricResolution', 'r_froxelVolumetricSlices',
+                  'r_volumetricMaxLights', 'r_volumetricFogVolumes', 'r_volumetricSubviews', 'r_volumetricStencilLights',
+                  'rendererVolumetricStatus',
                   f'screenshot "screenshots/{name}.tga"', 'wait 3', f'echo PRESET_AUDIT_END_{name}']
     # The stock quality choices keep the render scale and the display mode.
     legacy = (('low',args.expected_scale,0),('performance',args.expected_scale,0),('balanced',args.expected_scale,2),('ultra',args.expected_scale,4))
@@ -149,12 +152,23 @@ def main():
             continue
         section = match[1]
         modern = name in ('enhanced', 'quality', 'ultra', 'maximum')
+        volumetric_recipes = {
+            'enhanced': ('1', '2', '8', '8', '1', '0', '0'),
+            'quality': ('1', '2', '12', '16', '1', '1', '0'),
+            'ultra': ('1', '2', '16', '32', '1', '1', '0'),
+            'maximum': ('1', '1', '16', '0', '1', '1', '0'),
+        }
+        v_en, v_res, v_sl, v_ml, v_fog, v_sub, v_st = volumetric_recipes.get(name, ('0', '2', '8', '8', '1', '0', '0'))
         # Only the three tiers for the documented minimum hardware and below draw no shadows.
         # No preset changes the render scale or the display mode.
         expected = {'com_performancePreset': name, 'r_fullscreen': '0',
             'r_screenFraction': str(args.expected_scale), 'r_mode': '-1',
             'r_shadows': str(int(name not in ('minimum', 'lowpower', 'low'))),
-            'r_useShadowMap': str(int(modern)), 'r_ssao': str(int(modern)), 'r_hdrSceneTarget': str(int(modern))}
+            'r_useShadowMap': str(int(modern)), 'r_ssao': str(int(modern)), 'r_hdrSceneTarget': str(int(modern)),
+            'r_rendererFroxelVolumetrics': v_en, 'r_volumetricResolution': v_res,
+            'r_froxelVolumetricSlices': v_sl, 'r_volumetricMaxLights': v_ml,
+            'r_volumetricFogVolumes': v_fog, 'r_volumetricSubviews': v_sub,
+            'r_volumetricStencilLights': v_st}
         for key, value in expected.items():
             if re.findall(rf'^"{key}" is:"([^"\n]+)"', section, re.M) != [value]:
                 failures.append(f'{name}: incorrect {key} readback')

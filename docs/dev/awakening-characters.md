@@ -628,17 +628,23 @@ conversation figure where there is one, otherwise exposition.
 
 ### Razor 16 (m02, m03)
 
-The last two survivors of the Razor 16 dropship crash, sent to retrieve
-Trianthinide samples. Two voices: the first (21 recorded, exposition 201 Hz,
+The survivors of the Razor 16 dropship crash, sent to retrieve Trianthinide
+samples. Two speaking voices: the first (21 recorded, exposition 201 Hz,
 tense) leads Falcon to the generators and overloads them; the second (6)
-asks Markswell about the EMP convoys and is wounded. The names do not
-settle: the first voice makes the radio call as Sergeant Garrett
-(`vo_razor1_garret`) and then introduces himself as Corporal Gray, standing
-beside Sergeant Garrett (`vo_razor1_damnglad`); the defs name `CPL Gray` and
-`PFC Garrett`, and the MCC has a different Garrett, a tech by a broken door
-(`vo_garrett_door`). A Razor survivor rides the gunship in m03 as Mitchell's
-patient, "our guest". Voice: worn, grateful, professional; the first voice
-higher and more strained than Falcon's men.
+asks Markswell about the EMP convoys and tends a third wounded Razor marine
+(`razor3`) on the floor. The alpha's names do not settle: the first voice
+makes the radio call as Sergeant Garrett (`vo_razor1_garret`) and then
+introduces himself as Corporal Gray, standing beside Sergeant Garrett
+(`vo_razor1_damnglad`); the alpha's defs name `CPL Gray` and `PFC Garrett`,
+leave `razor3` unnamed with Kane's default head and no squad description, and
+name the evacuated wounded Razor survivor aboard the Falcon gunship in m03
+`PFC Ridge` (`char_marine_npc_woundedmarine_m03`) with Garrett's head; the
+MCC has a different Garrett, a tech by a broken door (`vo_garrett_door`).
+openQ4 reconciles the Razor trio at spawn: `razor2` shows `SGT Garrett` to
+match Gray's introduction, `razor3` takes `PFC Ridge` and `Razor Squad`
+(wearing Razor's patch), and `PFC Ridge` wears a distinct face
+(`char_marinehead_gen_white_3`) in both m02 and m03. Voice: worn, grateful,
+professional; the first voice higher and more strained than Falcon's men.
 
 ### Fox squad (m04, m05)
 

@@ -963,6 +963,21 @@ public:
 	virtual void SetDebugHudTimings( int gameMsec, int waitingMsec ) {
 	}
 	virtual void GetDebugHudStats( renderDebugHudStats_t &stats ) const { stats = {}; }
+
+	// Appended slots, render API 45 (MP-25 splitscreen):
+	// - SetActiveViewSlot selects the temporal/postFX/subview history slot (0..3 seat).
+	// - SetUIViewportOverride confines 2D/retained HUD & menu rendering to a top-left
+	//   physical sub-rect (width/height <= 0 clears back to the full UI viewport).
+	// - SetScenePresentViewport confines scene/temporal/scaled presentation composites
+	//   to a bottom-left physical sub-rect (width/height <= 0 clears to full backbuffer).
+	// - SetSplitscreenActive informs backends (e.g. Vulkan RT graceful raster fallback).
+	virtual void SetActiveViewSlot( int slot ) { (void)slot; }
+	virtual int GetActiveViewSlot( void ) const { return 0; }
+	virtual void SetUIViewportOverride( int x, int y, int width, int height ) { (void)x; (void)y; (void)width; (void)height; }
+	virtual bool GetUIViewportOverride( int &x, int &y, int &width, int &height ) const { x = y = width = height = 0; return false; }
+	virtual void SetScenePresentViewport( int x, int y, int width, int height ) { (void)x; (void)y; (void)width; (void)height; }
+	virtual bool GetScenePresentViewport( int &x, int &y, int &width, int &height ) const { x = y = width = height = 0; return false; }
+	virtual void SetSplitscreenActive( bool active, int seatCount ) { (void)active; (void)seatCount; }
 };
 
 

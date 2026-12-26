@@ -36,7 +36,7 @@ struct TestHost final:Host,SettingsHost {
   if(name=="r_hdrOutputCalibration"&&type==0){value=hdrCalibration;return true;}
   if((name=="r_hdrOutputPeak"||name=="r_hdrOutputPaperWhite"||name=="r_hdrOutputSDRCurve")&&type==0){value=0.;return true;}
   // and its EXPERIMENTAL tab from theirs: every preview off, at its default levels.
-  if((name=="r_rendererFroxelVolumetrics"||name=="r_rendererSSR"||name=="r_rendererSSGI"||name=="r_rendererDynamicResolution"||name=="r_gpuSkinning")&&type==1){value=false;return true;}if(name=="r_volumetricResolution"&&type==0){value=2.;return true;}if(name=="r_dynamicResolutionMinScale"&&type==0){value=50.;return true;}if((name=="r_rayTracing"||name=="r_md5Subdivision")&&type==0){value=0.;return true;}if(name=="r_rayTracingAvailable"&&type==1){value=rtAvailable;return true;}if(name=="r_rayTracingStatus"&&type==2){value=rtStatus;return true;}
+  if((name=="r_rendererSSR"||name=="r_rendererSSGI"||name=="r_rendererDynamicResolution"||name=="r_gpuSkinning")&&type==1){value=false;return true;}if(name=="r_dynamicResolutionMinScale"&&type==0){value=50.;return true;}if((name=="r_rayTracing"||name=="r_md5Subdivision")&&type==0){value=0.;return true;}if(name=="r_rayTracingAvailable"&&type==1){value=rtAvailable;return true;}if(name=="r_rayTracingStatus"&&type==2){value=rtStatus;return true;}
  
   // Tooltips (ui_tooltips) stay off: this suite measures the page's rows.
   if(name=="ui_tooltips"&&type==1){value=false;return true;}if(name!="ui_retainedSoftFocus"||type!=1)return false;value=softFocus;return true;}
@@ -59,7 +59,7 @@ struct View {
   // The prompt bar's key caps name their keys from the stock code strings.
   if(const auto at=locale.rfind("_openq4.lang");at!=std::string::npos){const auto code=locale.substr(0,at)+"_code.lang";if(std::ifstream(code))host.Locale(code);}host.expansion=expansion;Json::Value doc;Json::CharReaderBuilder b;auto reader=std::unique_ptr<Json::CharReader>(b.newCharReader());Check(reader->parse(s.data()+s.find('{'),s.data()+s.size(),&doc,&error),error.c_str());
   for(auto& k:doc["state"].getMemberNames())if(k.starts_with("settings.draft.")){auto d=doc["state"][k];StateValue v;auto type=d["type"].asString();if(type=="number")v=d["initial"].asDouble();else if(type=="boolean")v=d["initial"].asBool();else v=d["initial"].asString();host.live.emplace(k.substr(15),v);}
-  Check(host.live.size()==79,"full authored 79-key typed catalog");host.live["com_performancePreset"]=std::string("balanced");
+  Check(host.live.size()==86,"full authored 86-key typed catalog");host.live["com_performancePreset"]=std::string("balanced");
   // The host starts on Balanced as the preset wrote it, so no row has left its
   // preset and none shows a reset mark (Marks checks them).
   {PerformancePresetAssignments written;Check(ExpandPerformancePreset(*FindPerformancePreset("balanced"),written,error),"Balanced expands");
@@ -93,7 +93,7 @@ struct View {
   {"settings.display.refresh.optionCount",3.},{"settings.display.refresh.selected",0.},{"settings.display.refresh.0.label",std::string("Auto")},{"settings.display.refresh.1.label",std::string("60 Hz")},{"settings.display.refresh.2.label",std::string("144 Hz")}},error,time),error.c_str());Frame();}
  void Open(){Check(Focus("settings_preset"),"preset can focus");Key(MenuInput::Accept);Frame();Check(Widget().popupOpen,"choice opens");Check(runtime.TakeActions().empty(),"open emits no action");}
  ControlAction Select(unsigned i){Open();Key(MenuInput::Home);for(unsigned n=0;n<i;++n)Key(MenuInput::Down);Frame();Check(Widget().highlight=="settings_preset-option-"+std::to_string(i),"exact highlight");Check(runtime.TakeActions().empty(),"highlight cannot mutate settings");Key(MenuInput::Accept);auto a=runtime.TakeActions();Check(a.size()==1&&a[0].proposal&&a[0].proposalToken,"one immutable typed proposal");return a.front();}
- StateValues Patch(const PerformancePreset& p){PerformancePresetAssignments a;Check(ExpandPerformancePreset(p,a,error),"shared production expansion");StateValues out;for(auto& x:a){StateValue v;if(auto s=std::get_if<std::string>(&x.value))v=*s;else if(std::holds_alternative<bool>(host.live.at(x.key)))v=std::get<int>(x.value)!=0;else v=double(std::get<int>(x.value));out.emplace(x.key,v);}Check(out.size()==55,"exact 55-field footprint");return out;}
+ StateValues Patch(const PerformancePreset& p){PerformancePresetAssignments a;Check(ExpandPerformancePreset(p,a,error),"shared production expansion");StateValues out;for(auto& x:a){StateValue v;if(auto s=std::get_if<std::string>(&x.value))v=*s;else if(std::holds_alternative<bool>(host.live.at(x.key)))v=std::get<int>(x.value)!=0;else v=double(std::get<int>(x.value));out.emplace(x.key,v);}Check(out.size()==62,"exact 62-field footprint");return out;}
  SettingsResult Dispatch(const ActionInvocation& a,bool observe=true){NumberDraftSummary d;Check(runtime.QueryNumberDrafts(d,error,time),"actual Number barrier queried");if(!d.blocking.empty())return {SettingsCode::Busy,"local draft"};return tx.EditGenerated(Owner,[&](StateValues& out,std::string& e){PerformancePreset resolved;const PerformancePreset* p=nullptr;if(a.operation=="settings.system.preset"){Check(a.arguments.size()==1&&std::holds_alternative<std::string>(a.arguments.at("name")),"exact preset operation schema");p=FindPerformancePreset(std::get<std::string>(a.arguments.at("name")));}else{Check(a.operation=="settings.system.autodetect"&&a.arguments.empty(),"exact Auto schema");++host.observations;if(!observe){e="observation failed";return false;}PerformancePresetSignals signals;signals.steamDeck=true;if(!ResolveDetectedPerformancePreset(DetectPerformancePreset(signals),resolved))return false;p=&resolved;}if(!p)return false;out=Patch(*p);return true;});}
  void Accept(const ControlAction& p){Check(runtime.CanDispatchControlAction(p,time),"proposal still eligible");ActionInvocation a;Check(runtime.ResolveAction(p.action,a,error,&*p.proposal),"actual typed argument resolved");auto prior=Widget().accepted;Check(Dispatch(a).code==SettingsCode::Ok,"transaction generated edit succeeds");Check(SettingsValueEqual(prior,Widget().accepted),"operation alone cannot change authoritative widget");Sync();Check(runtime.AcknowledgeControlProposal(p.node,p.proposalToken,true),"ACK after real transaction readback");Frame();Check(SettingsValueEqual(Widget().accepted,*p.proposal),"choice paints accepted typed readback");}
  Runtime::EventEffects Event(const char* name){Runtime::EventEffects e;Check(runtime.RunEvent(name,time,e,error),error.c_str());return e;}
@@ -115,11 +115,11 @@ static const PageTab PageTabs[]={
   "settings_bump","settings_sky","settings_ambient_enabled","settings_ambient","settings_ambient_number"}},
  // Character Self-Shadows waits for a shadow-map level of Shadows; the host
  // starts on Balanced's stencil shadows (Tabs checks it).
- {"effects",{"settings_shadows","settings_contact_shadows","settings_skin_subsurface","settings_decal_lit_highlights","settings_decal_surface_response","settings_irradiance","settings_lightgrid_preload","settings_bloom","settings_ssao","settings_tonemap","settings_motionblur",
+ {"effects",{"settings_shadows","settings_volumetrics","settings_contact_shadows","settings_skin_subsurface","settings_decal_lit_highlights","settings_decal_surface_response","settings_irradiance","settings_lightgrid_preload","settings_bloom","settings_ssao","settings_tonemap","settings_motionblur",
   "settings_depthoffield","settings_crt"}},
- // EXPERIMENTAL reads its previews from their CVars, all off: Volumetric
- // Detail waits for Volumetric Lighting and Lowest Resolution for Dynamic Resolution.
- {"experimental",{"settings_volumetrics","settings_ssr","settings_ssgi","settings_ray_tracing","settings_dynamic_resolution","settings_gpu_skinning","settings_md5_subdivision"}}};
+ // EXPERIMENTAL reads its previews from their CVars, all off: Lowest Resolution
+ // waits for Dynamic Resolution.
+ {"experimental",{"settings_ssr","settings_ssgi","settings_ray_tracing","settings_dynamic_resolution","settings_gpu_skinning","settings_md5_subdivision"}}};
 static std::string PageDisplay(View& v,const PageTab& tab){auto shown=v.runtime.PresentedValue(("settings-page-"+std::string(tab.id)).c_str(),"display");Check(shown.has_value(),tab.id);return shown->text;}
 // The tabs: each tab_<id> event makes its tab current at once and focuses its
 // first row; Next and Down keep within the tab; a hidden tab's rows cannot act;
@@ -164,17 +164,34 @@ static void Tabs(View& v){
  v.host.llStatus="unsupported";v.Frame();
  Check(!v.runtime.CanActivateControl("settings_low_latency",v.time)&&v.runtime.PresentedValue("settings_low_latency-status","text")->text=="#str_234358","low latency disabled with unsupported notice");
  v.host.llAvailable=true;v.host.llStatus="reflex";v.Frame();
- // Live lighting refinements on EFFECTS: active on desktop backends, while contact shadows and skin SSS wait on GLES.
+ // Volumetric Lighting and live lighting refinements on EFFECTS: active on desktop backends, while GLES disables them.
  v.Event("tab_effects");v.Settle();
+ Check(v.runtime.CanActivateControl("settings_volumetrics",v.time),"volumetric lighting active on desktop");
  Check(v.runtime.CanActivateControl("settings_contact_shadows",v.time),"contact shadows active on desktop");
  Check(v.runtime.CanActivateControl("settings_skin_subsurface",v.time),"skin subsurface active on desktop");
  Check(v.runtime.CanActivateControl("settings_decal_lit_highlights",v.time),"lit decal highlights active on desktop");
  Check(v.runtime.CanActivateControl("settings_decal_surface_response",v.time),"reactive decals active on desktop");
  Check(v.runtime.SetState({{"settings.render.backend",std::string("gles")}},v.error,v.time),v.error.c_str());v.Frame();
+ Check(!v.runtime.CanActivateControl("settings_volumetrics",v.time),"volumetric lighting waits on GLES");
  Check(!v.runtime.CanActivateControl("settings_contact_shadows",v.time),"contact shadows waits on GLES");
  Check(!v.runtime.CanActivateControl("settings_skin_subsurface",v.time),"skin subsurface waits on GLES");
  Check(v.runtime.CanActivateControl("settings_decal_lit_highlights",v.time),"lit decal highlights stays active on GLES");
  Check(!v.runtime.CanActivateControl("settings_decal_surface_response",v.time),"reactive decals waits on GLES");
+ for(const auto* glesOff:{"settings_bloom","settings_ssao","settings_tonemap","settings_motionblur",
+                          "settings_depthoffield","settings_crt","settings_irradiance",
+                          "settings_lightgrid_preload","settings_character_self_shadow"}){
+  Check(!v.runtime.CanActivateControl(glesOff,v.time),glesOff);
+ }
+ Check(v.runtime.CanActivateControl("settings_shadows",v.time),"stencil shadows stays active on GLES");
+ v.Event("tab_image");v.Settle();
+ Check(!v.runtime.CanActivateControl("settings_postaa",v.time),"post AA waits on GLES");
+ Check(v.runtime.CanActivateControl("settings_anisotropy",v.time),"anisotropy stays active on GLES");
+ v.Event("tab_experimental");v.Settle();
+ for(const auto* glesExpOff:{"settings_ssr","settings_ssgi","settings_dynamic_resolution","settings_gpu_skinning"}){
+  Check(!v.runtime.CanActivateControl(glesExpOff,v.time),glesExpOff);
+ }
+ Check(v.runtime.CanActivateControl("settings_md5_subdivision",v.time),"CPU MD5 subdivision stays active on GLES");
+ v.Event("tab_effects");v.Settle();
  Check(v.runtime.SetState({{"settings.render.backend",std::string("best")}},v.error,v.time),v.error.c_str());v.Frame();
  // Ray Tracing hides its unavailability note when ready, and disables + explains why when unavailable.
  v.Event("tab_experimental");v.Settle();
@@ -213,16 +230,16 @@ static void Tabs(View& v){
   Check(shown&&std::get<double>(shown->accepted)==index,"Shadows reads the level the draft holds");
   Check(v.Focus("settings_shadows"),"Shadows focuses");v.Key(MenuInput::Next);v.Frame();};
  const auto mark=[&](const char* id){const auto shown=v.runtime.PresentedValue(id,"display");Check(shown.has_value(),id);return shown->text=="block";};
- level(ShadowQualityOriginal);Check(!mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_contact_shadows"&&
+ level(ShadowQualityOriginal);Check(!mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_volumetrics"&&
   !v.runtime.FocusControl("settings_character_self_shadow",v.time)&&!v.runtime.FocusControl("settings_shadows_reset",v.time),
   "on the preset's stencil shadows Next passes the hidden mark and Character Self-Shadows");
  for(const int maps:{ShadowQualityLow,ShadowQualityMedium,ShadowQualityHigh,ShadowQualityUltra}){
   // A level the preset does not name marks the row: its mark follows it.
   level(maps);Check(mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_shadows_reset","a changed Shadows row is followed by its reset mark");
   v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_character_self_shadow","at a shadow-map level Next reaches Character Self-Shadows");
-  v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_contact_shadows","Character Self-Shadows comes before Contact Shadows");}
+  v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_volumetrics","Character Self-Shadows comes before Volumetric Lighting");}
  level(ShadowQualityOff);Check(mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_shadows_reset","Off on a preset with shadows is marked too");
- v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_contact_shadows"&&!v.runtime.FocusControl("settings_character_self_shadow",v.time),
+ v.Key(MenuInput::Next);v.Frame();Check(v.runtime.FocusedControl()=="settings_volumetrics"&&!v.runtime.FocusControl("settings_character_self_shadow",v.time),
   "without shadow maps Character Self-Shadows is skipped and takes no focus");
  // A shadow-map mix no level names reads Custom, the entry that cannot be chosen.
  level(ShadowQualityMedium);Check(v.runtime.SetState({{"settings.draft.r_shadowMapSize",1024.0}},v.error,v.time),v.error.c_str());v.Frame();
@@ -243,6 +260,27 @@ static void Tabs(View& v){
   Check(!mark("settings_shadows_reset")&&v.runtime.FocusedControl()=="settings_shadows","once reset the mark goes and the row keeps the focus");
   // A mark that is not shown runs nothing.
   Check(v.Event("reset.settings_shadows").actions.empty(),"a row on its preset has nothing to reset");}
+ // Volumetric Lighting follows the same pattern over VolumetricQuality: five
+ // levels (Off, Low, Medium, High, Ultra), Custom for another mix, and its own
+ // reset mark returning Balanced's Off recipe.
+ {const auto vlevel=[&](int index){const VolumetricQuality& l=VolumetricQualities()[index];
+   Check(v.runtime.SetState({{"settings.draft.r_rendererFroxelVolumetrics",l.enabled!=0},
+    {"settings.draft.r_volumetricResolution",double(l.resolution)},{"settings.draft.r_froxelVolumetricSlices",double(l.slices)},
+    {"settings.draft.r_volumetricMaxLights",double(l.maxLights)},{"settings.draft.r_volumetricFogVolumes",l.fogVolumes!=0},
+    {"settings.draft.r_volumetricSubviews",l.subviews!=0}},v.error,v.time),v.error.c_str());v.Frame();
+   const auto shown=v.runtime.GetWidgetState("settings_volumetrics");
+   Check(shown&&std::get<double>(shown->accepted)==index,"Volumetric Lighting reads the level the draft holds");};
+  vlevel(VolumetricQualityOff);Check(!mark("settings_volumetrics_reset"),"Balanced keeps Volumetric Lighting Off with no mark");
+  for(const int active:{VolumetricQualityLow,VolumetricQualityMedium,VolumetricQualityHigh,VolumetricQualityUltra}){
+   vlevel(active);Check(mark("settings_volumetrics_reset"),"an active volumetric level marks the row over Balanced");}
+  vlevel(VolumetricQualityMedium);Check(v.runtime.SetState({{"settings.draft.r_froxelVolumetricSlices",10.0}},v.error,v.time),v.error.c_str());v.Frame();
+  Check(std::get<double>(v.runtime.GetWidgetState("settings_volumetrics")->accepted)==5,"a custom volumetric mix reads Custom");
+  const auto effects=v.Event("reset.settings_volumetrics");
+  Check(effects.actions.size()==1&&v.runtime.FocusedControl()=="settings_volumetrics","volumetric reset edits once and returns focus");
+  const ActionInvocation& call=effects.actions[0];
+  Check(call.operation=="settings.system.edit"&&call.arguments.size()==7&&call.arguments.at("r_rendererFroxelVolumetrics")==StateValue(false)&&
+   call.arguments.at("r_volumetricStencilLights")==StateValue(0.0),"volumetric reset writes Balanced's whole volumetric recipe");
+  vlevel(VolumetricQualityOff);Check(!mark("settings_volumetrics_reset"),"restored Volumetric Lighting clears its mark");}
  // The preset reads Custom while any row has left it, and its own mark returns them all.
  Check(v.runtime.SetState({{"settings.draft.r_bloom",true},{"settings.draft.r_multiSamples",8.0}},v.error,v.time),v.error.c_str());v.Frame();
  Check(mark("settings_bloom_reset")&&mark("settings_msaa_reset")&&mark("settings_preset_reset")&&!mark("settings_ssao_reset")&&

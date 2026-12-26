@@ -1108,6 +1108,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL VK_DebugMessengerCallback(
 	return VK_FALSE;
 }
 
+#if !defined( OPENQ4_APPLE_MOBILE ) // Static MoltenVK uses VulkanMobileLoader.cpp.
 /*
 ====================
 VK_Device_InitLoader
@@ -1182,6 +1183,7 @@ bool VK_Device_InitLoader( void ) {
 #endif
 	return volkInitialize() == VK_SUCCESS;
 }
+#endif
 
 /*
 ====================

@@ -600,6 +600,8 @@ void idEntity::Spawn( void ) {
 		}
 	}
 // RAVEN END
+	// The Awakening reconciles missing or mismatched marine identities before squad patches.
+	Awakening_RepairMarineIdentity( spawnArgs );
 	// The Awakening dresses its marines in their squads' patches.
 	Awakening_ApplySquadPatch( spawnArgs );
 
@@ -6955,7 +6957,10 @@ void idEntity::ClientSendRequestEvent( int eventId, const idBitMsg *msg ) const 
 		outMsg.WriteBits( 0, idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
 	}
 
-	networkSystem->ClientSendReliableMessage( outMsg );
+	const int routeClient = ( entityNumber >= 0 && entityNumber < MAX_CLIENTS )
+		? entityNumber
+		: gameLocal.ActiveViewClientNum();
+	networkSystem->ClientSendReliableMessageForClient( routeClient, outMsg );
 }
 
 /*

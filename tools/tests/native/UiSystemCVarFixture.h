@@ -7,9 +7,7 @@
 // display settings, but keep the hosts strict about unknown names and types.
 inline bool ReadSystemDisplayCVar( const std::string &name, std::size_t type, openq4::ui::StateValue &value ) {
 	if ( type == 0 ) {
-		if ( name == "r_volumetricResolution" ) {
-			value = 2.;
-		} else if ( name == "r_dynamicResolutionMinScale" ) {
+		if ( name == "r_dynamicResolutionMinScale" ) {
 			value = 50.;
 		} else if ( name == "r_lowLatency" || name == "r_hdrOutput" || name == "r_hdrOutputPeak" ||
 					name == "r_hdrOutputPaperWhite" || name == "r_hdrOutputSDRCurve" ||
@@ -25,7 +23,7 @@ inline bool ReadSystemDisplayCVar( const std::string &name, std::size_t type, op
 			value = true;
 		} else if ( name == "r_vrr" || name == "r_contactShadows" || name == "r_skinSubsurface" ||
 					name == "r_decalLitHighlights" || name == "r_decalSurfaceResponse" ||
-					name == "r_rendererFroxelVolumetrics" || name == "r_rendererSSR" ||
+					name == "r_rendererSSR" ||
 					name == "r_rendererSSGI" || name == "r_rendererDynamicResolution" || name == "r_gpuSkinning" ) {
 			value = false;
 		} else {

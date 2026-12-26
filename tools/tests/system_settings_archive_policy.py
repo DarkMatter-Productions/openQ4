@@ -24,6 +24,7 @@ PREFERENCES = {
     's_maxEmitterChannels': ('src/sound/snd_world.cpp', '24'),
 }
 SUPPORT = r'''
+#include "@CONFIG_SAFETY@"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +42,8 @@ struct idInternalCVar {
  void UpdateCheat();
  int GetFlags()const{return flags;}
  const char* GetName()const{return name.c_str();}
- const char* GetString()const{return value.c_str();}
+ const char* ArchiveValue()const{return GetString();}
+    const char* GetString()const{return value.c_str();}
 };
 using idCVar=idInternalCVar;
 struct SystemSettingDescriptor {std::string key;};
@@ -125,6 +127,7 @@ def main():
     scratch.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix='settings-archive-policy-', dir=scratch))
     cpp = out / 'test.cpp'
+    source = source.replace('@CONFIG_SAFETY@', (ROOT / 'src/framework/ConfigSafety.h').as_posix())
     cpp.write_text(source, encoding='utf-8')
     exe = out / ('test.exe' if os.name == 'nt' else 'test')
     if Path(compiler).stem.lower() == 'cl':

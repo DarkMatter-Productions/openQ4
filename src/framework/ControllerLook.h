@@ -164,14 +164,20 @@ inline StickLookRate ComputeStickLookRate(float lookX, float lookY, const StickL
 }
 
 // Response presets set the curve, the dead zones and the boost together. A
-// profile whose values match none of them shows Custom.
+// profile whose values match none of them shows Custom. Flick Stick (PAD-10)
+// is a fourth response mode beside the rate presets: the look stick points the
+// view's horizontal heading directly and then rotates with stick sweep, paired
+// with gyro (PAD-04) for vertical aim.
 enum StickResponsePreset {
 	STICK_RESPONSE_CUSTOM = 0,
 	STICK_RESPONSE_CLASSIC = 1,		// the values every release so far shipped
 	STICK_RESPONSE_PRECISE = 2,		// small dead zone, gentle centre, no boost
 	STICK_RESPONSE_DYNAMIC = 3,		// gentle centre and a fast boosted turn
+	STICK_RESPONSE_FLICK = 4,		// PAD-10: flick stick (direct heading + rim sweep)
 	STICK_RESPONSE_COUNT
 };
+
+constexpr int STICK_RESPONSE_PRESET_COUNT = STICK_RESPONSE_FLICK;
 
 struct StickResponseValues {
 	float lookInnerDeadZone;
@@ -184,13 +190,13 @@ struct StickResponseValues {
 };
 
 inline bool StickResponsePresetValues(int preset, StickResponseValues &values) {
-	static const StickResponseValues table[STICK_RESPONSE_COUNT] = {
+	static const StickResponseValues table[STICK_RESPONSE_PRESET_COUNT] = {
 		{ 0.18f, 0.00f, 0.18f, 0.00f, 1.35f, 0.0f, 0.30f },		// custom: unused
 		{ 0.18f, 0.00f, 0.18f, 0.00f, 1.35f, 0.0f, 0.30f },		// classic
 		{ 0.10f, 0.04f, 0.14f, 0.04f, 1.80f, 0.0f, 0.30f },		// precise
 		{ 0.12f, 0.05f, 0.14f, 0.05f, 2.00f, 200.0f, 0.25f },	// dynamic
 	};
-	if (preset <= STICK_RESPONSE_CUSTOM || preset >= STICK_RESPONSE_COUNT) {
+	if (preset <= STICK_RESPONSE_CUSTOM || preset >= STICK_RESPONSE_PRESET_COUNT) {
 		return false;
 	}
 	values = table[preset];
@@ -203,7 +209,7 @@ inline bool StickResponseNear(float a, float b) {
 
 // The preset the values are, or Custom.
 inline int StickResponsePresetFor(const StickResponseValues &values) {
-	for (int preset = STICK_RESPONSE_CLASSIC; preset < STICK_RESPONSE_COUNT; ++preset) {
+	for (int preset = STICK_RESPONSE_CLASSIC; preset < STICK_RESPONSE_PRESET_COUNT; ++preset) {
 		StickResponseValues want;
 		StickResponsePresetValues(preset, want);
 		if (StickResponseNear(values.lookInnerDeadZone, want.lookInnerDeadZone) &&
@@ -217,6 +223,152 @@ inline int StickResponsePresetFor(const StickResponseValues &values) {
 		}
 	}
 	return STICK_RESPONSE_CUSTOM;
+}
+
+// ---------------------------------------------------------------------------
+// Flick Stick (PAD-10): the look stick points the view's horizontal direction
+// relative to forward (up = 0 deg, right = -90 deg yaw, left = +90 deg yaw,
+// down = 180 deg quick-turn), then rotates 1:1 as the stick sweeps around the
+// rim. Pitch stays untouched (vertical aim belongs to gyro under PAD-04).
+//
+// The initial flick interpolates with a cubic ease-out whose per-step delta is
+// total * (f(t1) - f(t0)), so the telescoping sum across any tick cadence
+// equals the exact commanded angle with zero drift, and the late-look preview
+// calling AdvanceFlickStick on a copy matches the next usercmd exactly.
+
+struct FlickStickSettings {
+	float threshold = 0.75f;		// radial stick deflection (0..1) that engages a flick
+	float releaseRatio = 0.85f;		// hysteresis ratio for disengaging (threshold * releaseRatio)
+	float flickSeconds = 0.10f;		// initial flick ease-out duration (0 = instant)
+	float forwardDeadZone = 0.0f;	// optional forward-cone half-angle (degrees) that flicks 0
+	float turnScale = 1.0f;			// rim-sweep multiplier (1.0 = exact 1:1 rotation)
+	float smoothSeconds = 0.0f;		// optional low-pass smoothing time constant for rim sweep (0 = direct)
+};
+
+struct FlickStickState {
+	bool engaged = false;
+	float lastAngle = 0.0f;			// radians clockwise from forward (0 = up, +pi/2 = right, -pi/2 = left)
+	float flickTotalDegrees = 0.0f;	// total yaw delta of the active initial flick
+	float flickTotalTime = 0.0f;	// total ease duration of the active initial flick
+	float flickElapsed = 0.0f;		// elapsed time of the active initial flick
+	float smoothedSweepRate = 0.0f;	// deg/s low-pass state when smoothSeconds > 0
+};
+
+inline float FlickStickEaseOut(float t) {
+	const float u = 1.0f - ControllerClamp(t, 0.0f, 1.0f);
+	return 1.0f - u * u * u;
+}
+
+inline float FlickStickWrapPi(float radians) {
+	constexpr float kPi = 3.14159265358979323846f;
+	constexpr float kTwoPi = 6.28318530717958647692f;
+	if (!std::isfinite(radians)) {
+		return 0.0f;
+	}
+	while (radians > kPi) {
+		radians -= kTwoPi;
+	}
+	while (radians <= -kPi) {
+		radians += kTwoPi;
+	}
+	return radians;
+}
+
+// Advances the flick stick over one step (`seconds`) and returns the horizontal
+// yaw delta in engine degrees (positive turns left, negative turns right).
+// `lookX` grows right, `lookY` grows down (so forward/up is lookY < 0, never
+// inverted by vertical pitch invert). When `allowed` is false (menus, radial
+// wheel, no dedicated look stick), state resets cleanly and returns 0.
+inline float AdvanceFlickStick(FlickStickState &state, float lookX, float lookY, float seconds,
+	bool allowed, const FlickStickSettings &settings) {
+	constexpr float kRadToDeg = 57.2957795130823208768f;
+	if (!allowed || !std::isfinite(lookX) || !std::isfinite(lookY) || !std::isfinite(seconds) || seconds < 0.0f) {
+		state = FlickStickState();
+		return 0.0f;
+	}
+
+	const float x = ControllerClamp(lookX, -1.0f, 1.0f);
+	const float y = ControllerClamp(lookY, -1.0f, 1.0f);
+	const float radius = std::sqrt(x * x + y * y);
+	const float engageAt = ControllerClamp(settings.threshold, 0.2f, 0.98f);
+	const float releaseAt = engageAt * ControllerClamp(settings.releaseRatio, 0.5f, 1.0f);
+	const float flickDur = ControllerClamp(settings.flickSeconds, 0.0f, 0.5f);
+	const float fwdDead = ControllerClamp(settings.forwardDeadZone, 0.0f, 45.0f);
+	const float turnScale = ControllerClamp(settings.turnScale, 0.1f, 4.0f);
+	const float smoothSec = ControllerClamp(settings.smoothSeconds, 0.0f, 0.25f);
+
+	float yawDelta = 0.0f;
+	bool justEngaged = false;
+
+	if (!state.engaged) {
+		if (radius >= engageAt) {
+			// Stick angle clockwise from up (0, -1): +x is right (+pi/2), -x is left (-pi/2), +y is back (+pi).
+			const float angle = std::atan2(x, -y);
+			float targetYaw = -angle * kRadToDeg;
+			if (std::fabs(targetYaw) <= fwdDead) {
+				targetYaw = 0.0f;
+			}
+			state.engaged = true;
+			state.lastAngle = angle;
+			state.smoothedSweepRate = 0.0f;
+			justEngaged = true;
+			if (targetYaw != 0.0f) {
+				if (flickDur <= 0.0f) {
+					yawDelta += targetYaw;
+					state.flickTotalDegrees = 0.0f;
+					state.flickTotalTime = 0.0f;
+					state.flickElapsed = 0.0f;
+				} else {
+					state.flickTotalDegrees = targetYaw;
+					state.flickTotalTime = flickDur;
+					state.flickElapsed = 0.0f;
+				}
+			} else {
+				state.flickTotalDegrees = 0.0f;
+				state.flickTotalTime = 0.0f;
+				state.flickElapsed = 0.0f;
+			}
+		}
+	} else {
+		if (radius < releaseAt) {
+			state.engaged = false;
+			state.smoothedSweepRate = 0.0f;
+		} else {
+			const float angle = std::atan2(x, -y);
+			const float deltaRad = FlickStickWrapPi(angle - state.lastAngle);
+			state.lastAngle = angle;
+			const float rawSweep = -deltaRad * kRadToDeg * turnScale;
+			if (smoothSec > 0.0f && seconds > 0.0f) {
+				const float instRate = rawSweep / seconds;
+				const float alpha = 1.0f - std::exp(-seconds / smoothSec);
+				state.smoothedSweepRate += (instRate - state.smoothedSweepRate) * alpha;
+				yawDelta += state.smoothedSweepRate * seconds;
+			} else {
+				state.smoothedSweepRate = 0.0f;
+				yawDelta += rawSweep;
+			}
+		}
+	}
+
+	// Deliver any active initial flick ease-out over `seconds` (continues to completion
+	// even if the player released the stick after a quick tap, unless a new flick replaced it).
+	if (state.flickTotalTime > 0.0f && state.flickTotalDegrees != 0.0f && seconds > 0.0f) {
+		const float t0 = state.flickElapsed / state.flickTotalTime;
+		const float nextElapsed = state.flickElapsed + seconds;
+		const float t1 = nextElapsed >= state.flickTotalTime ? 1.0f : (nextElapsed / state.flickTotalTime);
+		yawDelta += state.flickTotalDegrees * (FlickStickEaseOut(t1) - FlickStickEaseOut(t0));
+		if (nextElapsed >= state.flickTotalTime) {
+			state.flickTotalDegrees = 0.0f;
+			state.flickTotalTime = 0.0f;
+			state.flickElapsed = 0.0f;
+		} else {
+			state.flickElapsed = nextElapsed;
+		}
+	} else if (justEngaged && state.flickTotalTime > 0.0f && seconds == 0.0f) {
+		// Zero-dt sample keeps the queued flick intact for the next tick.
+	}
+
+	return yawDelta;
 }
 
 } // namespace openq4

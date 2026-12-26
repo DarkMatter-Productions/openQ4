@@ -46,6 +46,13 @@ static const char *Posix_RendererStartupPhaseName( void ) {
 #include <unistd.h>
 #include <atomic>
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#if defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+extern "C" __attribute__((weak)) void OpenQ4_Apple_AnnounceExit( int exitCode, const char *reason );
+#endif
+#endif
+
 // glibc and Apple libSystem provide backtrace(); musl does not ship the header,
 // and Android leaves fatal signals to its own runtime (Posix_InitSigs), so
 // neither gets the stack dump.
@@ -218,6 +225,11 @@ static void sig_handler( int signum, siginfo_t *info, void *context ) {
 		Posix_WriteSignalText( "; second signal " );
 		Posix_WriteSignalText( Posix_SignalName( signum ) );
 		Posix_WriteSignalText( ", bailing out\n" );
+#if defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+		if ( OpenQ4_Apple_AnnounceExit != NULL ) {
+			OpenQ4_Apple_AnnounceExit( 128 + signum, "double fault" );
+		}
+#endif
 		_exit( 128 + signum );
 	}
 	Posix_WriteSignalText( "openQ4: fatal signal " );
@@ -291,6 +303,12 @@ static void sig_handler( int signum, siginfo_t *info, void *context ) {
 		Posix_WriteSignalText( "openQ4: fatal signal backtrace:\n" );
 		backtrace_symbols_fd( frames, count, STDERR_FILENO );
 		(void)alarm( 0 );
+	}
+#endif
+
+#if defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+	if ( OpenQ4_Apple_AnnounceExit != NULL ) {
+		OpenQ4_Apple_AnnounceExit( 128 + signum, Posix_SignalName( signum ) );
 	}
 #endif
 

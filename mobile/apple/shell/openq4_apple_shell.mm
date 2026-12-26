@@ -347,3 +347,8 @@ extern "C" void OpenQ4_Apple_PostFrame(void) {
 		}
 	}
 }
+
+// Async-signal-safe exit/fatal breadcrumb hook called from posix_main.cpp and posix_signal.cpp.
+extern "C" void OpenQ4_Apple_AnnounceExit(int exitCode, const char *reason) {
+	OpenQ4_Apple_BlackBoxLogExitRaw(exitCode, reason);
+}

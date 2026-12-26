@@ -20,7 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /** Read access confined to the document tree the player selected in the system picker. */
-final class DocumentSource implements RetailImport.Source, Closeable {
+final class DocumentSource implements SafPk4Mount.DescriptorSource, Closeable {
     private static final int MAX_CHILDREN = 4096;
     private static final String[] COLUMNS = {
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -117,6 +117,23 @@ final class DocumentSource implements RetailImport.Source, Closeable {
         } catch (RuntimeException error) {
             throw unavailable("", error);
         }
+    }
+
+    @Override
+    public AssetFileDescriptor openDescriptor(RetailImport.Entry entry) throws IOException {
+        checkCancelled();
+        Uri document = documents.get(entry.id);
+        if (document == null) throw unavailable(entry.name, null);
+        AssetFileDescriptor descriptor;
+        try {
+            descriptor = resolver.openAssetFileDescriptor(document, "r", cancellation);
+        } catch (OperationCanceledException cancelled) {
+            throw new InterruptedIOException("Document open cancelled");
+        } catch (RuntimeException error) {
+            throw unavailable(entry.name, error);
+        }
+        if (descriptor == null) throw unavailable(entry.name, null);
+        return descriptor;
     }
 
     @Override

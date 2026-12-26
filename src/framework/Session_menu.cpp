@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "NativeInputDispatch.h"
 #include "Session_local.h"
+#include "SplitscreenSystem.h"
 #include "UserStorage.h"
 #include "VRConfigProfile.h"
 #include "SessionPresetCheck.h"
@@ -524,16 +525,19 @@ typedef struct mainMenuGunPositionPreset_s {
 	float	y;
 	float	z;
 	bool	weaponFovEffect;
+	int		hand;
 } mainMenuGunPositionPreset_t;
 
 static menuControllerRepeat_t menuControllerRepeat = { 0, false, 0 };
 
 static const int MENU_SETTINGS_PAGE_SCROLL_STEP = 6;
 static const mainMenuGunPositionPreset_t MAINMENU_GUN_POSITION_PRESETS[] = {
-	{ 1.0f, 2.0f, -1.0f, true },
-	{ 1.0f, -5.0f, -1.0f, true },
-	{ 1.0f, 0.0f, -1.0f, true }
+	{ 1.0f, 2.0f, -1.0f, true, 0 },	// Right
+	{ 1.0f, 0.0f, -1.0f, true, 1 },	// Centered
+	{ 1.0f, 0.0f, -1.0f, true, 0 },	// Lower Right (default)
+	{ 1.0f, 0.0f, -1.0f, true, 2 }	// Left
 };
+static const int MAINMENU_GUN_POSITION_COUNT = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
 static const char *MAINMENU_FORCE_MODEL_MARINE = "model_player_marine_helmeted_bright";
 static const char *MAINMENU_FORCE_MODEL_STROGG = "model_player_tactical_transfer_bright";
 static const float MAINMENU_CORPSE_TIME_PRESET_VALUES[] = {
@@ -710,18 +714,31 @@ static void PumpControllerDetailStick( idSessionLocal *session ) {
 #endif
 }
 
+static int MainMenuGunPositionChoice() {
+	const int hand = cvarSystem->GetCVarInteger( "cl_gunHand" );
+	for ( int i = 0; i < MAINMENU_GUN_POSITION_COUNT; ++i ) {
+		const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ i ];
+		if ( hand == preset.hand && ( hand != 0 ||
+			( cvarSystem->GetCVarFloat( "g_gunX" ) == preset.x && cvarSystem->GetCVarFloat( "g_gunY" ) == preset.y &&
+			cvarSystem->GetCVarFloat( "g_gunZ" ) == preset.z ) ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 static void ApplyMainMenuGunPositionChoice( idUserInterface *gui ) {
 	if ( gui == NULL ) {
 		return;
 	}
 
 	const int choice = gui->State().GetInt( "g_gunXYZ" );
-	const int numChoices = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
-	if ( choice < 0 || choice >= numChoices ) {
+	if ( choice < 0 || choice >= MAINMENU_GUN_POSITION_COUNT ) {
 		return;
 	}
 
 	const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ choice ];
+	cvarSystem->SetCVarInteger( "cl_gunHand", preset.hand );
 	cvarSystem->SetCVarFloat( "g_gunX", preset.x );
 	cvarSystem->SetCVarFloat( "g_gunY", preset.y );
 	cvarSystem->SetCVarFloat( "g_gunZ", preset.z );
@@ -3168,16 +3185,7 @@ void idSessionLocal::PublishRetainedGame( idUserInterface *gui ) {
 	if ( gui == NULL ) {
 		return;
 	}
-	int gunPosition = -1;
-	const int gunPositions = sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] );
-	for ( int i = 0; i < gunPositions; i++ ) {
-		const mainMenuGunPositionPreset_t &preset = MAINMENU_GUN_POSITION_PRESETS[ i ];
-		if ( cvarSystem->GetCVarFloat( "g_gunX" ) == preset.x && cvarSystem->GetCVarFloat( "g_gunY" ) == preset.y &&
-			cvarSystem->GetCVarFloat( "g_gunZ" ) == preset.z ) {
-			gunPosition = i;
-		}
-	}
-	gui->SetStateInt( "game.gunPosition", gunPosition );
+	gui->SetStateInt( "game.gunPosition", MainMenuGunPositionChoice() );
 	const idDict *crosshairs = MainMenuCrosshairDict();
 	if ( crosshairs != NULL ) {
 		const idKeyValue *current = MainMenuFindCrosshair( *crosshairs, cvarSystem->GetCVarString( "g_crosshairCustomFile" ), 0 );
@@ -3246,7 +3254,7 @@ void idSessionLocal::HandleRetainedGameRequest( idUserInterface *gui, const char
 	}
 	switch ( field ) {
 		case 0:
-			if ( value < 0 || value >= static_cast<int>( sizeof( MAINMENU_GUN_POSITION_PRESETS ) / sizeof( MAINMENU_GUN_POSITION_PRESETS[0] ) ) ) {
+			if ( value < 0 || value >= MAINMENU_GUN_POSITION_COUNT ) {
 				return;
 			}
 			guiMainMenu->SetStateInt( "g_gunXYZ", value );
@@ -4338,6 +4346,7 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 #endif
 	guiMainMenu->SetStateString( "browser_levelshot", "gfx/guis/loadscreens/generic" );
 	SetMainMenuQualityGuiVars( guiMainMenu );
+	guiMainMenu->SetStateInt( "g_gunXYZ", MainMenuGunPositionChoice() );
 	SyncMainMenuAspectVisibility( guiMainMenu );
 	guiMainMenu->SetStateInt( "gui_set_sys_scroll", 0 );
 	guiMainMenu->SetStateInt( "gui_set_audio_scroll", 0 );
@@ -4353,7 +4362,7 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 
 	( guiMsgStock != NULL ? guiMsgStock : guiMsg )->SetStateString( "visible_hasxp", fileSystem->HasD3XP() ? "1" : "0" );
 
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 	guiMainMenu->SetStateString( "driver_prompt", "1" );
 #else
 	guiMainMenu->SetStateString( "driver_prompt", "0" );
@@ -6593,10 +6602,17 @@ void idSessionLocal::GuiFrameEvents() {
 
 	// stop generating move and button commands when a local console or menu is active
 	// running here so SP, async networking and no game all go through it
+	bool globalInhibit = false;
 	if ( console->Active() || guiActive || guiTest || RetainedUI_IsOpen() || guiLoadingHold != NULL ) {
+		globalInhibit = true;
 		usercmdGen->InhibitUsercmd( INHIBIT_SESSION, true );
 	} else {
 		usercmdGen->InhibitUsercmd( INHIBIT_SESSION, false );
+	}
+	if ( splitscreen != NULL && splitscreen->IsActive() ) {
+		for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+			usercmdGen->InhibitUsercmdForSeat( s, INHIBIT_SESSION, globalInhibit || splitscreen->IsSeatMenuOpen( s ) );
+		}
 	}
 	if ( RetainedUI_IsOpen() ) {
 		RetainedUI_FrameInput();
@@ -6616,6 +6632,7 @@ void idSessionLocal::GuiFrameEvents() {
 	UpdateRetainedSettingsPage();
 	PrefetchRetainedNextPages();
 	UpdateControllerNotices();
+	ProcessSplitscreenSeatEvents();
 	// VR's question, notices and setup (Session_vr.cpp)
 	Session_UpdateVR();
 	UpdateControllerTestPanel();
@@ -7400,6 +7417,11 @@ static const retainedCreateSetting_t RETAINED_CREATE_SETTINGS[] = {
 	{ "createHordeDifficulty",	"hordedifficulty",	"si_hordeDifficulty",	0, 3,	false },
 	{ "createHordeLives",	"hordelives",	"si_hordeLives",			1, 9,	false },
 	{ "createHordeAwakening",	"hordeawakening",	"si_hordeAwakening",	0, 1,	true },
+	// Multiplayer splitscreen (MP-25): local seats, layout, and server guest policy.
+	{ "createSplitSeats",		"splitseats",		"split_seats",				1, 4,	false },
+	{ "createSplitLayout",		"splitlayout",		"split_layout",				0, 2,	false },
+	{ "createAllowSplitscreen",	"allowsplitscreen",	"si_allowSplitscreen",		0, 1,	true },
+	{ "createSplitMaxGuests",	"splitmaxguests",	"si_splitscreenMaxGuests",	0, 3,	false },
 };
 // The competitive profile each game type plays under the match type's
 // Competitive (the game's MPRecommendedMatchProfileForGameType, by the names
@@ -10936,6 +10958,9 @@ static int Session_RetainedCreateDefaultValue( const retainedCreateSetting_t &se
 		{ "hordestartwave",	1 },
 		{ "hordedifficulty",	1 },
 		{ "hordelives",		1 },
+		{ "splitseats",		1 },
+		{ "allowsplitscreen",	1 },
+		{ "splitmaxguests",	3 },
 	};
 	for ( int i = 0; i < static_cast<int>( sizeof( defaults ) / sizeof( defaults[ 0 ] ) ); ++i ) {
 		if ( !idStr::Icmp( setting.state, defaults[ i ].state ) ) {
@@ -12897,6 +12922,97 @@ void idSessionLocal::UpdateControllerNotices() {
 		ui_controllerNotice.SetInteger( 0 );
 		hudNoticeUntil = 0;
 	}
+	// openQ4 (MP-25): track per-seat controller disconnect notices independently
+	// so disconnecting Player 2's controller shows a localized reconnect banner
+	// strictly inside Player 2's viewport without interrupting sibling seats.
+	if ( splitscreen != NULL ) {
+		static bool prevStockRefusal = false;
+		const bool stockRefusal = ( splitscreen->DesiredSeatCount() > 1 && !cvarSystem->GetCVarBool( "ui_retained" ) );
+		if ( stockRefusal && !prevStockRefusal ) {
+			common->Warning( "%s\n", common->GetLanguageDict()->GetString( "#str_234400" ) );
+			PushRetainedNotice( "#str_234400", RETAINED_NOTICE_NEW_CONTROLLER, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
+		prevStockRefusal = stockRefusal;
+
+		if ( splitscreen->IsActive() && mapSpawned ) {
+			const int activeSeats = splitscreen->ActiveSeatCount();
+			for ( int s = 0; s < activeSeats; ++s ) {
+				const openq4::SplitscreenSeat &seat = splitscreen->Table().Seat( s );
+				if ( seat.disconnected ) {
+					splitscreen->SetSeatNotice( s, va( common->GetLanguageDict()->GetString( "#str_234421" ), s + 1 ) );
+				} else if ( splitscreen->GetSeatNotice( s )[0] != '\0' ) {
+					splitscreen->SetSeatNotice( s, "" );
+				}
+			}
+		}
+	}
+#endif
+}
+
+/*
+===============
+idSessionLocal::ProcessSplitscreenSeatEvents
+
+openQ4 (MP-25 Stage 4): routes secondary seats' Start/Pause/D-pad UI events
+strictly to that seat's own overlay menu so Player 2..4 can adjust settings,
+switch teams or spectate without pausing or stealing focus from sibling seats.
+===============
+*/
+void idSessionLocal::ProcessSplitscreenSeatEvents() {
+#ifndef ID_DEDICATED
+	if ( !idAsyncNetwork::IsActive() || splitscreen == NULL || !splitscreen->IsActive() || !mapSpawned ) {
+		return;
+	}
+	int seat = 0;
+	int key = 0;
+	bool down = false;
+	while ( Sys_PopSeatUIKeyEvent( seat, key, down ) ) {
+		if ( !down || seat < 1 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+			continue;
+		}
+		// SDL3 gamepad mapping (sdl3_backend.cpp): START=K_JOY7, DPAD_UP=K_JOY9,
+		// DPAD_DOWN=K_JOY10, EAST=K_JOY4, SOUTH=K_JOY3.
+		if ( key == K_JOY7 || key == K_ESCAPE ) {
+			const bool nextOpen = !splitscreen->IsSeatMenuOpen( seat );
+			splitscreen->SetSeatMenuOpen( seat, nextOpen );
+			splitSeatMenuSelection[seat] = 0;
+			continue;
+		}
+		if ( !splitscreen->IsSeatMenuOpen( seat ) ) {
+			continue;
+		}
+		static const int kMenuRows = 5;
+		if ( key == K_JOY9 || key == K_UPARROW ) {
+			splitSeatMenuSelection[seat] = ( splitSeatMenuSelection[seat] + kMenuRows - 1 ) % kMenuRows;
+		} else if ( key == K_JOY10 || key == K_DOWNARROW ) {
+			splitSeatMenuSelection[seat] = ( splitSeatMenuSelection[seat] + 1 ) % kMenuRows;
+		} else if ( key == K_JOY4 || key == K_BACKSPACE ) {
+			splitscreen->SetSeatMenuOpen( seat, false );
+		} else if ( key == K_JOY3 || key == K_ENTER || key == K_KP_ENTER ) {
+			switch ( splitSeatMenuSelection[seat] ) {
+				case 0: // Resume
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 1: // Spectate / Join
+					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatSpectate %d\n", seat ) );
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 2: // Switch Team
+					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "splitscreen seatTeam %d\n", seat ) );
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+				case 3: { // Toggle Invert Look for this seat only
+					const openq4::SplitscreenProfileValues prof = splitscreen->GetResolvedProfile( seat );
+					cvarSystem->SetCVarInteger( va( "split_p%d_invertLook", seat + 1 ), prof.invertLook ? 0 : 1, CVAR_ARCHIVE );
+					break;
+				}
+				case 4: // Close Menu
+				default:
+					splitscreen->SetSeatMenuOpen( seat, false );
+					break;
+			}
+		}
+	}
 #endif
 }
 
@@ -12993,6 +13109,9 @@ void idSessionLocal::UpdateOnScreenKeyboard() {
 	if ( !wanted ) {
 		if ( oskOwner != NULL ) {
 			oskOwner = NULL;
+			if ( splitscreen != NULL ) {
+				splitscreen->SetActiveOskSeat( -1 );
+			}
 			if ( guiOnScreenKeyboard != NULL ) {
 				guiOnScreenKeyboard->Activate( false, time );
 			}

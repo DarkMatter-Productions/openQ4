@@ -165,4 +165,11 @@
         <item>Telefon</item>
         <item>Tablet</item>
     </string-array>
+    <string name="setup_storage_location">Speicherort</string>
+    <string name="setup_storage_location_help">Wähle, wo große Spieldateien und Caches abgelegt werden. Spielstände, Einstellungen und Protokolle bleiben immer im internen App-Speicher.</string>
+    <string name="setup_storage_internal">Interner Speicher (%1$s frei)</string>
+    <string name="setup_storage_removable">SD-Karte (%1$s frei)</string>
+    <string name="setup_storage_removable_missing">Die ausgewählte SD-Karte ist nicht verfügbar. Lege sie erneut ein oder wechsle oben zurück auf den internen Speicher; deine Spielstände bleiben im internen Speicher erhalten.</string>
+    <string name="setup_saf_direct_notice">Verifizierte Spieldateien werden direkt aus dem gewählten Ordner gelesen, ohne sie zu kopieren.</string>
+    <string name="setup_saf_fallback_notice">Dieser Ordneranbieter unterstützt keinen direkten Direktzugriff. Die Archive wurden stattdessen geprüft und in den App-Speicher kopiert.</string>
 </resources>

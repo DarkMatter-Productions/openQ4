@@ -1203,9 +1203,13 @@ void idRenderSystemLocal::SetUseUIViewportFor2D( bool enable ) {
 	// select precisely the same rectangle (the usual full-window HUD).
 	// Cropped, offscreen and editor views ignore this switch entirely.
 	const renderCrop_t& crop=renderCrops[currentRenderCrop];
+	const int uiX = uiViewportOverrideActive ? uiViewportOverride[0] : glConfig.uiViewportX;
+	const int uiY = uiViewportOverrideActive ? uiViewportOverride[1] : glConfig.uiViewportY;
+	const int uiW = uiViewportOverrideActive ? uiViewportOverride[2] : glConfig.uiViewportWidth;
+	const int uiH = uiViewportOverrideActive ? uiViewportOverride[3] : glConfig.uiViewportHeight;
 	const bool sameViewport=currentRenderCrop!=0 || activeRenderTexture!=NULL || (viewDef && viewDef->isEditor) ||
-		(glConfig.uiViewportX==crop.x && glConfig.vidHeight-glConfig.uiViewportY-glConfig.uiViewportHeight==crop.y &&
-		 glConfig.uiViewportWidth==crop.width && glConfig.uiViewportHeight==crop.height);
+		(uiX==crop.x && glConfig.vidHeight-uiY-uiH==crop.y &&
+		 uiW==crop.width && uiH==crop.height);
 	// Keep the final scene composite separate from a following legacy scope
 	// even when their rectangles match. GL captures _currentRender at the start
 	// of the post-process range and needs it; on both backends it also leaves
@@ -1219,6 +1223,81 @@ void idRenderSystemLocal::SetUseUIViewportFor2D( bool enable ) {
 
 bool idRenderSystemLocal::GetUseUIViewportFor2D( void ) const {
 	return useUIViewportFor2D;
+}
+
+void idRenderSystemLocal::SetActiveViewSlot( int slot ) {
+	activeViewSlot = idMath::ClampInt( 0, 3, slot );
+}
+
+int idRenderSystemLocal::GetActiveViewSlot( void ) const {
+	return activeViewSlot;
+}
+
+void idRenderSystemLocal::SetUIViewportOverride( int x, int y, int width, int height ) {
+	const bool enable = ( width > 0 && height > 0 );
+	if ( uiViewportOverrideActive == enable &&
+		 ( !enable || ( uiViewportOverride[0] == x && uiViewportOverride[1] == y &&
+		                uiViewportOverride[2] == width && uiViewportOverride[3] == height ) ) ) {
+		return;
+	}
+	FlushGui();
+	uiViewportOverrideActive = enable;
+	if ( enable ) {
+		uiViewportOverride[0] = x;
+		uiViewportOverride[1] = y;
+		uiViewportOverride[2] = width;
+		uiViewportOverride[3] = height;
+	} else {
+		uiViewportOverride[0] = uiViewportOverride[1] = uiViewportOverride[2] = uiViewportOverride[3] = 0;
+	}
+}
+
+bool idRenderSystemLocal::GetUIViewportOverride( int &x, int &y, int &width, int &height ) const {
+	if ( !uiViewportOverrideActive ) {
+		x = y = width = height = 0;
+		return false;
+	}
+	x = uiViewportOverride[0];
+	y = uiViewportOverride[1];
+	width = uiViewportOverride[2];
+	height = uiViewportOverride[3];
+	return true;
+}
+
+void idRenderSystemLocal::SetScenePresentViewport( int x, int y, int width, int height ) {
+	const bool enable = ( width > 0 && height > 0 );
+	if ( scenePresentViewportActive == enable &&
+		 ( !enable || ( scenePresentViewport[0] == x && scenePresentViewport[1] == y &&
+		                scenePresentViewport[2] == width && scenePresentViewport[3] == height ) ) ) {
+		return;
+	}
+	FlushGui();
+	scenePresentViewportActive = enable;
+	if ( enable ) {
+		scenePresentViewport[0] = x;
+		scenePresentViewport[1] = y;
+		scenePresentViewport[2] = width;
+		scenePresentViewport[3] = height;
+	} else {
+		scenePresentViewport[0] = scenePresentViewport[1] = scenePresentViewport[2] = scenePresentViewport[3] = 0;
+	}
+}
+
+bool idRenderSystemLocal::GetScenePresentViewport( int &x, int &y, int &width, int &height ) const {
+	if ( !scenePresentViewportActive ) {
+		x = y = width = height = 0;
+		return false;
+	}
+	x = scenePresentViewport[0];
+	y = scenePresentViewport[1];
+	width = scenePresentViewport[2];
+	height = scenePresentViewport[3];
+	return true;
+}
+
+void idRenderSystemLocal::SetSplitscreenActive( bool active, int seatCount ) {
+	splitscreenActive = active && ( seatCount > 1 );
+	splitscreenSeatCount = splitscreenActive ? idMath::ClampInt( 2, 4, seatCount ) : 1;
 }
 
 /*
@@ -1626,6 +1705,13 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	}
 	useUIViewportFor2D = true;
 	activeRenderTexture = NULL;
+	activeViewSlot = 0;
+	uiViewportOverrideActive = false;
+	uiViewportOverride[0] = uiViewportOverride[1] = uiViewportOverride[2] = uiViewportOverride[3] = 0;
+	scenePresentViewportActive = false;
+	scenePresentViewport[0] = scenePresentViewport[1] = scenePresentViewport[2] = scenePresentViewport[3] = 0;
+	splitscreenActive = false;
+	splitscreenSeatCount = 1;
 
 	// for the larger-than-window tiled rendering screenshots
 	if ( tiledViewport[0] ) {
@@ -2106,6 +2192,22 @@ Converts from SCREEN_WIDTH / SCREEN_HEIGHT coordinates to current cropped pixel 
 =====================
 */
 void idRenderSystemLocal::RenderViewToViewport( const renderView_t *renderView, idScreenRect *viewport ) {
+	if ( scenePresentViewportActive && currentRenderCrop == 0 && activeRenderTexture == NULL ) {
+		// openQ4 (MP-25): map virtual 640x480 view directly into the seat's
+		// exact backbuffer sub-rect (converting top-left px/py to bottom-left).
+		const int baseX = scenePresentViewport[0];
+		const int baseY = glConfig.vidHeight - ( scenePresentViewport[1] + scenePresentViewport[3] );
+		const int baseW = scenePresentViewport[2];
+		const int baseH = scenePresentViewport[3];
+		const float wRatio = static_cast<float>( baseW ) / SCREEN_WIDTH;
+		const float hRatio = static_cast<float>( baseH ) / SCREEN_HEIGHT;
+		viewport->x1 = idMath::Ftoi( baseX + renderView->x * wRatio );
+		viewport->x2 = idMath::Ftoi( baseX + floor( ( renderView->x + renderView->width ) * wRatio + 0.5f ) - 1 );
+		viewport->y1 = idMath::Ftoi( ( baseY + baseH ) - floor( ( renderView->y + renderView->height ) * hRatio + 0.5f ) );
+		viewport->y2 = idMath::Ftoi( ( baseY + baseH ) - floor( renderView->y * hRatio + 0.5f ) - 1 );
+		return;
+	}
+
 	renderCrop_t	*rc = &renderCrops[currentRenderCrop];
 
 	float wRatio = (float)rc->width / SCREEN_WIDTH;
@@ -2902,6 +3004,14 @@ void idRenderSystemLocal::ClearRenderTarget(bool clearColor, bool clearDepth, fl
 
 	cmd->clearDepthValue = depthValue;
 	cmd->clearColorValue = idVec4(red, green, blue, alpha);
+	cmd->hasPresentViewport = ( scenePresentViewportActive && activeRenderTexture == NULL );
+	if ( cmd->hasPresentViewport ) {
+		for ( int i = 0; i < 4; ++i ) {
+			cmd->presentViewport[i] = scenePresentViewport[i];
+		}
+	} else {
+		cmd->presentViewport[0] = cmd->presentViewport[1] = cmd->presentViewport[2] = cmd->presentViewport[3] = 0;
+	}
 	if ( R_ScenePackets_FrontEndCaptureRequired() ) {
 		R_ScenePackets_AddRenderTargetOp();
 	}
@@ -3263,13 +3373,18 @@ bool idRenderSystemLocal::ResolveTemporalPresentation(
 		return false;
 	}
 
-	if ( sceneColorTarget->GetWidth() != presentation.sceneWidth
-			|| sceneColorTarget->GetHeight() != presentation.sceneHeight
-			|| sceneDepthTarget->GetWidth() != presentation.sceneWidth
-			|| sceneDepthTarget->GetHeight() != presentation.sceneHeight
+	const int expectedSceneW = scenePresentViewportActive ? sceneColorTarget->GetWidth() : presentation.sceneWidth;
+	const int expectedSceneH = scenePresentViewportActive ? sceneColorTarget->GetHeight() : presentation.sceneHeight;
+	const int expectedOutW = scenePresentViewportActive ? scenePresentViewport[2] : presentation.outputWidth;
+	const int expectedOutH = scenePresentViewportActive ? scenePresentViewport[3] : presentation.outputHeight;
+	if ( expectedSceneW <= 0 || expectedSceneH <= 0 || expectedOutW <= 0 || expectedOutH <= 0
+			|| sceneColorTarget->GetWidth() != expectedSceneW
+			|| sceneColorTarget->GetHeight() != expectedSceneH
+			|| sceneDepthTarget->GetWidth() != expectedSceneW
+			|| sceneDepthTarget->GetHeight() != expectedSceneH
 			|| ( historyWriteTarget != NULL
-				&& ( historyWriteTarget->GetWidth() != presentation.outputWidth
-					|| historyWriteTarget->GetHeight() != presentation.outputHeight
+				&& ( historyWriteTarget->GetWidth() != expectedOutW
+					|| historyWriteTarget->GetHeight() != expectedOutH
 					|| historyWriteTarget == sceneColorTarget
 					|| historyWriteTarget == sceneDepthTarget ) ) ) {
 		return false;
@@ -3278,8 +3393,8 @@ bool idRenderSystemLocal::ResolveTemporalPresentation(
 			&& ( historyReadTarget == historyWriteTarget
 				|| historyReadTarget == sceneColorTarget
 				|| historyReadTarget == sceneDepthTarget
-				|| historyReadTarget->GetWidth() != presentation.outputWidth
-				|| historyReadTarget->GetHeight() != presentation.outputHeight ) ) {
+				|| historyReadTarget->GetWidth() != expectedOutW
+				|| historyReadTarget->GetHeight() != expectedOutH ) ) {
 		return false;
 	}
 
@@ -3300,6 +3415,12 @@ bool idRenderSystemLocal::ResolveTemporalPresentation(
 	cmd->historyWriteTarget = historyWriteTarget;
 	cmd->viewDef = primaryView;
 	cmd->presentation = presentation;
+	if ( scenePresentViewportActive ) {
+		cmd->presentation.sceneWidth = expectedSceneW;
+		cmd->presentation.sceneHeight = expectedSceneH;
+		cmd->presentation.outputWidth = expectedOutW;
+		cmd->presentation.outputHeight = expectedOutH;
+	}
 	cmd->historyGeneration = historyGeneration;
 	cmd->historyValid = !captureFrame && historyReadTarget != NULL
 		&& historyWriteTarget != NULL
@@ -3309,6 +3430,14 @@ bool idRenderSystemLocal::ResolveTemporalPresentation(
 	cmd->reactiveScale = temporalFrame.temporalReactiveScale;
 	cmd->debugMode = temporalFrame.temporalDebugMode;
 	cmd->advancedScreenSpace = temporalFrame.advancedScreenSpace;
+	cmd->hasPresentViewport = scenePresentViewportActive;
+	if ( cmd->hasPresentViewport ) {
+		for ( int i = 0; i < 4; ++i ) {
+			cmd->presentViewport[i] = scenePresentViewport[i];
+		}
+	} else {
+		cmd->presentViewport[0] = cmd->presentViewport[1] = cmd->presentViewport[2] = cmd->presentViewport[3] = 0;
+	}
 	if ( R_ScenePackets_FrontEndCaptureRequired() ) {
 		R_ScenePackets_AddRenderTargetOp();
 	}
@@ -3341,16 +3470,20 @@ bool idRenderSystemLocal::PresentScaledScene( idRenderTexture *sceneColorTarget 
 	GetPresentationState( presentation );
 	const idImage *sceneColor = sceneColorTarget->GetNumColorImages() > 0
 		? sceneColorTarget->GetColorImage( 0 ) : NULL;
+	const int targetOutW = scenePresentViewportActive ? scenePresentViewport[2] : presentation.outputWidth;
+	const int targetOutH = scenePresentViewportActive ? scenePresentViewport[3] : presentation.outputHeight;
+	const int targetSceneW = scenePresentViewportActive ? sceneColorTarget->GetWidth() : presentation.sceneWidth;
+	const int targetSceneH = scenePresentViewportActive ? sceneColorTarget->GetHeight() : presentation.sceneHeight;
 	if ( presentation.frameNumber != tr.frameCount
-			|| presentation.outputWidth != glConfig.vidWidth
-			|| presentation.outputHeight != glConfig.vidHeight
-			|| presentation.sceneWidth <= 0 || presentation.sceneHeight <= 0
-			|| presentation.sceneWidth > presentation.outputWidth
-			|| presentation.sceneHeight > presentation.outputHeight
-			|| ( presentation.sceneWidth == presentation.outputWidth
-				&& presentation.sceneHeight == presentation.outputHeight )
-			|| sceneColorTarget->GetWidth() != presentation.sceneWidth
-			|| sceneColorTarget->GetHeight() != presentation.sceneHeight
+			|| ( !scenePresentViewportActive && ( presentation.outputWidth != glConfig.vidWidth
+				|| presentation.outputHeight != glConfig.vidHeight ) )
+			|| targetSceneW <= 0 || targetSceneH <= 0
+			|| targetOutW <= 0 || targetOutH <= 0
+			|| targetSceneW > targetOutW
+			|| targetSceneH > targetOutH
+			|| ( targetSceneW == targetOutW && targetSceneH == targetOutH )
+			|| sceneColorTarget->GetWidth() != targetSceneW
+			|| sceneColorTarget->GetHeight() != targetSceneH
 			|| sceneColor == NULL || sceneColor->GetOpts().numMSAASamples > 1 ) {
 		return false;
 	}
@@ -3366,12 +3499,20 @@ bool idRenderSystemLocal::PresentScaledScene( idRenderTexture *sceneColorTarget 
 		R_GetCommandBuffer( sizeof( *cmd ) ) );
 	cmd->commandId = RC_PRESENT_SCALED_SCENE;
 	cmd->sceneColorTarget = sceneColorTarget;
-	cmd->sceneWidth = presentation.sceneWidth;
-	cmd->sceneHeight = presentation.sceneHeight;
-	cmd->outputWidth = presentation.outputWidth;
-	cmd->outputHeight = presentation.outputHeight;
+	cmd->sceneWidth = targetSceneW;
+	cmd->sceneHeight = targetSceneH;
+	cmd->outputWidth = targetOutW;
+	cmd->outputHeight = targetOutH;
 	cmd->mode = mode;
 	cmd->sharpness = idMath::ClampFloat( 0.0f, 1.5f, r_resolutionScaleSharpness.GetFloat() );
+	cmd->hasPresentViewport = scenePresentViewportActive;
+	if ( cmd->hasPresentViewport ) {
+		for ( int i = 0; i < 4; ++i ) {
+			cmd->presentViewport[i] = scenePresentViewport[i];
+		}
+	} else {
+		cmd->presentViewport[0] = cmd->presentViewport[1] = cmd->presentViewport[2] = cmd->presentViewport[3] = 0;
+	}
 	if ( R_ScenePackets_FrontEndCaptureRequired() ) {
 		R_ScenePackets_AddRenderTargetOp();
 	}

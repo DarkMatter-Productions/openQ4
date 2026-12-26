@@ -17,6 +17,9 @@ Shadows is one choice over the presets' shadow ladder (ShadowQuality in
 src/framework/PerformancePreset.h): Off, Original and four shadow-map levels,
 each a whole recipe of the shadow settings a preset writes, so a preset and
 the row name the same six levels; a mix no level names reads Custom.
+Volumetric Lighting follows the same pattern over VolumetricQuality: Off and
+four active levels (Low, Medium, High, Ultra), with any other combination
+reading Custom.
 
 A row that no longer holds its preset's value shows a reset mark before its
 label, a small button that returns that row to the preset, and Performance
@@ -82,19 +85,21 @@ CATALOG = {
         "image_downSizeBump", "image_downSizeSpecular", "image_ignoreHighQuality", "image_writeGeneratedImages", "r_motionBlur",
         "r_shadowMapCSM", "r_shadowMapProjectedCSM", "r_shadowMapCascadeStabilize", "r_motionBlurObjectVectors",
         "r_shadowMapHashedAlpha", "r_shadowMapTranslucentReceivers", "r_useShadowMap", "s_useEAXReverb",
-        "r_shadowMapCharacterSelfShadow", "r_depthOfField")},
-    **{key: ("boolean", True) for key in ("r_shadowMapPointLights", "r_hdrSceneTarget")},
+        "r_shadowMapCharacterSelfShadow", "r_depthOfField", "r_rendererFroxelVolumetrics")},
+    **{key: ("boolean", True) for key in ("r_shadowMapPointLights", "r_hdrSceneTarget", "r_volumetricFogVolumes",
+                                          "r_volumetricSubviews")},
     **{key: ("number", 0) for key in (
         "r_brightness", "r_customHeight", "r_customWidth", "r_displayRefresh", "r_forceAmbient", "r_mode", "r_multiSamples",
         "r_multiScreen", "r_postAA", "r_screen", "r_screenFraction", "r_swapInterval", "r_windowHeight", "r_windowWidth",
         "com_machineSpec", "com_maxfps", "image_anisotropy", "image_downSizeBumpLimit", "image_downSizeLimit",
         "image_downSizeSpecularLimit", "image_usePrecompressedTextures", "r_rendererUploadFrameBuffers", "r_rendererUploadMegs",
         "r_shadowMapMaxUpdatesPerView", "r_shadowMapCascadeCount", "r_shadowMapPointFilterMode", "image_picmip", "r_shadowMapSize",
-        "s_maxEmitterChannels", "s_maxSoundsPerShader", "s_numberOfSpeakers", "r_ssaoMethod")},
+        "s_maxEmitterChannels", "s_maxSoundsPerShader", "s_numberOfSpeakers", "r_ssaoMethod", "r_volumetricStencilLights")},
     "r_shadowMapPointSize": ("number", 512), "r_shadowMapFilterTaps": ("number", 9), "r_shadowMapPointFilterTaps": ("number", 9),
     "r_shadowMapFilterMode": ("number", 2), "r_shadowMapAtlasSize": ("number", 4096), "r_ssaoSamples": ("number", 20),
     "r_bloomMipCount": ("number", 5), "r_motionBlurSamples": ("number", 8), "ui_retainedScale": ("number", 1),
-    "ui_retainedTextScale": ("number", 1),
+    "ui_retainedTextScale": ("number", 1), "r_volumetricResolution": ("number", 2), "r_froxelVolumetricSlices": ("number", 12),
+    "r_volumetricMaxLights": ("number", 32),
 }
 # The settings the page edits through settings.system.edit, each its input.
 EDITS = ("com_performancePreset", "r_bloom", "r_borderless", "r_brightness", "r_crt", "r_customHeight", "r_customWidth", "r_forceAmbient",
@@ -113,23 +118,25 @@ HDR_PEAK_LEVELS = (0, 400, 600, 800, 1000, 1500, 2000, 4000)
 HDR_PAPER_LEVELS = (0, 80, 120, 160, 200, 250, 300, 400)
 # EXPERIMENTAL's check boxes, each a Boolean CVar the renderer follows from
 # the next frame, and its two lists (FindPlayerSetting, UserInterfaceRetained.cpp).
-EXPERIMENTAL_SWITCHES = ("r_rendererFroxelVolumetrics", "r_rendererSSR", "r_rendererSSGI", "r_rendererDynamicResolution",
-                         "r_gpuSkinning")
-VOLUMETRIC_RESOLUTIONS = (2, 1)           # half resolution, upsampled; full
+EXPERIMENTAL_SWITCHES = ("r_rendererSSR", "r_rendererSSGI", "r_rendererDynamicResolution", "r_gpuSkinning")
 RAY_TRACING_MODES = (0, 1, 2)             # off, hybrid, path traced
 LOW_LATENCY_MODES = (0, 1, 2)             # off, on, on + boost
 MD5_SUBDIVISION_LEVELS = (0, 1, 2)        # off, medium (4x tris), high (16x tris)
 DYNAMIC_MINIMUM_SCALES = (50, 60, 70, 75, 85)
 
 
-def preset_tables() -> tuple[list, dict]:
-    """The shadow ladder and the presets as src/framework/PerformancePreset.cpp
-    holds them: each level and preset its fields by name."""
+def preset_tables() -> tuple[list, list, dict]:
+    """The shadow ladder, the volumetric ladder and the presets as
+    src/framework/PerformancePreset.cpp holds them: each level and preset its
+    fields by name."""
     framework = Path(__file__).resolve().parents[2] / "src" / "framework"
     header = (framework / "PerformancePreset.h").read_text(encoding="utf-8")
     source = re.sub(r"//[^\n]*", "", (framework / "PerformancePreset.cpp").read_text(encoding="utf-8"))
-    names = re.search(r"enum ShadowQualityLevel : int \{(.*?)\};", header, re.S).group(1)
-    levels = {name.strip(): index for index, name in enumerate(names.split(","))}
+    shadow_names = re.search(r"enum ShadowQualityLevel : int \{(.*?)\};", header, re.S).group(1)
+    volumetric_names = re.search(r"enum VolumetricQualityLevel : int \{(.*?)\};", header, re.S).group(1)
+    shadow_enum = {name.strip(): index for index, name in enumerate(shadow_names.split(","))}
+    volumetric_enum = {name.strip(): index for index, name in enumerate(volumetric_names.split(","))}
+    levels = {**shadow_enum, **volumetric_enum}
 
     def table(struct: str, array: str) -> list:
         fields = re.findall(r"^\s*(?:const char \*|int )(\w+);", re.search(r"struct %s \{(.*?)\n\};" % struct, header, re.S).group(1), re.M)
@@ -142,14 +149,17 @@ def preset_tables() -> tuple[list, dict]:
             rows.append({field: value[1:-1] if value.startswith('"') else levels[value] if value in levels else int(value)
                          for field, value in zip(fields, values)})
         return rows
-    ladder = table("ShadowQuality", "ShadowLevels")
+    shadow_ladder = table("ShadowQuality", "ShadowLevels")
+    volumetric_ladder = table("VolumetricQuality", "VolumetricLevels")
     presets = {row["name"]: row for row in table("PerformancePreset", "Presets")}
-    if len(ladder) != len(levels) or [row["name"] for row in ladder] != ["off", "original", "low", "medium", "high", "ultra"]:
+    if len(shadow_ladder) != len(shadow_enum) or [row["name"] for row in shadow_ladder] != ["off", "original", "low", "medium", "high", "ultra"]:
         raise SystemExit("PerformancePreset.cpp: the shadow ladder is not off, original, low, medium, high, ultra")
-    return ladder, presets
+    if len(volumetric_ladder) != len(volumetric_enum) or [row["name"] for row in volumetric_ladder] != ["off", "low", "medium", "high", "ultra"]:
+        raise SystemExit("PerformancePreset.cpp: the volumetric ladder is not off, low, medium, high, ultra")
+    return shadow_ladder, volumetric_ladder, presets
 
 
-SHADOW_LEVELS, PRESETS = preset_tables()
+SHADOW_LEVELS, VOLUMETRIC_LEVELS, PRESETS = preset_tables()
 PROFILES = tuple(PRESETS)
 if PROFILES != ("minimum", "lowpower", "low", "performance", "balanced", "enhanced", "quality", "ultra", "maximum"):
     raise SystemExit(f"PerformancePreset.cpp: the page's preset list (#str_229977) does not name {PROFILES}")
@@ -161,6 +171,11 @@ SHADOW_SETTINGS = (("r_shadows", "shadows"), ("r_useShadowMap", "useShadowMap"),
                    ("r_shadowMapPointFilterMode", "pointFilterMode"), ("r_shadowMapAtlasSize", "atlasSize"),
                    ("r_shadowMapCSM", "csm"), ("r_shadowMapProjectedCSM", "projectedCSM"))
 SHADOW_CUSTOM = len(SHADOW_LEVELS)        # the Shadows row's value for a mix no level names
+# The settings a volumetric level writes: each its VolumetricQuality field.
+VOLUMETRIC_SETTINGS = (("r_rendererFroxelVolumetrics", "enabled"), ("r_volumetricResolution", "resolution"),
+                       ("r_froxelVolumetricSlices", "slices"), ("r_volumetricMaxLights", "maxLights"),
+                       ("r_volumetricFogVolumes", "fogVolumes"), ("r_volumetricSubviews", "subviews"))
+VOLUMETRIC_CUSTOM = len(VOLUMETRIC_LEVELS)  # the Volumetric Lighting row's value for a mix no level names
 # The service's values as presentation variables: each its name and state.
 PRESENTED = (("open", "settings.open"), ("dirty", "settings.dirty"), ("busy", "settings.busy"), ("canApply", "settings.canApply"),
              ("phase", "settings.phase"), ("message", "settings.message"), ("request", "settings.request"),
@@ -247,6 +262,15 @@ def by_level(level, key: str, field: str):
     return result
 
 
+def by_volumetric_level(level, key: str, field: str):
+    """The value `key` takes at the volumetric level the expression `level` gives."""
+    values = [typed(key, row[field]) for row in VOLUMETRIC_LEVELS]
+    result = values[-1]
+    for index in range(len(values) - 2, -1, -1):
+        result = op("select", op("==", level, index), values[index], result)
+    return result
+
+
 def by_preset(values: dict):
     """One of `values` (a literal for each preset) by the draft's preset; a
     name the page does not know reads as the default preset."""
@@ -280,6 +304,24 @@ def shadow_patch(level) -> dict:
             "r_shadowMapMaxUpdatesPerView": 0, "r_shadowMapCascadeCount": 4, "r_shadowMapCascadeStabilize": True}
 
 
+def volumetric_level() -> dict:
+    """The volumetric level the draft holds (VolumetricQualityFor): Off by its
+    switch alone, an active level by every value, else Custom."""
+    draft = lambda key: st(f"settings.draft.{key}")
+    active = VOLUMETRIC_CUSTOM
+    for index in range(len(VOLUMETRIC_LEVELS) - 1, 0, -1):
+        match = both(*[op("==", draft(key), typed(key, VOLUMETRIC_LEVELS[index][field])) for key, field in VOLUMETRIC_SETTINGS[1:]])
+        active = op("select", match, index, active)
+    return op("select", draft("r_rendererFroxelVolumetrics"), active, 0)
+
+
+def volumetric_patch(level) -> dict:
+    """A volumetric level's whole recipe as one draft patch. Stencil-shadowed
+    lights stay out of scattering so unshadowed beams never leak through walls."""
+    return {**{key: by_volumetric_level(level, key, field) for key, field in VOLUMETRIC_SETTINGS},
+            "r_volumetricStencilLights": 0}
+
+
 def preset_rows() -> dict:
     """The rows a preset fills: each whether the draft has left the preset's
     value, and the patch that returns it."""
@@ -302,6 +344,11 @@ def preset_rows() -> dict:
         **{key: by_preset({name: typed(key, SHADOW_LEVELS[PRESETS[name]["shadowQuality"]][field]) for name in PROFILES})
            for key, field in SHADOW_SETTINGS},
         "r_shadowMapMaxUpdatesPerView": by_preset({name: PRESETS[name]["shadowMapMaxUpdates"] for name in PROFILES})})
+    volumetric = by_preset({name: PRESETS[name]["volumetricQuality"] for name in PROFILES})
+    rows["settings_volumetrics"] = (op("!=", volumetric_level(), volumetric), {
+        **{key: by_preset({name: typed(key, VOLUMETRIC_LEVELS[PRESETS[name]["volumetricQuality"]][field]) for name in PROFILES})
+           for key, field in VOLUMETRIC_SETTINGS},
+        "r_volumetricStencilLights": 0})
     return rows
 
 
@@ -383,8 +430,9 @@ def page_actions(doc: Document) -> None:
                                                  "r_ssaoMethod": op("select", op(">", {"input": "value"}, 0),
                                                                     op("-", {"input": "value"}, 1),
                                                                     st("settings.draft.r_ssaoMethod"))}},
-        # Shadows: a level of the presets' shadow ladder, its whole recipe.
+        # Shadows and Volumetric Lighting: levels of the presets' ladders, each its whole recipe.
         "edit.shadow-quality": {"input": "number", "operation": "settings.system.edit", "arguments": shadow_patch({"input": "value"})},
+        "edit.volumetric-quality": {"input": "number", "operation": "settings.system.edit", "arguments": volumetric_patch({"input": "value"})},
         # A row back to its preset's value, and every row a preset fills.
         **{f"reset.{ident}": {"operation": "settings.system.edit", "arguments": patch} for ident, (_changed, patch) in preset_rows().items()},
         "reset.settings_preset": {"operation": "settings.system.edit",
@@ -928,7 +976,7 @@ def system_document(touch: bool = False) -> dict:
               "#str_233300", "#str_200161", "#str_200162", "#str_223009", "#str_41082", "#str_41088", "#str_41084", "#str_41094",
               "#str_223002", "#str_223003", "#str_41090", "#str_41107", "#str_42820", "#str_41103", "#str_232513", "#str_232548",
               "#str_232550", "#str_232553", "#str_232914", "#str_233574", "#str_233575", "#str_233576", "#str_233577",
-              "#str_233587", "#str_233588", "#str_233590", "#str_233591", "#str_233592", "#str_233593", "#str_233595",
+              "#str_233587", "#str_233590", "#str_233591", "#str_233592", "#str_233593", "#str_233595",
               "#str_234117", "#str_234128", "#str_234349", "#str_234352")
     x = value_column(labels)
     draft = lambda key: st(f"settings.draft.{key}")
@@ -1109,9 +1157,9 @@ def system_document(touch: bool = False) -> dict:
     hdr_calibration_modal = hdr_calibration_overlay(doc, hdr_on, hdr_peak_cvar, hdr_paper_cvar, hdr_sdr_curve_cvar, hdr_pattern, touch)
 
     # EXPERIMENTAL: the renderer's opt-in previews in the manner of id Tech 6
-    # (froxel volumetric lighting, screen-space reflections and bounce light,
-    # dynamic resolution, GPU skinning), each off by default and until now
-    # console-only (docs/user/advanced-screen-space-lighting.md,
+    # (screen-space reflections and bounce light, Vulkan ray tracing, dynamic
+    # resolution, GPU skinning, character mesh refinement), each off by default
+    # and until now console-only (docs/user/advanced-screen-space-lighting.md,
     # docs/user/temporal-presentation.md). The renderer follows every one of
     # them from the next frame, so like HDR Output they are set at once through
     # the adapter's player settings and read back from their CVars, never
@@ -1119,21 +1167,18 @@ def system_document(touch: bool = False) -> dict:
     # leave them alone. Each CVar is registered by every renderer module, so
     # the page can read it under any back end; the Vulkan render thread
     # (r_vkRenderThread) is the Vulkan module's alone and stays console-only.
-    # OpenGL ES draws none of the three lighting effects, where those rows wait.
+    # OpenGL ES draws none of the advanced screen-space lighting effects, where
+    # those rows wait.
     for cvar in EXPERIMENTAL_SWITCHES:
         doc.actions[f"set.{cvar}"] = {"operation": "settings.player.set", "input": "boolean",
                                       "arguments": {"cvar": cvar, "value": {"input": "value"}}}
-    for cvar in ("r_volumetricResolution", "r_rayTracing", "r_dynamicResolutionMinScale", "r_md5Subdivision"):
+    for cvar in ("r_rayTracing", "r_dynamicResolutionMinScale", "r_md5Subdivision"):
         doc.actions[f"set.{cvar}"] = {"operation": "settings.player.set", "input": "number",
                                       "arguments": {"cvar": cvar, "value": {"input": "value"}}}
     switches = {cvar: live_setting(cvar, "boolean") for cvar in EXPERIMENTAL_SWITCHES}
     rt_available = live_setting("r_rayTracingAvailable", "boolean")
     rt_status_cvar = live_setting("r_rayTracingStatus", "string")
     experimental_note = note("experimental-note", "#str_233596", 4)
-    volumetrics = row(doc, "settings_volumetrics", "#str_233587", "toggle", x, value=switches["r_rendererFroxelVolumetrics"],
-                      action="set.r_rendererFroxelVolumetrics")
-    volumetric_detail = choice(doc, "settings_volumetric_detail", "#str_233588", x, "set.r_volumetricResolution",
-                               live_setting("r_volumetricResolution", "number"), listed("#str_233589", VOLUMETRIC_RESOLUTIONS))
     ssr = row(doc, "settings_ssr", "#str_233590", "toggle", x, value=switches["r_rendererSSR"], action="set.r_rendererSSR")
     ssgi = row(doc, "settings_ssgi", "#str_233591", "toggle", x, value=switches["r_rendererSSGI"], action="set.r_rendererSSGI")
     ray_tracing = choice(doc, "settings_ray_tracing", "#str_234117", x, "set.r_rayTracing",
@@ -1154,15 +1199,11 @@ def system_document(touch: bool = False) -> dict:
     md5_subdivision = choice(doc, "settings_md5_subdivision", "#str_234128", x, "set.r_md5Subdivision",
                              live_setting("r_md5Subdivision", "number"), listed("#str_234129", MD5_SUBDIVISION_LEVELS))
     screen_lighting = op("!=", st("settings.render.backend"), "gles")
-    for ident in ("settings_volumetrics", "settings_ssr", "settings_ssgi"):
+    for ident in ("settings_ssr", "settings_ssgi", "settings_dynamic_resolution", "settings_gpu_skinning"):
         gate(doc, ident, both(LIVE, screen_lighting), opacity=dim(screen_lighting, 0.45))
-    volumetrics_on = both(screen_lighting, switches["r_rendererFroxelVolumetrics"])
-    gate(doc, "settings_volumetric_detail", both(LIVE, volumetrics_on), opacity=dim(volumetrics_on, 0.45))
     gate(doc, "settings_ray_tracing", both(LIVE, rt_available), opacity=dim(rt_available, 0.45))
-    gate(doc, "settings_dynamic_resolution", LIVE)
-    gate(doc, "settings_dynamic_minimum", both(LIVE, switches["r_rendererDynamicResolution"]),
-         opacity=dim(switches["r_rendererDynamicResolution"], 0.45))
-    gate(doc, "settings_gpu_skinning", LIVE)
+    gate(doc, "settings_dynamic_minimum", both(LIVE, screen_lighting, switches["r_rendererDynamicResolution"]),
+         opacity=dim(both(screen_lighting, switches["r_rendererDynamicResolution"]), 0.45))
     gate(doc, "settings_md5_subdivision", LIVE)
     # A sized window (#265): Borderless Window covers the display, so only a
     # bordered window takes the window size.
@@ -1222,6 +1263,12 @@ def system_document(touch: bool = False) -> dict:
     # it means nothing while shadows or shadow maps are off.
     self_shadow = row(doc, "settings_character_self_shadow", "#str_232513", "toggle", x,
                       value=draft("r_shadowMapCharacterSelfShadow"), action=edit("r_shadowMapCharacterSelfShadow"))
+    # Volumetric Lighting (REN-09): one choice over the presets' volumetric
+    # ladder (Off, Low, Medium, High, Ultra, or Custom for another mix).
+    vol_levels = listed("#str_234371", tuple(range(VOLUMETRIC_CUSTOM + 1)))
+    vol_levels[VOLUMETRIC_CUSTOM] = (*vol_levels[VOLUMETRIC_CUSTOM], False)
+    toggles["settings_volumetrics"] = choice(doc, "settings_volumetrics", "#str_233587", x, "edit.volumetric-quality",
+                                             volumetric_level(), vol_levels)
     # Opt-in live lighting refinements (REN-19 contact shadows, REN-22 analytical skin SSS,
     # lit decal highlights, and REN-26 reactive decals): applied on the next frame and left alone by presets.
     for cvar in ("r_contactShadows", "r_skinSubsurface", "r_decalLitHighlights", "r_decalSurfaceResponse"):
@@ -1248,7 +1295,8 @@ def system_document(touch: bool = False) -> dict:
     irradiance = row(doc, "settings_irradiance", "#str_41107", "toggle", x, value=draft("r_useLightGrid"), action=edit("r_useLightGrid"))
     preload = row(doc, "settings_lightgrid_preload", "#str_42820", "toggle", x, value=draft("r_lightGridPreload"),
                   action=edit("r_lightGridPreload"))
-    gate(doc, "settings_lightgrid_preload", QUIET)
+    gate(doc, "settings_lightgrid_preload", both(QUIET, screen_lighting),
+         opacity=op("select", screen_lighting, dim(QUIET), 0.45))
     preload_help = note("settings_lightgrid_preload-help", "#str_42821", 3)
     preload_status = note("settings_lightgrid_preload-status", "#str_230081", tint=rgb(VALUE, 0.85))
     preload_status["properties"]["display"] = keyword("none")
@@ -1265,19 +1313,23 @@ def system_document(touch: bool = False) -> dict:
     renderer_status["properties"]["display"] = keyword("none")
     doc.bind("settings_renderer-status.display", "settings_renderer-status", "display", op("select", op(
         "&&", st("settings.renderer.fallback"), op("==", draft("r_renderer"), st("settings.baseline.r_renderer"))), "block", "none"))
-    self_shadowing = both(EDITABLE, draft("r_shadows"), draft("r_useShadowMap"))
+    self_shadowing = both(EDITABLE, screen_lighting, draft("r_shadows"), draft("r_useShadowMap"))
     gate(doc, "settings_character_self_shadow", self_shadowing, opacity=dim(self_shadowing))
-    for ident in ("settings_brightness", "settings_brightness_number", "settings_shadows", "settings_specular", "settings_bump",
-                  "settings_sky", "settings_bloom", "settings_ssao", "settings_tonemap", "settings_postaa", "settings_ambient_enabled",
-                  "settings_ambient", "settings_ambient_number", "settings_crt", "settings_irradiance", "settings_anisotropy",
+    for ident in ("settings_volumetrics", "settings_bloom", "settings_ssao", "settings_tonemap",
+                  "settings_postaa", "settings_crt", "settings_irradiance",
                   "settings_motionblur", "settings_depthoffield"):
+        gate(doc, ident, both(EDITABLE, screen_lighting),
+             opacity=op("select", screen_lighting, dim(EDITABLE), 0.45))
+    for ident in ("settings_brightness", "settings_brightness_number", "settings_shadows", "settings_specular", "settings_bump",
+                  "settings_sky", "settings_ambient_enabled", "settings_ambient", "settings_ambient_number",
+                  "settings_anisotropy"):
         if TOUCH_PAIR_PLAIN and ident.endswith("_number"):
             continue
         gate(doc, ident, EDITABLE, None if ident.endswith("_number") else 0.4)
 
     marked = lambda node: preset_mark(doc, node, changed[node["id"]][0])
-    for ident in ("settings_shadows", "settings_specular", "settings_bump", "settings_sky", "settings_bloom", "settings_ssao",
-                  "settings_tonemap", "settings_motionblur", "settings_depthoffield"):
+    for ident in ("settings_shadows", "settings_volumetrics", "settings_specular", "settings_bump", "settings_sky", "settings_bloom",
+                  "settings_ssao", "settings_tonemap", "settings_motionblur", "settings_depthoffield"):
         toggles[ident] = marked(toggles[ident])
     msaa, postaa, anisotropy, crt, irradiance = (marked(node) for node in (msaa, postaa, anisotropy, crt, irradiance))
 
@@ -1294,12 +1346,12 @@ def system_document(touch: bool = False) -> dict:
             [heading("#str_41101"), brightness, scale, msaa, msaa_help, msaa_status, postaa, anisotropy],
             [heading("#str_41102"), toggles["settings_specular"], toggles["settings_bump"], toggles["settings_sky"], ambient_on, ambient]]),
         ("effects", "#str_229963", [
-            [heading("#str_232546"), toggles["settings_shadows"], self_shadow, contact_shadows, skin_subsurface,
-             decal_lit_highlights, decal_surface_response, irradiance, preload, preload_help, preload_status],
+            [heading("#str_232546"), toggles["settings_shadows"], self_shadow, toggles["settings_volumetrics"], contact_shadows,
+             skin_subsurface, decal_lit_highlights, decal_surface_response, irradiance, preload, preload_help, preload_status],
             [heading("#str_232547"), toggles["settings_bloom"], toggles["settings_ssao"], toggles["settings_tonemap"],
              toggles["settings_motionblur"], toggles["settings_depthoffield"], crt]]),
         ("experimental", "#str_233584", [
-            [heading("#str_233585"), volumetrics, volumetric_detail, ssr, ssgi, ray_tracing, ray_tracing_status, experimental_note],
+            [heading("#str_233585"), ssr, ssgi, ray_tracing, ray_tracing_status, experimental_note],
             [heading("#str_233586"), dynamic, dynamic_minimum, skinning, md5_subdivision]]),
     ]
 
@@ -1457,13 +1509,16 @@ EXTENSIONS = {
                                           "and Refresh Rate are editable with Exclusive policy.",
                           "lists": "Display Resolution and Refresh Rate pick a slot of the published mode and refresh lists with the "
                                    "list token (display.mode, display.refresh)."},
-    "experimental": {"scope": "Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing, "
+    "experimental": {"scope": "Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing, "
                               "Dynamic Resolution, Lowest Resolution, GPU Skinning and Character Mesh Detail set their CVars at once through "
                               "settings.player.set (FindPlayerSetting) and read them back; no preset, Apply, Auto-Detect or reset mark touches them.",
-                     "settings": list(EXPERIMENTAL_SWITCHES) + ["r_volumetricResolution", "r_rayTracing", "r_dynamicResolutionMinScale",
+                     "settings": list(EXPERIMENTAL_SWITCHES) + ["r_rayTracing", "r_dynamicResolutionMinScale",
                                                                 "r_md5Subdivision"],
-                     "localization": [f"#str_{233584 + index}" for index in range(20)] + [f"#str_{234117 + index}" for index in range(7)]
-                                     + [f"#str_{234128 + index}" for index in range(3)]},
+                     "localization": ["#str_233584", "#str_233585", "#str_233586",
+                                      *[f"#str_{233590 + index}" for index in range(7)],
+                                      *[f"#str_{233599 + index}" for index in range(5)],
+                                      *[f"#str_{234117 + index}" for index in range(7)],
+                                      *[f"#str_{234128 + index}" for index in range(3)]]},
     "renderOptions": {"scope": "Preload Light Grids edits the draft; Apply completes it without Keep/Revert and the next map load "
                                "uses it. The status line names what the loaded map does with its light grids.",
                       "confirmationTitle": {"recoveryPhase": 3, "recovery": "#str_230077", "otherwise": "#str_229993"},

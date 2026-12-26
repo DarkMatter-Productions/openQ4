@@ -99,9 +99,8 @@ int Sys_Milliseconds() { return clockMsec; }
 
 // the device double
 struct { int allocator = 1; bool largeHostVisibleDeviceLocal = true; bool presentationBlocked = false; } vkCtx;
-struct Ring { VkBuffer buffer = 77; };
-struct IndexRing { VkBuffer buffer = 78; };
-struct { Ring vertexRings[ VK_FRAMES_IN_FLIGHT ]; IndexRing indexRings[ VK_FRAMES_IN_FLIGHT ]; } vkExec;
+struct vkRing_t { VkBuffer buffer = 77; int capacity = 8192; vkRing_t *next = nullptr; };
+struct { vkRing_t vertexRings[ VK_FRAMES_IN_FLIGHT ]; vkRing_t indexRings[ VK_FRAMES_IN_FLIGHT ] = { {78}, {78} }; } vkExec;
 std::vector<unsigned char> deviceBytes;
 std::vector<unsigned char> stagingBytes[ VK_FRAMES_IN_FLIGHT ];
 int nextStagingSlot = 0;
@@ -924,11 +923,9 @@ def main():
             or 'VK_Exec_IndexStream( slot, plan.indexOffset, indexOffset )' not in gui_bind or 'indexRings' in gui_bind \
             or unix.count('VK_Exec_IndexStream( slot, drawPlan.indexOffset, indexOffset )') != 1:
         raise AssertionError('a surface binds whichever buffer its index offset names')
-    ring_binds = [line.strip() for line in unix.split('\n') if 'vkCmdBindIndexBuffer(' in line and 'indexRings' in line]
-    following = unix.split('VK_Exec_CmdBindIndexBuffer( vkExec.cmd,\n')
-    if ring_binds != ['vkCmdBindIndexBuffer( cmd, vkExec.indexRings[ slot ].buffer, (VkDeviceSize)indexOffset, VK_INDEX_TYPE_UINT32 );'] \
-            or len(following) != 2 or not following[1].lstrip().startswith('vkExec.indexRings[ vkExec.frameSlot ].buffer,'):
-        raise AssertionError('only the raw shadow batch and the special-effects quad bind the index ring directly')
+    draws = unix[unix.index('bool VK_Exec_UploadTriGeometry('):]
+    if any(('indexRings[' in line or 'vertexRings[' in line) and '.buffer' in line for line in draws.splitlines()):
+        raise AssertionError('all dynamic geometry binds must resolve the page containing the upload')
     # What an owned index list relies on: the block is allocated for the
     # surface's own field, and the surface frees it when it goes.
     light = (ROOT / 'src/renderer/tr_light.cpp').read_text(encoding='utf-8')

@@ -1367,7 +1367,9 @@ void idUserInterfaceManagerLocal::RunAlwaysThinkGUIs( int time ) {
 
 idUserInterfaceLocal::idUserInterfaceLocal( bool managed ) : idUserInterfaceManaged( managed ) {
 	retainedHud = NULL;
-	remastered = NULL;
+	for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+		remasteredSlots[s] = NULL;
+	}
 	chatWindow = NULL;
 	cursorX = cursorY = 0.0;
 	desktop = NULL;
@@ -1386,7 +1388,7 @@ idUserInterfaceLocal::idUserInterfaceLocal( bool managed ) : idUserInterfaceMana
 
 idUserInterfaceLocal::~idUserInterfaceLocal() {
 	delete retainedHud;
-	delete remastered;
+	ClearRemasteredHuds();
 	delete essentialHud; essentialHud = nullptr;
 	delete desktop;
 	desktop = NULL;
@@ -1432,8 +1434,8 @@ bool idUserInterfaceLocal::InitFromFile( const char *qpath, bool rebuild, bool c
 	evaluatedHudObserver.Clear();
 	evaluatedHudValid = false;
 	delete retainedHud; retainedHud = NULL;
-	delete remastered;
-	delete essentialHud; essentialHud = nullptr; remastered = NULL;
+	ClearRemasteredHuds();
+	delete essentialHud; essentialHud = nullptr;
 
 	if ( !( qpath && *qpath ) ) { 
 		return false;
@@ -1535,8 +1537,8 @@ bool idUserInterfaceLocal::InitFromFile( const char *qpath, bool rebuild, bool c
 	// only precaches never draws. A save restore keeps the load for the first draw.
 	if ( const char *document = idRemasteredHud::DocumentFor( source.c_str() );
 			document != NULL && idRemasteredHud::Enabled() && src.IsLoaded() && parseOk && UI_RetainedPrefetched( document ) ) {
-		remastered = new idRemasteredHud( document );
-		remastered->Preload( source.c_str() );
+		remasteredSlots[0] = new idRemasteredHud( document );
+		remasteredSlots[0]->Preload( source.c_str() );
 	}
 	if ( const char *document = idRemasteredHud::AirDocumentFor( source.c_str() );
             document && !idRemasteredHud::Enabled() && src.IsLoaded() && parseOk ) {
@@ -1581,7 +1583,9 @@ bool idUserInterfaceLocal::KeepForLevelLoad() {
     ResetHudPresentation( false );
     evaluatedHudObserver.Clear();
     evaluatedHudValid = false;
-    if ( remastered ) { remastered->Rejoin(); }
+    for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+        if ( remasteredSlots[s] ) { remasteredSlots[s]->Rejoin(); }
+    }
     if ( essentialHud ) { essentialHud->Rejoin(); }
     // Preserve the parsed tree, but repeat the backend initialization and
     // activation work that a map-change reload performed.
@@ -1641,14 +1645,25 @@ void idUserInterfaceLocal::HandleNamedEvent ( const char* eventName ) {
 	}
 	// The Remastered layout answers the same events as the stock windows,
 	// including those sent before its first frame, which it replays.
-	if ( !remastered ) {
+	const int activeSlot = ActiveRemasteredSlot();
+	int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+	const bool seatScoped = ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) );
+	if ( !remasteredSlots[activeSlot] ) {
 		const char *document = ResolveHudRoute().document;
 		if ( document && idRemasteredHud::Enabled() ) {
-			remastered = new idRemasteredHud( document );
+			remasteredSlots[activeSlot] = new idRemasteredHud( document );
 		}
 	}
-	if ( remastered ) {
-		remastered->ForwardEvent( eventName );
+	if ( seatScoped ) {
+		if ( remasteredSlots[activeSlot] ) {
+			remasteredSlots[activeSlot]->ForwardEvent( eventName );
+		}
+	} else {
+		for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+			if ( remasteredSlots[s] ) {
+				remasteredSlots[s]->ForwardEvent( eventName );
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardEvent( eventName ); }
 }
@@ -1805,8 +1820,18 @@ void idUserInterfaceLocal::DeleteStateVar( const char *varName ) {
 		return;
 	}
 	state.Delete( varName );
-	if ( remastered ) {
-		remastered->ForwardDelete( varName );
+	int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+	const bool seatScoped = ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) );
+	if ( seatScoped ) {
+		if ( idRemasteredHud *activeHud = ActiveRemasteredHud() ) {
+			activeHud->ForwardDelete( varName );
+		}
+	} else {
+		for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+			if ( remasteredSlots[s] ) {
+				remasteredSlots[s]->ForwardDelete( varName );
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardDelete( varName ); }
 }
@@ -1840,7 +1865,8 @@ void idUserInterfaceLocal::SetStateString( const char *varName, const char *valu
 	char keyBuf[128];
 	std::string keyOverflow;
 	const char *safeKey = varName;
-	if ( remastered || essentialHud ) {
+	const bool anyRemastered = AnyRemasteredHud();
+	if ( anyRemastered || essentialHud ) {
 		size_t n = 0;
 		while ( n < sizeof( keyBuf ) - 1 && varName[n] != '\0' ) {
 			keyBuf[n] = varName[n];
@@ -1855,8 +1881,19 @@ void idUserInterfaceLocal::SetStateString( const char *varName, const char *valu
 		}
 	}
 	const char *stored = SetGuiDictionaryValue( state, varName, value );
-	if ( remastered ) {
-		remastered->ForwardState( safeKey, stored );
+	if ( anyRemastered ) {
+		int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+		if ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) ) {
+			if ( idRemasteredHud *activeHud = ActiveRemasteredHud() ) {
+				activeHud->ForwardState( safeKey, stored );
+			}
+		} else {
+			for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+				if ( remasteredSlots[s] ) {
+					remasteredSlots[s]->ForwardState( safeKey, stored );
+				}
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardState( safeKey, stored ); }
 }
@@ -1870,7 +1907,8 @@ void idUserInterfaceLocal::SetStateBool( const char *varName, const bool value )
 	char keyBuf[128];
 	std::string keyOverflow;
 	const char *safeKey = varName;
-	if ( debug || remastered || essentialHud ) {
+	const bool anyRemastered = AnyRemasteredHud();
+	if ( debug || anyRemastered || essentialHud ) {
 		size_t n = 0;
 		while ( n < sizeof( keyBuf ) - 1 && varName[n] != '\0' ) {
 			keyBuf[n] = varName[n];
@@ -1890,8 +1928,19 @@ void idUserInterfaceLocal::SetStateBool( const char *varName, const bool value )
 			common->Printf( "GUI: state %s = %d (was %d) gui=%s\n", safeKey, value ? 1 : 0, oldValue ? 1 : 0, source.c_str() );
 		}
 	}
-	if ( remastered ) {
-		remastered->ForwardState( safeKey, stored );
+	if ( anyRemastered ) {
+		int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+		if ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) ) {
+			if ( idRemasteredHud *activeHud = ActiveRemasteredHud() ) {
+				activeHud->ForwardState( safeKey, stored );
+			}
+		} else {
+			for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+				if ( remasteredSlots[s] ) {
+					remasteredSlots[s]->ForwardState( safeKey, stored );
+				}
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardState( safeKey, stored ); }
 }
@@ -1905,7 +1954,8 @@ void idUserInterfaceLocal::SetStateInt( const char *varName, const int value ) {
 	char keyBuf[128];
 	std::string keyOverflow;
 	const char *safeKey = varName;
-	if ( debug || remastered || essentialHud ) {
+	const bool anyRemastered = AnyRemasteredHud();
+	if ( debug || anyRemastered || essentialHud ) {
 		size_t n = 0;
 		while ( n < sizeof( keyBuf ) - 1 && varName[n] != '\0' ) {
 			keyBuf[n] = varName[n];
@@ -1926,8 +1976,19 @@ void idUserInterfaceLocal::SetStateInt( const char *varName, const int value ) {
 			common->Printf( "GUI: state %s = %d (was %d) gui=%s\n", safeKey, value, oldValue, source.c_str() );
 		}
 	}
-	if ( remastered ) {
-		remastered->ForwardState( safeKey, stored );
+	if ( anyRemastered ) {
+		int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+		if ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) ) {
+			if ( idRemasteredHud *activeHud = ActiveRemasteredHud() ) {
+				activeHud->ForwardState( safeKey, stored );
+			}
+		} else {
+			for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+				if ( remasteredSlots[s] ) {
+					remasteredSlots[s]->ForwardState( safeKey, stored );
+				}
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardState( safeKey, stored ); }
 }
@@ -1941,7 +2002,8 @@ void idUserInterfaceLocal::SetStateFloat( const char *varName, const float value
 	char keyBuf[128];
 	std::string keyOverflow;
 	const char *safeKey = varName;
-	if ( debug || remastered || essentialHud ) {
+	const bool anyRemastered = AnyRemasteredHud();
+	if ( debug || anyRemastered || essentialHud ) {
 		size_t n = 0;
 		while ( n < sizeof( keyBuf ) - 1 && varName[n] != '\0' ) {
 			keyBuf[n] = varName[n];
@@ -1963,8 +2025,19 @@ void idUserInterfaceLocal::SetStateFloat( const char *varName, const float value
 			common->Printf( "GUI: state %s = %.4f (was %.4f) gui=%s\n", safeKey, value, oldValue, source.c_str() );
 		}
 	}
-	if ( remastered ) {
-		remastered->ForwardState( safeKey, stored );
+	if ( anyRemastered ) {
+		int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+		if ( renderSystem != NULL && renderSystem->GetUIViewportOverride( ovX, ovY, ovW, ovH ) ) {
+			if ( idRemasteredHud *activeHud = ActiveRemasteredHud() ) {
+				activeHud->ForwardState( safeKey, stored );
+			}
+		} else {
+			for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+				if ( remasteredSlots[s] ) {
+					remasteredSlots[s]->ForwardState( safeKey, stored );
+				}
+			}
+		}
 	}
 	if ( essentialHud ) { essentialHud->ForwardState( safeKey, stored ); }
 }
@@ -2003,7 +2076,8 @@ void idUserInterfaceLocal::StateChanged( int _time, bool redraw ) {
 	// UpdateHudStats can publish an identical dictionary and simulation time
 	// thousands of times while paused. Only the stock peer's expression walk
 	// is redundant: the replacement and stock timelines still run in Redraw.
-	const bool cache = !redraw && desktop && !loading && remastered && !remastered->Failed() &&
+	idRemasteredHud *activeRemastered = ActiveRemasteredHud();
+	const bool cache = !redraw && desktop && !loading && activeRemastered && !activeRemastered->Failed() &&
 		idRemasteredHud::Enabled() && ui_retainedHudStateCache.GetBool() &&
 		!idWindow::gui_edit.GetBool() && gui_debugScript.GetInteger() == 0;
 	if ( cache && evaluatedHudValid && evaluatedHudTime == _time &&
@@ -2307,9 +2381,8 @@ bool idUserInterfaceLocal::ReadFromSaveGame( idFile *savefile ) {
 		return false;
 	}
 	// The Remastered peer rejoins the restored dictionary at its next draw.
-	delete remastered;
+	ClearRemasteredHuds();
 	delete essentialHud; essentialHud = nullptr;
-	remastered = NULL;
 
 	int num = 0;
 	idStr key;
@@ -2554,8 +2627,7 @@ bool idUserInterfaceLocal::ReadFromSaveGameWithLayout( idFile *savefile, const c
 
 	// The Remastered peer rejoins the restored state at its next draw, as after
 	// an ordinary restore.
-	delete remastered;
-	remastered = NULL;
+	ClearRemasteredHuds();
 	delete essentialHud;
 	essentialHud = nullptr;
 	ResetHudPresentation( false );

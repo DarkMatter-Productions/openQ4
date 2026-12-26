@@ -413,7 +413,7 @@ public:
 				symbols.emplace(name,std::move(built));
 			}
 		}
-		model.root = ReadNode(root["root"],"/root",0);
+		ReadNode(root["root"],"/root",0,model.root);
 		model.IndexNodes(); // The tree is complete; validation resolves its references.
 		if (root.isMember("timelines")) {
 			Require(root["timelines"].isArray(),root["timelines"],"/timelines","Expected a timeline array");
@@ -773,7 +773,7 @@ private:
 				action.inputType = found->second;
 			}
 			const auto& arguments = value["arguments"];
-			Require(arguments.isObject() && arguments.size() <= 32,arguments,path+"/arguments","Expected at most 32 named action arguments");
+			Require(arguments.isObject() && arguments.size() <= 64,arguments,path+"/arguments","Expected at most 64 named action arguments");
 			for (const auto& name : arguments.getMemberNames()) {
 				const auto at = path+"/arguments/"+PointerPart(name);
 				Require(Identifier(name),arguments[name],at,"Invalid action argument name");
@@ -1351,10 +1351,10 @@ private:
 		return result;
 	}
 	std::unordered_map<std::string,std::shared_ptr<const std::vector<VectorPath>>> symbols; // The document's shared vector art, by ID.
-	Node ReadNode(const Json::Value& value, const std::string& path, unsigned depth) {
-		Require(depth <= 48 && ++nodeCount <= 65536,value,path,"Document hierarchy exceeds the node/depth limit");
+	// Field validation has a large stack frame under sanitizers. Release it
+	// before descending into children on small worker thread stacks.
+	void ReadNodeFields(const Json::Value& value, const std::string& path, Node& result) {
 		Fields(value,path,{"id","type","properties","children","paths","symbol","mask","control","modal","legacyText","scene","extensions"});
-		Node result;
 		result.id = Id(value["id"],path,"/id");
 		Require(nodeIds.insert(result.id).second,value["id"],path+"/id","Duplicate node ID '"+result.id+"'");
 		const auto& typeValue = value["type"];
@@ -1678,14 +1678,19 @@ private:
 			Require(fit==result.properties.end() || fit->second.text=="fill",value,path+"/properties/image-fit",
 				"Repeating image coordinates require fill sizing");
 		}
+	}
+	void ReadNode(const Json::Value& value, const std::string& path, unsigned depth, Node& result) {
+		Require(depth <= 48 && ++nodeCount <= 65536,value,path,"Document hierarchy exceeds the node/depth limit");
+		ReadNodeFields(value,path,result);
 		if (value.isMember("children")) {
 			Require(value["children"].isArray(),value["children"],path+"/children","Expected a child array");
 			Require(result.type != "text" || value["children"].empty(),value["children"],path+"/children","Text nodes cannot own child nodes");
 			const auto& children = value["children"];
 			result.children.reserve(children.size());
-			for (Json::ArrayIndex i = 0; i < children.size(); ++i) result.children.push_back(ReadNode(children[i],path+"/children/"+std::to_string(i),depth+1));
+			for (Json::ArrayIndex i = 0; i < children.size(); ++i) {
+				ReadNode(children[i],path+"/children/"+std::to_string(i),depth+1,result.children.emplace_back());
+			}
 		}
-		return result;
 	}
 	bool Descendant(const std::string& child, const std::string& ancestor) const {
 		return model.IsDescendant(child, ancestor);

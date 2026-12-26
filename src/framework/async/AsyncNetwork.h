@@ -46,7 +46,11 @@ DOOM III gold:	33
 // fields and the expanded multiplayer announcer cue table while keeping 42's core snapshot
 // layout. The game still reads multiview demos recorded with 42, 41 and retail 85
 // (idGameLocal::IsDemoProtocolCompatible).
-const int ASYNC_PROTOCOL_MINOR		= 43;
+// openQ4: 44 (MP-25) adds multiplexed multi-seat splitscreen (up to 4 local seats on one
+// UDP channel, union-PVS multi-seat snapshots, seat-routed reliable/unreliable messages and
+// multi-seat usercmd packets) while keeping single-seat wire compatibility and demo playback
+// of 43, 42, 41 and retail 85 (idGameLocal::IsDemoProtocolCompatible).
+const int ASYNC_PROTOCOL_MINOR		= 44;
 const int ASYNC_PROTOCOL_VERSION	= ( ASYNC_PROTOCOL_MAJOR << 16 ) + ASYNC_PROTOCOL_MINOR;
 #define MAJOR_VERSION(v) ( v >> 16 )
 
@@ -109,7 +113,8 @@ enum {
 	SERVER_RELIABLE_MESSAGE_DISCONNECT,
 	SERVER_RELIABLE_MESSAGE_APPLYSNAPSHOT,
 	SERVER_RELIABLE_MESSAGE_GAME,
-	SERVER_RELIABLE_MESSAGE_ENTERGAME
+	SERVER_RELIABLE_MESSAGE_ENTERGAME,
+	SERVER_RELIABLE_MESSAGE_SEAT_GAME
 };
 
 // unreliable client -> server messages
@@ -117,7 +122,8 @@ enum {
 	CLIENT_UNRELIABLE_MESSAGE_EMPTY = 0,
 	CLIENT_UNRELIABLE_MESSAGE_PINGRESPONSE,
 	CLIENT_UNRELIABLE_MESSAGE_USERCMD,
-	CLIENT_UNRELIABLE_MESSAGE_VOICE
+	CLIENT_UNRELIABLE_MESSAGE_VOICE,
+	CLIENT_UNRELIABLE_MESSAGE_MULTISEAT_USERCMD
 };
 
 // reliable client -> server messages
@@ -126,7 +132,9 @@ enum {
 	CLIENT_RELIABLE_MESSAGE_CLIENTINFO,
 	CLIENT_RELIABLE_MESSAGE_PRINT,
 	CLIENT_RELIABLE_MESSAGE_DISCONNECT,
-	CLIENT_RELIABLE_MESSAGE_GAME
+	CLIENT_RELIABLE_MESSAGE_GAME,
+	CLIENT_RELIABLE_MESSAGE_SEAT_GAME,
+	CLIENT_RELIABLE_MESSAGE_SEAT_CLIENTINFO
 };
 
 // server print messages

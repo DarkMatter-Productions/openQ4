@@ -92,6 +92,18 @@ public:
 	virtual void			ControllerSetPlayerState( int weaponFeel, int health, int team ) {
 		Sys_SetControllerPlayerState( weaponFeel, health, team );
 	}
+	virtual void			ControllerRumblePulseForSeat( int seat, float lowFrequency, float highFrequency, int durationMsec ) {
+		Sys_PulseSeatJoystickRumble( seat, lowFrequency, highFrequency, durationMsec );
+	}
+	virtual void			ControllerTriggerPulseForSeat( int seat, float strength, int durationMsec ) {
+		Sys_PulseSeatJoystickTriggerRumble( seat, strength, durationMsec );
+	}
+	virtual void			ControllerDirectionalPulseForSeat( int seat, float strength, float direction, int durationMsec ) {
+		Sys_PulseSeatJoystickRumbleDirected( seat, strength, direction, durationMsec );
+	}
+	virtual void			ControllerSetPlayerStateForSeat( int seat, int weaponFeel, int health, int team ) {
+		Sys_SetSeatControllerPlayerState( seat, weaponFeel, health, team );
+	}
 };
 
 #endif /* !__SYS_LOCAL__ */

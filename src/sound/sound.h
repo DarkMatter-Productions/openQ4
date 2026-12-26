@@ -332,6 +332,21 @@ public:
 	// where is the camera/microphone
 	// listenerId allows listener-private and antiPrivate sounds to be filtered
 	virtual void			PlaceListener( const idVec3& origin, const idMat3& axis, const int listenerId ) = 0;
+	struct listenerDesc_t {
+		idVec3	origin;
+		idMat3	axis;
+		int		listenerId;
+		int		seatIndex;
+		bool	underwater;
+	};
+	// openQ4 (MP-25, D4): places 1..4 simultaneous local listeners so each
+	// emitter picks the nearest valid listener (zero sound doubling) and private
+	// channels route per seat.
+	virtual void			PlaceListeners( const listenerDesc_t* listeners, int numListeners ) {
+		if ( listeners != NULL && numListeners > 0 ) {
+			PlaceListener( listeners[0].origin, listeners[0].axis, listeners[0].listenerId );
+		}
+	}
 
 	// fade all sounds in the world with a given shader soundClass
 	// to is in Db, over is in seconds
@@ -559,6 +574,13 @@ public:
 			return;
 		}
 		soundWorld->PlaceListener(origin, axis, listenerId);
+	}
+	void			PlaceListeners(const idSoundWorld::listenerDesc_t* listeners, int numListeners) {
+		idSoundWorld* soundWorld = GetSoundWorldFromId(SOUNDWORLD_GAME);
+		if (soundWorld == NULL) {
+			return;
+		}
+		soundWorld->PlaceListeners(listeners, numListeners);
 	}
 
 	// Query authored camera shake at this position, independently of the audio mix.

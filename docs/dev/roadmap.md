@@ -33,14 +33,14 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Modern rendering (REN)](#modern-rendering-engine) | 61% | 15 / 30 | Lighting ownership, dual-cube/per-face point-shadow caching, G-buffer GTAO/SSR, auto-PBR, transparency overdraw capping, IES lights |
 | [Frame rate (FPS)](#frame-rate-recovery-and-performance-budgets) | 80% | 7 / 10 | 0.13.2 regressions, one stall, CPU cost |
 | [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 9 | Real-headset gameplay, comfort and budgets |
-| [Android (AND)](#android-and-mobile-rendering) | 70% | 1 / 5 | Device breadth, setup upgrades, Quest headset |
+| [Android (AND)](#android-and-mobile-rendering) | 78% | 1 / 5 | Physical Adreno/Mali/SD/portrait breadth, release-signing continuity, Quest headset |
 | [iOS and visionOS (IOS)](#ios-ipados-and-visionos) | 68% | 0 / 6 | macOS CI Xcode runs, author signoff, real Apple hardware qualification |
 | [User interface (UI)](#new-user-interface) | 31% | 2 / 11 | Toolkit, editor, migration and seven gates |
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
 | [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 98% | 5 / 6 | macOS, Android and real ARM64 hardware verification |
 | [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
 | [Audio and voice (AUD)](#audio-and-voice) | 80% | 0 / 7 | Listening, device and subtitle checks |
-| [Controller (PAD)](#controller-experience) | 75% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
+| [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
 | [Steam (STEAM)](#steam-integration) | 0% | 0 / 6 | Identity, licence and distribution decisions first |
 | [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 80% / 67% | 12 / 17, 4 / 6 | CORE-07 macOS/human check; glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
@@ -159,7 +159,7 @@ Checkpoints, acceptance and evidence: [roadmap/virtual-reality.md](roadmap/virtu
 
 ## Android and mobile rendering
 
-An experimental ARM64 GLES client with scoped device and emulator evidence. Open: device and lifecycle breadth, setup upgrades, mobile UI qualification and Quest on a headset.
+An experimental ARM64 GLES client with scoped S25/emulator evidence, zero-permission removable-SD and in-place SAF FD-backed PK4 mounting (#274), portrait raised-weapon & stock HUD clearance, live-verified device-class text defaults (AND-04.5), explicit GLES feature gating, and opt-in Quest CI packaging. Open: physical Adreno/Mali/API-floor and removable-SD breadth, release-signing continuity, physical mobile UI qualification (AND-04.6) and Quest on a real headset.
 
 - **AND-02** Real Adreno/Mali gameplay. *P1, partial.*
 - **AND-03** Player setup and upgrades. *P1, partial.*
@@ -172,7 +172,7 @@ Checkpoints, acceptance and evidence: [roadmap/android.md](roadmap/android.md).
 
 ## iOS, iPadOS and visionOS
 
-In-tree Apple mobile engine/renderer/shell integration, SDL3 patches, shared external stereo panel seam, 12-language localization, unsigned CI workflow, IPA/bundle verification, player guides, and IOS-05 qualification tooling are landed with Windows x64 and Linux GCC contract/unit/Vulkan verification. Open: author consultation, macOS CI Xcode lane runs, physical iPhone/iPad/Vision Pro hardware reports, and signed sideload release packaging.
+In-tree Apple mobile engine/renderer/shell integration, SDL3 patches, app icon asset catalogs, opt-in Vulkan lazy render-pass trimming (`r_vkLazyRenderPass`), shared external stereo panel seam, 12-language localization, CI + opt-in sideload release pipeline (`include_apple_mobile_sideload`, default `false`), IPA/bundle/content-pack verification, player guides, and IOS-05 template/matrix qualification tooling are landed with Windows x64 (dynamic & static Vulkan) and Linux GCC/Clang (ASan/UBSan, glibc signal backtrace, `OSListingCache` timing) verification. Open: author consultation, macOS/Wayland runs, hosted `macos-15` Xcode lane runs, physical iPhone/iPad/Vision Pro hardware reports, and enabling signed sideload publication after IOS-05.
 
 - **IOS-01** Adopt the port. *P2, partial.*
 - **IOS-02** Shared engine fixes first. *P2, partial.*
@@ -253,7 +253,7 @@ Bot traversal, broader navigation and demo reliability are closed. Open: human p
 - **MP-22** The player's demo workflow. *P1, partial.*
 - **MP-23** Demo storage efficiency. *P2, partial.*
 - **MP-24** Demo robustness and platform breadth. *P1, partial.*
-- **MP-25** Multiplayer splitscreen for up to four local players. *P2, not started.*
+- **MP-25** Multiplayer splitscreen for up to four local players. *P2, partial.*
 - **MP-26** Horde, a co-operative wave mode against Quake 4's Strogg. *P2, partial.*
 
 Closed: MP-02, MP-03, MP-05.
@@ -276,7 +276,7 @@ Checkpoints, acceptance and evidence: [roadmap/audio.md](roadmap/audio.md).
 
 ## Controller experience
 
-Built and qualified with in-process virtual controllers. Open: the on-screen keyboard, the setup panel, stock-menu rows, multiplayer captures, the feel reviews and every physical run; PAD-10 is optional.
+Built and qualified with in-process virtual controllers, including opt-in Flick Stick, Co-Pilot Play and DualSense/Switch HD Haptics (PAD-10). Open: the on-screen keyboard, the setup panel, stock-menu rows, multiplayer captures, the feel reviews and every physical run.
 
 - **PAD-01** The controller in your hands is the one in charge. *P1, partial.*
 - **PAD-02** Stick aim that reaches full speed and turns quickly. *P1, partial.*
@@ -287,7 +287,7 @@ Built and qualified with in-process virtual controllers. Open: the on-screen key
 - **PAD-07** Controller setup and test panel. *P2, partial.*
 - **PAD-08** Haptics and lights. *P2, partial.*
 - **PAD-09** Controller families on real hardware. *P1, partial.*
-- **PAD-10** Advanced and assistive input. *P3, not started.*
+- **PAD-10** Advanced and assistive input. *P3, partial.*
 
 Checkpoints, acceptance and evidence: [roadmap/controller.md](roadmap/controller.md).
 

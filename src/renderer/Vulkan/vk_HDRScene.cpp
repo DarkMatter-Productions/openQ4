@@ -310,6 +310,7 @@ static bool VK_HDR_DrawSamples( const viewDef_t *view, VkPipeline pipeline,
 	for ( int sample = 0; sample < hdrScene.samples; ++sample ) {
 		const int params[4] = { sample, int( hdrScene.preview ), 0, 0 };
 		vkCmdPushConstants( cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( params ), params );
+		VK_Exec_PassTraceNoteDraw();
 		vkCmdDraw( cmd, 3, 1, 0, 0 );
 	}
 	return true;
@@ -418,6 +419,7 @@ bool VK_HDRScene_FinishPreview( const viewDef_t *view, bool *composited ) {
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hdrScene.previewPipeline );
 	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_Exec_InteractionPipelineLayout(),
 		0, 1, &hdrScene.previewSet, 0, NULL );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 	previewCommitted = true;
 	previewRejection = "complete";
@@ -475,6 +477,7 @@ static bool VK_HDR_TestDraw( const viewDef_t &view, int sample, const float clas
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 	vkCmdPushConstants( cmd, VK_Exec_InteractionPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 		0, sizeof( push ), &push );
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 	return true;
 }

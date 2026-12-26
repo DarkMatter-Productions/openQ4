@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../ArenaCampaign.h"
 #include "../Session_local.h"
+#include "../SplitscreenSystem.h"
 #include "../Updater.h"
 #include "../../sys/NetworkEndpoint.h"
 #include "../../sys/URLPolicy.h"
@@ -390,18 +391,67 @@ int idAsyncClient::GetLocalClientNum( void ) const {
 	return idAsyncNetwork::multiViewDemo.IsPlaying() ? idAsyncNetwork::multiViewDemo.GetPlaybackLocalClient() : clientNum;
 }
 
+int idAsyncClient::GetLocalSeatClients( int outClients[4] ) const {
+	if ( numLocalSeats > 0 ) {
+		const int count = idMath::ClampInt( 1, openq4::MAX_SPLITSCREEN_SEATS, numLocalSeats );
+		for ( int s = 0; s < count; ++s ) {
+			outClients[s] = localSeatClients[s];
+		}
+		return count;
+	}
+	outClients[0] = GetLocalClientNum();
+	return 1;
+}
+
+bool idAsyncClient::IsLocalSeatClient( int slot ) const {
+	if ( slot < 0 || slot >= MAX_ASYNC_CLIENTS ) {
+		return false;
+	}
+	if ( numLocalSeats <= 0 ) {
+		return slot == clientNum;
+	}
+	for ( int s = 0; s < numLocalSeats && s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		if ( localSeatClients[s] == slot ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void idAsyncClient::ApplyLocalSeatsToGame( void ) {
+	if ( game == NULL ) {
+		return;
+	}
+	if ( numLocalSeats > 1 ) {
+		game->SetLocalClients( localSeatClients, numLocalSeats, localSeatClients[0] );
+	} else {
+		int single[1] = { clientNum };
+		game->SetLocalClients( single, 1, clientNum );
+	}
+}
+
 /*
 ==================
-idAsyncClient::Clear
+idAsyncClient::ForgetJoinPassword
 ==================
 */
+void idAsyncClient::ForgetJoinPassword( void ) {
+	idCrypto::SecureZero( joinPassword, sizeof( joinPassword ) );
+	memset( &joinPasswordAddress, 0, sizeof( joinPasswordAddress ) );
+}
+
 void idAsyncClient::Clear( void ) {
+	ForgetJoinPassword();
 	active = false;
 	realTime = 0;
 	clientTime = 0;
 	clientId = 0;
 	clientDataChecksum = 0;
 	clientNum = 0;
+	for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		localSeatClients[s] = -1;
+	}
+	numLocalSeats = 0;
 	clientState = CS_DISCONNECTED;
 	clientPrediction = 0;
 	clientPredictTime = 0;
@@ -472,6 +522,7 @@ idAsyncClient::Shutdown
 ==================
 */
 void idAsyncClient::Shutdown( void ) {
+	ForgetJoinPassword();
 	RestoreSyncedCVars();
 	guiNetMenu = NULL;
 	backgroundDownload.url.url.Clear();
@@ -671,6 +722,7 @@ idAsyncClient::DisconnectFromServer
 ==================
 */
 void idAsyncClient::DisconnectFromServer( void ) {
+	ForgetJoinPassword();
 	idBitMsg	msg;
 	byte		msgBuf[MAX_MESSAGE_SIZE];
 
@@ -726,6 +778,13 @@ void idAsyncClient::DisconnectFromServer( void ) {
 
 	active = false;
 	RestoreSyncedCVars();
+	for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		localSeatClients[s] = -1;
+	}
+	numLocalSeats = 0;
+	if ( splitscreen != NULL && !idAsyncNetwork::server.IsActive() && !idAsyncNetwork::multiViewDemo.IsPlaying() ) {
+		splitscreen->EndMatch();
+	}
 
 	// Reset transient per-connection state while preserving serverAddress for reconnect.
 	clientPrediction = 0;
@@ -1380,6 +1439,67 @@ void idAsyncClient::SendUserInfoToServer( void ) {
 	sessLocal.mapSpawnData.userInfo[clientNum] = info;
 }
 
+void idAsyncClient::SendSeatUserInfoToServer( int seatIndex, const idDict &info ) {
+	if ( clientState < CS_CONNECTED || seatIndex < 0 || seatIndex >= numLocalSeats ) {
+		return;
+	}
+	if ( seatIndex == 0 ) {
+		SendUserInfoToServer();
+		return;
+	}
+	const int targetSlot = localSeatClients[seatIndex];
+	if ( targetSlot < 0 || targetSlot >= MAX_ASYNC_CLIENTS ) {
+		return;
+	}
+	idBitMsg msg;
+	byte msgBuf[MAX_MESSAGE_SIZE];
+	msg.Init( msgBuf, sizeof( msgBuf ) );
+	msg.WriteByte( CLIENT_RELIABLE_MESSAGE_SEAT_CLIENTINFO );
+	msg.WriteByte( targetSlot );
+	msg.WriteDeltaDict( info, &sessLocal.mapSpawnData.userInfo[targetSlot] );
+	if ( !channel.SendReliableMessage( msg ) ) {
+		common->Warning( "client->server reliable message queue overflowed sending seat %d userinfo, disconnecting", seatIndex );
+		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "disconnect\n" );
+		return;
+	}
+	sessLocal.mapSpawnData.userInfo[targetSlot] = info;
+	if ( game != NULL ) {
+		game->SetUserInfo( targetSlot, info, true );
+	}
+}
+
+void idAsyncClient::SendGuestUserInfosToServer( void ) {
+	if ( clientState < CS_CONNECTED || numLocalSeats <= 1 || splitscreen == NULL ) {
+		return;
+	}
+	for ( int s = 1; s < numLocalSeats && s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		idDict guestInfo;
+		splitscreen->BuildSeatUserInfo( s, guestInfo );
+		SendSeatUserInfoToServer( s, guestInfo );
+	}
+}
+
+bool idAsyncClient::UpdateSeatUserInfoKey( int seatIndex, const char *key, const char *value ) {
+	if ( !active || clientState < CS_CONNECTED || seatIndex < 0 || seatIndex >= numLocalSeats || key == NULL || value == NULL ) {
+		return false;
+	}
+	if ( seatIndex == 0 ) {
+		cvarSystem->SetCVarString( key, value );
+		return true;
+	}
+	const int targetSlot = localSeatClients[seatIndex];
+	if ( targetSlot < 0 || targetSlot >= MAX_ASYNC_CLIENTS ) {
+		return false;
+	}
+	idDict updated = sessLocal.mapSpawnData.userInfo[targetSlot];
+	if ( updated.GetNumKeyVals() == 0 && splitscreen != NULL ) {
+		splitscreen->BuildSeatUserInfo( seatIndex, updated );
+	}
+	updated.Set( key, value );
+	SendSeatUserInfoToServer( seatIndex, updated );
+	return true;
+}
+
 /*
 ==================
 idAsyncClient::SendEmptyToServer
@@ -1461,34 +1581,76 @@ void idAsyncClient::SendUsercmdsToServer( void ) {
 		return;
 	}
 
-	// generate user command for this client
+	// generate user command(s) for local seat(s)
 	index = gameFrame & ( MAX_USERCMD_BACKUP - 1 );
-	userCmds[index][clientNum] = usercmdGen->GetDirectUsercmd();
-	userCmds[index][clientNum].gameFrame = gameFrame;
-	userCmds[index][clientNum].gameTime = gameTime;
-	// openQ4 MP-22: the command a recording of this view replays its prediction with
-	idAsyncNetwork::multiViewDemo.CaptureClientUsercmd( userCmds[index][clientNum] );
+	const bool multiseat = ( numLocalSeats > 1 );
+	if ( !multiseat ) {
+		userCmds[index][clientNum] = usercmdGen->GetDirectUsercmd();
+		userCmds[index][clientNum].gameFrame = gameFrame;
+		userCmds[index][clientNum].gameTime = gameTime;
+		// openQ4 MP-22: the command a recording of this view replays its prediction with
+		idAsyncNetwork::multiViewDemo.CaptureClientUsercmd( userCmds[index][clientNum] );
 
-	// send the user commands to the server
-	msg.Init( msgBuf, sizeof( msgBuf ) );
-	msg.WriteLong( serverMessageSequence );
-	msg.WriteLong( gameInitId );
-	msg.WriteLong( snapshotSequence );
-	msg.WriteByte( CLIENT_UNRELIABLE_MESSAGE_USERCMD );
-	msg.WriteShort( clientPrediction );
+		// send the user commands to the server
+		msg.Init( msgBuf, sizeof( msgBuf ) );
+		msg.WriteLong( serverMessageSequence );
+		msg.WriteLong( gameInitId );
+		msg.WriteLong( snapshotSequence );
+		msg.WriteByte( CLIENT_UNRELIABLE_MESSAGE_USERCMD );
+		msg.WriteShort( clientPrediction );
 
-	const int requestedUsercmds = AsyncClient_UsercmdsPerPacket( idAsyncNetwork::clientUsercmdBackup.GetInteger(),
-		usercmdsSentThisFrame );
-	numUsercmds = gameFrame >= requestedUsercmds - 1 ? requestedUsercmds : gameFrame + 1;
-	usercmdsSentThisFrame++;
+		const int requestedUsercmds = AsyncClient_UsercmdsPerPacket( idAsyncNetwork::clientUsercmdBackup.GetInteger(),
+			usercmdsSentThisFrame );
+		numUsercmds = gameFrame >= requestedUsercmds - 1 ? requestedUsercmds : gameFrame + 1;
+		usercmdsSentThisFrame++;
 
-	// write the user commands
-	msg.WriteLong( gameFrame );
-	msg.WriteByte( numUsercmds );
-	for ( last = NULL, i = gameFrame - numUsercmds + 1; i <= gameFrame; i++ ) {
-		index = i & ( MAX_USERCMD_BACKUP - 1 );
-		idAsyncNetwork::WriteUserCmdDelta( msg, userCmds[index][clientNum], last );
-		last = &userCmds[index][clientNum];
+		// write the user commands
+		msg.WriteLong( gameFrame );
+		msg.WriteByte( numUsercmds );
+		for ( last = NULL, i = gameFrame - numUsercmds + 1; i <= gameFrame; i++ ) {
+			index = i & ( MAX_USERCMD_BACKUP - 1 );
+			idAsyncNetwork::WriteUserCmdDelta( msg, userCmds[index][clientNum], last );
+			last = &userCmds[index][clientNum];
+		}
+	} else {
+		const int seatCount = idMath::ClampInt( 2, openq4::MAX_SPLITSCREEN_SEATS, numLocalSeats );
+		for ( int s = 0; s < seatCount; ++s ) {
+			const int slot = localSeatClients[s];
+			if ( slot < 0 || slot >= MAX_ASYNC_CLIENTS ) {
+				continue;
+			}
+			userCmds[index][slot] = usercmdGen->GetDirectUsercmdForSeat( s );
+			userCmds[index][slot].gameFrame = gameFrame;
+			userCmds[index][slot].gameTime = gameTime;
+		}
+		idAsyncNetwork::multiViewDemo.CaptureClientUsercmd( userCmds[index][clientNum] );
+
+		const int requestedUsercmds = AsyncClient_UsercmdsPerPacket( idAsyncNetwork::clientUsercmdBackup.GetInteger(),
+			usercmdsSentThisFrame );
+		numUsercmds = gameFrame >= requestedUsercmds - 1 ? requestedUsercmds : gameFrame + 1;
+		while ( numUsercmds > 1 && openq4::EstimateMultiseatUsercmdBytes( seatCount, numUsercmds ) > openq4::SPLITSCREEN_UDP_FRAGMENT_BUDGET_BYTES ) {
+			numUsercmds--;
+		}
+		usercmdsSentThisFrame++;
+
+		msg.Init( msgBuf, sizeof( msgBuf ) );
+		msg.WriteLong( serverMessageSequence );
+		msg.WriteLong( gameInitId );
+		msg.WriteLong( snapshotSequence );
+		msg.WriteByte( CLIENT_UNRELIABLE_MESSAGE_MULTISEAT_USERCMD );
+		msg.WriteShort( clientPrediction );
+		msg.WriteLong( gameFrame );
+		msg.WriteByte( seatCount );
+		for ( int s = 0; s < seatCount; ++s ) {
+			const int slot = localSeatClients[s];
+			msg.WriteByte( slot );
+			msg.WriteByte( numUsercmds );
+			for ( last = NULL, i = gameFrame - numUsercmds + 1; i <= gameFrame; i++ ) {
+				const int cmdIdx = i & ( MAX_USERCMD_BACKUP - 1 );
+				idAsyncNetwork::WriteUserCmdDelta( msg, userCmds[cmdIdx][slot], last );
+				last = &userCmds[cmdIdx][slot];
+			}
+		}
 	}
 
 	channel.SendMessage( clientPort, clientTime, msg );
@@ -1654,6 +1816,7 @@ void idAsyncClient::ProcessUnreliableServerMessage( const idBitMsg &msg ) {
 				// load map
 				session->SetGUI( NULL, NULL );
 				sessLocal.ExecuteMapChange();
+				ApplyLocalSeatsToGame();
 			}
 
 			break;
@@ -1727,23 +1890,28 @@ void idAsyncClient::ProcessUnreliableServerMessage( const idBitMsg &msg ) {
 					AsyncClient_StopAfterMalformedSnapshot();
 					return;
 				}
+				const bool ignoreLocalSeat = IsLocalSeatClient( i );
+				usercmd_t discardedCmd;
 				for ( j = 0; j < numUsercmds; j++ ) {
 					index = ( snapshotGameFrame + j ) & ( MAX_USERCMD_BACKUP - 1 );
-					if ( !idAsyncNetwork::ReadUserCmdDelta( msg, userCmds[index][i], last ) ) {
+					usercmd_t &destCmd = ignoreLocalSeat ? discardedCmd : userCmds[index][i];
+					if ( !idAsyncNetwork::ReadUserCmdDelta( msg, destCmd, last ) ) {
 						common->Warning( "snapshot %d contains a truncated user command for client %d; disconnecting safely",
 							snapshotSequence, i );
 						AsyncClient_StopAfterMalformedSnapshot();
 						return;
 					}
-					userCmds[index][i].gameFrame = snapshotGameFrame + j;
-					userCmds[index][i].duplicateCount = 0;
-					last = &userCmds[index][i];
+					destCmd.gameFrame = snapshotGameFrame + j;
+					destCmd.duplicateCount = 0;
+					last = &destCmd;
 				}
 				// clear all user commands after the ones just read from the snapshot
-				for ( j = numUsercmds; j < MAX_USERCMD_BACKUP; j++ ) {
-					index = ( snapshotGameFrame + j ) & ( MAX_USERCMD_BACKUP - 1 );
-					userCmds[index][i].gameFrame = 0;
-					userCmds[index][i].gameTime = 0;
+				if ( !ignoreLocalSeat ) {
+					for ( j = numUsercmds; j < MAX_USERCMD_BACKUP; j++ ) {
+						index = ( snapshotGameFrame + j ) & ( MAX_USERCMD_BACKUP - 1 );
+						userCmds[index][i].gameFrame = 0;
+						userCmds[index][i].gameTime = 0;
+					}
 				}
 			}
 
@@ -1888,6 +2056,7 @@ void idAsyncClient::ProcessReliableMessagePure( const idBitMsg &msg ) {
 
 	// it is now ok to load the next map with updated pure checksums
 	sessLocal.ExecuteMapChange( true );
+	ApplyLocalSeatsToGame();
 
 	// upon receiving our pure list, the server will send us SCS_INGAME and we'll start getting snapshots
 	fileSystem->GetPureServerChecksums( inChecksums, -1, &gamePakChecksum );
@@ -1996,7 +2165,10 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 				// server forces us to a different userinfo
 				if ( clientNum == idAsyncClient::clientNum ) {
 					common->DPrintf( "local user info modified by server\n" );
-					cvarSystem->SetCVarsFromDictByFlags( info, CVAR_USERINFO );
+					if ( !cvarSystem->SetCVarsFromDictByFlags( info, CVAR_USERINFO ) ) {
+						AsyncClient_StopAfterProtocolError();
+						return;
+					}
 					cvarSystem->ClearModifiedFlags( CVAR_USERINFO ); // don't emit back
 				}
 				game->SetUserInfo( clientNum, info, true );
@@ -2018,7 +2190,10 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 						hasSavedSyncedCVars = true;
 					}
 				}
-				cvarSystem->SetCVarsFromDictByFlags( info, CVAR_NETWORKSYNC );
+				if ( !cvarSystem->SetCVarsFromDictByFlags( info, CVAR_NETWORKSYNC ) ) {
+					AsyncClient_StopAfterProtocolError();
+					return;
+				}
 				if ( !idAsyncNetwork::AreCheatsEnabled() ) {
 					cvarSystem->ResetFlaggedVariables( CVAR_CHEAT );
 				}
@@ -2058,6 +2233,29 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 						sessLocal.mapSpawnData.userInfo[ clientNum ].GetString( "ui_name" ), string );
 					sessLocal.mapSpawnData.userInfo[ clientNum ].Clear();
 					idAsyncNetwork::multiViewDemo.CaptureClientUserInfo( clientNum, sessLocal.mapSpawnData.userInfo[ clientNum ] );
+					// openQ4 (MP-25): if a secondary local seat was kicked/dropped by the server, compact our active seat list.
+					for ( int s = 1; s < numLocalSeats; ++s ) {
+						if ( localSeatClients[s] == clientNum ) {
+							for ( int k = s; k + 1 < numLocalSeats; ++k ) {
+								localSeatClients[k] = localSeatClients[k + 1];
+							}
+							localSeatClients[numLocalSeats - 1] = -1;
+							numLocalSeats--;
+							if ( splitscreen != NULL ) {
+								if ( numLocalSeats > 1 ) {
+									splitscreen->BeginMatch( numLocalSeats );
+									for ( int k = 0; k < numLocalSeats; ++k ) {
+										splitscreen->SetSeatClientNum( k, localSeatClients[k] );
+									}
+								} else {
+									splitscreen->EndMatch();
+									splitscreen->SetSeatClientNum( 0, localSeatClients[0] );
+								}
+							}
+							ApplyLocalSeatsToGame();
+							break;
+						}
+					}
 				}
 				break;
 			}
@@ -2100,6 +2298,28 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 				game->SetUserInfo( clientNum, sessLocal.mapSpawnData.userInfo[ clientNum ], true );
 				idAsyncNetwork::multiViewDemo.CaptureClientUserInfo( clientNum, sessLocal.mapSpawnData.userInfo[ clientNum ] );
 				cvarSystem->ClearModifiedFlags( CVAR_USERINFO );
+				SendGuestUserInfosToServer();
+				break;
+			}
+			case SERVER_RELIABLE_MESSAGE_SEAT_GAME: {
+				if ( msg.GetRemainingReadBits() < 8 ) {
+					common->Warning( "SERVER_RELIABLE_MESSAGE_SEAT_GAME: truncated seat header" );
+					AsyncClient_StopAfterProtocolError();
+					return;
+				}
+				const int targetSlot = msg.ReadByte();
+				if ( msg.IsReadOverflowed() || targetSlot < 0 || targetSlot >= MAX_ASYNC_CLIENTS ) {
+					common->Warning( "SERVER_RELIABLE_MESSAGE_SEAT_GAME: bad client slot %d", targetSlot );
+					AsyncClient_StopAfterProtocolError();
+					return;
+				}
+				if ( gameInitId != GAME_INIT_ID_INVALID && IsLocalSeatClient( targetSlot ) ) {
+					idBitMsg seatSubMsg;
+					seatSubMsg.Init( msg.GetReadData(), msg.GetRemainingData() );
+					seatSubMsg.SetSize( msg.GetRemainingData() );
+					seatSubMsg.BeginReading();
+					game->ClientProcessReliableMessage( targetSlot, seatSubMsg );
+				}
 				break;
 			}
 			default: {
@@ -2305,6 +2525,60 @@ void idAsyncClient::ProcessConnectResponseMessage( const netadr_t from, const id
 		return;
 	}
 	common->Printf( "received connect response from %s\n", Sys_NetAdrToString( from ) );
+	// openQ4 (MP-25): optional tagged splitscreen seat-slot assignment precedes the connect roster.
+	for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		localSeatClients[s] = -1;
+	}
+	localSeatClients[0] = serverClientNum;
+	numLocalSeats = 1;
+	{
+		idBitMsg peek = msg;
+		if ( peek.GetRemainingReadBits() >= 40 && peek.ReadLong() == idOutOfBandReply::SPLITSCREEN_CONNECT_TAG ) {
+			(void)msg.ReadLong(); // tag
+			const int assignedSeats = msg.ReadByte();
+			if ( !msg.IsReadOverflowed() && assignedSeats >= 2 && assignedSeats <= openq4::MAX_SPLITSCREEN_SEATS &&
+				 msg.GetRemainingData() >= assignedSeats - 1 ) {
+				bool valid = true;
+				int assigned[openq4::MAX_SPLITSCREEN_SEATS] = { serverClientNum, -1, -1, -1 };
+				for ( int s = 1; s < assignedSeats; ++s ) {
+					const int slot = msg.ReadByte();
+					if ( msg.IsReadOverflowed() || slot < 0 || slot >= MAX_ASYNC_CLIENTS ) {
+						valid = false;
+						break;
+					}
+					for ( int prev = 0; prev < s; ++prev ) {
+						if ( assigned[prev] == slot ) {
+							valid = false;
+							break;
+						}
+					}
+					if ( !valid ) {
+						break;
+					}
+					assigned[s] = slot;
+				}
+				if ( valid ) {
+					for ( int s = 0; s < assignedSeats; ++s ) {
+						localSeatClients[s] = assigned[s];
+					}
+					numLocalSeats = assignedSeats;
+					common->Printf( "splitscreen remote connect accepted: %d seats\n", numLocalSeats );
+				}
+			}
+		}
+	}
+	if ( splitscreen != NULL ) {
+		if ( numLocalSeats > 1 ) {
+			splitscreen->BeginMatch( numLocalSeats );
+			for ( int s = 0; s < numLocalSeats; ++s ) {
+				splitscreen->SetSeatClientNum( s, localSeatClients[s] );
+			}
+		} else {
+			splitscreen->EndMatch();
+			splitscreen->SetSeatClientNum( 0, serverClientNum );
+		}
+	}
+
 	// Nothing from the last server shows: the card lists the players this
 	// server names, or none.
 	sessLocal.ClearRetainedLoadingRoster();
@@ -2312,6 +2586,7 @@ void idAsyncClient::ProcessConnectResponseMessage( const netadr_t from, const id
 
 	channel.Init( from, clientId, serverChallenge );
 	clientNum = serverClientNum;
+	ForgetJoinPassword();
 	clientState = CS_CONNECTED;
 	// openQ4: this is the server's answer, so the time-out counts from it. Left at
 	// -9999 until the first channel packet, CheckTimeout never ran for a server
@@ -2332,6 +2607,7 @@ void idAsyncClient::ProcessConnectResponseMessage( const netadr_t from, const id
 		// load map
 		session->SetGUI( NULL, NULL );
 		sessLocal.ExecuteMapChange();
+		ApplyLocalSeatsToGame();
 	}
 
 	const std::uint32_t connectElapsed = AsyncClient_Elapsed( clientTime, lastConnectTime );
@@ -2528,9 +2804,9 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 				guiNetMenu->SetStateString( "status",  common->GetLanguageDict()->GetString ( "#str_04322" ));
 			}
 			if ( retpass ) {
-				// #790
-				cvarSystem->SetCVarString( "password", "" );
-				cvarSystem->SetCVarString( "password", retpass );			
+				ForgetJoinPassword();
+				joinPasswordAddress = serverAddress;
+				idStr::Copynz( joinPassword, retpass, sizeof( joinPassword ) );
 			} else {
 				cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 			}
@@ -3096,14 +3372,48 @@ void idAsyncClient::SetupConnection( void ) {
 		msg.WriteShort( clientId );
 		msg.WriteLong( cvarSystem->GetCVarInteger( "net_clientMaxRate" ) );
 		msg.WriteString( cvarSystem->GetCVarString( "com_guid" ) );
-		msg.WriteString( cvarSystem->GetCVarString( "password" ), -1 );
+		// Consume an explicitly supplied password once. Prompt answers never
+		// enter a process-wide CVar, and even retries are endpoint-bound.
+		const char *provided = cvarSystem->GetCVarString( "password" );
+		if ( provided[0] ) {
+			ForgetJoinPassword();
+			joinPasswordAddress = serverAddress;
+			idStr::Copynz( joinPassword, provided, sizeof( joinPassword ) );
+			cvarSystem->SetCVarString( "password", "" );
+		}
+		if ( joinPassword[0] && !AsyncClient_SameEndpoint( serverAddress, joinPasswordAddress ) ) {
+			ForgetJoinPassword();
+		}
+		msg.WriteString( joinPassword, -1 );
 		// do not make the protocol depend on PB
 		msg.WriteShort( 0 );
 		// openQ4: what this client can take (OutOfBandReply.h); servers that do
 		// not know the tag stop reading before it.
 		msg.WriteLong( idOutOfBandReply::CAPABILITY_TAG );
 		msg.WriteLong( idOutOfBandReply::CAPABILITIES );
+		int requestedSeats = 1;
+		if ( splitscreen != NULL ) {
+			splitscreen->SyncFromCVars();
+			requestedSeats = splitscreen->DesiredSeatCount();
+			if ( requestedSeats > 1 ) {
+				idStr denyKey;
+				if ( !splitscreen->CanActivateSplitscreen( &denyKey ) ) {
+					common->Warning( "splitscreen connect refused locally (%s); requesting 1 seat", denyKey.c_str() );
+					requestedSeats = 1;
+				}
+			}
+		}
+		if ( requestedSeats > 1 ) {
+			msg.WriteByte( requestedSeats );
+			for ( int s = 1; s < requestedSeats; ++s ) {
+				idDict guestInfo;
+				splitscreen->BuildSeatUserInfo( s, guestInfo );
+				msg.WriteString( guestInfo.GetString( "ui_name", va( "Player %d", s + 1 ) ), MAX_NICKLEN );
+				msg.WriteString( guestInfo.GetString( "model", "" ), 64 );
+			}
+		}
 		clientPort.SendPacket( serverAddress, msg.GetData(), msg.GetSize() );
+		idCrypto::SecureZero( msgBuf, sizeof( msgBuf ) );
 		
 		if ( idAsyncNetwork::LANServer.GetBool() ) {
 			common->Printf( "net_LANServer is set, connecting in LAN mode\n" );
@@ -3143,6 +3453,29 @@ void idAsyncClient::SendReliableGameMessage( const idBitMsg &msg ) {
 		// it last accepted, so every later message - including the disconnect notice
 		// itself - would be silently discarded and the server would hold a ghost slot
 		// until the client timeout.  The queue dies with the channel a moment later.
+		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "disconnect\n" );
+	}
+}
+
+void idAsyncClient::SendReliableGameMessageForClient( int targetClientNum, const idBitMsg &msg ) {
+	if ( targetClientNum < 0 || targetClientNum == clientNum ) {
+		SendReliableGameMessage( msg );
+		return;
+	}
+	if ( idAsyncNetwork::multiViewDemo.IsPlaying() || clientState < CS_INGAME || msg.GetSize() < 0 || msg.GetSize() > MAX_MESSAGE_SIZE - 2 ) {
+		return;
+	}
+	if ( !IsLocalSeatClient( targetClientNum ) ) {
+		return;
+	}
+	idBitMsg outMsg;
+	byte msgBuf[MAX_MESSAGE_SIZE];
+	outMsg.Init( msgBuf, sizeof( msgBuf ) );
+	outMsg.WriteByte( CLIENT_RELIABLE_MESSAGE_SEAT_GAME );
+	outMsg.WriteByte( targetClientNum );
+	outMsg.WriteData( msg.GetData(), msg.GetSize() );
+	if ( !channel.SendReliableMessage( outMsg ) ) {
+		common->Warning( "client->server reliable message queue overflowed, disconnecting" );
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "disconnect\n" );
 	}
 }

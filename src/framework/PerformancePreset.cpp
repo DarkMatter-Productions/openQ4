@@ -32,17 +32,35 @@ static const std::array<ShadowQuality,ShadowQualityCount> ShadowLevels{{
 	{ "high",     1, 1, 1, 4096,  512, 13,  9, 2, 0,  8192, 1, 0 },
 	{ "ultra",    1, 1, 1, 4096, 1024, 13, 13, 2, 1, 16384, 1, 1 }
 }};
+// The volumetric lighting ladder (PerformancePreset.h). Columns:
+// r_rendererFroxelVolumetrics, r_volumetricResolution,
+// r_froxelVolumetricSlices, r_volumetricMaxLights, r_volumetricFogVolumes,
+// r_volumetricSubviews.
+//
+// Shadowed volumetric scattering samples shadow maps and skips stencil-shadowed
+// lights (r_volumetricStencilLights 0), so the tiers without shadow maps leave
+// it off. Enhanced through Ultra stay at half resolution (depth-aware
+// upsampled) and scale steps, light budget and subview scattering to match
+// each tier's shadow density and frame-rate target; Maximum runs at full
+// resolution with no light budget cap.
+static const std::array<VolumetricQuality,VolumetricQualityCount> VolumetricLevels{{
+	{ "off",    0, 2,  8,  8, 1, 0 },
+	{ "low",    1, 2,  8,  8, 1, 0 },
+	{ "medium", 1, 2, 12, 16, 1, 1 },
+	{ "high",   1, 2, 16, 32, 1, 1 },
+	{ "ultra",  1, 1, 16,  0, 1, 1 }
+}};
 // Columns: name, com_machineSpec, r_rendererBenchmarkPreset |
 // r_multiSamples, r_postAA, com_maxfps |
 // image_anisotropy, image_downSizeLimit, image_downSize, image_ignoreHighQuality,
 // image_usePrecompressedTextures, s_maxSoundsPerShader |
-// the shadow level, r_shadowMapMaxUpdatesPerView |
+// the shadow level, r_shadowMapMaxUpdatesPerView, the volumetric level |
 // r_bloom, r_ssao, r_hdrToneMap, r_motionBlur, r_crt, r_useLightGrid, r_depthOfField |
 // r_ssaoSamples, r_bloomMipCount, r_motionBlurSamples |
 // r_rendererUploadMegs, r_rendererUploadFrameBuffers |
 // s_numberOfSpeakers, s_useEAXReverb, s_maxEmitterChannels.
-// tools/ui/retained_system.py reads both tables from this file for the menu's
-// Custom state: keep one initializer per level and per preset.
+// tools/ui/retained_system.py reads the ladder and preset tables from this file
+// for the menu's Custom state: keep one initializer per level and per preset.
 static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	// The three bottom recipes are for hardware at and below the documented
 	// minimum (4 GiB RAM, a 1 GiB ARB2-class GPU). No preset lowers the render
@@ -57,7 +75,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "minimum", 0, "low",
 		0, 0, 30,
 		1, 512, 1, 1, 1, 1,
-		ShadowQualityOff, 1,
+		ShadowQualityOff, 1, VolumetricQualityOff,
 		0, 0, 0, 0, 0, 0, 0,
 		4, 1, 4,
 		8, 3,
@@ -67,7 +85,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "lowpower", 0, "low",
 		0, 0, 30,
 		1, 1024, 1, 1, 1, 1,
-		ShadowQualityOff, 1,
+		ShadowQualityOff, 1, VolumetricQualityOff,
 		0, 0, 0, 0, 0, 0, 0,
 		4, 1, 4,
 		8, 3,
@@ -81,7 +99,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "low", 0, "low",
 		0, 0, 60,
 		2, 1024, 1, 1, 1, 1,
-		ShadowQualityOff, 1,
+		ShadowQualityOff, 1, VolumetricQualityOff,
 		0, 0, 0, 0, 0, 0, 0,
 		4, 1, 4,
 		8, 3,
@@ -89,7 +107,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "performance", 1, "baseline",
 		0, 1, 60,
 		2, 0, 0, 0, 1, 0,
-		ShadowQualityOriginal, 2,
+		ShadowQualityOriginal, 2, VolumetricQualityOff,
 		0, 0, 0, 0, 0, 1, 0,
 		8, 3, 8,
 		16, 4,
@@ -97,7 +115,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "balanced", 2, "baseline",
 		2, 1, 120,
 		4, 0, 0, 0, 1, 0,
-		ShadowQualityOriginal, 0,
+		ShadowQualityOriginal, 0, VolumetricQualityOff,
 		0, 0, 0, 0, 0, 1, 0,
 		8, 3, 8,
 		16, 4,
@@ -108,21 +126,21 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	// Enhanced 144 Hz average / 90 Hz 1% low, Quality 100/60, Ultra 75/45.
 	//
 	// Enhanced spends its budget on the modern effects, with the low shadow
-	// level and SMAA high in place of MSAA.
+	// and volumetric levels and SMAA high in place of MSAA.
 	{ "enhanced", 2, "modern",
 		0, 2, 144,
 		16, 0, 0, 0, 1, 0,
-		ShadowQualityLow, 0,
+		ShadowQualityLow, 0, VolumetricQualityLow,
 		1, 1, 1, 0, 0, 1, 1,
 		12, 5, 8,
 		16, 4,
 		0, 1, 48 },
-	// Quality shadow-maps every light class (the medium level), with 2x MSAA
-	// under SMAA high.
+	// Quality shadow-maps every light class (the medium level) with medium
+	// volumetric lighting and 2x MSAA under SMAA high.
 	{ "quality", 3, "modern",
 		2, 2, 144,
 		16, 0, 0, 0, 1, 0,
-		ShadowQualityMedium, 0,
+		ShadowQualityMedium, 0, VolumetricQualityMedium,
 		1, 1, 1, 0, 0, 1, 1,
 		20, 5, 8,
 		32, 4,
@@ -134,12 +152,12 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	// highest preset should do.
 	//
 	// Ultra is the best image that still holds 75 Hz: 4x MSAA under SMAA ultra,
-	// the high shadow level and 32 SSAO samples. Spotlight cascades and motion
-	// blur are left to Maximum.
+	// the high shadow and volumetric levels and 32 SSAO samples. Full-resolution
+	// volumetrics, spotlight cascades and motion blur are left to Maximum.
 	{ "ultra", 3, "high-end",
 		4, 3, 240,
 		16, 0, 0, 0, 1, 0,
-		ShadowQualityHigh, 0,
+		ShadowQualityHigh, 0, VolumetricQualityHigh,
 		1, 1, 1, 0, 0, 1, 1,
 		32, 5, 8,
 		32, 4,
@@ -154,7 +172,7 @@ static const std::array<PerformancePreset,PerformancePresetCount> Presets{{
 	{ "maximum", 3, "high-end",
 		8, 3, 240,
 		16, 0, 0, 0, 1, 0,
-		ShadowQualityUltra, 0,
+		ShadowQualityUltra, 0, VolumetricQualityUltra,
 		1, 1, 1, 1, 0, 1, 1,
 		32, 5, 16,
 		32, 4,
@@ -199,7 +217,10 @@ static const std::array<const char*,PerformancePresetTargetCount> Targets{{
 	"r_skipBump", "r_skipSpecular", "r_skipSky", "image_picmip",
 	"r_shadowMapCSM", "r_shadowMapCascadeCount", "r_shadowMapProjectedCSM",
 	"r_shadowMapCascadeStabilize", "r_motionBlurObjectVectors",
-	"r_shadowMapHashedAlpha", "r_shadowMapTranslucentReceivers", "r_depthOfField"
+	"r_shadowMapHashedAlpha", "r_shadowMapTranslucentReceivers", "r_depthOfField",
+	"r_rendererFroxelVolumetrics", "r_volumetricResolution", "r_froxelVolumetricSlices",
+	"r_volumetricMaxLights", "r_volumetricFogVolumes", "r_volumetricSubviews",
+	"r_volumetricStencilLights"
 }};
 bool EqualAscii(std::string_view a,std::string_view b) noexcept {
  if(a.size()!=b.size())return false;
@@ -225,6 +246,17 @@ int ShadowQualityFor(const ShadowQuality& values) noexcept{
  }
  return -1;
 }
+const std::array<VolumetricQuality,VolumetricQualityCount>& VolumetricQualities() noexcept{return VolumetricLevels;}
+int VolumetricQualityFor(const VolumetricQuality& values) noexcept{
+ if(!values.enabled)return VolumetricQualityOff;
+ for(int level=VolumetricQualityLow;level<VolumetricQualityCount;++level){
+  const VolumetricQuality& known=VolumetricLevels[level];
+  if(values.resolution==known.resolution&&values.slices==known.slices&&
+     values.maxLights==known.maxLights&&values.fogVolumes==known.fogVolumes&&
+     values.subviews==known.subviews)return level;
+ }
+ return -1;
+}
 const std::array<PerformancePreset,PerformancePresetCount>& PerformancePresets() noexcept{return Presets;}
 const std::array<const char*,PerformancePresetTargetCount>& PerformancePresetTargets() noexcept{return Targets;}
 const PerformancePreset* FindPerformancePreset(std::string_view name) noexcept {
@@ -238,7 +270,9 @@ const PerformancePreset* PerformancePresetForMachineSpec(int machineSpec) noexce
 bool ExpandPerformancePreset(const PerformancePreset& preset,PerformancePresetAssignments& output,std::string& error){
  if(!BoundedName(preset.name)||!BoundedName(preset.rendererBenchmarkPreset)){error="Invalid performance profile name";return false;}
  if(preset.shadowQuality<0||preset.shadowQuality>=ShadowQualityCount){error="Invalid performance profile shadow level";return false;}
+ if(preset.volumetricQuality<0||preset.volumetricQuality>=VolumetricQualityCount){error="Invalid performance profile volumetric level";return false;}
  const ShadowQuality& shadow=ShadowLevels[preset.shadowQuality];
+ const VolumetricQuality& volumetric=VolumetricLevels[preset.volumetricQuality];
  try{
   PerformancePresetAssignments candidate{{
   {"com_machineSpec",preset.machineSpec},
@@ -295,6 +329,13 @@ bool ExpandPerformancePreset(const PerformancePreset& preset,PerformancePresetAs
   {"r_shadowMapHashedAlpha",1},
   {"r_shadowMapTranslucentReceivers",1},
   {"r_depthOfField",preset.depthOfField},
+  {"r_rendererFroxelVolumetrics",volumetric.enabled},
+  {"r_volumetricResolution",volumetric.resolution},
+  {"r_froxelVolumetricSlices",volumetric.slices},
+  {"r_volumetricMaxLights",volumetric.maxLights},
+  {"r_volumetricFogVolumes",volumetric.fogVolumes},
+  {"r_volumetricSubviews",volumetric.subviews},
+  {"r_volumetricStencilLights",0},
   {"com_performancePreset",std::string(preset.name)}
   }};
   static_assert(std::is_nothrow_move_assignable_v<PerformancePresetAssignments>);

@@ -81,6 +81,154 @@ static vkImageEntry_t vkImages[ VK_MAX_IMAGES ];
 static unsigned int vkImageGenerationCounter = 1;
 static bool vkImageTableWarned = false;
 
+// openQ4 (MP-25): 3P splitscreen (1+2) alternates _currentRender and _currentDepth
+// between two viewport sizes every frame. Parking one previous VkImage backing per
+// copy target avoids destroying and re-allocating multi-megabyte GPU images via VMA
+// twice per frame while keeping 1P/2P/4P completely untouched (zero parked slots).
+struct vkSplitResizeSlot_t {
+	const idImage *		owner;
+	unsigned int		texnum;
+	int					width;
+	int					height;
+	textureFormat_t		format;
+	int					numLevels;
+	int					numMSAASamples;
+};
+static const int VK_SPLIT_RESIZE_CACHE_MAX = 8;
+static vkSplitResizeSlot_t vkSplitResizeCache[ VK_SPLIT_RESIZE_CACHE_MAX ];
+static bool vkSplitResizeCacheInitialized = false;
+static bool vkSplitResizeParking = false;
+
+static const unsigned int VK_SPLIT_RESIZE_NONE = 0xFFFFFFFFu;
+
+static void VK_Image_InitSplitResizeCache( void ) {
+	if ( vkSplitResizeCacheInitialized ) {
+		return;
+	}
+	for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+		vkSplitResizeCache[ i ].owner = NULL;
+		vkSplitResizeCache[ i ].texnum = VK_SPLIT_RESIZE_NONE;
+		vkSplitResizeCache[ i ].width = 0;
+		vkSplitResizeCache[ i ].height = 0;
+		vkSplitResizeCache[ i ].format = FMT_NONE;
+		vkSplitResizeCache[ i ].numLevels = 0;
+		vkSplitResizeCache[ i ].numMSAASamples = 0;
+	}
+	vkSplitResizeCacheInitialized = true;
+}
+
+static void VK_Image_ReleaseCubeAttachmentViews( vkImageEntry_t &entry, bool defer );
+
+static void VK_Image_EvictSplitResizeSlot( int idx ) {
+	vkSplitResizeSlot_t &slot = vkSplitResizeCache[ idx ];
+	if ( slot.texnum != VK_SPLIT_RESIZE_NONE && slot.texnum < VK_MAX_IMAGES && vkImages[ slot.texnum ].inUse ) {
+		vkImageEntry_t &entry = vkImages[ slot.texnum ];
+		VK_Image_ReleaseCubeAttachmentViews( entry, true );
+		VK_Device_DeferDestroy( entry.image, entry.view, VK_NULL_HANDLE, entry.allocation,
+				entry.attachmentView != entry.view ? entry.attachmentView : VK_NULL_HANDLE );
+		memset( &entry, 0, sizeof( entry ) );
+	}
+	slot.owner = NULL;
+	slot.texnum = VK_SPLIT_RESIZE_NONE;
+	slot.width = 0;
+	slot.height = 0;
+	slot.format = FMT_NONE;
+	slot.numLevels = 0;
+	slot.numMSAASamples = 0;
+}
+
+static void VK_Image_EvictSplitResizeOwner( const idImage *owner ) {
+	if ( !vkSplitResizeCacheInitialized ) {
+		return;
+	}
+	for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+		if ( vkSplitResizeCache[ i ].owner == owner ) {
+			VK_Image_EvictSplitResizeSlot( i );
+		}
+	}
+}
+
+static bool VK_Image_TrySwapOrParkSplitResize( const idImage *owner, unsigned int &texnum,
+		idImageOpts &opts, uint64 &storageGen, int width, int height,
+		textureFormat_t format, int numLevels ) {
+	if ( backEnd.viewDef == NULL || !backEnd.viewDef->splitscreenActive
+			|| !vkCtx.initialized || opts.textureType != TT_2D || opts.numMSAASamples > 1 ) {
+		return false;
+	}
+	VK_Image_InitSplitResizeCache();
+
+	// Hit check: reuse an already-allocated backing of the requested size & format.
+	for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+		vkSplitResizeSlot_t &slot = vkSplitResizeCache[ i ];
+		if ( slot.owner == owner && slot.texnum != VK_SPLIT_RESIZE_NONE
+				&& slot.width == width && slot.height == height
+				&& slot.format == format && slot.numLevels == numLevels
+				&& slot.numMSAASamples == opts.numMSAASamples
+				&& VK_Image_GetEntry( slot.texnum ) != NULL ) {
+			const unsigned int oldTexnum = texnum;
+			const int oldW = opts.width;
+			const int oldH = opts.height;
+			const textureFormat_t oldFmt = opts.format;
+			const int oldLevels = opts.numLevels;
+			const int oldSamples = opts.numMSAASamples;
+
+			texnum = slot.texnum;
+			opts.width = width;
+			opts.height = height;
+			opts.format = format;
+			opts.numLevels = numLevels;
+			storageGen++;
+
+			if ( oldTexnum != VK_SPLIT_RESIZE_NONE && VK_Image_GetEntry( oldTexnum ) != NULL ) {
+				slot.texnum = oldTexnum;
+				slot.width = oldW;
+				slot.height = oldH;
+				slot.format = oldFmt;
+				slot.numLevels = oldLevels;
+				slot.numMSAASamples = oldSamples;
+			} else {
+				slot.owner = NULL;
+				slot.texnum = VK_SPLIT_RESIZE_NONE;
+			}
+			return true;
+		}
+	}
+
+	// Miss: park the live handle so the alternating tile size hits on the next seat.
+	if ( texnum != VK_SPLIT_RESIZE_NONE && VK_Image_GetEntry( texnum ) != NULL ) {
+		int dst = -1;
+		for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+			if ( vkSplitResizeCache[ i ].owner == owner ) {
+				VK_Image_EvictSplitResizeSlot( i );
+				dst = i;
+				break;
+			}
+		}
+		if ( dst < 0 ) {
+			for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+				if ( vkSplitResizeCache[ i ].owner == NULL ) {
+					dst = i;
+					break;
+				}
+			}
+		}
+		if ( dst < 0 ) {
+			dst = 0;
+			VK_Image_EvictSplitResizeSlot( dst );
+		}
+		vkSplitResizeSlot_t &slot = vkSplitResizeCache[ dst ];
+		slot.owner = owner;
+		slot.texnum = texnum;
+		slot.width = opts.width;
+		slot.height = opts.height;
+		slot.format = opts.format;
+		slot.numLevels = opts.numLevels;
+		slot.numMSAASamples = opts.numMSAASamples;
+		texnum = VK_SPLIT_RESIZE_NONE;
+	}
+	return false;
+}
+
 int VK_Image_GetResidentCount( void ) {
 	int count = 0;
 	for ( int i = 0; i < VK_MAX_IMAGES; ++i ) {
@@ -837,6 +985,12 @@ static vkTextureBudgetStats_t vkTextureBudgetStats;
 
 void VK_Image_ShutdownAll( void ) {
 	R_RenderThread_Sync( "image" );
+	// Clear parked resize-cache links before vkImages[] destroys every inUse slot.
+	vkSplitResizeCacheInitialized = false;
+	for ( int i = 0; i < VK_SPLIT_RESIZE_CACHE_MAX; ++i ) {
+		vkSplitResizeCache[ i ].owner = NULL;
+		vkSplitResizeCache[ i ].texnum = VK_SPLIT_RESIZE_NONE;
+	}
 	for ( int i = 0; i < VK_MAX_IMAGES; i++ ) {
 		if ( !vkImages[ i ].inUse ) {
 			continue;
@@ -872,6 +1026,9 @@ idImage::PurgeImage
 void idImage::PurgeImage( void ) {
 	if ( !R_ImagePolicyContentMutation() ) return;
 	R_RenderThread_Sync( "image" );
+	if ( !vkSplitResizeParking ) {
+		VK_Image_EvictSplitResizeOwner( this );
+	}
 	vkImageEntry_t *entry = VK_Image_GetEntry( texnum );
 	if ( entry != NULL ) {
 		// the image may still be referenced by an in-flight frame
@@ -2276,20 +2433,32 @@ void idImage::Resize( int width, int height ) {
 		return;
 	}
 	if ( !R_ImagePolicyContentMutation() ) return;
+	if ( VK_Image_TrySwapOrParkSplitResize( this, texnum, opts, storageGeneration,
+			width, height, opts.format, opts.numLevels ) ) {
+		return;
+	}
 	R_RenderThread_Sync( "image" );
 	opts.width = width;
 	opts.height = height;
+	vkSplitResizeParking = true;
 	AllocImage();
+	vkSplitResizeParking = false;
 }
 
 void idImage::RespecifyColorCopyTarget( int width, int height ) {
 	if ( width <= 0 || height <= 0 || !R_ImagePolicyContentMutation() ) return;
+	if ( VK_Image_TrySwapOrParkSplitResize( this, texnum, opts, storageGeneration,
+			width, height, FMT_RGBA8, 1 ) ) {
+		return;
+	}
 	R_RenderThread_Sync( "image" );
 	opts.format = FMT_RGBA8;
 	opts.numLevels = 1;
 	opts.width = width;
 	opts.height = height;
+	vkSplitResizeParking = true;
 	AllocImage();
+	vkSplitResizeParking = false;
 }
 
 #endif /* OPENQ4_RENDERER_VK_MODULE */

@@ -318,6 +318,17 @@ def check_pain_lord() -> None:
                           '"damage_scale %s"', "const jointHandle_t joint = jointList[ i ];",
                           "damageGroups[ joint ] = zone;", "damageScale[ joint ] = scale;"),
                   "riMonsterPainLord::RestoreShadowedDamageZones")
+    move = function_body(source, "bool riMonsterPainLord::MoveToEnemy(", "Monster_PainLord.cpp")
+    require_order(move, ("idAI::MoveToEnemy()", "FindClosestReachablePoint( targetPos, bestArea, bestPos )",
+                         "PathToGoal( path, myArea, myOrigin, bestArea, bestPos )",
+                         "StartMove( MOVE_TO_POSITION, bestPos, bestArea, NULL, NULL, 28.0f )"),
+                  "riMonsterPainLord::MoveToEnemy")
+    closest = function_body(source, "bool riMonsterPainLord::FindClosestReachablePoint(", "Monster_PainLord.cpp")
+    require_order(closest, ("aas->GetFile()", "AREA_REACHABLE_WALK", "aas->PushPointIntoAreaNum( areaNum, cand )"),
+                  "riMonsterPainLord::FindClosestReachablePoint")
+    think = function_body(source, "void riMonsterPainLord::Think(", "Monster_PainLord.cpp")
+    require(think, "combat.tacticalCurrent == AITACTICAL_TURRET", "riMonsterPainLord::Think")
+    require(think, "TurnToward( enemy.lastKnownPosition );", "riMonsterPainLord::Think")
 
 
 def check_retch() -> None:

@@ -213,11 +213,11 @@ def validate_changelog_input_and_markdown_safety() -> None:
         release_tag="v0.1.010",
         release_scale="patch",
         release_reason="safe | injected\nnext row",
-        repo_url="https://github.com/themuffinator/openQ4",
+        repo_url="https://github.com/openQ4/openQ4",
         head_sha="0123456789abcdef",
         generated_at="2026-06-23 00:00 UTC",
         run_id="run | id",
-        run_url="https://github.com/themuffinator/openQ4/actions/runs/1",
+        run_url="https://github.com/openQ4/openQ4/actions/runs/1",
         previous_tag="v0.1.009",
     )
     rendered = "\n".join(header)
@@ -695,7 +695,7 @@ def validate_release_docs_symlink_and_link_guards() -> None:
         "[Game sources](src/game/)", source_relative=Path('README.md'),
         rendered_sources={'readme.md','licensing.md'})
     assert '](LICENSING.html)' in prepared
-    assert 'https://github.com/themuffinator/openQ4/tree/main/src/game' in prepared
+    assert 'https://github.com/openQ4/openQ4/tree/main/src/game' in prepared
 
 
 def validate_docs_link_integrity_work_roots() -> None:
@@ -1033,6 +1033,12 @@ def validate_validation_wiring() -> None:
             raise AssertionError(f"release_tooling_safety.py is not wired into {context}")
         if "docs_link_integrity.py" not in text:
             raise AssertionError(f"docs_link_integrity.py is not wired into {context}")
+
+
+def validate_optional_performance_benchmarks() -> None:
+    workflow = (ROOT / ".github/workflows/manual-release.yml").read_text(encoding="utf-8")
+    for token in ("performance_gate_waiver", "performance_suite.py gate", ".performance.json"):
+        assert token not in workflow, f"Publishing must remain independent of local GPU benchmarks: {token}"
 
 
 def validate_manual_release_optimized_builds() -> None:
@@ -1433,7 +1439,7 @@ def validate_manual_release_companion_checkout() -> None:
     release_job_offset = workflow.index("  release:")
     release_steps_offset = workflow.index("    steps:", release_job_offset)
     release_header = workflow[release_job_offset:release_steps_offset]
-    for token in ('needs: [metadata, content_packs, builds, android]', "needs.android.result == 'success'",
+    for token in ('needs: [metadata, content_packs, builds, android, apple_mobile]', "needs.android.result == 'success'",
                   "needs.content_packs.result == 'success'"):
         if token not in release_header:
             raise AssertionError('Android APK and content pack validation must gate release publication: ' + token)
@@ -1930,6 +1936,7 @@ def main() -> None:
         validate_discord_release_download_suffixes()
         validate_draft_releases_never_announce()
         validate_validation_wiring()
+        validate_optional_performance_benchmarks()
         validate_manual_release_optimized_builds()
         validate_manual_release_linux_staged_gate()
         validate_manual_release_linux_post_mutation_gates()

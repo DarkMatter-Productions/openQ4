@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "NativeInputDispatch.h"
 #include "PresentationLook.h"
 #include "Session_local.h"
+#include "SplitscreenSystem.h"
 #include "VRSystemLocal.h"
 #include "../idlib/NumericString.h"
 #include "../ui/RetainedUI.h"
@@ -446,6 +447,14 @@ public:
 	void			SetTouchButtons( unsigned buttons );
 #endif
 	bool			GetPresentationViewAngles( float &yaw, float &pitch );
+	usercmd_t		GetDirectUsercmdForSeat( int seat );
+	void			InhibitUsercmdForSeat( int seat, inhibit_t subsystem, bool inhibit );
+	void			ClearForSeat( int seat );
+	void			ClearAnglesForSeat( int seat );
+	void			TriggerImpulseForSeat( int seat, int impulseNum );
+	bool			GetPresentationViewAnglesForSeat( int seat, float &yaw, float &pitch );
+	void			SetSeatAimAssist( int seat, float slow, float yawRate, float pitchRate );
+	void			SetSeatZoomed( int seat, bool zoomed );
 
 private:
 	void			MakeCurrent( void );
@@ -479,6 +488,7 @@ private:
 	int				MovementProbe( void );
 	bool			PresentationLookRate( float &yawRate, float &pitchRate );
 	bool			StickLookRate( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::TurnBoostState &boost, float &yawRate, float &pitchRate );
+	bool			StickFlickDelta( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::FlickStickState &flick, float seconds, float &yawDelta );
     void MouseEvent(int action,int value);
 	void			Keyboard( void );
 	void			Joystick( void );
@@ -538,11 +548,42 @@ private:
 	int				mouseFilterIndex;
 	float			mouseFilterBaseYaw;
 	float			mouseFilterBasePitch;
+	int				mouseSmoothHistory[8][2];
+	int				mouseSmoothCounter;
+
+	// openQ4 (MP-25): independent per-seat usercmd state for splitscreen seats 1..3
+	// (plus per-seat aim assist / zoom metadata for all seats 0..3).
+	struct splitSeatState_t {
+		idVec3					viewangles;
+		int						flags = 0;
+		int						impulse = 0;
+		buttonState_t			toggled_crouch;
+		buttonState_t			toggled_run;
+		buttonState_t			toggled_zoom;
+		int						buttonState[UB_MAX_BUTTONS] = {};
+		bool					keyState[K_LAST_KEY] = {};
+		int						keyAction[K_LAST_KEY] = {};
+		int						joystickAxis[MAX_JOYSTICK_AXIS] = {};
+		int						inhibitCommands = 0;
+		usercmd_t				cmd = {};
+		double					lastBuildMsec = -1.0;
+		openq4::TurnBoostState	turnBoost;
+		float					aimAssistSlow = 1.0f;
+		float					aimAssistYaw = 0.0f;
+		float					aimAssistPitch = 0.0f;
+		bool					isZoomed = false;
+	};
+	splitSeatState_t	splitSeats[openq4::MAX_SPLITSCREEN_SEATS];
+	void			SeatKey( int seat, int keyNum, bool down );
+	void			SeatSetButtonAction( int seat, int action, bool down );
+	bool			SeatStickLookRate( int seat, const int axes[MAX_JOYSTICK_AXIS], openq4::TurnBoostState &boost, float &yawRate, float &pitchRate );
+	void			ApplySeatProbe( int seat, usercmd_t &outCmd, idVec3 &angles, int &seatFlags, int &seatImpulse );
 
 	int				joystickAxis[MAX_JOYSTICK_AXIS];	// set by joystick events
 	int				scoreboardStickDirection;			// the right stick's scroll of the held scoreboard
 	int				scoreboardStickRepeat;				// when the held stick scrolls again
 	openq4::TurnBoostState	turnBoost;					// how long the look stick has been held hard over (PAD-02)
+	openq4::FlickStickState	flickStick;					// right-stick heading + rim rotation state (PAD-10)
 	std::atomic<std::thread::id> mainThreadId{ std::thread::id() };
 	friend bool		UsercmdGen_AdoptMainThread( void );
 	std::atomic<int>	pendingRadialStickActive{ -1 };
@@ -648,6 +689,13 @@ idUsercmdGenLocal::idUsercmdGenLocal( void ) {
 	mouseFilterIndex = 0;
 	mouseFilterBaseYaw = 0.0f;
 	mouseFilterBasePitch = 0.0f;
+	memset( mouseSmoothHistory, 0, sizeof( mouseSmoothHistory ) );
+	mouseSmoothCounter = 0;
+
+	for ( int s = 0; s < openq4::MAX_SPLITSCREEN_SEATS; ++s ) {
+		ClearAnglesForSeat( s );
+		ClearForSeat( s );
+	}
 
 	ClearAngles();
 	Clear();
@@ -1087,15 +1135,13 @@ idUsercmdGenLocal::MouseMove
 */
 void idUsercmdGenLocal::MouseMove( void ) {
 	float		mx, my, strafeMx, strafeMy;
-	static int	history[8][2];
-	static int	historyCounter;
 	int			i;
 	float		accelRate, accelPower;
 
 	UpdateMouseAccelDebugLog();
 
-	history[historyCounter&7][0] = mouseDx;
-	history[historyCounter&7][1] = mouseDy;
+	mouseSmoothHistory[mouseSmoothCounter&7][0] = mouseDx;
+	mouseSmoothHistory[mouseSmoothCounter&7][1] = mouseDy;
 	
 	// allow mouse movement to be smoothed together
 	int smooth = m_smooth.GetInteger();
@@ -1108,8 +1154,8 @@ void idUsercmdGenLocal::MouseMove( void ) {
 	mx = 0;
 	my = 0;
 	for ( i = 0 ; i < smooth ; i++ ) {
-		mx += history[ ( historyCounter - i + 8 ) & 7 ][0];
-		my += history[ ( historyCounter - i + 8 ) & 7 ][1];
+		mx += mouseSmoothHistory[ ( mouseSmoothCounter - i + 8 ) & 7 ][0];
+		my += mouseSmoothHistory[ ( mouseSmoothCounter - i + 8 ) & 7 ][1];
 	}
 	mx /= smooth;
 	my /= smooth;
@@ -1125,13 +1171,13 @@ void idUsercmdGenLocal::MouseMove( void ) {
 	strafeMx = 0;
 	strafeMy = 0;
 	for ( i = 0 ; i < smooth ; i++ ) {
-		strafeMx += history[ ( historyCounter - i + 8 ) & 7 ][0];
-		strafeMy += history[ ( historyCounter - i + 8 ) & 7 ][1];
+		strafeMx += mouseSmoothHistory[ ( mouseSmoothCounter - i + 8 ) & 7 ][0];
+		strafeMy += mouseSmoothHistory[ ( mouseSmoothCounter - i + 8 ) & 7 ][1];
 	}
 	strafeMx /= smooth;
 	strafeMy /= smooth;
 
-	historyCounter++;
+	mouseSmoothCounter++;
 
 	const bool hasHighDelta = idMath::Fabs( mx ) > 1000.0f || idMath::Fabs( my ) > 1000.0f;
 	if ( hasHighDelta ) {
@@ -1329,6 +1375,45 @@ bool idUsercmdGenLocal::StickLookRate( const int axes[MAX_JOYSTICK_AXIS], bool r
 
 /*
 =================
+idUsercmdGenLocal::StickFlickDelta
+
+openQ4 (PAD-10): flick stick look transform. When in_joystickResponse is 4
+(Flick Stick) and a dedicated look stick is present outside radial wheels, the
+right stick points the view's horizontal heading and rotates 1:1 with rim sweep
+while leaving pitch to gyro (PAD-04). Returns true when Flick Stick owns look
+input for this tick so StickLookRate stays inactive.
+=================
+*/
+bool idUsercmdGenLocal::StickFlickDelta( const int axes[MAX_JOYSTICK_AXIS], bool radial, openq4::FlickStickState &flick, float seconds, float &yawDelta ) {
+	static idCVar *responseCVar = NULL, *thresholdCVar = NULL, *timeCVar = NULL, *smoothCVar = NULL, *fwdDeadCVar = NULL;
+	yawDelta = 0.0f;
+
+	const int response = static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) );
+	const bool hasDedicatedLookAxis = axes[AXIS_ROLL] != 0;
+	if ( response != openq4::STICK_RESPONSE_FLICK || !hasDedicatedLookAxis ) {
+		flick = openq4::FlickStickState();
+		return false;
+	}
+	if ( radial ) {
+		// radial wheel owns the stick as a cursor; cancel any pending flick
+		flick = openq4::FlickStickState();
+		return false;
+	}
+
+	openq4::FlickStickSettings settings;
+	settings.threshold = Usercmd_ControllerSetting( thresholdCVar, "in_joystickFlickThreshold", settings.threshold );
+	settings.flickSeconds = Usercmd_ControllerSetting( timeCVar, "in_joystickFlickTime", settings.flickSeconds );
+	settings.smoothSeconds = Usercmd_ControllerSetting( smoothCVar, "in_joystickFlickSmooth", settings.smoothSeconds );
+	settings.forwardDeadZone = Usercmd_ControllerSetting( fwdDeadCVar, "in_joystickFlickForwardDeadZone", settings.forwardDeadZone );
+
+	const float lookAxisX = axes[AXIS_SIDE] * JOYSTICK_AXIS_LOOK_SCALE;
+	const float lookAxisY = axes[AXIS_FORWARD] * JOYSTICK_AXIS_LOOK_SCALE;
+	yawDelta = openq4::AdvanceFlickStick( flick, lookAxisX, lookAxisY, seconds, !ScoreboardScrolls(), settings );
+	return true;
+}
+
+/*
+=================
 idUsercmdGenLocal::JoystickMove
 =================
 */
@@ -1351,10 +1436,13 @@ void idUsercmdGenLocal::JoystickMove( void ) {
 	// inversion, and leaves the view's pitch alone (StickLookRate).
 	if ( hasDedicatedLookAxis && ScoreboardScrolls() ) {
 		// the platform layer already applied the inversion to a dedicated look axis
+		// except in Flick Stick mode, where lookY is always physical up/down
+		static idCVar *responseCVar = NULL;
+		const bool flickMode = static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) ) == openq4::STICK_RESPONSE_FLICK;
 		const float lookAxisY = joystickAxis[AXIS_FORWARD] * JOYSTICK_AXIS_LOOK_SCALE;
-		const bool invertLook = IsMainThread()
+		const bool invertLook = flickMode ? false : ( IsMainThread()
 			? cvarSystem->GetCVarBool( "in_joystickInvertLook" )
-			: cachedJoystickInvertLook.load( std::memory_order_relaxed );
+			: cachedJoystickInvertLook.load( std::memory_order_relaxed ) );
 		const float stickY = invertLook ? -lookAxisY : lookAxisY;
 		const int direction = stickY > 0.5f ? 1 : ( stickY < -0.5f ? -1 : 0 );
 		const int now = Sys_Milliseconds();
@@ -1372,10 +1460,18 @@ void idUsercmdGenLocal::JoystickMove( void ) {
 	// positive axis values mean stick right/down; turning right decreases yaw and
 	// looking down increases pitch, matching the mouse and keyboard handling above
 	const bool radial = ( cmd.buttons & ( BUTTON_WEAPONWHEEL | BUTTON_QUICKCHAT ) ) != 0;
-	float yawRate = 0.0f;
-	float pitchRate = 0.0f;
-	if ( StickLookRate( joystickAxis, radial, turnBoost, yawRate, pitchRate ) ) {
-		AddControllerLook( yawRate * usercmdSeconds, pitchRate * usercmdSeconds );
+	float flickYaw = 0.0f;
+	if ( StickFlickDelta( joystickAxis, radial, flickStick, usercmdSeconds, flickYaw ) ) {
+		turnBoost = openq4::TurnBoostState();
+		if ( flickYaw != 0.0f ) {
+			AddControllerLook( flickYaw, 0.0f );
+		}
+	} else {
+		float yawRate = 0.0f;
+		float pitchRate = 0.0f;
+		if ( StickLookRate( joystickAxis, radial, turnBoost, yawRate, pitchRate ) ) {
+			AddControllerLook( yawRate * usercmdSeconds, pitchRate * usercmdSeconds );
+		}
 	}
 
 	if ( hasDedicatedLookAxis ) {
@@ -1551,6 +1647,7 @@ void idUsercmdGenLocal::MakeCurrent( void ) {
 		float droppedYaw = 0.0f;
 		float droppedPitch = 0.0f;
 		(void)Sys_GetGyroLook( droppedYaw, droppedPitch, true );
+		flickStick = openq4::FlickStickState();
 	}
 	if ( !Inhibited() ) {
 #ifdef OPENQ4_HAS_TOUCH_MOTION
@@ -1762,6 +1859,7 @@ void idUsercmdGenLocal::Clear( void ) {
 	scoreboardStickDirection = 0;
 	scoreboardStickRepeat = 0;
 	turnBoost = openq4::TurnBoostState();
+	flickStick = openq4::FlickStickState();
 }
 
 /*
@@ -2365,6 +2463,25 @@ bool idUsercmdGenLocal::GetPresentationViewAngles( float &yaw, float &pitch ) {
 	const bool strafe = ButtonState( UB_STRAFE ) != 0;
 	const bool mouseLook = ( ButtonState( UB_MLOOK ) ^ in_freeLook.GetInteger() ) != 0;
 	const bool haveRate = !radial && PresentationLookRate( yawRate, pitchRate );
+	// Flick stick motion not yet in a usercmd: previewed from a copy through
+	// the same AdvanceFlickStick transform (PAD-10, rule 3: one look path).
+	float flickYaw = 0.0f;
+	if ( !radial && builtMsec >= 0.0 ) {
+		int axes[MAX_JOYSTICK_AXIS];
+		for ( int axis = 0; axis < MAX_JOYSTICK_AXIS; ++axis ) {
+			int value = 0;
+			if ( !Sys_GetJoystickAxisState( axis, value ) || ( axis != AXIS_ROLL && retainedAxisBlocked[axis] ) ) {
+				value = 0;
+			}
+			axes[axis] = idMath::ClampChar( value );
+		}
+		const double nowMsec = Sys_GetClockTicks() * 1000.0 / Sys_ClockTicksPerSecond();
+		const double tickSeconds = common->GetUserCmdSec();
+		const double elapsedSeconds = idMath::ClampFloat( 0.0f, static_cast<float>( tickSeconds ),
+			static_cast<float>( ( nowMsec - builtMsec ) * 0.001 ) );
+		openq4::FlickStickState flickPreview = flickStick;
+		(void)StickFlickDelta( axes, false, flickPreview, static_cast<float>( elapsedSeconds ), flickYaw );
+	}
 	// gyro motion the next usercmd will take: looked at, never taken
 	float gyroYaw = 0.0f;
 	float gyroPitch = 0.0f;
@@ -2406,6 +2523,9 @@ bool idUsercmdGenLocal::GetPresentationViewAngles( float &yaw, float &pitch ) {
 		yaw += gyroYaw * gyroScale;
 		pitch += gyroPitch * gyroScale;
 	}
+
+	// Flick stick motion not yet in a usercmd (PAD-10).
+	yaw += flickYaw;
 
 	// Look keys and stick deflection are rates the next usercmd integrates over
 	// a whole tick; show the share of that tick that has already elapsed.
@@ -2456,13 +2576,19 @@ bool idUsercmdGenLocal::PresentationLookRate( float &yawRate, float &pitchRate )
 		axes[axis] = idMath::ClampChar( value );
 	}
 	// The stick, through the transform the next usercmd applies; the boost is
-	// read from a copy, so this path advances nothing.
-	openq4::TurnBoostState boostPreview = turnBoost;
-	float stickYawRate = 0.0f;
-	float stickPitchRate = 0.0f;
-	if ( StickLookRate( axes, false, boostPreview, stickYawRate, stickPitchRate ) ) {
-		yawRate += stickYawRate;
-		pitchRate += stickPitchRate;
+	// read from a copy, so this path advances nothing. In Flick Stick mode,
+	// GetPresentationViewAngles previews the direct flick delta instead.
+	static idCVar *responseCVar = NULL;
+	const bool flickMode = axes[AXIS_ROLL] != 0 &&
+		static_cast<int>( Usercmd_ControllerSetting( responseCVar, "in_joystickResponse", 1.0f ) ) == openq4::STICK_RESPONSE_FLICK;
+	if ( !flickMode ) {
+		openq4::TurnBoostState boostPreview = turnBoost;
+		float stickYawRate = 0.0f;
+		float stickPitchRate = 0.0f;
+		if ( StickLookRate( axes, false, boostPreview, stickYawRate, stickPitchRate ) ) {
+			yawRate += stickYawRate;
+			pitchRate += stickPitchRate;
+		}
 	}
 	return yawRate != 0.0f || pitchRate != 0.0f;
 }
@@ -2539,6 +2665,385 @@ void idUsercmdGenLocal::TriggerImpulse( int impulseNum ) {
 	flags ^= UCF_IMPULSE_SEQUENCE;
 	cmd.impulse = impulse;
 	cmd.flags = flags;
+}
+
+/*
+================
+MP-25 Per-Seat Usercmd Generation (Seats 0..3)
+================
+*/
+void idUsercmdGenLocal::InhibitUsercmdForSeat( int seat, inhibit_t subsystem, bool inhibit ) {
+	if ( seat <= 0 ) {
+		InhibitUsercmd( subsystem, inhibit );
+		return;
+	}
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	if ( inhibit ) {
+		splitSeats[seat].inhibitCommands |= ( 1 << subsystem );
+	} else {
+		splitSeats[seat].inhibitCommands &= ~( 1 << subsystem );
+	}
+}
+
+void idUsercmdGenLocal::ClearForSeat( int seat ) {
+	if ( seat <= 0 ) {
+		Clear();
+		return;
+	}
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	splitSeatState_t &s = splitSeats[seat];
+	memset( s.buttonState, 0, sizeof( s.buttonState ) );
+	memset( s.keyState, 0, sizeof( s.keyState ) );
+	memset( s.keyAction, 0, sizeof( s.keyAction ) );
+	memset( s.joystickAxis, 0, sizeof( s.joystickAxis ) );
+	s.toggled_crouch.Clear();
+	s.toggled_run.Clear();
+	s.toggled_zoom.Clear();
+	s.toggled_run.on = in_alwaysRun.GetBool();
+	s.turnBoost = openq4::TurnBoostState();
+	s.inhibitCommands = 0;
+}
+
+void idUsercmdGenLocal::ClearAnglesForSeat( int seat ) {
+	if ( seat <= 0 ) {
+		ClearAngles();
+		return;
+	}
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	splitSeats[seat].viewangles.Zero();
+}
+
+void idUsercmdGenLocal::TriggerImpulseForSeat( int seat, int impulseNum ) {
+	if ( seat <= 0 ) {
+		TriggerImpulse( impulseNum );
+		return;
+	}
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS || impulseNum < IMPULSE_0 || impulseNum > IMPULSE_127 ) {
+		return;
+	}
+	splitSeatState_t &s = splitSeats[seat];
+	s.impulse = impulseNum;
+	s.flags ^= UCF_IMPULSE_SEQUENCE;
+	s.cmd.impulse = s.impulse;
+	s.cmd.flags = s.flags;
+}
+
+void idUsercmdGenLocal::SetSeatAimAssist( int seat, float slow, float yawRate, float pitchRate ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	splitSeats[seat].aimAssistSlow = idMath::ClampFloat( 0.1f, 1.0f, slow );
+	splitSeats[seat].aimAssistYaw = idMath::ClampFloat( -60.0f, 60.0f, yawRate );
+	splitSeats[seat].aimAssistPitch = idMath::ClampFloat( -60.0f, 60.0f, pitchRate );
+	if ( seat == 0 ) {
+		in_aimAssistSlow.SetFloat( splitSeats[0].aimAssistSlow );
+		in_aimAssistYaw.SetFloat( splitSeats[0].aimAssistYaw );
+		in_aimAssistPitch.SetFloat( splitSeats[0].aimAssistPitch );
+	}
+}
+
+void idUsercmdGenLocal::SetSeatZoomed( int seat, bool zoomed ) {
+	if ( seat < 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return;
+	}
+	splitSeats[seat].isZoomed = zoomed;
+}
+
+void idUsercmdGenLocal::SeatSetButtonAction( int seat, int action, bool down ) {
+	if ( seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || action <= 0 ) {
+		return;
+	}
+	splitSeatState_t &s = splitSeats[seat];
+	if ( action >= UB_IMPULSE0 && action <= UB_IMPULSE127 ) {
+		if ( down ) {
+			s.impulse = action - UB_IMPULSE0;
+			s.flags ^= UCF_IMPULSE_SEQUENCE;
+		}
+		return;
+	}
+	if ( action < UB_MAX_BUTTONS ) {
+		if ( down ) {
+			s.buttonState[action]++;
+		} else {
+			s.buttonState[action]--;
+			if ( s.buttonState[action] < 0 ) {
+				s.buttonState[action] = 0;
+			}
+		}
+	}
+}
+
+void idUsercmdGenLocal::SeatKey( int seat, int keyNum, bool down ) {
+	if ( seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS || keyNum <= 0 || keyNum >= K_LAST_KEY ) {
+		return;
+	}
+	splitSeatState_t &s = splitSeats[seat];
+	if ( s.keyState[keyNum] == down ) {
+		return;
+	}
+	s.keyState[keyNum] = down;
+	int action = 0;
+	if ( down ) {
+		action = idKeyInput::GetUsercmdActionForSeat( seat, keyNum );
+		s.keyAction[keyNum] = action;
+	} else {
+		action = s.keyAction[keyNum];
+		s.keyAction[keyNum] = 0;
+	}
+	if ( action != 0 ) {
+		SeatSetButtonAction( seat, action, down );
+	}
+}
+
+bool idUsercmdGenLocal::SeatStickLookRate( int seat, const int axes[MAX_JOYSTICK_AXIS], openq4::TurnBoostState &boost, float &yawRate, float &pitchRate ) {
+	yawRate = 0.0f;
+	pitchRate = 0.0f;
+	if ( seat <= 0 || seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		return false;
+	}
+	const bool hasDedicatedLookAxis = axes[AXIS_ROLL] != 0;
+	const float lookAxisX = ( hasDedicatedLookAxis ? axes[AXIS_SIDE] : axes[AXIS_YAW] ) * JOYSTICK_AXIS_LOOK_SCALE;
+	float lookAxisY = ( hasDedicatedLookAxis ? axes[AXIS_FORWARD] : -axes[AXIS_PITCH] ) * JOYSTICK_AXIS_LOOK_SCALE;
+
+	const openq4::SplitscreenProfileValues prof = splitscreen != NULL
+		? splitscreen->GetResolvedProfile( seat )
+		: openq4::SplitscreenProfileValues();
+	if ( !hasDedicatedLookAxis && prof.invertLook ) {
+		lookAxisY = -lookAxisY;
+	}
+
+	const splitSeatState_t &s = splitSeats[seat];
+	openq4::StickLookSettings settings;
+	openq4::TurnBoostSettings boostSettings;
+	settings.yawSpeed = prof.yawSpeed;
+	settings.pitchSpeed = prof.pitchSpeed;
+	const float zoomScale = s.isZoomed ? idMath::ClampFloat( 0.05f, 1.0f, cvarSystem->GetCVarFloat( "m_zoomSensitivityScale" ) ) : 1.0f;
+	settings.scale = zoomScale * idMath::ClampFloat( 0.1f, 1.0f, s.aimAssistSlow );
+	settings.boostSpeed = cvarSystem->GetCVarFloat( "in_joystickTurnBoost" );
+	boostSettings.ramp = cvarSystem->GetCVarFloat( "in_joystickTurnBoostRamp" );
+	const bool boostAllowed = settings.boostSpeed > 0.0f && zoomScale >= 1.0f;
+
+	const float share = openq4::AdvanceTurnBoost( boost, lookAxisX, common->GetUserCmdSec(), boostAllowed, boostSettings );
+	const openq4::StickLookRate rate = openq4::ComputeStickLookRate( lookAxisX, lookAxisY, settings, share );
+	yawRate = rate.yaw;
+	pitchRate = rate.pitch;
+
+	const float moveAxisX = hasDedicatedLookAxis ? axes[AXIS_YAW] * JOYSTICK_AXIS_LOOK_SCALE : 0.0f;
+	const float moveAxisY = hasDedicatedLookAxis ? axes[AXIS_PITCH] * JOYSTICK_AXIS_LOOK_SCALE : 0.0f;
+	if ( openq4::AimAssistStickMoving( lookAxisX, lookAxisY, moveAxisX, moveAxisY ) ) {
+		yawRate += s.aimAssistYaw;
+		pitchRate += s.aimAssistPitch;
+	}
+	return yawRate != 0.0f || pitchRate != 0.0f;
+}
+
+void idUsercmdGenLocal::ApplySeatProbe( int seat, usercmd_t &outCmd, idVec3 &angles, int &seatFlags, int &seatImpulse ) {
+	if ( splitscreen == NULL ) {
+		return;
+	}
+	openq4::SplitscreenProbeState probe;
+	if ( !splitscreen->SampleSeatProbe( seat, Sys_Milliseconds(), probe ) ) {
+		return;
+	}
+	const float dt = common->GetUserCmdSec();
+	angles[YAW] += probe.yawRateDegPerSec * dt;
+	angles[PITCH] += probe.pitchRateDegPerSec * dt;
+	outCmd.angles[0] = ANGLE2SHORT( angles[0] );
+	outCmd.angles[1] = ANGLE2SHORT( angles[1] );
+	outCmd.angles[2] = ANGLE2SHORT( angles[2] );
+	outCmd.forwardmove = probe.forwardMove;
+	outCmd.rightmove = probe.rightMove;
+	outCmd.upmove = probe.upMove;
+	outCmd.buttons |= probe.buttons;
+	if ( probe.impulse > 0 ) {
+		seatImpulse = probe.impulse;
+		seatFlags ^= UCF_IMPULSE_SEQUENCE;
+		outCmd.impulse = static_cast<signed char>( seatImpulse );
+		outCmd.flags = static_cast<byte>( seatFlags );
+	}
+}
+
+usercmd_t idUsercmdGenLocal::GetDirectUsercmdForSeat( int seat ) {
+	if ( seat <= 0 ) {
+		usercmd_t c = GetDirectUsercmd();
+		if ( !Inhibited() ) {
+			ApplySeatProbe( 0, c, viewangles, flags, impulse );
+			cmd = c;
+		}
+		return c;
+	}
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS ) {
+		usercmd_t empty;
+		memset( &empty, 0, sizeof( empty ) );
+		return empty;
+	}
+
+	splitSeatState_t &s = splitSeats[seat];
+	memset( &s.cmd, 0, sizeof( s.cmd ) );
+	s.cmd.impulse = static_cast<signed char>( s.impulse );
+	s.cmd.flags = static_cast<byte>( s.flags );
+
+	// Poll seat-scoped controller buttons.
+	const int numKeyEvents = Sys_PollSeatKeyboardInputEvents( seat );
+	for ( int i = 0; i < numKeyEvents; ++i ) {
+		int ch = 0;
+		bool down = false;
+		if ( Sys_ReturnSeatKeyboardInputEvent( seat, i, ch, down ) ) {
+			SeatKey( seat, ch, down );
+		}
+	}
+	Sys_EndSeatKeyboardInputEvents( seat );
+
+	// Poll seat-scoped controller axes.
+	const int numJoyEvents = Sys_PollSeatJoystickInputEvents( seat );
+	for ( int i = 0; i < numJoyEvents; ++i ) {
+		int axis = 0;
+		int val = 0;
+		if ( Sys_ReturnSeatJoystickInputEvent( seat, i, axis, val ) && axis >= 0 && axis < MAX_JOYSTICK_AXIS ) {
+			s.joystickAxis[axis] = idMath::ClampChar( val );
+		}
+	}
+	Sys_EndSeatJoystickInputEvents( seat );
+
+	const bool inhibited = ( s.inhibitCommands != 0 ) || console->Active();
+	if ( !inhibited ) {
+		const float dt = common->GetUserCmdSec();
+
+		// Toggles
+		s.toggled_crouch.SetKeyState( s.buttonState[UB_DOWN] > 0, in_toggleCrouch.GetBool() );
+		s.toggled_run.SetKeyState( s.buttonState[UB_SPEED] > 0, in_toggleRun.GetBool() );
+		s.toggled_zoom.SetKeyState( s.buttonState[UB_ZOOM] > 0, in_toggleZoom.GetBool() );
+
+		// Buttons
+		for ( int bi = 0; bi <= 7; ++bi ) {
+			if ( s.buttonState[UB_BUTTON0 + bi] > 0 ) {
+				s.cmd.buttons |= ( 1 << bi );
+			}
+		}
+		if ( s.buttonState[UB_ATTACK] > 0 ) s.cmd.buttons |= BUTTON_ATTACK;
+		if ( ( s.toggled_run.on != 0 ) ^ in_alwaysRun.GetBool() ) s.cmd.buttons |= BUTTON_RUN;
+		if ( s.toggled_zoom.on ) s.cmd.buttons |= BUTTON_ZOOM;
+		if ( s.buttonState[UB_SHOWSCORES] > 0 || s.buttonState[UB_IMPULSE19] > 0 ) s.cmd.buttons |= BUTTON_SCORES;
+		if ( s.buttonState[UB_MLOOK] > 0 ) s.cmd.buttons |= BUTTON_MLOOK;
+		if ( s.buttonState[UB_STRAFE] > 0 ) s.cmd.buttons |= BUTTON_STRAFE;
+		if ( s.buttonState[UB_WEAPONWHEEL] > 0 ) s.cmd.buttons |= BUTTON_WEAPONWHEEL;
+		if ( s.buttonState[UB_QUICKCHAT] > 0 ) s.cmd.buttons |= BUTTON_QUICKCHAT;
+		if ( s.buttonState[UB_HOOK] > 0 ) s.cmd.buttons |= BUTTON_HOOK;
+
+		// Digital movement
+		int forward = 0, right = 0, up = 0;
+		if ( s.buttonState[UB_FORWARD] > 0 ) forward += 127;
+		if ( s.buttonState[UB_BACK] > 0 ) forward -= 127;
+		if ( s.buttonState[UB_MOVERIGHT] > 0 ) right += 127;
+		if ( s.buttonState[UB_MOVELEFT] > 0 ) right -= 127;
+		if ( s.buttonState[UB_UP] > 0 ) up += 127;
+		if ( s.toggled_crouch.on ) up -= 127;
+
+		// Analog movement stick
+		const bool hasDedicatedLookAxis = s.joystickAxis[AXIS_ROLL] != 0;
+		if ( hasDedicatedLookAxis ) {
+			right += s.joystickAxis[AXIS_YAW];
+			forward += s.joystickAxis[AXIS_PITCH];
+		} else {
+			forward += s.joystickAxis[AXIS_PITCH];
+			if ( s.buttonState[UB_STRAFE] > 0 ) {
+				right += s.joystickAxis[AXIS_YAW];
+			}
+		}
+		s.cmd.forwardmove = idMath::ClampChar( forward );
+		s.cmd.rightmove = idMath::ClampChar( right );
+		s.cmd.upmove = idMath::ClampChar( up );
+
+		// Analog look stick + turn boost + aim assist
+		float yawRate = 0.0f, pitchRate = 0.0f;
+		if ( SeatStickLookRate( seat, s.joystickAxis, s.turnBoost, yawRate, pitchRate ) ) {
+			s.viewangles[YAW] += yawRate * dt;
+			s.viewangles[PITCH] += pitchRate * dt;
+		}
+
+		// Per-seat gyro look
+		float gyroYaw = 0.0f, gyroPitch = 0.0f;
+		if ( Sys_GetSeatGyroLook( seat, gyroYaw, gyroPitch, true ) ) {
+			const float zoomScale = s.isZoomed ? idMath::ClampFloat( 0.05f, 1.0f, cvarSystem->GetCVarFloat( "m_zoomSensitivityScale" ) ) : 1.0f;
+			s.viewangles[YAW] += gyroYaw * zoomScale;
+			s.viewangles[PITCH] += gyroPitch * zoomScale;
+		}
+
+		for ( int i = 0; i < 3; ++i ) {
+			s.cmd.angles[i] = ANGLE2SHORT( s.viewangles[i] );
+		}
+
+		ApplySeatProbe( seat, s.cmd, s.viewangles, s.flags, s.impulse );
+	} else {
+		float dropYaw = 0.0f, dropPitch = 0.0f;
+		Sys_GetSeatGyroLook( seat, dropYaw, dropPitch, true );
+		for ( int i = 0; i < 3; ++i ) {
+			s.cmd.angles[i] = ANGLE2SHORT( s.viewangles[i] );
+		}
+	}
+
+	s.lastBuildMsec = Sys_GetClockTicks() * 1000.0 / Sys_ClockTicksPerSecond();
+	s.cmd.duplicateCount = 0;
+	return s.cmd;
+}
+
+bool idUsercmdGenLocal::GetPresentationViewAnglesForSeat( int seat, float &yaw, float &pitch ) {
+	if ( splitscreen != NULL && splitscreen->IsActive() && !splitscreen->LateLookEnabled() ) {
+		yaw = 0.0f;
+		pitch = 0.0f;
+		return false;
+	}
+	if ( seat <= 0 ) {
+		return GetPresentationViewAngles( yaw, pitch );
+	}
+	yaw = 0.0f;
+	pitch = 0.0f;
+	if ( seat >= openq4::MAX_SPLITSCREEN_SEATS || !in_presentationView.GetBool() || !initialized ) {
+		return false;
+	}
+	const splitSeatState_t &s = splitSeats[seat];
+	if ( s.inhibitCommands != 0 || console->Active() || s.lastBuildMsec < 0.0 ) {
+		return false;
+	}
+	if ( ( s.cmd.buttons & ( BUTTON_WEAPONWHEEL | BUTTON_QUICKCHAT ) ) != 0 ) {
+		return false;
+	}
+
+	int axes[MAX_JOYSTICK_AXIS];
+	for ( int axis = 0; axis < MAX_JOYSTICK_AXIS; ++axis ) {
+		int value = 0;
+		if ( !Sys_GetSeatJoystickAxisState( seat, axis, value ) ) {
+			value = 0;
+		}
+		axes[axis] = idMath::ClampChar( value );
+	}
+	openq4::TurnBoostState boostPreview = s.turnBoost;
+	float yawRate = 0.0f, pitchRate = 0.0f;
+	const bool haveRate = SeatStickLookRate( seat, axes, boostPreview, yawRate, pitchRate );
+	float gyroYaw = 0.0f, gyroPitch = 0.0f;
+	const bool haveGyro = Sys_GetSeatGyroLook( seat, gyroYaw, gyroPitch, false );
+
+	yaw = s.viewangles[YAW];
+	pitch = s.viewangles[PITCH];
+	if ( haveGyro ) {
+		const float zoomScale = s.isZoomed ? idMath::ClampFloat( 0.05f, 1.0f, cvarSystem->GetCVarFloat( "m_zoomSensitivityScale" ) ) : 1.0f;
+		yaw += gyroYaw * zoomScale;
+		pitch += gyroPitch * zoomScale;
+	}
+	if ( haveRate ) {
+		const double nowMsec = Sys_GetClockTicks() * 1000.0 / Sys_ClockTicksPerSecond();
+		const double elapsedSeconds = ( nowMsec - s.lastBuildMsec ) * 0.001;
+		const double tickSeconds = common->GetUserCmdSec();
+		yaw += openq4::PresentationRateShare( yawRate, elapsedSeconds, tickSeconds );
+		pitch += openq4::PresentationRateShare( pitchRate, elapsedSeconds, tickSeconds );
+	}
+	return true;
 }
 
 /*

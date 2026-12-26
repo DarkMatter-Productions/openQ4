@@ -156,7 +156,7 @@ rvDamageNumbers::Clear
 */
 void rvDamageNumbers::Clear( void ) {
 	memset( numbers, 0, sizeof( numbers ) );
-	nextNumber = 0;
+	memset( nextNumber, 0, sizeof( nextNumber ) );
 }
 
 /*
@@ -247,8 +247,9 @@ void rvDamageNumbers::Add( const idVec3 &origin, int damage, int weapon, int fla
 			return;
 	}
 
-	number = &numbers[ nextNumber ];
-	nextNumber = ( nextNumber + 1 ) % MAX_NUMBERS;
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
+	number = &numbers[ seat ][ nextNumber[ seat ] ];
+	nextNumber[ seat ] = ( nextNumber[ seat ] + 1 ) % MAX_NUMBERS;
 
 	// a zero start time is the free marker for a slot, so never store one
 	number->startTime = ( gameLocal.time > 0 ) ? gameLocal.time : 1;
@@ -388,8 +389,9 @@ void rvDamageNumbers::Draw( const renderView_t *view ) {
 	scale = idMath::ClampFloat( 0.25f, 4.0f, hud_damageNumberScale.GetFloat() );
 	rvHudPrimitives presentation;
 
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	for ( i = 0; i < MAX_NUMBERS; i++ ) {
-		damageNumber_t *	number = &numbers[ i ];
+		damageNumber_t *	number = &numbers[ seat ][ i ];
 		idVec3				ndc;
 		idVec4				color;
 		float				elapsed;
@@ -515,15 +517,35 @@ void rvDamageNumbers::ServerSend( idActor *victim, idEntity *attacker, int weapo
 
 	gameLocal.SendUnreliableMessage( msg, attackingPlayer->entityNumber );
 
-	// SendUnreliableMessage deliberately skips the local client, so a listen
-	// server host has to be staged directly.  Remote spectators following the
-	// host are still served by the send above.
-	if ( attackingPlayer->entityNumber == gameLocal.localClientNum ) {
+	// SendUnreliableMessage deliberately skips local listen-server seats, so
+	// stage directly for every local seat that is either the attacker or
+	// spectating the attacker.
+	const int seatCount = Max( 1, gameLocal.numLocalSeats );
+	for ( int s = 0; s < seatCount && s < MAX_SEATS; ++s ) {
+		const int seatClient = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.localSeatClients[ s ] : gameLocal.localClientNum;
+		if ( seatClient < 0 || seatClient >= MAX_CLIENTS ) {
+			continue;
+		}
+		idPlayer *seatPlayer = gameLocal.GetClientByNum( seatClient );
+		if ( seatPlayer == NULL ) {
+			continue;
+		}
+		const bool matchesAttacker = ( seatClient == attackingPlayer->entityNumber ) ||
+			( seatPlayer->spectating && seatPlayer->spectator == attackingPlayer->entityNumber );
+		if ( !matchesAttacker ) {
+			continue;
+		}
+		const int prevSeat = gameLocal.activeSplitSeat;
+		const int prevClient = gameLocal.activeSplitClientNum;
+		gameLocal.activeSplitSeat = s;
+		gameLocal.activeSplitClientNum = seatClient;
 		const int reported = ( g_hitFeedback.GetInteger() >= 2 ) ? damage : 0;
 
 		rvHitMarker::Trigger( ( reported > 0 ) ? reported : HITMARKER_DAMAGE_UNKNOWN,
 							  HitMarkerFlagsForHit( flags ), HITMARKER_PRECISE );
-		rvHitSounds::OnHitInfo( attackingPlayer, reported, flags );
+		rvHitSounds::OnHitInfo( seatPlayer, reported, flags );
 		gameLocal.mpGame.damageNumbers.Add( origin, reported, weapon, flags );
+		gameLocal.activeSplitSeat = prevSeat;
+		gameLocal.activeSplitClientNum = prevClient;
 	}
 }

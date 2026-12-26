@@ -8,9 +8,11 @@
 #include "../idlib/NumericString.h"
 #include "../sys/AutoVersion.h"
 #include "../framework/BuildVersion.h"
+#include "../framework/Splitscreen.h"
 
 #include "awakening/MissionScripts.h"
 #include "awakening/ContentRepairs.h"
+#include "awakening/SquadPatches.h"
 
 struct game_name_s {
 	game_name_s( void ) {
@@ -638,6 +640,16 @@ void idGameLocal::Clear( void ) {
 	serverInfo.Clear();
 	repeaterInfo.Clear();
 	numClients = 0;
+	for ( i = 0; i < MAX_LOCAL_SEATS; i++ ) {
+		localSeatClients[i] = -1;
+	}
+	numLocalSeats = 0;
+	localSeatMask = 0;
+	hostClientNum = -1;
+	activeSplitSeat = -1;
+	activeSplitClientNum = -1;
+	activeSplitViewValid = false;
+	memset( &activeSplitView, 0, sizeof( activeSplitView ) );
 	for ( i = 0; i < MAX_CLIENTS; i++ ) {
 		userInfo[i].Clear();
 		persistentPlayerInfo[i].Clear();
@@ -1793,6 +1805,146 @@ idGameLocal::SetLocalClient
 */
 void idGameLocal::SetLocalClient( int clientNum ) {
 	localClientNum = clientNum;
+	for ( int i = 0; i < MAX_LOCAL_SEATS; ++i ) {
+		localSeatClients[i] = -1;
+	}
+	localSeatMask = 0;
+	if ( clientNum >= 0 && clientNum < MAX_CLIENTS ) {
+		localSeatClients[0] = clientNum;
+		numLocalSeats = 1;
+		localSeatMask = ( 1u << clientNum );
+		hostClientNum = isListenServer ? clientNum : -1;
+	} else {
+		numLocalSeats = 0;
+		hostClientNum = -1;
+	}
+}
+
+void idGameLocal::SetLocalClients( const int *clientNums, int numClientsIn, int hostClient ) {
+	for ( int i = 0; i < MAX_LOCAL_SEATS; ++i ) {
+		localSeatClients[i] = -1;
+	}
+	numLocalSeats = 0;
+	localSeatMask = 0;
+	hostClientNum = ( isListenServer && hostClient >= 0 && hostClient < MAX_CLIENTS ) ? hostClient : -1;
+	if ( clientNums == NULL || numClientsIn <= 0 ) {
+		localClientNum = -1;
+		return;
+	}
+	// Single-player and Awakening campaign never gain extra local seats (MP-25 rule).
+	const int cap = IsMultiplayerMode() ? Min( numClientsIn, MAX_LOCAL_SEATS ) : 1;
+	for ( int i = 0; i < cap; ++i ) {
+		const int c = clientNums[i];
+		if ( c >= 0 && c < MAX_CLIENTS && ( localSeatMask & ( 1u << c ) ) == 0 ) {
+			localSeatClients[numLocalSeats++] = c;
+			localSeatMask |= ( 1u << c );
+		}
+	}
+	localClientNum = ( numLocalSeats > 0 ) ? localSeatClients[0] : -1;
+}
+
+void idGameLocal::SetActiveSplitscreenView( const idGame::splitscreenView_t *view ) {
+	if ( view == NULL || !IsMultiplayerMode() || view->activeSeats <= 1 ) {
+		activeSplitViewValid = false;
+		memset( &activeSplitView, 0, sizeof( activeSplitView ) );
+		return;
+	}
+	activeSplitView = *view;
+	activeSplitViewValid = true;
+}
+
+void idGameLocal::ThrottleUserInfoForClient( int clientNum ) {
+	if ( clientNum == localClientNum ) {
+		ThrottleUserInfo();
+	}
+}
+
+escReply_t idGameLocal::HandleESCForSeat( int seatIndex, idUserInterface **gui ) {
+	if ( seatIndex <= 0 || seatIndex >= numLocalSeats ) {
+		return HandleESC( gui );
+	}
+	const int prevSeat = activeSplitSeat;
+	const int prevClient = activeSplitClientNum;
+	activeSplitSeat = seatIndex;
+	activeSplitClientNum = localSeatClients[seatIndex];
+	const escReply_t reply = HandleESC( gui );
+	activeSplitSeat = prevSeat;
+	activeSplitClientNum = prevClient;
+	return reply;
+}
+
+const char *idGameLocal::HandleGuiCommandsForSeat( int seatIndex, const char *menuCommand ) {
+	if ( seatIndex <= 0 || seatIndex >= numLocalSeats ) {
+		return HandleGuiCommands( menuCommand );
+	}
+	const int prevSeat = activeSplitSeat;
+	const int prevClient = activeSplitClientNum;
+	activeSplitSeat = seatIndex;
+	activeSplitClientNum = localSeatClients[seatIndex];
+	const char *res = HandleGuiCommands( menuCommand );
+	activeSplitSeat = prevSeat;
+	activeSplitClientNum = prevClient;
+	return res;
+}
+
+bool idGameLocal::GetPlayerListener( int clientNum, idVec3 &origin, idMat3 &axis, int &listenerId, bool &underwater ) {
+	origin.Zero();
+	axis.Identity();
+	listenerId = 0;
+	underwater = false;
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return false;
+	}
+	idEntity *ent = entities[clientNum];
+	if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+		return false;
+	}
+	idPlayer *player = static_cast<idPlayer *>( ent );
+	idPlayer *viewPlayer = player;
+	if ( isMultiplayer && player->spectating && player->spectator >= 0 && player->spectator < MAX_CLIENTS && player->spectator != player->entityNumber ) {
+		idEntity *specEnt = entities[player->spectator];
+		if ( specEnt != NULL && specEnt->IsType( idPlayer::GetClassType() ) ) {
+			viewPlayer = static_cast<idPlayer *>( specEnt );
+		}
+	}
+	const renderView_t *rv = viewPlayer->GetRenderView();
+	if ( rv != NULL ) {
+		origin = rv->vieworg;
+		axis = rv->viewaxis;
+	} else {
+		viewPlayer->GetViewPos( origin, axis );
+	}
+	listenerId = viewPlayer->entityNumber + 1;
+	underwater = ( LiquidContentsAtPoint( origin, viewPlayer ) != 0 );
+	return true;
+}
+
+idPlayer *idGameLocal::GetHostPlayer( void ) const {
+	if ( !isListenServer || hostClientNum < 0 || hostClientNum >= MAX_CLIENTS ) {
+		return NULL;
+	}
+	if ( !entities[hostClientNum] || !entities[hostClientNum]->IsType( idPlayer::GetClassType() ) ) {
+		return NULL;
+	}
+	return static_cast<idPlayer *>( entities[hostClientNum] );
+}
+
+void idGameLocal::RefreshPlayerVisibilityForViewer( idPlayer *viewer ) {
+	if ( !isMultiplayer || viewer == NULL || !IsSplitscreenActive() ) {
+		return;
+	}
+	for ( int i = 0; i < numClients; ++i ) {
+		idEntity *ent = entities[i];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		idPlayer *p = static_cast<idPlayer *>( ent );
+		if ( p->IsHidden() ) {
+			continue;
+		}
+		p->UpdateVisuals();
+		p->Present();
+	}
 }
 
 /*
@@ -3434,6 +3586,7 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	// precache any media specified in the map
 	BeginMapMediaPrecache();
 	Awakening_PrecacheContentRepairs();
+	Awakening_PrecacheMarineIdentity();
 	for ( i = 0; i < mapFile->GetNumEntities(); i++ ) {
 		idMapEntity *mapEnt = mapFile->GetEntity( i );
 
@@ -4838,20 +4991,21 @@ don't send back the wrong entity obviously
 ================
 */
 idPlayer *idGameLocal::GetLocalPlayer() const {
-	if ( localClientNum == MAX_CLIENTS ) {
+	const int targetClient = ActiveViewClientNum();
+	if ( targetClient == MAX_CLIENTS ) {
 		return static_cast<idPlayer *>( entities[ ENTITYNUM_NONE ] );
 	}
 
-	if ( localClientNum < 0 || localClientNum >= MAX_CLIENTS ) {
+	if ( targetClient < 0 || targetClient >= MAX_CLIENTS ) {
 		return NULL;
 	}
 
-	if ( !entities[ localClientNum ] || !entities[ localClientNum ]->IsType( idPlayer::GetClassType() ) ) {
+	if ( !entities[ targetClient ] || !entities[ targetClient ]->IsType( idPlayer::GetClassType() ) ) {
 		// not fully in game yet
 		return NULL;
 	}
 	
-	return static_cast<idPlayer *>( entities[ localClientNum ] );
+	return static_cast<idPlayer *>( entities[ targetClient ] );
 }
 
 /*
@@ -6142,6 +6296,10 @@ Calculates the horizontal and vertical field of view based on a horizontal field
 ====================
 */
 void idGameLocal::CalcFov( float base_fov, float &fov_x, float &fov_y ) const {
+	if ( activeSplitViewValid && activeSplitView.activeSeats > 1 && activeSplitView.aspectRatio > 0.1f ) {
+		CalcFovForAspect( base_fov, activeSplitView.aspectRatio, fov_x, fov_y );
+		return;
+	}
 	float	x;
 	float	y;
 	const float referenceAspect = 4.0f / 3.0f;
@@ -6189,6 +6347,14 @@ void idGameLocal::CalcFov( float base_fov, float &fov_x, float &fov_y ) const {
 	if ( ( fov_y <= 0 ) || ( fov_x <= 0 ) ) {
 		Printf( sys->FPU_GetState() );
 		Error( "idGameLocal::CalcFov: bad result" );
+	}
+}
+
+void idGameLocal::CalcFovForAspect( float base_fov, float aspectRatio, float &fov_x, float &fov_y ) const {
+	openq4::ComputeSplitscreenFov( base_fov, aspectRatio, fov_x, fov_y );
+	if ( fov_x <= 0.0f || fov_y <= 0.0f ) {
+		fov_x = 90.0f;
+		fov_y = 73.74f;
 	}
 }
 
@@ -7522,7 +7688,7 @@ void idGameLocal::RegisterEntity( idEntity *ent ) {
 	firstFreeIndex = Max( minSpawnIndex, firstFreeIndex );
 
 	if ( !spawnArgs.GetInt( "spawn_entnum", "0", spawn_entnum ) ) {
-		while ( entities[firstFreeIndex] && firstFreeIndex < ENTITYNUM_MAX_NORMAL ) {
+		while ( firstFreeIndex < ENTITYNUM_MAX_NORMAL && entities[firstFreeIndex] ) {
 			firstFreeIndex++;
 		}
 		if ( firstFreeIndex >= ENTITYNUM_MAX_NORMAL ) {
@@ -8325,6 +8491,7 @@ void idGameLocal::SpawnMapEntities( int instance, unsigned short* entityNumIn, u
 	const bool directAwakeningM01Retch = Awakening_PrepareM01Retch( mapFile );
 	const int awakeningChapter = Awakening_PrepareCampaignRepairs( mapFile );
 	Awakening_PrecacheContentRepairs();
+	Awakening_PrecacheMarineIdentity();
 	if ( startSpawnCount ) {
 		(*startSpawnCount) = spawnCount;
 	}
@@ -12511,6 +12678,14 @@ idEntity* idGameLocal::HitScan(
 
 	origin		 = origOrigin;
 	fxOrigin	 = origFxOrigin;
+	// Only move the local trail. The shot, its network message and its
+	// PVS area above all use the original coordinates.
+	if ( drawShotEffects && cl_gunHand.GetInteger() && owner && owner == GetLocalPlayer() ) {
+		idPlayer *shooter = static_cast<idPlayer *>( owner );
+		if ( shooter->weapon ) {
+			shooter->weapon->AdjustViewEffect( fxOrigin );
+		}
+	}
 	dir			 = origDir;
 	tracerChance = ((g_perfTest_weaponNoFX.GetBool())?0:hitscanDict.GetFloat( "tracerchance", "0" ));
 

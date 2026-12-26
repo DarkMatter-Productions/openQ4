@@ -1,8 +1,13 @@
 name: macOS Universal2 Release Candidate
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 on:
   workflow_dispatch:
     inputs:
+      smoke_run_id:
+        description: "Optional previous ad-hoc run on this branch. Retry only its packaged app smoke."
+        type: string
+        default: ""
       graphics_bridge:
         description: Graphics bridge package(s) to assemble
         required: true
@@ -30,6 +35,7 @@ permissions:
 
 jobs:
   metadata:
+    if: inputs.smoke_run_id == ''
     name: Resolve Universal2 Candidate Sources
     runs-on: ubuntu-24.04
     outputs:
@@ -522,7 +528,7 @@ jobs:
 
       - name: Smoke universal2 app runtime from a Finder-style directory
         shell: bash
-        run: |
+        run: &finder-smoke |
           set -euo pipefail
           package_dir="${GITHUB_WORKSPACE}/${{ steps.package.outputs.package_dir }}"
           app_exec="${package_dir}/openQ4.app/Contents/MacOS/openQ4"
@@ -546,6 +552,7 @@ jobs:
               +set g_allowAssetlessStartup 1 \
               +set r_fullscreen 0 \
               +set r_ignoreGLErrors 0 \
+              +set r_renderApi gl \
               +rendererDefaultSafetySelfTest \
               +quit > "${smoke_console}" 2>&1 &
             app_pid=$!
@@ -623,3 +630,58 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           include-hidden-files: true
+
+  smoke_archived:
+    if: inputs.smoke_run_id != ''
+    name: macOS universal2 ${{ matrix.bridge }} archived app smoke
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        bridge: ${{ fromJSON(inputs.graphics_bridge == 'opengl' && '["opengl"]' || inputs.graphics_bridge == 'metal' && '["metal"]' || '["opengl","metal"]') }}
+    steps:
+      - name: Identify a candidate from this workflow and branch
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.smoke_run_id }}
+          SIGNING_MODE: ${{ inputs.macos_signing_mode }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SIGNING_MODE" == ad-hoc ]]
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -er '
+            select(.path == ".github/workflows/macos-universal2-candidate.yml"
+              and .event == "workflow_dispatch" and .status == "completed"
+              and .head_repository.full_name == env.GITHUB_REPOSITORY
+              and .head_branch == env.GITHUB_REF_NAME) | .head_sha')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing archived binaries from $sha (run $SOURCE_RUN)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download only the selected candidate evidence
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.smoke_run_id }}
+          pattern: openq4-macos-universal2-candidate-*-${{ steps.source.outputs.sha }}-${{ matrix.bridge }}
+          path: evidence
+
+      - name: Restore the ad-hoc app without rebuilding or signing it
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find evidence -type f -name 'openq4-*-macos-universal2-${{ matrix.bridge }}-candidate.tar.gz')"
+          [[ -f "$archive" && ! -L "$archive" ]] || { echo "Expected one candidate archive"; exit 1; }
+          mkdir restored
+          tar -xzf "$archive" --strip-components 1 -C restored
+          codesign --verify --deep --strict --all-architectures restored/openQ4.app
+          echo "package_dir=restored" >> "$GITHUB_OUTPUT"
+
+      - name: Retry Finder-style smoke on archived binaries
+        shell: bash
+        run: *finder-smoke

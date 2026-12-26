@@ -3,7 +3,7 @@
 SYSTEM uses the same nine performance profiles and hardware-detection policy as
 the existing engine commands (seven until Maximum and Low were added; the dated
 sections below describe the ladder as it stood on their date). `framework/PerformancePreset` owns the profile
-records, their ordered 54 assignments and the read-only detection decision.
+records, their ordered 62 assignments (54 originally) and the read-only detection decision.
 No profile and no detection result owns the render scale (`r_screenFraction`)
 or the display mode; see "Presets keep native resolution" below.
 Common retains its original setters, readback checks, modified flags and rollback;
@@ -17,8 +17,8 @@ The retained settings service exposes two typed draft operations:
 | `settings.system.autodetect` | None | Observe the existing platform/memory signals and expand the selected profile into the current draft. |
 
 These operations validate the entire merged draft. They replace exactly the
-54 profile fields and preserve the other 24 catalog fields, including custom
-Brightness and Ambient Brightness edits. They do not set CVars, run commands,
+62 profile fields (54 originally) and preserve the other 24 catalog fields (86
+fields in V9), including custom Brightness and Ambient Brightness edits. They do not set CVars, run commands,
 restart devices or persist configuration. The complete local Number draft
 barrier also applies to these bulk changes.
 
@@ -1262,3 +1262,58 @@ they understate what was saved; the direction stands.
   renderers), `tools/tests/bse_retail_parity.py` (the shared tier test).
 - Scripts and data: `.tmp/fps-rem/` (`vk_ab.py`, `final_batch.py`).
 - Not run: an integrated GPU other than the Iris Xe; a visible window.
+
+## Volumetric lighting quality ladder (25 December 2026)
+
+Shadowed volumetric lighting (REN-09) is now factored into the graphical presets
+via a canonical five-level `VolumetricQuality` table in
+`src/framework/PerformancePreset.h/.cpp` (`Off`, `Low`, `Medium`, `High`,
+`Ultra`), mirroring the `ShadowQuality` pattern so presets and the retained
+Display page share one source of truth:
+
+| Level | Presets | `r_rendererFroxelVolumetrics` | `r_volumetricResolution` | `r_froxelVolumetricSlices` | `r_volumetricMaxLights` | `r_volumetricFogVolumes` | `r_volumetricSubviews` | `r_volumetricStencilLights` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Off** | `minimum`, `lowpower`, `low`, `performance`, `balanced` | `0` | `2` (half) | `8` | `8` | `1` | `0` | `0` |
+| **Low** | `enhanced` | `1` | `2` (half) | `8` | `8` | `1` | `0` | `0` |
+| **Medium** | `quality` | `1` | `2` (half) | `12` | `16` | `1` | `1` | `0` |
+| **High** | `ultra` | `1` | `2` (half) | `16` | `32` | `1` | `1` | `0` |
+| **Ultra** | `maximum` | `1` | `1` (full) | `16` | `0` (unlimited) | `1` | `1` | `0` |
+
+- **Targets, catalog, VR policy and safety test:** expanding all seven
+  volumetric settings brings `PerformancePresetTargetCount` from `55` to `62`
+  (keeping `com_performancePreset` last). `SettingsEffectCatalogV9()` raises
+  the SYSTEM catalog from `79` to `86` keys (`SystemSettingImmediate`, zero
+  restart effects) while preserving V1–V8 journal compatibility in
+  `SettingsEffectPlan` and `SettingsJournal`. All seven CVars join
+  `kVRScopedCVars` (`89 -> 96` in `VRConfigProfilePolicy.h`).
+  `RendererBootstrap.cpp` removes `r_rendererFroxelVolumetrics` from
+  `rendererDefaultSafetySelfTest`'s forced-off `guardedCVars[]` list while
+  keeping its compiled CVar default at `0` (so fresh launches whose auto-detect
+  selects `enhanced` or above pass the safety check cleanly, while `ssr` and
+  `ssgi` remain guarded off). `Document.cpp` raises the retained named-action
+  argument limit from `32` to `64` so `reset.settings_preset` can carry all
+  34 preset-backed UI draft arguments cleanly.
+- **UI graduation:** **Volumetric Lighting** moves from **Settings → Display →
+  Experimental** (replacing the separate Volumetric Lighting toggle and
+  Volumetric Detail list) into **Settings → Display → Effects** under
+  **Lighting**, right after **Character Self-Shadows**, as a drafted choice
+  (`#str_234371`: `Off;Low;Medium;High;Ultra;Custom` localized across all 12
+  language tables) with an orange **Reset to Preset** mark, `Custom` readback
+  when CVar values diverge or `r_volumetricStencilLights` is non-zero, and the
+  OpenGL ES capability gate. All four `.rui` documents (`system.rui`,
+  `system_awakening.rui`, `touch/system.rui`, `touch/system_awakening.rui`) are
+  regenerated from `PerformancePreset.cpp`.
+- **System Check:** the preset system version fingerprint moves from
+  `1.c4e4c2c5` to `1.8c338c2a`, offering existing configurations the System
+  Check once.
+- **Verification (Windows x64 OpenGL & Vulkan):** all 21 native Meson UI/preset/
+  VR/journal tests pass; `ui_performance_presets.py --mutations` rejects 39/39
+  behavioral mutations (including three new volumetric mutations);
+  `performance_preset_check.py` (802 checks), `ui_system_presets.py` (10 tests),
+  `ui_system_settings_host.py`, `ui_retained_gate.py`, `vr_config_profile.py`,
+  and `lang_table_encoding.py` pass; live staged `.install/` runs of
+  `performance_presets_smoke.py` pass on both Vulkan (0 validation errors) and
+  OpenGL across all nine presets and Auto-Detect (`enhanced`), reading back all
+  seven volumetric CVars and `rendererVolumetricStatus`.
+- **Not run:** physical Linux, macOS, and Android/OpenGL ES hardware runs, and
+  quiet-machine FPS-01 frame-budget re-measurement.

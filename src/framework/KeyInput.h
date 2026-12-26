@@ -312,6 +312,10 @@ public:
 	static bool			MenuConfirmSwapped( void );
 	static int			MenuControllerKey( int keyNum );
 	static int			GetUsercmdAction( int keyNum );
+	// openQ4 (MP-25): per-seat controller binding & action lookup for splitscreen seats 1..3.
+	// Seat 0 always delegates directly to the canonical binding table.
+	static const char *	GetBindingForSeat( int seat, int keyNum );
+	static int			GetUsercmdActionForSeat( int seat, int keyNum );
 	static bool			GetOverstrikeMode( void );
 	static void			SetOverstrikeMode( bool state );
 	static void			ClearStates( void );

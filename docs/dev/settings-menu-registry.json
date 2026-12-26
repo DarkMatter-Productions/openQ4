@@ -3932,7 +3932,8 @@
       "values": [
         "0",
         "1",
-        "2"
+        "2",
+        "3"
       ],
       "target_type": "gui_state",
       "target": "g_gunXYZ",
@@ -3941,6 +3942,7 @@
         "source": "session_menu",
         "command": "applyGunPositionChoice",
         "writes": [
+          "cl_gunHand",
           "g_gunX",
           "g_gunY",
           "g_gunZ",
@@ -3948,8 +3950,8 @@
         ],
         "write_tokens": [
           "MAINMENU_GUN_POSITION_PRESETS",
-          "1.0f, 2.0f, -1.0f",
-          "1.0f, -5.0f, -1.0f"
+          "1.0f, 0.0f, -1.0f, true, 1",
+          "1.0f, 0.0f, -1.0f, true, 2"
         ]
       },
       "restart_required": false,

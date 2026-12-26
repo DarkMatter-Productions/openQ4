@@ -36,6 +36,10 @@ idAsyncServer		idAsyncNetwork::server;
 idAsyncClient		idAsyncNetwork::client;
 idMultiViewDemo		idAsyncNetwork::multiViewDemo;
 
+// Protect the join password even before a game module has registered its CVars.
+static idCVar clientJoinPassword( "password", "", CVAR_GAME | CVAR_NOCHEAT | CVAR_PRIVATE | CVAR_CASE_SENSITIVE,
+	"one-use password for the next connection" );
+
 idCVar				idAsyncNetwork::verbose( "net_verbose", "0", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "1 = verbose output, 2 = even more verbose output", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar				idAsyncNetwork::allowCheats( "net_allowCheats", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NETWORKSYNC, "legacy multiplayer cheats toggle (use sv_cheats)" );
 idCVar				idAsyncNetwork::svCheats( "sv_cheats", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NETWORKSYNC | CVAR_SERVERINFO, "Quake III style multiplayer cheats toggle" );

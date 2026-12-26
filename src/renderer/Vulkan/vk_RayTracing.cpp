@@ -615,6 +615,11 @@ bool VK_RayTracing_IsAvailable( void ) {
 }
 
 int VK_RayTracing_ActiveMode( void ) {
+	// openQ4 (MP-25): keep all splitscreen seats on the uniform raster/PBR path
+	// rather than running RT on Seat 0 alone or multiplying RT target VRAM 4x.
+	if ( tr.splitscreenActive || ( backEnd.viewDef != NULL && backEnd.viewDef->splitscreenActive ) ) {
+		return 0;
+	}
 	const int req = R_RenderThread_OnRenderThread()
 		? vkRTSnap.rayTracing : r_rayTracing.GetInteger();
 	if ( req <= 0 ) {

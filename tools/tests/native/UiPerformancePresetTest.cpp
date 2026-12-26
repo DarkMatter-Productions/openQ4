@@ -46,24 +46,24 @@ static void AssignmentCapture(){
  Check(!flags[0]&&!flags[1],"invalid reuse detaches old storage");
 }
 static void Profiles(){
- const std::vector<std::string> keys={"com_machineSpec","r_rendererBenchmarkPreset","r_multiSamples","r_postAA","com_maxfps","image_anisotropy","image_usePrecompressedTextures","image_downSize","image_downSizeLimit","image_downSizeSpecular","image_downSizeBump","image_downSizeSpecularLimit","image_downSizeBumpLimit","image_ignoreHighQuality","image_writeGeneratedImages","s_maxSoundsPerShader","r_useShadowMap","r_shadowMapSize","r_shadowMapMaxUpdatesPerView","r_bloom","r_ssao","r_hdrToneMap","r_motionBlur","r_crt","r_useLightGrid","r_rendererUploadMegs","r_rendererUploadFrameBuffers","s_numberOfSpeakers","s_useEAXReverb","s_maxEmitterChannels","r_shadowMapPointSize","r_shadowMapFilterTaps","r_shadowMapPointFilterTaps","r_shadowMapFilterMode","r_shadowMapPointFilterMode","r_shadowMapAtlasSize","r_ssaoSamples","r_bloomMipCount","r_motionBlurSamples","r_shadowMapPointLights","r_hdrSceneTarget","r_shadows","r_skipBump","r_skipSpecular","r_skipSky","image_picmip","r_shadowMapCSM","r_shadowMapCascadeCount","r_shadowMapProjectedCSM","r_shadowMapCascadeStabilize","r_motionBlurObjectVectors","r_shadowMapHashedAlpha","r_shadowMapTranslucentReceivers","r_depthOfField","com_performancePreset"};
+ const std::vector<std::string> keys={"com_machineSpec","r_rendererBenchmarkPreset","r_multiSamples","r_postAA","com_maxfps","image_anisotropy","image_usePrecompressedTextures","image_downSize","image_downSizeLimit","image_downSizeSpecular","image_downSizeBump","image_downSizeSpecularLimit","image_downSizeBumpLimit","image_ignoreHighQuality","image_writeGeneratedImages","s_maxSoundsPerShader","r_useShadowMap","r_shadowMapSize","r_shadowMapMaxUpdatesPerView","r_bloom","r_ssao","r_hdrToneMap","r_motionBlur","r_crt","r_useLightGrid","r_rendererUploadMegs","r_rendererUploadFrameBuffers","s_numberOfSpeakers","s_useEAXReverb","s_maxEmitterChannels","r_shadowMapPointSize","r_shadowMapFilterTaps","r_shadowMapPointFilterTaps","r_shadowMapFilterMode","r_shadowMapPointFilterMode","r_shadowMapAtlasSize","r_ssaoSamples","r_bloomMipCount","r_motionBlurSamples","r_shadowMapPointLights","r_hdrSceneTarget","r_shadows","r_skipBump","r_skipSpecular","r_skipSky","image_picmip","r_shadowMapCSM","r_shadowMapCascadeCount","r_shadowMapProjectedCSM","r_shadowMapCascadeStabilize","r_motionBlurObjectVectors","r_shadowMapHashedAlpha","r_shadowMapTranslucentReceivers","r_depthOfField","r_rendererFroxelVolumetrics","r_volumetricResolution","r_froxelVolumetricSlices","r_volumetricMaxLights","r_volumetricFogVolumes","r_volumetricSubviews","r_volumetricStencilLights","com_performancePreset"};
  // Independent golden setter values for the revised quality progression.
  // Maximum asks for 8 samples, the most the Vulkan renderer draws (FPS-05).
  const std::vector<std::vector<int>> numbers={
- {0,0,0,30,1,1,1,512,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,24,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0},
- {0,0,0,30,1,1,1,1024,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,32,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0},
- {0,0,0,60,2,1,1,1024,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,32,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0},
- {1,0,1,60,2,1,0,0,0,0,64,0,0,1,0,0,1024,2,0,0,0,0,0,1,16,4,0,1,40,512,5,5,0,0,2048,8,3,8,1,0,1,0,0,0,0,0,4,1,1,1,1,1,0},
- {2,2,1,120,4,1,0,0,0,0,64,0,0,1,0,0,1024,0,0,0,0,0,0,1,16,4,0,1,48,512,5,5,0,0,2048,8,3,8,1,0,1,0,0,0,0,0,4,1,1,1,1,1,0},
- {2,0,2,144,16,1,0,0,0,0,64,0,0,1,0,1,1024,0,1,1,1,0,0,1,16,4,0,1,48,512,5,5,0,0,4096,12,5,8,0,1,1,0,0,0,0,0,4,1,1,1,1,1,1},
- {3,2,2,144,16,1,0,0,0,0,64,0,0,1,0,1,2048,0,1,1,1,0,0,1,32,4,0,1,48,512,9,9,2,0,4096,20,5,8,1,1,1,0,0,0,0,1,4,0,1,1,1,1,1},
- {3,4,3,240,16,1,0,0,0,0,64,0,0,1,0,1,4096,0,1,1,1,0,0,1,32,4,0,1,48,512,13,9,2,0,8192,32,5,8,1,1,1,0,0,0,0,1,4,0,1,1,1,1,1},
- {3,8,3,240,16,1,0,0,0,0,64,0,0,1,0,1,4096,0,1,1,1,1,0,1,32,4,0,1,48,1024,13,13,2,1,16384,32,5,16,1,1,1,0,0,0,0,1,4,1,1,1,1,1,1}};
+ {0,0,0,30,1,1,1,512,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,24,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0,0,2,8,8,1,0,0},
+ {0,0,0,30,1,1,1,1024,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,32,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0,0,2,8,8,1,0,0},
+ {0,0,0,60,2,1,1,1024,1,1,64,256,1,1,1,0,512,1,0,0,0,0,0,0,8,3,0,1,32,512,1,1,0,0,2048,4,1,4,1,0,0,0,0,0,0,0,4,1,1,1,1,1,0,0,2,8,8,1,0,0},
+ {1,0,1,60,2,1,0,0,0,0,64,0,0,1,0,0,1024,2,0,0,0,0,0,1,16,4,0,1,40,512,5,5,0,0,2048,8,3,8,1,0,1,0,0,0,0,0,4,1,1,1,1,1,0,0,2,8,8,1,0,0},
+ {2,2,1,120,4,1,0,0,0,0,64,0,0,1,0,0,1024,0,0,0,0,0,0,1,16,4,0,1,48,512,5,5,0,0,2048,8,3,8,1,0,1,0,0,0,0,0,4,1,1,1,1,1,0,0,2,8,8,1,0,0},
+ {2,0,2,144,16,1,0,0,0,0,64,0,0,1,0,1,1024,0,1,1,1,0,0,1,16,4,0,1,48,512,5,5,0,0,4096,12,5,8,0,1,1,0,0,0,0,0,4,1,1,1,1,1,1,1,2,8,8,1,0,0},
+ {3,2,2,144,16,1,0,0,0,0,64,0,0,1,0,1,2048,0,1,1,1,0,0,1,32,4,0,1,48,512,9,9,2,0,4096,20,5,8,1,1,1,0,0,0,0,1,4,0,1,1,1,1,1,1,2,12,16,1,1,0},
+ {3,4,3,240,16,1,0,0,0,0,64,0,0,1,0,1,4096,0,1,1,1,0,0,1,32,4,0,1,48,512,13,9,2,0,8192,32,5,8,1,1,1,0,0,0,0,1,4,0,1,1,1,1,1,1,2,16,32,1,1,0},
+ {3,8,3,240,16,1,0,0,0,0,64,0,0,1,0,1,4096,0,1,1,1,1,0,1,32,4,0,1,48,1024,13,13,2,1,16384,32,5,16,1,1,1,0,0,0,0,1,4,1,1,1,1,1,1,1,1,16,0,1,1,0}};
  const char* names[]={"minimum","lowpower","low","performance","balanced","enhanced","quality","ultra","maximum"};
  const char* renderer[]={"low","low","low","baseline","baseline","modern","modern","high-end","high-end"};
  Check(PerformancePresetCount==9&&numbers.size()==9,"nine profiles");
  std::set<std::string> targets;for(const auto* key:PerformancePresetTargets())targets.insert(key);
- Check(targets.size()==55,"exact unique target count");
+ Check(targets.size()==62,"exact unique target count");
  // Presets never own the render scale or the display resolution.
  for(const char* key:{"r_screenFraction","r_mode","r_customWidth","r_customHeight","r_fullscreen","r_fullscreenDesktop","r_windowWidth","r_windowHeight","r_rendererDynamicResolution","r_dynamicResolutionMinScale"})
   Check(!targets.contains(key),"no preset target changes resolution");
@@ -75,7 +75,7 @@ static void Profiles(){
   for(size_t i=0;i<out.size();++i){
    Check(out[i].key==keys[i],"exact setter order");seen.insert(out[i].key);
    if(i==1)Check(std::get<std::string>(out[i].value)==renderer[n],"benchmark classification");
-   else if(i==54)Check(std::get<std::string>(out[i].value)==names[n],"marker last");
+   else if(i==61)Check(std::get<std::string>(out[i].value)==names[n],"marker last");
    else Check(std::get<int>(out[i].value)==numbers[n][index++],"golden profile value");
   }Check(seen==targets,"all and only declared targets");
  }
@@ -463,6 +463,54 @@ static void ShadowLadder(){
  PerformancePresetAssignments untouched;untouched[0].key="sentinel";std::string error;
  Check(!ExpandPerformancePreset(broken,untouched,error)&&std::string(untouched[0].key)=="sentinel","an unknown shadow level expands nothing");
 }
+// The volumetric ladder the presets and the menu's Volumetric Lighting choice
+// share: five levels, each a whole recipe, and a preset's volumetric values
+// are exactly its level's.
+static void VolumetricLadder(){
+ const auto& levels=VolumetricQualities();
+ Check(levels.size()==5&&std::string(levels[VolumetricQualityOff].name)=="off"&&std::string(levels[VolumetricQualityLow].name)=="low"&&
+  std::string(levels[VolumetricQualityMedium].name)=="medium"&&std::string(levels[VolumetricQualityHigh].name)=="high"&&
+  std::string(levels[VolumetricQualityUltra].name)=="ultra","five named volumetric levels");
+ for(int i=0;i<VolumetricQualityCount;++i){
+  Check(levels[i].enabled==(i==VolumetricQualityOff?0:1),"a volumetric level's switch follows its place");
+  Check(VolumetricQualityFor(levels[i])==i,"every volumetric level reads back as itself");
+ }
+ // Off is its switch alone: the values waiting under it do not matter.
+ VolumetricQuality mixed=levels[VolumetricQualityUltra];mixed.enabled=0;
+ Check(VolumetricQualityFor(mixed)==VolumetricQualityOff,"disabled volumetrics is off whatever waits beneath");
+ // An active mix no level names is custom, never the nearest level.
+ for(int field=0;field<5;++field){
+  mixed=levels[VolumetricQualityMedium];
+  int* values[]={&mixed.resolution,&mixed.slices,&mixed.maxLights,&mixed.fogVolumes,&mixed.subviews};
+  *values[field]=field==0?(mixed.resolution==2?1:2):field>=3?!*values[field]:*values[field]+1;
+  Check(VolumetricQualityFor(mixed)==-1,"a changed volumetric value is a custom mix");
+ }
+ Check(levels[VolumetricQualityLow].resolution==2&&levels[VolumetricQualityLow].subviews==0&&
+  levels[VolumetricQualityMedium].subviews==1&&levels[VolumetricQualityUltra].resolution==1&&levels[VolumetricQualityUltra].maxLights==0,
+  "half-res main-view low, subviews from medium, full-res unlimited ultra");
+ const std::pair<const char*,int> tiers[]={{"minimum",VolumetricQualityOff},{"lowpower",VolumetricQualityOff},{"low",VolumetricQualityOff},
+  {"performance",VolumetricQualityOff},{"balanced",VolumetricQualityOff},{"enhanced",VolumetricQualityLow},{"quality",VolumetricQualityMedium},
+  {"ultra",VolumetricQualityHigh},{"maximum",VolumetricQualityUltra}};
+ int previous=0;
+ for(const auto& [name,level]:tiers){
+  const PerformancePreset* preset=FindPerformancePreset(name);
+  Check(preset&&preset->volumetricQuality==level&&level>=previous,"each tier names its volumetric level and none steps down");previous=level;
+  if(!preset)continue;
+  PerformancePresetAssignments out;std::string error;Check(ExpandPerformancePreset(*preset,out,error),"tier expands");
+  VolumetricQuality written{};
+  for(const auto& assignment:out){
+   const std::string key=assignment.key;const int* number=std::get_if<int>(&assignment.value);if(!number)continue;
+   if(key=="r_rendererFroxelVolumetrics")written.enabled=*number;else if(key=="r_volumetricResolution")written.resolution=*number;
+   else if(key=="r_froxelVolumetricSlices")written.slices=*number;else if(key=="r_volumetricMaxLights")written.maxLights=*number;
+   else if(key=="r_volumetricFogVolumes")written.fogVolumes=*number;else if(key=="r_volumetricSubviews")written.subviews=*number;
+   else if(key=="r_volumetricStencilLights")Check(*number==0,"presets keep stencil lights out of volumetric scattering");
+  }
+  Check(VolumetricQualityFor(written)==level,"a tier writes exactly its volumetric level, so the menu shows that level");
+ }
+ PerformancePreset broken=*FindPerformancePreset("balanced");broken.volumetricQuality=VolumetricQualityCount;
+ PerformancePresetAssignments untouched;untouched[0].key="sentinel";std::string error;
+ Check(!ExpandPerformancePreset(broken,untouched,error)&&std::string(untouched[0].key)=="sentinel","an unknown volumetric level expands nothing");
+}
 // The preset system version (docs/dev/ui/performance-presets.md, "Preset
 // system version"): the revision and an automatic fingerprint of every preset
 // and of detection. The pin below is meant to move: any change to a preset,
@@ -477,12 +525,12 @@ static void SystemVersion(){
  for(size_t i=revision.size();i<version.size();++i)
   Check((version[i]>='0'&&version[i]<='9')||(version[i]>='a'&&version[i]<='f'),"fingerprint is lower-case hex");
  Check(PerformancePresetFingerprintMachines()==9042,"detection matrix covers every GPU class, memory band, resolution class and platform ceiling");
- if(version!="1.c4e4c2c5")std::fprintf(stderr,"preset system version is %s\n",version.c_str());
- Check(version=="1.c4e4c2c5","pinned preset system version; a preset or detection change moves it: update this pin and the release notes");
+ if(version!="1.8c338c2a")std::fprintf(stderr,"preset system version is %s\n",version.c_str());
+ Check(version=="1.8c338c2a","pinned preset system version; a preset or detection change moves it: update this pin and the release notes");
 }
 int main(){
 #if defined(_WIN32) && defined(_DEBUG)
  _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
  _CrtSetReportMode(_CRT_ERROR,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ERROR,_CRTDBG_FILE_STDERR);
 #endif
- AssignmentCapture();Profiles();ShadowLadder();Detection();DetectionResolution();Generated();SystemVersion();std::printf("performance profiles and generated transaction: %d checks passed\n",checks);}
+ AssignmentCapture();Profiles();ShadowLadder();VolumetricLadder();Detection();DetectionResolution();Generated();SystemVersion();std::printf("performance profiles and generated transaction: %d checks passed\n",checks);}

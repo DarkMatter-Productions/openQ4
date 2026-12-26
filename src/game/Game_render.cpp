@@ -4,6 +4,7 @@
 
 #include "Game_local.h"
 #include "../renderer/ImageOpts.h"
+#include "../framework/Splitscreen.h"
 
 idCVar g_renderCasUpscale("g_renderCasUpscale", "0", CVAR_GAME | CVAR_BOOL, "toggles the optional CAS post-process pass when a CAS material is available");
 idCVar g_renderFastNoPost("g_renderFastNoPost", "1", CVAR_GAME | CVAR_BOOL, "render through the direct no-post path when AA, blur, and CAS are disabled");
@@ -905,11 +906,19 @@ void idGameLocal::ShutdownGameRenderSystem( void ) {
 			renderSystem->DestroyRenderTexture( gameRender.temporalHistoryRT[i] );
 			gameRender.temporalHistoryRT[i] = NULL;
 		}
-		// the other VR eye's history
-		if ( gameRender.storedTemporalHistoryRT[i] != NULL ) {
-			renderSystem->DestroyRenderTexture( gameRender.storedTemporalHistoryRT[i] );
-			gameRender.storedTemporalHistoryRT[i] = NULL;
+	}
+	for ( int s = 0; s < rvmGameRender_t::MAX_TEMPORAL_HISTORY_SLOTS; ++s ) {
+		for ( int i = 0; i < 2; ++i ) {
+			if ( gameRender.storedTemporalHistorySlots[s].rt[i] != NULL ) {
+				renderSystem->DestroyRenderTexture( gameRender.storedTemporalHistorySlots[s].rt[i] );
+				gameRender.storedTemporalHistorySlots[s].rt[i] = NULL;
+			}
 		}
+		gameRender.storedTemporalHistorySlots[s].width = 0;
+		gameRender.storedTemporalHistorySlots[s].height = 0;
+		gameRender.storedTemporalHistorySlots[s].readIndex = 0;
+		gameRender.storedTemporalHistorySlots[s].generation = 0;
+		gameRender.storedTemporalHistorySlots[s].valid = false;
 	}
 
 	if ( gameRender.forwardRenderPassRT != NULL ) {
@@ -943,12 +952,6 @@ void idGameLocal::ShutdownGameRenderSystem( void ) {
 	gameRender.temporalHistoryGeneration = 0;
 	gameRender.temporalHistoryValid = false;
 	gameRender.temporalHistorySlot = 0;
-	gameRender.storedTemporalHistoryRT[0] = gameRender.storedTemporalHistoryRT[1] = NULL;
-	gameRender.storedTemporalHistoryWidth = 0;
-	gameRender.storedTemporalHistoryHeight = 0;
-	gameRender.storedTemporalHistoryReadIndex = 0;
-	gameRender.storedTemporalHistoryGeneration = 0;
-	gameRender.storedTemporalHistoryValid = false;
 	gameRender.videoRestartCount = ( renderSystem != NULL ) ? renderSystem->GetVideoRestartCount() : 0;
 	gameRender.postAAWarningState = OPENQ4_POST_AA_WARNING_NONE;
 }
@@ -1110,10 +1113,18 @@ static bool openQ4_SynchronizeTemporalHistory(
 static bool openQ4_ResolveTemporalPresentation(
 		rvmGameRender_t& gameRender,
 		idRenderTexture *sceneColorTarget,
-		idRenderTexture *sceneDepthTarget ) {
+		idRenderTexture *sceneDepthTarget,
+		const renderPresentationState_t *presentationOverride = NULL ) {
 	// The primary view can invalidate history after the frame state was first
 	// queried (for example, on a camera cut), so consume a fresh generation.
-	const renderPresentationState_t presentation = openQ4_GetPresentationState();
+	renderPresentationState_t presentation = openQ4_GetPresentationState();
+	if ( presentationOverride != NULL ) {
+		presentation.outputWidth = presentationOverride->outputWidth;
+		presentation.outputHeight = presentationOverride->outputHeight;
+		presentation.sceneWidth = presentationOverride->sceneWidth;
+		presentation.sceneHeight = presentationOverride->sceneHeight;
+		presentation.effectiveScalePercent = presentationOverride->effectiveScalePercent;
+	}
 	const bool screenSpaceRequested = openQ4_AdvancedScreenSpaceRequested();
 	const bool temporalHistoryEligible = presentation.temporalAARequested
 		&& !presentation.captureFrozen && !presentation.captureForcedNative;
@@ -1385,30 +1396,32 @@ other slot's waits in its stored fields, and the two trade places here.
 ====================
 */
 void idGameLocal::SelectTemporalHistorySlot( int slot ) {
-	slot = slot == 1 ? 1 : 0;
+	slot = idMath::ClampInt( 0, rvmGameRender_t::MAX_TEMPORAL_HISTORY_SLOTS - 1, slot );
 	if ( slot == gameRender.temporalHistorySlot ) {
 		return;
 	}
+	rvmGameRender_t::temporalHistorySlot_t &cur =
+		gameRender.storedTemporalHistorySlots[gameRender.temporalHistorySlot];
 	for ( int i = 0; i < 2; ++i ) {
-		idRenderTexture *saved = gameRender.temporalHistoryRT[i];
-		gameRender.temporalHistoryRT[i] = gameRender.storedTemporalHistoryRT[i];
-		gameRender.storedTemporalHistoryRT[i] = saved;
+		cur.rt[i] = gameRender.temporalHistoryRT[i];
 	}
-	const int savedWidth = gameRender.temporalHistoryWidth;
-	const int savedHeight = gameRender.temporalHistoryHeight;
-	const int savedReadIndex = gameRender.temporalHistoryReadIndex;
-	const unsigned int savedGeneration = gameRender.temporalHistoryGeneration;
-	const bool savedValid = gameRender.temporalHistoryValid;
-	gameRender.temporalHistoryWidth = gameRender.storedTemporalHistoryWidth;
-	gameRender.temporalHistoryHeight = gameRender.storedTemporalHistoryHeight;
-	gameRender.temporalHistoryReadIndex = gameRender.storedTemporalHistoryReadIndex;
-	gameRender.temporalHistoryGeneration = gameRender.storedTemporalHistoryGeneration;
-	gameRender.temporalHistoryValid = gameRender.storedTemporalHistoryValid;
-	gameRender.storedTemporalHistoryWidth = savedWidth;
-	gameRender.storedTemporalHistoryHeight = savedHeight;
-	gameRender.storedTemporalHistoryReadIndex = savedReadIndex;
-	gameRender.storedTemporalHistoryGeneration = savedGeneration;
-	gameRender.storedTemporalHistoryValid = savedValid;
+	cur.width = gameRender.temporalHistoryWidth;
+	cur.height = gameRender.temporalHistoryHeight;
+	cur.readIndex = gameRender.temporalHistoryReadIndex;
+	cur.generation = gameRender.temporalHistoryGeneration;
+	cur.valid = gameRender.temporalHistoryValid;
+
+	rvmGameRender_t::temporalHistorySlot_t &next =
+		gameRender.storedTemporalHistorySlots[slot];
+	for ( int i = 0; i < 2; ++i ) {
+		gameRender.temporalHistoryRT[i] = next.rt[i];
+		next.rt[i] = NULL;
+	}
+	gameRender.temporalHistoryWidth = next.width;
+	gameRender.temporalHistoryHeight = next.height;
+	gameRender.temporalHistoryReadIndex = next.readIndex;
+	gameRender.temporalHistoryGeneration = next.generation;
+	gameRender.temporalHistoryValid = next.valid;
 	gameRender.temporalHistorySlot = slot;
 }
 
@@ -1448,7 +1461,37 @@ void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWor
 		InitGameRenderSystem();
 	}
 
-	const renderPresentationState_t presentation = openQ4_GetPresentationState();
+	if ( activeSplitViewValid ) {
+		SelectTemporalHistorySlot( idMath::ClampInt( 0, 3, activeSplitView.seatIndex ) * 2 );
+	}
+
+	renderPresentationState_t presentation = openQ4_GetPresentationState();
+	if ( activeSplitViewValid && activeSplitView.pw > 0 && activeSplitView.ph > 0 ) {
+		const int fullW = Max( 1, presentation.outputWidth );
+		const int fullH = Max( 1, presentation.outputHeight );
+		// Keep one uniform scene target extent across all seats in this split layout
+		// so 2P/3P/4P never resize or reallocate GPU render targets mid-frame.
+		int maxSeatOutW = activeSplitView.pw;
+		int maxSeatOutH = activeSplitView.ph;
+		if ( activeSplitView.activeSeats == 3 ) {
+			maxSeatOutW = Max( maxSeatOutW, fullW );
+			maxSeatOutH = Max( maxSeatOutH, Max( 1, fullH / 2 ) );
+		}
+		const int splitScalePct = openq4::ComputeSplitscreenResolutionScale(
+			activeSplitView.activeSeats,
+			cvarSystem->GetCVarInteger( "split_resScale" ),
+			presentation.effectiveScalePercent );
+		const float splitScale = static_cast<float>( splitScalePct ) / 100.0f;
+		int seatSceneW = Max( 64, idMath::Ftoi( static_cast<float>( maxSeatOutW ) * splitScale ) );
+		int seatSceneH = Max( 64, idMath::Ftoi( static_cast<float>( maxSeatOutH ) * splitScale ) );
+		seatSceneW = Min( maxSeatOutW, ( seatSceneW + 7 ) & ~7 );
+		seatSceneH = Min( maxSeatOutH, ( seatSceneH + 7 ) & ~7 );
+		presentation.outputWidth = activeSplitView.pw;
+		presentation.outputHeight = activeSplitView.ph;
+		presentation.sceneWidth = Max( 1, seatSceneW );
+		presentation.sceneHeight = Max( 1, seatSceneH );
+		presentation.effectiveScalePercent = splitScalePct;
+	}
 	const int screenWidth = presentation.outputWidth;
 	const int screenHeight = presentation.outputHeight;
 	const int sceneWidth = presentation.sceneWidth;
@@ -1558,7 +1601,7 @@ void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWor
 		!screenSpaceRequested;
 
 	if ( canUseFastNoPost ) {
-		if ( g_renderFastNoPostDirect.GetBool() &&
+		if ( !activeSplitViewValid && g_renderFastNoPostDirect.GetBool() &&
 			sceneWidth == screenWidth && sceneHeight == screenHeight ) {
 			openQ4_RenderSceneDirect( view, renderWorld, portalSky, renderFlags );
 			if ( g_renderCaptureCurrentRender.GetBool() ) {
@@ -1578,7 +1621,14 @@ void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWor
 		// material directly removes two full-screen passes without changing pixels.
 		renderSystem->ClearRenderTarget( false, true, 1.0f, 0.0f, 0.0f, 0.0f );
 		if ( !openQ4_PresentScaledScene( presentation, gameRender.forwardRenderPassResolvedRT ) ) {
-			openQ4_DrawFullScreenMaterial( gameRender.resolvePostProcessMaterial );
+			if ( activeSplitViewValid ) {
+				renderSystem->SetUseUIViewportFor2D( true );
+				openQ4_DrawFullScreenMaterial( gameRender.resolvePostProcessMaterial );
+				renderSystem->FlushGui();
+				renderSystem->SetUseUIViewportFor2D( false );
+			} else {
+				openQ4_DrawFullScreenMaterial( gameRender.resolvePostProcessMaterial );
+			}
 		}
 
 		if ( g_renderCaptureCurrentRender.GetBool() ) {
@@ -1652,7 +1702,8 @@ void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWor
 		if ( openQ4_ResolveTemporalPresentation(
 				gameRender,
 				gameRender.postProcessRT[1],
-				gameRender.forwardRenderPassResolvedRT ) ) {
+				gameRender.forwardRenderPassResolvedRT,
+				activeSplitViewValid ? &presentation : NULL ) ) {
 			if ( g_renderCaptureCurrentRender.GetBool() ) {
 				renderSystem->CaptureRenderToImage( "_currentRender" );
 			}
@@ -1700,7 +1751,14 @@ void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWor
 	// so final full-screen composition is deterministic across drivers/devices.
 	renderSystem->ClearRenderTarget( false, true, 1.0f, 0.0f, 0.0f, 0.0f );
 	if ( !openQ4_PresentScaledScene( presentation, scaledSceneSource ) ) {
-		openQ4_DrawFullScreenMaterial( finalMaterial );
+		if ( activeSplitViewValid ) {
+			renderSystem->SetUseUIViewportFor2D( true );
+			openQ4_DrawFullScreenMaterial( finalMaterial );
+			renderSystem->FlushGui();
+			renderSystem->SetUseUIViewportFor2D( false );
+		} else {
+			openQ4_DrawFullScreenMaterial( finalMaterial );
+		}
 	}
 
 	if ( g_renderCaptureCurrentRender.GetBool() ) {

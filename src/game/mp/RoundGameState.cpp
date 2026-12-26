@@ -1079,7 +1079,7 @@ void rvRoundGameState::ReceiveState( const idBitMsg& msg ) {
 
 	UnpackState( msg );
 
-	if ( gameLocal.localClientNum >= 0 ) {
+	if ( gameLocal.HasAnyLocalSeat() ) {
 		GameStateChanged();
 	}
 

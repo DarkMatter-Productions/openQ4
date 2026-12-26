@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Window.h"
 #include "Winvar.h"
 #include "GuiScript.h"
+#include "../framework/CommandSource.h"
 #include "UserInterfaceLocal.h"
 
 idCVar gui_debugScript( "gui_debugScript", "0", CVAR_GUI | CVAR_INTEGER, "log gui script execution details (0=off, 1=key events, 2=verbose, 3=sets/transitions/cmds, 4=state changes, 5=redraw trace)" );
@@ -549,6 +550,8 @@ Script_ConsoleCmd
 =========================
 */
 void Script_ConsoleCmd(idWindow* window, idList<idGSWinVar>* src) {
+	if ( !window || !window->GetGui() ||
+		 !FS_AllowGuiCommands( window->GetGui()->GetSourceFile() ) ) return;
 	if (!src || src->Num() < 1) {
 		return;
 	}
@@ -820,6 +823,8 @@ void idGuiScript::ReadFromSaveGame( idFile *savefile ) {
 idGuiScript::Parse
 =========================
 */
+static void Script_IgnoreConsoleCmd( idWindow *, idList<idGSWinVar> * ) {}
+
 bool idGuiScript::Parse(idParser *src) {
 	int i;
 	
@@ -837,6 +842,10 @@ bool idGuiScript::Parse(idParser *src) {
 	for ( i = 0; i < scriptCommandCount ; i++ ) {
 		if ( idStr::Icmp(token, commandList[i].name) == 0 ) {
 			handler = commandList[i].handler;
+			// Also check the script that supplied the command, including GUI includes.
+			if ( handler == Script_ConsoleCmd && !FS_AllowGuiCommands( src->GetFileName() ) ) {
+				handler = Script_IgnoreConsoleCmd;
+			}
 			break;
 		}
 	}

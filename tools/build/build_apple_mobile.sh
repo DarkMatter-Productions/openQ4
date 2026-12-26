@@ -5,6 +5,8 @@
 #   tools/build/build_apple_mobile.sh \
 #     --lane iphoneos-arm64|iphonesimulator-arm64|xros-arm64|xrsimulator-arm64 \
 #     [--config Debug|Release] [--public] [--team TEAM_ID] \
+#     [--sign-identity IDENTITY] [--provisioning-profile-specifier SPEC] \
+#     [--prebuilt-content-packs DIR] [--version-track stable|dev] \
 #     [--version 0.15.0] [--build-number 1] [--package-ipa out.ipa]
 
 set -euo pipefail
@@ -14,6 +16,10 @@ LANE="iphonesimulator-arm64"
 CONFIG="Release"
 PUBLIC_BUILD=0
 TEAM_ID=""
+SIGN_IDENTITY=""
+PROVISIONING_PROFILE_SPECIFIER=""
+PREBUILT_CONTENT_PACKS="${OPENQ4_PREBUILT_CONTENT_PACKS:-}"
+VERSION_TRACK=""
 MARKETING_VERSION="0.15.0"
 BUILD_NUMBER="1"
 PACKAGE_IPA=""
@@ -24,6 +30,10 @@ while [[ $# -gt 0 ]]; do
     --config) CONFIG="$2"; shift 2 ;;
     --public) PUBLIC_BUILD=1; shift ;;
     --team) TEAM_ID="$2"; shift 2 ;;
+    --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
+    --provisioning-profile-specifier) PROVISIONING_PROFILE_SPECIFIER="$2"; shift 2 ;;
+    --prebuilt-content-packs) PREBUILT_CONTENT_PACKS="$2"; shift 2 ;;
+    --version-track) VERSION_TRACK="$2"; shift 2 ;;
     --version) MARKETING_VERSION="$2"; shift 2 ;;
     --build-number) BUILD_NUMBER="$2"; shift 2 ;;
     --package-ipa) PACKAGE_IPA="$2"; shift 2 ;;
@@ -84,6 +94,12 @@ MESON_ARGS=(
   -Dbuild_renderer_gles=disabled
   -Dopenxr=disabled
 )
+if [[ -n "${PREBUILT_CONTENT_PACKS}" ]]; then
+  MESON_ARGS+=("-Dprebuilt_content_packs=${PREBUILT_CONTENT_PACKS}")
+fi
+if [[ -n "${VERSION_TRACK}" ]]; then
+  MESON_ARGS+=("-Dversion_track=${VERSION_TRACK}" "-Dversion_base_override=${MARKETING_VERSION}")
+fi
 if [[ -d "${BUILD_DIR}" ]]; then
   meson setup --reconfigure "${BUILD_DIR}" "${REPO_ROOT}" "${MESON_ARGS[@]}"
 else
@@ -105,11 +121,30 @@ XCODE_ARGS=(
   -sdk "${SDK}"
   -destination "${DESTINATION}"
   -derivedDataPath "${DERIVED_DATA}"
+  # Generic simulator destinations also request Intel, but each lane builds
+  # its engine and dependencies for exactly one architecture.
+  "ARCHS=${LANE##*-}"
   "OPENQ4_APPLE_LANE=${LANE}"
   "MARKETING_VERSION=${MARKETING_VERSION}"
   "CURRENT_PROJECT_VERSION=${BUILD_NUMBER}"
 )
-if [[ -n "${TEAM_ID}" ]]; then
+SIGNED_BUILD=0
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+  SIGNED_BUILD=1
+  XCODE_ARGS+=(
+    "CODE_SIGN_STYLE=Manual"
+    "CODE_SIGNING_ALLOWED=YES"
+    "CODE_SIGNING_REQUIRED=YES"
+    "CODE_SIGN_IDENTITY=${SIGN_IDENTITY}"
+  )
+  if [[ -n "${TEAM_ID}" ]]; then
+    XCODE_ARGS+=("DEVELOPMENT_TEAM=${TEAM_ID}")
+  fi
+  if [[ -n "${PROVISIONING_PROFILE_SPECIFIER}" ]]; then
+    XCODE_ARGS+=("PROVISIONING_PROFILE_SPECIFIER=${PROVISIONING_PROFILE_SPECIFIER}")
+  fi
+elif [[ -n "${TEAM_ID}" ]]; then
+  SIGNED_BUILD=1
   XCODE_ARGS+=("DEVELOPMENT_TEAM=${TEAM_ID}" "CODE_SIGNING_ALLOWED=YES")
 else
   XCODE_ARGS+=("CODE_SIGNING_ALLOWED=NO" "CODE_SIGNING_REQUIRED=NO" "CODE_SIGN_IDENTITY=")
@@ -128,12 +163,17 @@ fi
 python3 "${REPO_ROOT}/tools/build/verify_apple_bundle.py" "${VERIFY_ARGS[@]}"
 
 if [[ -n "${PACKAGE_IPA}" ]]; then
-  python3 "${REPO_ROOT}/tools/build/package_apple_ipa.py" \
-    --app "${APP_PATH}" \
-    --lane "${LANE}" \
-    --version "${MARKETING_VERSION}" \
-    --build-number "${BUILD_NUMBER}" \
+  PACKAGE_ARGS=(
+    --app "${APP_PATH}"
+    --lane "${LANE}"
+    --version "${MARKETING_VERSION}"
+    --build-number "${BUILD_NUMBER}"
     --output "${PACKAGE_IPA}"
+  )
+  if [[ "${SIGNED_BUILD}" -eq 1 ]]; then
+    PACKAGE_ARGS+=(--signed)
+  fi
+  python3 "${REPO_ROOT}/tools/build/package_apple_ipa.py" "${PACKAGE_ARGS[@]}"
 fi
 
 echo "==> Done: ${APP_PATH}"

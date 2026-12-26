@@ -148,7 +148,14 @@ private:
 	idChatWindow *				chatWindow; // owned by desktop; transient MP presentation
 	idRetainedHud*				retainedHud; // transient presentation, never part of saved GUI framing
 	bool                        DrawRetainedHud();
-	idRemasteredHud*			remastered; // transient Remastered layout peer, never saved
+	// openQ4 (MP-25): up to 4 per-seat Remastered HUD peers so shared HUD GUIs
+	// (e.g. mphud.gui) keep independent layout, readbacks and timelines per seat.
+	static const int            MAX_REMASTERED_SLOTS = 4;
+	idRemasteredHud*			remasteredSlots[MAX_REMASTERED_SLOTS];
+	int                         ActiveRemasteredSlot() const;
+	idRemasteredHud*            ActiveRemasteredHud() const;
+	bool                        AnyRemasteredHud() const;
+	void                        ClearRemasteredHuds();
 	idRemasteredHud*            essentialHud = nullptr; // transient Classic air overlay; never saved
 	void                        DrawEssentialHud( int drawTime );
 	bool                        DrawRemasteredHud( int drawTime );

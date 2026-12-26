@@ -166,7 +166,7 @@ def check_engine(usercmd_h: str, usercmd_cpp: str, game_h: str, common_cpp: str)
     require(console, "if ( Usercmd_ConsumeLatencyFlash() && com_latencyFlash.GetBool() ) {", "latency flash consumed every frame, drawn when enabled")
     require(console, '"latencyFlashTest", Con_LatencyFlashTest_f, CMD_FL_SYSTEM | CMD_FL_CHEAT', "latency flash test is cheat-gated")
 
-    require(game_h, "const int GAME_API_VERSION\t\t= 68;", "game ABI v68")
+    require(game_h, "const int GAME_API_VERSION\t\t= 69;", "game ABI v69")
     require(game_h, "idUsercmdGen *\t\t\t\tusercmdGen;", "gameImport_t carries the generator")
     require(common_cpp, "gameImport.usercmdGen\t\t\t\t= ::usercmdGen;", "engine hands the generator to the game")
 
@@ -338,7 +338,7 @@ def check_tree(tree: str) -> dict[str, str]:
     require(look, "gameLocal.IsPresentationSceneActive()", f"{context} look only inside a prepared draw")
     require(look, "presentationLookCoupled", f"{context} look follows only a view that follows input")
     require(look, "AllowsPresentationLook()", f"{context} look eligibility")
-    require(look, "usercmdGen->GetPresentationViewAngles( inputYaw, inputPitch )", f"{context} one input sample per draw")
+    require(look, "usercmdGen->GetPresentationViewAnglesForSeat( seat, inputYaw, inputPitch )", f"{context} one input sample per draw")
     require(look, "sample.appliedYaw = presentationCurCmdAngles.yaw;", f"{context} compares with the applied usercmd")
     require(look, "openq4::ComputePresentationLook( sample )", f"{context} shared policy")
     require(look, "pm_minviewpitch.GetFloat()", f"{context} same pitch clamp as UpdateViewAngles")
@@ -367,7 +367,7 @@ def check_tree(tree: str) -> dict[str, str]:
     require(update_state, "presentationPrevCmdAngles = presentationCurCmdAngles;", f"{context} look endpoints collapse with the camera")
 
     allows = function(player, "bool idPlayer::AllowsPresentationLook( void ) const", context)
-    for token in ("gameLocal.GetLocalPlayer() != this", "health <= 0", "weaponWheelActive", "IsInVehicle()",
+    for token in ("!IsLocalClient()", "health <= 0", "weaponWheelActive", "IsInVehicle()",
                   "privateCameraView != NULL", "gameLocal.GetCamera() != NULL", "influenceActive >= INFLUENCE_LEVEL2",
                   "centerView.IsDone( gameLocal.time )", "pm_thirdPerson.GetBool()", "pm_modelView.GetInteger() == 1",
                   "gameLocal.GetDemoState() != DEMO_NONE", "gameLocal.IsTimeDemo()", "vrSystem->IsActive()"):

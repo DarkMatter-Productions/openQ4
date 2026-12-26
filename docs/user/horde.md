@@ -145,12 +145,15 @@ when needed.
   Marines and Failed Transfers come from wave 1, Shotgun Marines and Tactical
   Transfers from wave 2, Slimy Transfers, Machinegun Marines and Grunts from
   wave 3, Railgun Tacticals from wave 4, Berserkers and Gunners from wave 5,
-  Iron Maidens from wave 6, Gladiators from wave 7, and the Light and Heavy
-  Hover Tanks from waves 8 and 9. A type's first wave opens with a few of
-  them. The Transfers stop after wave 10, the Strogg Marine after 12 and the
-  Shotgun Marine after 14, and the heavier Strogg grow more common each wave:
-  by wave 10 Gladiators and Hover Tanks are about a fifth of a wave, from wave
-  13 about a third. Over The Awakening its five Strogg join from waves 5 to 11.
+  Iron Maidens from wave 6, Gladiators and Teleport Droppers from wave 7, and
+  the Light and Heavy Hover Tanks from waves 8 and 9. Teleport Droppers fire
+  shootable spawner pods that teleport in Strogg Marines and Grunts mid-fight
+  and lunge in close quarters while their reinforcements are active. A type's
+  first wave opens with a few of them. The Transfers stop after wave 10, the
+  Strogg Marine after 12 and the Shotgun Marine after 14, and the heavier
+  Strogg grow more common each wave: by wave 10 Gladiators and Hover Tanks are
+  about a fifth of a wave, from wave 13 about a third. Over The Awakening its
+  five Strogg join from waves 5 to 11.
 - **Champions** wear a glowing quad-damage shell. They are tougher (1.5x
   health), faster (up to 1.2x movement and attack speed, fading for heavier
   Strogg), and hit harder (up to 1.5x damage). A run has up to two before wave

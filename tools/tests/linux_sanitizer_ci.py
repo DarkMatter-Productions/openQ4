@@ -162,22 +162,22 @@ def validate_cross_dso_sanitizer_boundary() -> None:
     meson = read("meson.build")
     require(
         meson,
-        "linux_cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']",
+        "cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']",
         "Linux engine/game cross-DSO sanitizer boundary",
     )
     require(
         meson,
-        "engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + linux_cross_dso_sanitizer_cpp_args",
+        "engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + cross_dso_sanitizer_cpp_args",
         "Linux engine sanitizer scope",
     )
     require(
         meson,
-        "game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + linux_cross_dso_sanitizer_cpp_args",
+        "game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + cross_dso_sanitizer_cpp_args",
         "Linux game sanitizer scope",
     )
     require(
         meson,
-        "bse_cpp_args = shared_cpp_args + common_header_cpp_args + linux_cross_dso_sanitizer_cpp_args",
+        "bse_cpp_args = shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args",
         "BSE cross-DSO sanitizer scope",
     )
     require(
@@ -200,6 +200,28 @@ def validate_cross_dso_sanitizer_boundary() -> None:
     )
 
 
+def validate_sanitizer_test_linkage() -> None:
+    meson = read("meson.build")
+    guard = "if host_system == 'linux' and get_option('build_native_tests') and get_option('b_sanitize').contains('address')"
+    start = meson.index(guard)
+    test_library = meson[start:meson.index("\n  endif", start)]
+    for token in (
+        "retained_test_library = shared_library(",
+        "link_whole: openq4_retained_library",
+        "install: false",
+        "openq4_retained_dep = declare_dependency(link_with: retained_test_library)",
+    ):
+        require(test_library, token, "Linux ASan build-tree test library")
+    require(meson, "openq4_retained_client_dep = declare_dependency(link_with: openq4_retained_library)",
+            "client links the static UI library")
+    require(meson, "client_deps += openq4_retained_client_dep", "client UI linkage")
+    reject(meson, "client_deps += openq4_retained_dep\n", "test library in staged client")
+    for library in ("text_ingress_library", "native_queue_library"):
+        start = meson.index(library + " = static_library(")
+        require(meson[start:meson.index("install: false)", start)], "openq4_retained_client_dep",
+                "static UI dependency for " + library)
+
+
 def main() -> None:
     validate_commit_workflow()
     validate_push_workflow()
@@ -209,6 +231,7 @@ def main() -> None:
     validate_release_note()
     validate_bse_without_pch()
     validate_cross_dso_sanitizer_boundary()
+    validate_sanitizer_test_linkage()
     print("linux_sanitizer_ci: ok")
 
 

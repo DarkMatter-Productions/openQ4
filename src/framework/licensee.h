@@ -22,7 +22,7 @@
 #define PROJECT_VERSION_FULL			OPENQ4_VERSION
 #define PROJECT_VERSION_DATE			OPENQ4_VERSION_DATE
 #define PROJECT_WEBSITE				"www.darkmatter-quake.com"
-#define PROJECT_REPO					"https://github.com/themuffinator/openQ4"
+#define PROJECT_REPO					"https://github.com/openQ4/openQ4"
 #define PROJECT_RELEASES_URL			PROJECT_REPO "/releases"
 
 #define GAME_NAME						PROJECT_NAME			// appears on errors and secondary windows
@@ -152,7 +152,7 @@
 #define	WIN32_WINDOW_CLASS_NAME			"openQ4"
 #define	WIN32_FAKE_WINDOW_CLASS_NAME	"OPENQ4_WGL_FAKE"
 
-#ifdef __linux__
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 	#define DEFAULT_BASE_PATH				"/usr/local/games/openq4"
 #elif defined( MACOS_X )
 	#define DEFAULT_BASE_PATH				"/Applications/openQ4"

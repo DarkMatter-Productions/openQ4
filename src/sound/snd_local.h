@@ -242,6 +242,8 @@ public:
 idSoundChannel
 ================================================
 */
+#include "MultiListener.h"
+
 class idSoundChannel
 {
 public:
@@ -280,6 +282,8 @@ public:
 	float					currentAmplitude;	// the sample's envelope at the current playback position
 	float					lastFrequencyShift;
 	float					elapsedFrequencyShiftTime;
+	int						chosenListenerIndex;	// openQ4 (MP-25 D4): winning local listener slot
+	bool					listenerCentered;		// openQ4 (MP-25 D4): true for private/local-owner audio
 
 	// hardwareVoice will be freed and NULL'd when a sound is out of range,
 	// and reallocated when it comes back in range
@@ -344,10 +348,21 @@ public:
 	virtual float			CurrentShakeAmplitude();
 	float					ShakeAmplitudeForPosition( const idVec3& listenerPosition );
 	float					CurrentRumbleAmplitude() const { return rumbleAmp; }
+	void					CurrentRumbleStereo( float& leftLow, float& leftHigh, float& rightLow, float& rightHigh ) const {
+		leftLow = rumbleLeftLow;
+		leftHigh = rumbleLeftHigh;
+		rightLow = rumbleRightLow;
+		rightHigh = rumbleRightHigh;
+	}
+	float					CurrentSeatRumbleAmplitude( int seatIndex ) const {
+		return ( seatIndex >= 0 && seatIndex < openq4::MAX_SOUND_LISTENERS ) ? seatRumbleAmp[seatIndex] : 0.0f;
+	}
+	int						NumListeners() const { return numListeners; }
 	virtual int				GetSubtitles( soundSubtitle_t* cues, int capacity );
 
 	// where is the camera
 	virtual void			PlaceListener( const idVec3& origin, const idMat3& axis, const int listenerId );
+	virtual void			PlaceListeners( const listenerDesc_t* listeners, int numListeners );
 
 	virtual void			WriteSoundShaderLoad( const idSoundShader* snd );
 
@@ -423,8 +438,20 @@ public:
 	int					lastCushionTime;	// sound time of the last cushion update, 0 = none yet
 	float				shakeAmp;			// last calculated shake amplitude
 	float				rumbleAmp;			// last calculated controller rumble amplitude
+	float				rumbleLeftLow;		// PAD-10: stereo low/high-band rumble energy for HD haptics
+	float				rumbleLeftHigh;
+	float				rumbleRightLow;
+	float				rumbleRightHigh;
+	float				seatRumbleAmp[openq4::MAX_SOUND_LISTENERS]; // openQ4 (MP-25): per-seat sound rumble
 
 	listener_t			listener;
+	struct splitListener_t {
+		listener_t		state;
+		int				seatIndex;
+		bool			underwater;
+	};
+	splitListener_t		listeners[openq4::MAX_SOUND_LISTENERS];
+	int					numListeners;
 	idList<idSoundEmitterLocal*>	emitters;
 	int					firstFreeEmitterHint;
 
@@ -458,7 +485,7 @@ public:
 		const soundPortalTrace_t* prevStack;
 	};
 
-	void			ResolveOrigin( const int stackDepth, const soundPortalTrace_t* prevStack, const int soundArea, const float dist, const int occludingPortals, const idVec3& soundOrigin, idSoundEmitterLocal* def );
+	void			ResolveOrigin( const int stackDepth, const soundPortalTrace_t* prevStack, const int soundArea, const float dist, const int occludingPortals, const idVec3& soundOrigin, idSoundEmitterLocal* def, const listener_t* targetListener = NULL );
 };
 
 
@@ -535,6 +562,7 @@ public:
 	idVec3		spatializedOrigin;
 	int			occludingPortalCount;
 	bool		crossesLiquidBoundary;	// openQ4: emitter and listener are in different media
+	int			chosenListenerIndex;	// openQ4 (MP-25 D4): listener slot used for spatializedDistance/Origin
 
 	// The shaders and samples this emitter started most recently. Retail's fixed channel
 	// slots kept a finished sound's sample, so no_dups also skipped the variant that had

@@ -129,7 +129,7 @@ idCVar ui_interfaceDeviceClass("ui_interfaceDeviceClass", "desk", CVAR_GUI | CVA
 	"the device class the interface resolved: desk, couch, handheld, phone, tablet or headset");
 idCVar ui_interfaceTestDevices("ui_interfaceTestDevices", "", CVAR_GUI | CVAR_NOCHEAT,
 	"interface variant test: the keyboard, mouse and gamepad the documents see instead of the real ones "
-	"('none', 'keyboard', 'mouse', 'gamepad', or combinations), and 'phone' or 'tablet' for that device class; "
+	"('none', 'keyboard', 'mouse', 'gamepad', or combinations), and 'phone', 'tablet' or 'handheld' for that device class; "
 	"empty uses the real devices");
 
 struct InterfaceVariantState {
@@ -157,7 +157,10 @@ void RefreshInterfaceVariant() {
 		signals.keyboard = devices.Find("keyboard", false) >= 0;
 		signals.mouse = devices.Find("mouse", false) >= 0;
 		signals.gamepad = devices.Find("gamepad", false) >= 0;
-		// A phone or tablet build's device class, for testing on a desktop.
+		// A phone, tablet or handheld device class, for testing on a desktop.
+		if (devices.Find("handheld", false) >= 0) {
+			signals.steamDeck = true;
+		}
 		if (devices.Find("phone", false) >= 0 || devices.Find("tablet", false) >= 0) {
 			signals.mobileBuild = true;
 			signals.sdlTablet = devices.Find("tablet", false) >= 0;
@@ -2534,8 +2537,23 @@ void RetainedUI_DestroyPreparedEdit(retainedUIPreparedEdit_t* prepared) {
 }
 bool RetainedUI_DefaultViewport(openq4::ui::Viewport& viewport) {
 	viewport = {};
-	viewport.width = engineWindowState.uiViewportWidth;
-	viewport.height = engineWindowState.uiViewportHeight;
+	int vpX = engineWindowState.uiViewportX;
+	int vpY = engineWindowState.uiViewportY;
+	int vpW = engineWindowState.uiViewportWidth;
+	int vpH = engineWindowState.uiViewportHeight;
+	bool splitOverride = false;
+	if (renderSystem != NULL) {
+		int ovX = 0, ovY = 0, ovW = 0, ovH = 0;
+		if (renderSystem->GetUIViewportOverride(ovX, ovY, ovW, ovH) && ovW > 0 && ovH > 0) {
+			vpX = ovX;
+			vpY = ovY;
+			vpW = ovW;
+			vpH = ovH;
+			splitOverride = true;
+		}
+	}
+	viewport.width = vpW;
+	viewport.height = vpH;
 	viewport.displayScale = ui_retainedDensity.GetFloat() > 0 ? ui_retainedDensity.GetFloat() : engineWindowState.displayScale;
 	viewport.userScale = ui_retainedScale.GetFloat();
 	viewport.textScale = ui_retainedTextScale.GetFloat();
@@ -2544,7 +2562,7 @@ bool RetainedUI_DefaultViewport(openq4::ui::Viewport& viewport) {
 	// CVars remain intact, and larger windows automatically restore that size.
 	viewport.FitToMinimum(640, 480);
 	viewport.pixelDensityX = engineWindowState.pixelDensityX; viewport.pixelDensityY = engineWindowState.pixelDensityY;
-	viewport.originX = static_cast<float>(engineWindowState.uiViewportX); viewport.originY = static_cast<float>(engineWindowState.uiViewportY);
+	viewport.originX = static_cast<float>(vpX); viewport.originY = static_cast<float>(vpY);
 	// The window's safe area within the UI viewport (which may itself lie
 	// inside the framebuffer), or the test insets where they reach further.
 	float test[4] = {};
@@ -2556,9 +2574,16 @@ bool RetainedUI_DefaultViewport(openq4::ui::Viewport& viewport) {
 	viewport.safeLeft = inset(engineWindowState.safeAreaLeft,test[0],viewport.originX);
 	viewport.safeTop = inset(engineWindowState.safeAreaTop,test[1],viewport.originY);
 	viewport.safeRight = inset(engineWindowState.safeAreaRight,test[2],
-		static_cast<float>(engineWindowState.vidWidth-engineWindowState.uiViewportX-viewport.width));
+		static_cast<float>(engineWindowState.vidWidth-vpX-viewport.width));
 	viewport.safeBottom = inset(engineWindowState.safeAreaBottom,test[3],
-		static_cast<float>(engineWindowState.vidHeight-engineWindowState.uiViewportY-viewport.height));
+		static_cast<float>(engineWindowState.vidHeight-vpY-viewport.height));
+	if (splitOverride) {
+		// Interior split seams use a crisp 4px margin while outer screen edges keep display safe insets.
+		if (vpX > 2) viewport.safeLeft = (std::max)(viewport.safeLeft, 4.0f);
+		if (vpY > 2) viewport.safeTop = (std::max)(viewport.safeTop, 4.0f);
+		if (vpX + vpW < engineWindowState.vidWidth - 2) viewport.safeRight = (std::max)(viewport.safeRight, 4.0f);
+		if (vpY + vpH < engineWindowState.vidHeight - 2) viewport.safeBottom = (std::max)(viewport.safeBottom, 4.0f);
+	}
 	RefreshInterfaceVariant();
 	viewport.variant = interfaceVariantState.tracker.Variant();
 	viewport.device = interfaceVariantState.tracker.DeviceClass();

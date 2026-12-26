@@ -220,6 +220,12 @@ bool Sys_SetJoystickTriggerRumble( float left, float right, int durationMsec ) {
 void Sys_SetControllerPlayerState( int weaponFeel, int health, int team ) {
 }
 
+void Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional ) {
+}
+
+void Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec ) {
+}
+
 bool Sys_GetControllerTestState( controllerTestState_t &state ) {
 	memset( &state, 0, sizeof( state ) );
 	return false;
@@ -231,3 +237,17 @@ void Sys_StartControllerRumbleTest( void ) {
 bool Sys_HasScreenKeyboardSupport( void ) {
 	return false;
 }
+
+void Sys_SyncControllerSeatLeds( void ) {}
+int Sys_PollSeatKeyboardInputEvents( int seat ) { return seat == 0 ? Sys_PollKeyboardInputEvents() : 0; }
+int Sys_ReturnSeatKeyboardInputEvent( int seat, const int n, int &ch, bool &state ) { return seat == 0 ? Sys_ReturnKeyboardInputEvent( n, ch, state ) : ( ch = 0, state = false, 0 ); }
+void Sys_EndSeatKeyboardInputEvents( int seat ) { if ( seat == 0 ) Sys_EndKeyboardInputEvents(); }
+int Sys_PollSeatJoystickInputEvents( int seat ) { return seat == 0 ? Sys_PollJoystickInputEvents() : 0; }
+int Sys_ReturnSeatJoystickInputEvent( int seat, const int n, int &axis, int &value ) { return seat == 0 ? Sys_ReturnJoystickInputEvent( n, axis, value ) : ( axis = 0, value = 0, 0 ); }
+void Sys_EndSeatJoystickInputEvents( int seat ) { if ( seat == 0 ) Sys_EndJoystickInputEvents(); }
+bool Sys_GetSeatJoystickAxisState( int seat, int axis, int &value ) { return seat == 0 ? Sys_GetJoystickAxisState( axis, value ) : ( value = 0, false ); }
+bool Sys_GetSeatGyroLook( int seat, float &yaw, float &pitch, bool consume ) { return seat == 0 ? Sys_GetGyroLook( yaw, pitch, consume ) : ( yaw = 0.0f, pitch = 0.0f, false ); }
+bool Sys_SetSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec ) { return seat == 0 ? Sys_SetJoystickRumble( lowFrequency, highFrequency, durationMsec ) : false; }
+bool Sys_SetSeatJoystickTriggerRumble( int seat, float left, float right, int durationMsec ) { return seat == 0 ? Sys_SetJoystickTriggerRumble( left, right, durationMsec ) : false; }
+void Sys_SetSeatControllerPlayerState( int seat, int weaponFeel, int health, int team ) { if ( seat == 0 ) Sys_SetControllerPlayerState( weaponFeel, health, team ); }
+bool Sys_PopSeatUIKeyEvent( int &seat, int &key, bool &down ) { seat = 0; key = 0; down = false; return false; }

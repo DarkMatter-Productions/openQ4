@@ -156,7 +156,7 @@ rvScorePlums::Clear
 */
 void rvScorePlums::Clear( void ) {
 	memset( plums, 0, sizeof( plums ) );
-	nextPlum = 0;
+	memset( nextPlum, 0, sizeof( nextPlum ) );
 }
 
 /*
@@ -190,12 +190,13 @@ void rvScorePlums::Add( const idVec3 &origin, int score ) {
 		}
 	}
 
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	// Separate simultaneous or rapid plums at nearly the same spot (e.g., splash
 	// double-kills) against each active plum's current risen height.
 	for ( int pass = 0; pass < 4; pass++ ) {
 		bool nudged = false;
 		for ( i = 0; i < MAX_PLUMS; i++ ) {
-			const scorePlum_t &existing = plums[ i ];
+			const scorePlum_t &existing = plums[ seat ][ i ];
 			if ( existing.startTime == 0 ) {
 				continue;
 			}
@@ -219,8 +220,8 @@ void rvScorePlums::Add( const idVec3 &origin, int score ) {
 		}
 	}
 
-	plum = &plums[ nextPlum ];
-	nextPlum = ( nextPlum + 1 ) % MAX_PLUMS;
+	plum = &plums[ seat ][ nextPlum[ seat ] ];
+	nextPlum[ seat ] = ( nextPlum[ seat ] + 1 ) % MAX_PLUMS;
 
 	// zero is the empty-slot sentinel
 	plum->startTime = ( gameLocal.time > 0 ) ? gameLocal.time : 1;
@@ -286,8 +287,9 @@ void rvScorePlums::Draw( const renderView_t *view ) {
 
 	rvHudPrimitives presentation;
 
+	const int seat = idMath::ClampInt( 0, MAX_SEATS - 1, gameLocal.ActiveViewSeatIndex() );
 	for ( i = 0; i < MAX_PLUMS; i++ ) {
-		scorePlum_t *	plum = &plums[ i ];
+		scorePlum_t *	plum = &plums[ seat ][ i ];
 		idVec3			worldOrigin;
 		idVec3			ndc;
 		idVec4			color;
@@ -409,9 +411,29 @@ void rvScorePlums::ServerSend( idPlayer *scorer, const idVec3 &origin, int score
 
 	gameLocal.SendUnreliableMessage( msg, scorer->entityNumber );
 
-	// SendUnreliableMessage skips the local listen-server host, so stage
-	// directly for the host's own view.
-	if ( scorer->entityNumber == gameLocal.localClientNum ) {
+	// SendUnreliableMessage skips local listen-server seats, so stage directly
+	// for every local seat that is the scorer or following the scorer.
+	const int seatCount = Max( 1, gameLocal.numLocalSeats );
+	for ( int s = 0; s < seatCount && s < MAX_SEATS; ++s ) {
+		const int seatClient = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.localSeatClients[ s ] : gameLocal.localClientNum;
+		if ( seatClient < 0 || seatClient >= MAX_CLIENTS ) {
+			continue;
+		}
+		idPlayer *seatPlayer = gameLocal.GetClientByNum( seatClient );
+		if ( seatPlayer == NULL ) {
+			continue;
+		}
+		const bool matchesScorer = ( seatClient == scorer->entityNumber ) ||
+			( seatPlayer->spectating && seatPlayer->spectator == scorer->entityNumber );
+		if ( !matchesScorer ) {
+			continue;
+		}
+		const int prevSeat = gameLocal.activeSplitSeat;
+		const int prevClient = gameLocal.activeSplitClientNum;
+		gameLocal.activeSplitSeat = s;
+		gameLocal.activeSplitClientNum = seatClient;
 		gameLocal.mpGame.scorePlums.Add( origin, clampedScore );
+		gameLocal.activeSplitSeat = prevSeat;
+		gameLocal.activeSplitClientNum = prevClient;
 	}
 }

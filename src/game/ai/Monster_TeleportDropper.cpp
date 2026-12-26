@@ -124,6 +124,7 @@ void rvMonsterTeleportDropper::Spawn ( void ) {
 		args.Set ( "classname", spawnArgs.GetString ( "def_spawner" ) );
 		if ( gameLocal.SpawnEntityDef ( args, &ent ) && ent && ent->IsType( rvSpawner::GetClassType() ) ) {
 			spawner = static_cast<rvSpawner*>(ent);
+			spawner->SetHordeOwner ( this );
 			spawner->ProcessEvent ( &EV_Activate, this );
 		}
 	}
@@ -314,6 +315,12 @@ int rvMonsterTeleportDropper::FilterTactical ( int availableTactical ) {
 		availableTactical &= AITACTICAL_HIDE_BIT;
 	}	
 
+	// In Horde, stay in the fight instead of fleeing to hide on arenas without cover.
+	if ( hordeTargeting ) {
+		availableTactical &= ~AITACTICAL_HIDE_BIT;
+		availableTactical |= AITACTICAL_MELEE_BIT;
+	}
+
 	if ( leftSideBlocked && rightSideBlocked )
 	{//both sides are blocked
 		if ( move.fl.done )
@@ -336,6 +343,9 @@ bool rvMonsterTeleportDropper::CheckAction_DropSpawners ( rvAIAction* action, in
 	if ( spawner && (spawner->GetNumSpawnPoints ( ) || spawner->GetNumActive ( ) > 1 ) ) {
 		return false;
 	}	
+	if ( hordeTargeting && !gameLocal.mpGame.HordeCanSpawnAuxiliary ( this ) ) {
+		return false;
+	}
 	if ( !IsEnemyRecentlyVisible ( ) ) {
 		return false;
 	}
@@ -415,7 +425,18 @@ rvMonsterTeleportDropper::CheckAction_LeapAttack
 ================
 */
 bool rvMonsterTeleportDropper::CheckAction_LeapAttack ( rvAIAction* action, int animNum ) {
-	if ( combat.tacticalCurrent == AITACTICAL_HIDE )
+	if ( hordeTargeting ) {
+		// In Horde the dropper presses in rather than hiding: leap-bite whenever
+		// pod deployment is busy/unavailable (cooldown, active pods/summons, global
+		// snapshot cap, or both cannons blocked) or the target is right in front.
+		const bool spawnerBusy = !actionDropSpawners.timer.IsDone ( actionTime )
+			|| ( spawner && ( spawner->GetNumSpawnPoints ( ) || spawner->GetNumActive ( ) > 1 ) )
+			|| !gameLocal.mpGame.HordeCanSpawnAuxiliary ( this )
+			|| ( leftSideBlocked && rightSideBlocked );
+		if ( !spawnerBusy && enemy.range > 128.0f ) {
+			return false;
+		}
+	} else if ( combat.tacticalCurrent == AITACTICAL_HIDE )
 	{
 		if ( !move.fl.done 
 			&& !move.fl.blocked )

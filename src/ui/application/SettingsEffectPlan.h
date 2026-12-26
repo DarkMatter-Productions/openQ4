@@ -32,6 +32,9 @@ const std::map<std::string,SettingsEffectField>& SettingsEffectCatalogV6();
 const std::map<std::string,SettingsEffectField>& SettingsEffectCatalogV7();
 // V8 adds the Depth of Field switch, an immediate renderer setting.
 const std::map<std::string,SettingsEffectField>& SettingsEffectCatalogV8();
+// V9 adds shadowed volumetric lighting (REN-09) to the presets and Effects tab;
+// all seven volumetric targets are immediate renderer settings.
+const std::map<std::string,SettingsEffectField>& SettingsEffectCatalogV9();
 
 enum class SettingsEffectCompletion { DisplayConfirmed, Automatic };
 enum class SettingsRendererStrategy { None, CoalescedDevice };

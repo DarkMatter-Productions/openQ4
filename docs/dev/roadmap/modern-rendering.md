@@ -1305,6 +1305,21 @@ capping with cross-emitter batching, and IES photometric light profiles.
   `SS_SUBVIEW` is present (`vk_GuiExecutor.cpp`); `renderer_volumetric_motion.py
   --cases subview` now matches OpenGL on both rooms (`baselineMirror = 17.58`
   vs `17.52`, `subviewShare = 8.90%` on both).
+  Progress, 25 December 2026 ([presets](../ui/performance-presets.md#volumetric-lighting-quality-ladder-25-december-2026)):
+  integrated shadowed volumetric lighting into all nine graphical presets via a
+  canonical five-level `VolumetricQuality` ladder (`Off` on Minimum–Balanced,
+  `Low` on Enhanced, `Medium` on Quality, `High` on Ultra, `Ultra` full-res on
+  Maximum; 62 preset targets; `r_volumetricStencilLights 0`; preset system
+  version `1.c4e4c2c5` -> `1.8c338c2a`), graduated **Volumetric Lighting** from
+  **Settings → Display → Experimental** to **Settings → Display → Effects**
+  (SYSTEM catalog V9 with 86 keys and V1–V8 journal compatibility, 12-locale
+  `#str_234371`, orange preset reset mark, GLES capability gate, VR-scoped in
+  `VRConfigProfilePolicy.h`), and updated `rendererDefaultSafetySelfTest` so
+  preset-enabled volumetrics pass on fresh launches while SSR/SSGI remain
+  guarded off. Verified across 21/21 native Meson UI/preset/VR tests, 39/39
+  mutations in `ui_performance_presets.py --mutations`, and live staged Windows
+  x64 Vulkan & OpenGL `performance_presets_smoke.py` runs. Quiet-machine FPS-01
+  tier budgeting and physical Linux/macOS/Android runs remain open.
 - [x] **REN-10 — P2, implementation: ground-truth ambient occlusion (GTAO).**
   Closed 21 November 2026. `r_ssaoMethod` selects the kernel of SSAO's
   occlusion pass: `0` SSAO (default), `1` HBAO (horizon rises above the

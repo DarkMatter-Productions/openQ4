@@ -29,8 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../renderer/tr_local.h"
 #include "../posix/posix_public.h"
 
-#if !defined( __linux__ ) || !defined( ID_DEDICATED )
-	#error "linux/dedicated.cpp is only for Linux dedicated-server builds"
+#if ( !defined( __linux__ ) && !defined( __FreeBSD__ ) ) || !defined( ID_DEDICATED )
+	#error "linux/dedicated.cpp is only for Linux/FreeBSD dedicated-server builds"
 #endif
 
 /*
@@ -74,11 +74,29 @@ bool Sys_SetJoystickTriggerRumble( float left, float right, int durationMsec ) {
 
 void Sys_SetControllerPlayerState( int weaponFeel, int health, int team ) { }
 
+void Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional ) { }
+
+void Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec ) { }
+
 bool Sys_GetControllerTestState( controllerTestState_t &state ) { memset( &state, 0, sizeof( state ) ); return false; }
 
 void Sys_StartControllerRumbleTest( void ) { }
 
 bool Sys_HasScreenKeyboardSupport( void ) { return false; }
+
+void Sys_SyncControllerSeatLeds( void ) {}
+int Sys_PollSeatKeyboardInputEvents( int seat ) { (void)seat; return 0; }
+int Sys_ReturnSeatKeyboardInputEvent( int seat, const int n, int &ch, bool &state ) { (void)seat; (void)n; ch = 0; state = false; return 0; }
+void Sys_EndSeatKeyboardInputEvents( int seat ) { (void)seat; }
+int Sys_PollSeatJoystickInputEvents( int seat ) { (void)seat; return 0; }
+int Sys_ReturnSeatJoystickInputEvent( int seat, const int n, int &axis, int &value ) { (void)seat; (void)n; axis = 0; value = 0; return 0; }
+void Sys_EndSeatJoystickInputEvents( int seat ) { (void)seat; }
+bool Sys_GetSeatJoystickAxisState( int seat, int axis, int &value ) { (void)seat; (void)axis; value = 0; return false; }
+bool Sys_GetSeatGyroLook( int seat, float &yaw, float &pitch, bool consume ) { (void)seat; (void)consume; yaw = 0.0f; pitch = 0.0f; return false; }
+bool Sys_SetSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec ) { (void)seat; (void)lowFrequency; (void)highFrequency; (void)durationMsec; return false; }
+bool Sys_SetSeatJoystickTriggerRumble( int seat, float left, float right, int durationMsec ) { (void)seat; (void)left; (void)right; (void)durationMsec; return false; }
+void Sys_SetSeatControllerPlayerState( int seat, int weaponFeel, int health, int team ) { (void)seat; (void)weaponFeel; (void)health; (void)team; }
+bool Sys_PopSeatUIKeyEvent( int &seat, int &key, bool &down ) { seat = 0; key = 0; down = false; return false; }
 
 unsigned char Sys_MapCharForKey( int key ) { return (unsigned char)key; }
 

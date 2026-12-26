@@ -1,16 +1,296 @@
 # openQ4 release completion and evidence record
 
-**Release status, November 2026:** 0.15.0, the Multiplayer Edition, is the
-latest available release, replacing 0.14.1, which replaced 0.13.2. 0.14.0 (`v0.14.000`) was published and then withdrawn because
-it was broken. Entries below dated up to 11 November 2026 shipped in 0.14.1, and
-entries up to 21 November 2026 in 0.15.0; later entries are unreleased
-development work. Historical CI/publication success
-does not restore the withdrawn release. See
-[player release status](../user/release-status.md).
+**Released 25 December 2026.** [0.16.0, the Horde Edition](https://github.com/openQ4/openQ4/releases/tag/v0.16.0)
+replaces 0.15.0. The [release notes](releases/v0.16.0.md) and
+[upgrade guide](../user/release-status.md) cover the multiplayer fixes and
+protocol 2.43. The withdrawn 0.14.0 tag (`v0.14.000`) remains for historical reference.
+
+[All seven platform builds](https://github.com/openQ4/openQ4/actions/runs/51682941813)
+passed at `a7de59782`. The [publication run](https://github.com/openQ4/openQ4/actions/runs/51690237731)
+reused those packages after correcting the upgrade check for retired game
+libraries. Both x64 upgrade checks passed. The signed update manifest and
+31 release assets were published. The experimental Mac OpenGL 4.1 test
+still needs confirmation on Apple hardware.
 
 **0.15.0, the Multiplayer Edition:** a minor version, because network
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
+
+## Multiplayer splitscreen (MP-25), 25 December 2026
+
+- **Up to 4 local players in multiplayer (listen, dedicated, and Horde mode):**
+  Players can host or join multiplayer matches with 2, 3, or 4 local seats on one
+  screen using keyboard+mouse plus up to 3 controllers or up to 4 controllers
+  (SDL3 multi-gamepad instance routing with per-seat bindings, sensitivity, aim
+  assist, rumble, and PAD-08 player LEDs). Single-player campaign, *The Awakening*,
+  and SP Arena remain strictly single-view.
+- **Layouts, Retained per-seat HUD/menus, and D3 Stock UI guard:**
+  Automatic or manual 2P horizontal, 2P vertical, 3P (`1+2`), and 4P (`2×2`)
+  layouts with aspect-corrected FOV and crisp 2px dividers; independent Retained
+  HUDs, hit markers, item timers, and per-seat pause/settings menus that inhibit
+  only the seat opening them while other seats keep playing; Create Server
+  splitscreen options and 30 localized strings (`#str_234400`–`#str_234429`)
+  across all 12 language tables; Stock UI (`ui_retained 0`) refuses splitscreen
+  cleanly with a localized notice.
+- **D4 multi-listener audio, multiplexed Protocol 2.44 dedicated transport, and multi-seat MVD:**
+  Nearest-seat multi-listener spatialization prevents shared world sound doubling
+  while routing private hit tones, pickups, and announcer cues per seat. Remote
+  and dedicated servers multiplex all seats over one UDP connection (`ASYNC_PROTOCOL_MINOR = 44`,
+  `GAME_API_VERSION = 69`, `RENDER_API_VERSION = 45`, union-PVS snapshots,
+  per-seat usercmds, atomic D2 server policies
+  `si_allowSplitscreen` / `si_splitscreenMaxGuests` / `net_serverMaxClientsPerAddress`,
+  and legacy demo backwards compatibility for 43/42/41/85). Seats can spectate
+  independently, and multi-view demos record/replay multi-seat layouts (`mvd_splitPlayback`).
+- **Verification (Windows x64 OpenGL & Vulkan; physical multi-controller and Linux/Steam Deck checks open in `docs/dev/mp-human-qualification.md`):**
+  10/10 native unit tests, 9/9 Python contract/UI/security/localization gates,
+  18/18 live OpenGL and Vulkan listen/dedicated/D2/D3/MVD smokes
+  (`tools/tests/mp_splitscreen_smoke.py`) with automated per-tile luminance and
+  visual verification, MP-08 impaired 4P dedicated smoke (4 seats + 4 bots at
+  40 ms latency / 15 ms jitter / 3% drop: 0 overflows, 30 snapshots/s,
+  8.5–14.1 KB/s out), `mp_round_remote_smoke.py` non-regression, and measured
+  1P–4P frame times on RTX 4060 Laptop (GL `6.07 / 6.88 / 12.07 / 17.04 ms`;
+  VK `4.79 / 6.39 / 9.67 / 15.16 ms`, with 3P cut 46.9% on GL and 67.0% on VK
+  via 2-bank scratch pooling and Vulkan resize park/swap caching). See
+  [engineering record](splitscreen.md) and [player guide](../user/splitscreen.md).
+
+## SSAO / HBAO / GTAO optimization & robustness round, 25 December 2026
+
+- **Substantial GPU speedup and cross-backend robustness hardening across SSAO (`r_ssaoMethod 0`), HBAO (`1`), and GTAO (`2`) on both Vulkan and OpenGL.**
+  - **Specialized pass/kernel pipelines (`post_ssao.frag`, `post_shaders_spv.h`, `ssao.fs`, `vk_ExecutorHooks.h`, `vk_GuiExecutor.cpp`, `vk_PostProcess.cpp`, `draw_common.cpp`):** replaced uber-shader runtime dispatch with Vulkan pipeline specialization constants (`constant_id 0..3`, alongside `constant_id 15` `lowerOrigin`) and a cached OpenGL `SSAO_SPEC_*` specialized GLSL program table (`rbSSAOSpecPrograms`) specializing pass mode, AO method, resolution scale, blur axis, multiply/debug mode, deferred normal order, pyramid path, and `<24`/`>=24` sample tier (`VK_MAX_POST_PIPELINES` raised `128 -> 256`). Eliminates dead-branch divergence and unused-kernel register pressure across every pass.
+  - **Single-pass packed quarter-res linear-depth pyramid (`r_ssaoDepthPyramid`, default `1`, Mode 6):** packs 2×2 stride-4 linearized depths directly from `DepthBuffer` into a compact `RGBA16F` target (`(W+7)/8 × (H+7)/8`, 460 KB at 2560×1440) and splits `SpiralOcclusion`, `HorizonBasedOcclusion`, and `GroundTruthOcclusion` into two branch-free phases (near `< 16 px` full-res L1-hot taps for crisp contact crevices; far `>= 16 px` division-free packed pyramid taps reconstructed at exact snapped pixel UVs).
+  - **Kernel, filter & pass-overhead optimizations:** added monotonic raw-depth acceptance bands (`ComputeRawDepthBand`), precomputed 1D depth linearization (`FastViewSpaceZ`), golden-angle / orthogonal incremental direction rotation, exact analytical GTAO screen-space slice tangents, closed-form open-surface GTAO visibility, 1D-Z-first normal reconstruction with upfront 4-tap fetches, parallel 4-tap unrolled `FilterMain` and 4-corner `ResolvedOcclusion` fetches, `VK_ATTACHMENT_LOAD_OP_DONT_CARE` (`discardColor`) on transient SSAO targets, skipped `ssaoFilter` allocation in reference mode, skipped redundant depth fetches on full-res `ResolveMain`, batched OpenGL `Pyramid -> Occlusion -> Filter H -> Filter V` under one fullscreen post scope, and introduced single-pass ordered depth prepass (`RB_STD_FillDepthBufferWithSSAO`) on single-sample OpenGL views.
+  - **Robustness hardening:** added symmetric plane-tolerance bilateral filtering to eliminate silhouette/crease bleed, fixed `SpiralOcclusion` off-screen neutral weighting so screen borders do not darken, clamped stored depths/slopes (`<= 60000` / `<= 1024`) with NaN-safe comparisons (`!(x > 0.0)`) to prevent `RGBA16F` `Inf`/`NaN` poisoning, guarded `obliqueNearPlane` and orthographic/degenerate projections (`|P[14]| <= 1e-5`), stamped world-depth captures by `viewDef_t *` for multi-view/VR safety, properly cleared sub-rect `ssaoFieldTarget` to `(1,1,0,1)`, verified OpenGL FBO handles on resize, and completed `RB_ShutdownScenePostProcess` / `VK_PostProcess_Shutdown` resource cleanup.
+  - **Verification (Windows x64 RTX 4060 Laptop, stock Quake 4 1.4.2 assets, OpenGL 4.6 & Vulkan 1.4):**
+    - Contract suites pass: `vk_shader_header_pin.py`, `renderer_cel_shading.py`, `renderer_pbr_materials.py`, plus all GLSL 1.20 specialization variants via `glslangValidator`.
+    - Live validation passes with zero issues (`VK_LAYER_KHRONOS_validation` + OpenGL): 0x & 4x MSAA, `vid_restart`, odd viewport `1279×721`, live toggling of methods `0..2`, half/full resolution, `r_ssaoDebug`, and `r_ssaoDepthPyramid 0/1`.
+    - Full `renderer_ao_reference.py` passes with zero failures across `storage2`, `hub2`, and `hub2-down` on both GL and VK (lower reference error, lower silhouette halo darkening, lower crawl, byte-identical rollback, and `0.000`–`0.008` levels GL/VK parity).
+    - 2560×1440 Vulkan `ssaoDraw` GPU phase speedups (`storage2`, 0x MSAA / 4x MSAA): SSAO Ultra `-48.7%` (`3113 -> 1597 µs`, `1.95×`) / `-47.7%`; SSAO Quality `-36.7%` (`813 -> 515 µs`, `1.58×`) / `-30.7%`; HBAO Ultra `-26.5%` (`2286 -> 1679 µs`) / `-21.6%`; HBAO Quality `-17.4%` (`528 -> 436 µs`) / `-15.2%`; GTAO Ultra `-24.9%` (`1931 -> 1450 µs`) / `-21.4%`; GTAO Quality `-19.6%` (`510 -> 410 µs`) / `-8.3%`; `hub2` SSAO Ultra `-29.9%` (`1577 -> 1106 µs`) and Quality `-21.5%` (`480 -> 377 µs`), with 24/24 measured configurations improving.
+
+## Android non-hardware completion (AND-02..AND-05), 25 December 2026
+
+- **Zero-permission removable-SD storage and in-place SAF FD-backed PK4 mounting (AND-03, #274):**
+  - Added `StorageVolumes.java` using `Context.getExternalFilesDirs(null)` /
+    `Context.getExternalCacheDirs()` (preserving zero `EXTERNAL_STORAGE` /
+    `MANAGE_EXTERNAL_STORAGE` manifest permissions) so retail archives,
+    `PackageStorage` overlays (`baseoq4/`), and generated caches
+    (`OPENQ4_ANDROID_CACHE_ROOT` / `fs_cachepath`) can live on a mounted SD card
+    while private saves, configs, and logs remain on internal `getFilesDir()/saves`,
+    with explicit SD-removal recovery in setup across all four locales (`en`/`de`/`es`/`fr`).
+  - Added `SafPk4Mount.java`, `FileChannel`-based streaming ZIP/CRC32/MD4
+    verification in `Pk4Checksum.java`, `src/framework/FdBackedPk4.h`,
+    offset-sliced `unzOpenFd` with stateless POSIX `pread` (and mutex-locked
+    Windows `_lseeki64`+`_read`) in `src/framework/Unzip.cpp`, and `FileSystem.cpp`
+    integration (`OPENQ4_ANDROID_SAF_PK4_FDS`, `fs_mmapSafPacks 0` default to
+    avoid `SIGBUS` on surprise SD ejection) to mount verified read-only `.pk4`
+    files directly from Android's persisted `ACTION_OPEN_DOCUMENT_TREE` grant,
+    automatically falling back to verified copying for non-seekable/cloud providers.
+- **Mobile UI, portrait HUD clearance, AND-04.5 defaults, and explicit GLES limits (AND-04):**
+  - Updated `HudBottomEdge` in `src/sys/android/android_touch_controls.h/.cpp` and
+    `TouchLayout.java`/`TouchLayoutPage.java` so portrait HUDs clear every visible
+    lower-half control (fixing the raised weapon button overlapping the armour
+    readout on narrow 19.5:9 portrait phones such as the Galaxy S25) plus an 8 dp gap.
+  - Updated `LegacyViewportTouchInsets`, `idLegacyHudLayout::Edges`, and
+    `PublishLegacyHud` in `src/ui/RetainedHud.cpp` so both Remastered and
+    Classic (`ui_hudLayout 0` / `ui_retained 0`) stock HUDs respect display safe
+    areas and portrait touch deck clearances.
+  - Completed AND-04.5 device-class default text scaling (`DefaultTextScaleForDeviceClass`:
+    `phone=1.5`, `tablet=1.25`, `handheld=1.25`) in `InterfaceVariant.h`,
+    `RetainedUI.cpp`, and `Common.cpp`, applied once before `openQ4Config.cfg`
+    and never overriding a saved choice.
+  - Hardened OpenGL ES capability boundaries in `Common_CapturePerformancePresetSignals`
+    (`OpenGL ES` reports `postAAAvailable=false`, `modernEffects=false`) and
+    explicitly gated all 13 desktop-only post/lighting/experimental controls on
+    `settings.render.backend != "gles"` in `tools/ui/retained_system.py` and all
+    four regenerated `system*.rui` documents.
+- **Opt-in Quest CI packaging and qualification-harness unit coverage (AND-02, AND-05):**
+  - Added opt-in `variant=quest` / `OPENQ4_ANDROID_VARIANT=quest` support to
+    `tools/build/build_android_release.sh` and `.github/workflows/android-build.yml`
+    (`-Dandroid_headset=true`, `-Popenq4Quest=true`, `verify_android_apk.py --variant quest`)
+    and added host unit coverage for `android_device_qualification.py` (script
+    generation, log/frame/audio/sample parsing, and budget checks) and Quest CI
+    contracts in `tools/tests/android_build.py`. Also repaired pre-existing
+    missing copilot stubs in `tools/tests/android_lifecycle.py`.
+- **Verification (Windows x64 MSVC, JDK 21, live hidden OpenGL client, and WSL2 Linux GCC/Clang; physical Android/Quest hardware runs remain open):**
+  - Native C++ & sanitizer checks: 24/24 Meson tests pass in `builddir` (including
+    `openq4-fd-backed-pk4`, `openq4-android-*`, `openq4-ui-retained-touch`,
+    `openq4-ui-system-presets`, `openq4-ui-hud`, `openq4-ui-remastered-hud`);
+    WSL2 Linux GCC ASan/UBSan and Clang `-O2 -Wall -Wextra -Werror` pass 854/854
+    `FdBackedPk4Test` checks (including 4-thread concurrent `unzReOpen` and
+    unlinked POSIX FDs) and `AndroidTouchControlsTest`; `zip64_container_contract.py`
+    and `core09_fast_map_contract.py` pass.
+  - Android host/JVM/JNI/UI suites: `android_removable_saf_storage.py` (26 checks),
+    `android_device_class_defaults.py` (10 unit checks + live `.install/openQ4-client_x64.exe`
+    fresh and saved `1.0`/`1.8` profiles across `phone`, `tablet`, and `handheld`),
+    `android_touch_layout.py` (3,402 C++/Java layouts including `HudBottomEdge`),
+    `android_touch_controls.py`, `android_interface_setup.py`, `android_setup_flow.py`
+    (all 4 locales), `android_host_storage.py`, `android_document_source.py`,
+    `android_retail_data.py`, `android_retail_import.py`, `android_build.py` (25/25),
+    `renderer_gles_symbol_closure.py`, `ui_system_presets.py` (10/10),
+    `ui_performance_presets.py --mutations` (552,950 checks, 39/39 mutations),
+    `settings_menu_coverage.py`, `build_retained_screens.py --check`,
+    `repository_path_portability.py`, `roadmap_index_contract.py`, and
+    `docs_link_integrity.py` all pass; live S25-aspect (`472x1024`) portrait HUD
+    and touch GLES Display Settings captures inspected.
+
+## Shadowed volumetric lighting in graphical presets (REN-09), 25 December 2026
+
+- **Shadowed volumetric lighting is now factored into all nine graphical presets and graduated from Experimental to Settings → Display → Effects.**
+  - **Canonical `VolumetricQuality` ladder (`src/framework/PerformancePreset.h/.cpp`, `src/framework/Common.cpp`):** added a five-level quality table (`Off`, `Low`, `Medium`, `High`, `Ultra`) mapped across all nine presets (`minimum`–`balanced` = `Off`, `enhanced` = `Low` [half res, 8 slices, 8 lights, fog volumes on, subviews off], `quality` = `Medium` [half res, 12 slices, 16 lights, subviews on], `ultra` = `High` [half res, 16 slices, 32 lights, subviews on], `maximum` = `Ultra` [full res, 16 slices, unlimited lights, subviews on]; `r_volumetricStencilLights 0` across every level), raising `PerformancePresetTargetCount` from `55` to `62` and moving the preset system version fingerprint from `1.c4e4c2c5` to `1.8c338c2a` (offering existing configurations the System Check once).
+  - **Catalog V9, VR policy, parser bound, and safety self-test (`SystemSettingsHost.cpp`, `SettingsEffectPlan.h/.cpp`, `SettingsJournal.cpp`, `VRConfigProfilePolicy.h`, `Document.cpp`, `RendererBootstrap.cpp`):** upgraded the SYSTEM settings catalog to V9 (`86` immediate keys, preserving V1–V8 journal compatibility), added all seven volumetric CVars to `kVRScopedCVars` (`89 -> 96`), raised the retained named-action argument bound (`32 -> 64`) for `reset.settings_preset`'s 34 preset arguments, and removed `r_rendererFroxelVolumetrics` from `rendererDefaultSafetySelfTest`'s forced-off `guardedCVars[]` list while keeping its compiled CVar default at `0` (SSR and SSGI remain guarded off).
+  - **Retained Display UI & localization (`tools/ui/retained_system.py`, `retained_tooltips.py`, `capture_retained_screens.py`, all 12 `*_openq4.lang`, all 4 `.rui` documents):** graduated **Volumetric Lighting** (`#str_234371` `Off;Low;Medium;High;Ultra;Custom`, updated `#str_233597` tooltip) from **Experimental** (replacing the separate toggle and Volumetric Detail row) to **Effects** under **Lighting** right after **Character Self-Shadows**, with drafted preset integration, orange **Reset to Preset** mark, `Custom` readback, and the OpenGL ES capability gate.
+  - **Verification (Windows x64 OpenGL & Vulkan; physical Linux/macOS/Android and quiet-machine FPS-01 re-measurement remain open):** 21/21 native Meson UI/preset/VR/journal tests pass; `ui_performance_presets.py --mutations` rejects 39/39 behavioral mutations (including 3 volumetric mutations); `performance_preset_check.py` (802 checks, version `1.8c338c2a`), `ui_system_presets.py` (10 tests), `ui_system_settings_host.py`, `ui_retained_gate.py`, `vr_config_profile.py`, `lang_table_encoding.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; live staged `.install/` `performance_presets_smoke.py` passes on both Vulkan (`0` validation errors) and OpenGL across all nine presets and Auto-Detect (`enhanced`), reading back all seven volumetric CVars and `rendererVolumetricStatus`; fresh-launch OpenGL `rendererDefaultSafetySelfTest` passes (`conservative=1 froxel=1 ssr=0 ssgi=0 rollback=available issues=none`) under auto-detected `enhanced`; retained Display UI screenshots verified (**Effects** row, unfolded dropdown, orange reset mark + tooltip, and graduated **Experimental** tab).
+
+## Horde Teleport Dropper roster & pod-spawner support (MP-26), 25 December 2026
+
+- **Added the stock Teleport Dropper (`monster_teleport_dropper`) to Horde with full multiplayer pod replication, auxiliary reinforcement lifecycle management, and arena combat behavior (zero campaign savegame or network wire format changes).**
+  - **Director & drops (`src/game/mp/HordeDirector.h`, `tools/tests/native/HordeDirectorTest.cpp`, `docs/user/horde.md`):** appended `monster_teleport_dropper` (unlock wave 7, cost 4, `aas48`, balanced targeting, tailored drop profile) to `monsterTypes[]` and `monsterDropProfiles[]` while preserving all existing type indices (`0..18`).
+  - **Arena AI & spawner pod lifecycle (`src/game/ai/Monster_TeleportDropper.cpp`, `src/game/Projectile.h/.cpp`, `src/game/spawner.h/.cpp`, `src/game/mp/Horde.h/.cpp`, `src/game/MultiplayerGame.h/.cpp`):** kept single-player combat and `ai_combat_parity_contract` invariants unchanged while disabling `AITACTICAL_HIDE` flee loops in Horde, scaling `action_dropSpawners_maxRange` (`300 -> 450`), and enabling close-quarters leap-bites while pods/reinforcements are active or capped; enabled `syncPhysics` on `rvSpawnerProjectile` in multiplayer so clients see real bouncing pod trajectories and resting floor positions instead of dead-reckoned straight lines; detached exploded/fizzled pods immediately in `rvSpawnerProjectile::Think` so destroyed pods calling `PutToRest()` can never spawn reinforcements; broadcast `fx_spawning` (`effects/monsters/teleport2.fx`) in multiplayer; added transient `rvSpawner::hordeOwner`, pause timer shifting, lava/slime rejection, and AAS/hull fallback; adopted pod-spawned Strogg Marines and Grunts as Horde-tuned auxiliary monsters capped strictly inside the 32-monster MP-08 snapshot budget (`HORDE_MAX_AUX_ALIVE = 12` and global `MaxSafeAliveForBudget()` guard in both `CanSpawnAuxiliary` and `RunDirector`); precached `spawner_teleport_dropper` and `projectile_teleportDropper_spawner`; and swept lingering pods/spawners on wave clear (`RoundEnd`), `KillAllMonsters`, and full resets.
+  - **Verification:** `HordeDirectorTest` (expanded with Teleport Dropper stock availability, wave-7 featured debut, and 15-wave run assertions), `openq4-horde-swarm`, `openq4-horde-snapshot` (`cap=32`), `openq4-horde-radar`, `ai_combat_parity_contract.py`, `mp_match_polish_contract.py`, `repository_path_portability.py`, and `roadmap_index_contract.py` all pass; live dedicated-server + remote-client Wave 7–8 Horde smoke (`mp_horde_smoke.py --map mp/q4dm1 --start-wave 7 --waves 2 --seed 1 --client`) passed with `0` failures (`15 of 20` stock types fielded, `20` max client replicas, `monster_teleport_dropper` spawning on waves 7–8, launching pods that teleported in auxiliary Strogg Marines and Grunts, landing `3` leap-bite hits, ragdolling cleanly on the client, and winning cleanly) plus 1280×720 in-game capture verification of live Teleport Droppers, jump-pad flight, settled pods, teleport flashes, and summoned Strogg Marines.
+## Apple mobile non-hardware completion (IOS-02..IOS-06), 25 December 2026
+
+- **Compile, touch, exit-blackbox, and mobile SYSTEM CHECK fixes (IOS-02, IOS-03):**
+  Extended `<SDL3/SDL_system.h>` inclusion to iOS in `src/framework/Common.cpp` for `SDL_IsTablet()`,
+  guarded `INFINITY` across `<UIKit/UIKit.h>` in `src/sys/macos/macos_misc.mm`, added explicit
+  `<TargetConditionals.h>` includes to `src/framework/FileSystem.cpp` and `src/sys/posix/posix_syscon.cpp`,
+  suppressed in-world GUI screen taps on `touchesCancelled:` (`allowTap:NO`) in
+  `mobile/apple/shell/openq4_apple_touch.m`, added the async-signal-safe weak `OpenQ4_Apple_AnnounceExit`
+  blackbox exit hook in `posix_main.cpp`/`posix_signal.cpp`/`openq4_apple_shell.mm` (patch 0013), and added
+  12-language mobile SYSTEM CHECK wording (`#str_235004`–`#str_235006` in `*_mobile.lang`, selected in
+  `Session_presetcheck.cpp` and validated against `retained_preset_check.py`).
+- **iOS & visionOS App Icon asset catalogs (IOS-03, IOS-04):**
+  Generated 1024×1024 opaque RGB `mobile/apple/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png` and
+  all three 1024×1024 visionOS `AppIcon.solidimagestack` layers (`Back` opaque RGB, `Middle` Strogg-green
+  glow RGBA, `Front` emblem RGBA) resolving the missing-layer `actool` build blocker, strictly enforced by
+  `tools/tests/apple_visionos_contract.py`.
+- **Vulkan pass-trace draw counters (`0019-B`) and opt-in render-pass trimming (`0019-D`) (IOS-02):**
+  Wired `VK_Exec_PassTraceNoteDraw`/`Clear` across all 60 Vulkan dynamic-rendering draw sites and
+  `emptyPasses` reporting in `VK_Exec_PassTraceEndFrame`; added pure state machine `VulkanRenderPassTrim.h`
+  (`openq4-vulkan-render-pass-trim`) behind `r_vkLazyRenderPass` (default `0` on desktop, `1` in
+  `openq4_profile_ios.cfg`), eliminating the empty frame-open swapchain clear pass and upgrading the first
+  real window pass from `LOAD` to `CLEAR`.
+- **IOS-05 qualification tooling & IOS-06 opt-in sideload release pipeline:**
+  Added manifest-bound `--init-template` and 4-class `--matrix-dir` validation to
+  `tools/apple/validate_ios_qualification_report.py`; wired opt-in non-commercial sideload IPA builds
+  (`include_apple_mobile_sideload`, default `false`), prebuilt content-pack reuse, optional CI manual
+  signing with ephemeral keychain cleanup, `--signed` IPA manifest stamping, and `.ipa` integrity +
+  `verify-identity` checks across `build_apple_mobile.sh`, `package_apple_ipa.py`, `verify_release_asset_set.py`,
+  `content_pack_release.py`, `.github/workflows/apple-mobile-build.yml`, and `.github/workflows/manual-release.yml`.
+- **Verification (Windows x64 MSVC + WSL2 Ubuntu Linux; no physical Apple hardware claimed):**
+  17/17 Apple/mobile/Vulkan Meson tests pass in `builddir`; live Windows x64 dynamic & static Vulkan
+  (`builddir-ios-static-vk`, 0 dynamic `renderer-*.dll`) runs on `game/airdefense2` pass with 0 Vulkan
+  validation errors, `rendererVulkanRenderTargetsSelfTest` pass, live `r_stereoExternalPanel 1 -> 0`, and
+  99.70% frozen-frame parity (`r_vkLazyRenderPass 0` vs `1`: 33 → 32 passes, empty passes 4 → 3, color/depth
+  loads 27/8 → 26/7); WSL2 Linux verifies 8/8 native tests under GCC + ASan/UBSan and Clang++
+  `-Wall -Wextra -Werror`, real Linux `OSListingCache.h` `readdir`+`stat` timing (`1129.91 ms` → `6.02 ms`,
+  187.8× speedup over 4,000 probes), and real Linux glibc `posix_signal.cpp` fatal-signal backtrace +
+  `SA_ONSTACK` (3/3 cases: `SIGSEGV`, `SIGABRT`, stack overflow).
+
+## 4K Vulkan frame pacing, 25 December 2026
+
+- A hidden 3840×2160 window initially created the right swapchain, then
+  inherited the desktop work area and shrank to 2538×1312. Hidden renders
+  now keep their requested dimensions. Visible windows still use desktop
+  placement and recovery.
+- Tested on Windows x64 with an RTX 4060 Laptop GPU, driver 591.74, at
+  3840×2160 offscreen in `game/airdefense2` and `mp/q4dm1`. The normal
+  48 MiB vertex ring needed no extra pages during gameplay or the moving
+  machinegun, railgun and nailgun scope passes.
+- For the pressure test, a local timing build alternated the usable vertex
+  capacity between 48 and 16 MiB every 32 frames. VSync, the frame cap
+  and the hidden-window cap were off. Each mode opened the nailgun scope
+  every fourth frame for 2,048 frames, giving 256 control openings and 256
+  that needed a temporary page. Timings were buffered until the run ended.
+  These are intervals between renderer submissions. The test does not measure display latency.
+- The first temporary allocation took 1.205 ms in SP and 1.488 ms in MP.
+  When the same slot came back two frames later, it waited 29.914 ms and
+  59.489 ms respectively at the GPU fence. Temporary pages now try free
+  space in existing Vulkan memory blocks first. When none fits, they prefer
+  host memory. Primary rings and their growth policy are unchanged.
+- The first allocation in the full reruns took 0.012 ms in SP and 0.013 ms
+  in MP. The corresponding fence waits were 3.862 ms and 1.121 ms.
+  Neither run skipped a draw. Concurrent compilation affected overall
+  frame times, especially in MP. The scope reload itself is costly even
+  in control frames. These samples are specific to this GPU and do not
+  establish a frame-time guarantee.
+
+## Vulkan geometry uploads for 0.16.0, 25 December 2026
+
+- Joining `mp/q4dm1` at 2560×1440 could skip a 768,000-byte HUD batch
+  while the weapon scopes loaded. The vertex buffer grew only after the
+  affected frame had finished. Vulkan now keeps earlier draws in place and
+  gives the new batch a temporary buffer until the frame fence signals.
+  Vertex and index storage still start at the same sizes and stay within
+  their respective 96 MiB and 48 MiB budgets per frame slot.
+- `tools/tests/renderer_vulkan_frame_rings.py` replays the original
+  16,773,632-byte offset and checks binding, rollback, flush failures,
+  allocation limits and retirement. On Windows x64, the staged client logged
+  the 768,000-byte upload on a temporary page before the slot grew to 32 MiB.
+  The replay fired six shots and exited with no ring overflow or Khronos
+  validation errors.
+
+## Razor Squad identities across Trianfac and Air Assault, 25 December 2026
+
+- **Razor Squad matches across `m02_trianfac` and `m03_airassault`.** The
+  wounded Razor Squad marine lying beside Garrett in Trianfac (`razor3`) had no
+  name, squad description or head, leaving him as "Unnamed" in Rhino Squad's
+  patch with Kane's default face, while Garrett's nameplate read "PFC Garrett"
+  despite Corporal Gray introducing him as Sergeant Garrett. `razor3` now
+  carries "PFC Ridge" and "Razor Squad" (receiving Razor's patch), tying him
+  to the evacuated wounded Razor survivor aboard the Falcon gunship in `m03`.
+  PFC Ridge wears a distinct face (`char_marinehead_gen_white_3`) in both maps
+  instead of Kane's or Garrett's, and Garrett now reads "SGT Garrett" on the
+  crosshair and in subtitles. Marines already in a save keep their saved name,
+  face and patch.
+- Evidence: `tools/tests/awakening_squad_patch_contract.py`,
+  `awakening_m02_squad_contract.py`, `awakening_content_repairs.py`,
+  `awakening_gameplay_contract.py`, `repository_path_portability.py`, and
+  hidden Windows x64 OpenGL probes on `maps/game/m02_trianfac` (fresh load,
+  save/restore and screenshots of `PFC Ridge` and `SGT Garrett`) and
+  `maps/game/m03_airassault` (`wounded` and `wounded_ground` `PFC Ridge`
+  verified with `char_marinehead_gen_white_3` and Razor Squad skin).
+
+## First-person weapon position (post-0.16.0), 25 December 2026
+
+Gun Position now offers Left and lines up Centered with each weapon's barrel.
+Lower Right remains the default. The setting applies to the flat-screen
+view in both game modes and leaves VR controller selection alone.
+See [view weapon settings](../user/display-settings.md#view-weapon-position-and-field-of-view).
+
+## 0.16.0 release workflow, 24 December 2026
+
+The full GPU benchmark is optional. Publishing no longer asks for a
+performance record or waiver. CI still checks changes to defaults. The
+release workflow still verifies packages and signs updates.
+
+## Multiplayer protections for 0.16.0, 23 December 2026
+
+We recommend 0.16.0 for players and server operators. This candidate keeps
+network changes out of saved preferences, limits a join password to one
+connection attempt, and uses the server's own map names for votes. The
+server finishes game callbacks before dropping a client for a full reliable
+queue. The client checks entity types, instance ranges and message lengths
+before acting on multiplayer updates.
+
+Standard builds still offer web links for missing content. The separate
+pack changes apply even when players install a PK4 by hand. Only loose
+configs and verified game packs can supply `exec` scripts. Legacy GUI scripts
+from other packs cannot run console commands. Windows uses the system
+OpenGL library. The encoder path comes from startup arguments or local
+FFmpeg discovery.
+
+Local Windows x64 checks on the original security branch covered the
+staged client, dedicated server and game module. Air Defense reached
+gameplay. The IPv4 LAN test joined `mp/q4dm1` three times and the vote
+test passed with bots on that map.
+The demo check recorded a joined match, played it through, stepped in both
+directions and restored a keyframe. The local pass covered 32 test scripts
+and eight Meson tests. `tools/tests/multiplayer_trust.py` exercises settings,
+password retries, entity types, incomplete messages and deferred disconnects.
+The pack and map tests cover content precedence and map selection.
+
+On the CI candidate based on `d01a44d7e`, the same 32 scripts passed and
+all changed source files in the Windows x64 SDL3 targets compiled. Hosted
+CI and release approval are pending.
 
 ## Light diagnostics for map authors, 23 December 2026
 
@@ -514,7 +794,29 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   41/41 PBR laboratory controls, 9/9 GL renderer self-tests, and clean bit-16/32 rollbacks; see
   [modern-lit-frame-inventory.md](modern-lit-frame-inventory.md).
 
+## Graphics sampler limits on Apple hardware
+
+On a 16-sampler device the modern OpenGL forward shaders omit six translucent
+shadow samplers. Vulkan checks the 17-sampler shadowed blend layout before
+creating it. If it cannot fit, shadowed direct lighting uses the base material
+layer. Unshadowed draws and ray-traced shadows retain their separate layouts.
+The standalone OpenGL core path now reads framebuffer attachment sizes after
+loading the driver and leaves rendering to the modern executor. Legacy drawing
+commands during loading had caused the dynamic geometry upload stream to shut down.
+Core OpenGL now uses a shader to copy single-sample scene depth into the
+depth pyramid and the window, whose depth formats can differ from the scene's.
+When a pass finishes, the executor checks buffer support before clearing
+bindings. It resets draw-record attributes only on the vertex array that owns
+them. This keeps unsupported cleanup calls out of the OpenGL 4.1 path.
+
 ## Apple mobile (iOS, iPadOS, visionOS) integration — 12 rounds (IOS-01..IOS-06), 9 December 2026
+
+The iOS and iPadOS builds include SDL's tablet detection header when selecting
+the initial menu text size. Saved text sizes still take precedence.
+Apple mobile builds now bind directly to the bundled MoltenVK library and keep
+the Vulkan loader's function pointers separate from MoltenVK's exported functions.
+Simulator builds link only the architecture selected for the engine. On visionOS,
+SDL reads the window size directly from the scene's coordinate space.
 
 - **Shared Vulkan diagnostics, host mobile services, and platform policy (IOS-02, IOS-03).**
   Added `VulkanRecreateAccounting.h`, `VulkanPassTrace.h`, `RENDERER_PRESENT_SUBMIT` / `queueSubmitUs`,

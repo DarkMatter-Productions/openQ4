@@ -545,7 +545,25 @@ static void CheckTooltipSchema() {
 		"the tooltip and the detail card do not share a card");
 }
 
+static void CheckNodeDepth() {
+	const auto nested = [](unsigned depth) {
+		std::string node = R"({"id":"leaf","type":"group"})";
+		for (unsigned i=0;i<depth;++i) {
+			node = R"({"id":"level)" + std::to_string(i) + R"(","type":"group","children":[)" + node + "]}";
+		}
+		return R"({"format":"retained-ui","version":1,"id":"depth","root":)" + node + "}";
+	};
+	Document document;
+	std::vector<Diagnostic> errors;
+	Check(document.Load(nested(48),errors) && document.Model().FindNode("leaf"),
+		"node validation reaches the last permitted child");
+	Check(!document.Load(nested(49),errors) && !errors.empty() &&
+		errors.front().message.find("node/depth limit") != std::string::npos && document.Model().FindNode("leaf"),
+		"one more child fails the depth check and leaves the valid tree intact");
+}
+
 int main() {
+	CheckNodeDepth();
 	CheckDetailSchema();
 	CheckTooltipSchema();
 	CheckEventSchema();

@@ -8,7 +8,7 @@ release is **0.15.0**; **0.14.0 was withdrawn**. See
 
 </div>
 
-This guide covers everything required to compile openQ4 from source on Windows, Linux, and macOS.
+This guide covers everything required to compile openQ4 from source on Windows, Linux, FreeBSD, and macOS.
 
 The experimental Android ARM64 APK, native builds, SigmaTouch host integration and optional desktop GLES renderer are covered in the [Android/GLES build guide](docs/dev/android-build.md). Manual Releases includes a signed standalone APK; SigmaTouch remains a separately licensed external host.
 
@@ -39,6 +39,7 @@ The experimental Android ARM64 APK, native builds, SigmaTouch host integration a
 |----------|---------|-------|
 | **Windows** | MSVC 19.46+ (Visual Studio 2026+) | Use the Developer PowerShell or run `tools/build/openq4_devcmd.cmd` to initialise the environment |
 | **Linux** | GCC 13+ or Clang 17+ | Distro packages are fine |
+| **FreeBSD (experimental)** | Base Clang 17+ | Install dependencies via `pkg install meson ninja pkgconf python3 sdl3 openal-soft mesa-libs libglvnd vulkan-headers vulkan-loader libX11 libXext` |
 | **macOS (preview)** | Xcode 16+ / Clang 17+ | Install Command Line Tools via `xcode-select --install` |
 
 ### Build Tools
@@ -405,7 +406,7 @@ python tools/tests/renderer_validation_matrix.py \
 
 This matches the PR sanitizer build and runtime case; CI supplies the native Wayland session with headless Weston. No stock Quake 4 assets are required. The build still requires the normal Linux development dependencies with game modules compiled from this checkout. Separate staging is intentional: release package validation rejects sanitizer-only runtime dependencies, while this lane needs those dependencies to execute the instrumented client.
 
-Linux engine and game translation units disable only UBSan's `vptr` check. The runtime-loaded modules consume polymorphic engine interfaces, while engine code also consumes game interfaces whose key functions and RTTI are owned by those modules; instrumenting either side for `vptr` creates link-time RTTI references that cannot be resolved without changing the executable/module ABI or weakening the modules' `-z defs` contract. AddressSanitizer and all other requested UBSan checks remain enabled, and in-tree BSE retains `vptr` coverage because its polymorphic types resolve within the executable.
+On Linux, Android and macOS, the engine, in-process BSE and game module omit UBSan's `vptr` check. The engine and game share polymorphic interfaces across a runtime-loaded module boundary. Instrumenting those calls requires type information from the other module at link time. AddressSanitizer and the other requested UBSan checks remain enabled.
 
 ### Manual macOS Sanitizer Validation
 

@@ -11,6 +11,7 @@ openQ4 multi-view demo recording and playback.
 
 #include "NetworkSystem.h"
 #include "MvdNavigation.h"
+#include "../SplitscreenNetwork.h"
 
 #include <vector>
 
@@ -54,6 +55,8 @@ struct mvdFileInfo_t {
 	// openQ4 MP-26: recorded over The Awakening (Horde with fs_game q4xbase);
 	// playback mounts it, as a client following such a server does
 	bool					awakening;
+	// openQ4 MP-25: number of local splitscreen seats recorded (1 for standard demos)
+	int						splitSeats = 1;
 };
 
 class idMultiViewDemo {
@@ -241,6 +244,9 @@ private:
 	// openQ4 MP-22: a client-view recording or its playback
 	bool					clientView;
 	int						viewClient;
+	// openQ4 MP-25: optional multi-seat splitscreen metadata for recording & playback
+	bool					hasSplitMeta;
+	openq4::MultiSeatDemoMeta splitMeta;
 	int						latestSnapshotClientFrame;	// the recorder's own frame when the snapshot was read
 	int						latestSnapshotStampTime;
 	usercmd_t				playbackUsercmds[MAX_USERCMD_BACKUP][MAX_ASYNC_CLIENTS];

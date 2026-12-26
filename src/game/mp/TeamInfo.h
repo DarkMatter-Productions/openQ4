@@ -123,8 +123,9 @@ public:
 	bool					UsesRecord( const idPlayer *player ) const;
 
 private:
-	mpTeamInfoEntry_t		entries[ MAX_CLIENTS ];
-	int						received[ MAX_CLIENTS ];	// realClientTime, 0 for never
+	static const int		MAX_SEATS = 4;
+	mpTeamInfoEntry_t		entries[ MAX_SEATS ][ MAX_CLIENTS ];
+	int						received[ MAX_SEATS ][ MAX_CLIENTS ];	// realClientTime, 0 for never
 	int						nextSendTime;
 };
 #endif

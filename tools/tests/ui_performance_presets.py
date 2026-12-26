@@ -16,20 +16,20 @@ int main(){
  Seed();SystemSettingsHost host;std::string error;StateValues original;
  Check(host.Read(original,error),"complete host baseline");
  const std::set<std::string> keys(openq4::PerformancePresetTargets().begin(),openq4::PerformancePresetTargets().end());
- Check(keys.size()==55&&original.size()==79&&!keys.contains("r_screenFraction"),"catalog union; presets never own the render scale");
+ Check(keys.size()==62&&original.size()==86&&!keys.contains("r_screenFraction"),"catalog union; presets never own the render scale");
  for(const auto& preset:openq4::PerformancePresets()){
   SettingsTransaction tx(host);Check(tx.Begin(7).code==SettingsCode::Ok,"begin real host");
   Check(tx.Edit(7,{{"r_brightness",1.375},{"r_forceAmbient",0.1375}}).code==SettingsCode::Ok,"custom outside draft");
   const auto previous=tx.Draft();
-  StateValues patch;Check(host.BuildPreset(preset.name,patch,error)&&patch.size()==55,"real typed expansion");
+  StateValues patch;Check(host.BuildPreset(preset.name,patch,error)&&patch.size()==62,"real typed expansion");
   Check(tx.EditGenerated(7,[&](StateValues& out,std::string& why){return host.BuildPreset(preset.name,out,why);}).code==SettingsCode::Ok,"whole preset atomically drafted");
   int untouched=0;for(const auto& [key,value]:previous){
-   Check(SettingsValueEqual(tx.Draft().at(key),keys.contains(key)?patch.at(key):value),"55 replacements and exact outside preservation");
+   Check(SettingsValueEqual(tx.Draft().at(key),keys.contains(key)?patch.at(key):value),"62 replacements and exact outside preservation");
    if(!keys.contains(key))++untouched;
   }
   Check(untouched==24&&SettingsValuesEqual(tx.Baseline(),original),"24 outside keys and baseline preserved");
   Check(writes==0,"draft preset never invokes setter");
-  StateValues readback;Check(host.Read(readback,error)&&SettingsValuesEqual(original,readback),"all 79 live unchanged");
+  StateValues readback;Check(host.Read(readback,error)&&SettingsValuesEqual(original,readback),"all 86 live unchanged");
   Check((SystemSettingsHost::ChangedEffects(tx.Baseline(),tx.Draft())&(SystemSettingPresetExpansion|SystemSettingImageReload|SystemSettingAudioRestart|SystemSettingRendererResources))!=0,"profile remains real unsupported effect footprint");
  }
  SettingsTransaction tx(host);Check(tx.Begin(1).code==SettingsCode::Ok,"detection owner");
@@ -135,7 +135,7 @@ int main(){
   Seed();openq4::PerformancePresetAssignments expected;std::string error;
   Check(openq4::ExpandPerformancePreset(preset,expected,error),"shared expansion");
   Check(Common_ApplyPerformancePreset(preset),"actual Common apply");
-  Check(cvars.calls.size()==55&&instance.warnings==0&&instance.prints==1,"exact successful call count");
+  Check(cvars.calls.size()==62&&instance.warnings==0&&instance.prints==1,"exact successful call count");
   for(size_t i=0;i<expected.size();++i){Check(cvars.calls[i]==expected[i].key,"old setter ordering and marker last");
    const auto& value=expected[i].value;Check(cvars.vars.at(expected[i].key).value==(value.index()==0?std::to_string(std::get<int>(value)):std::get<std::string>(value)),"real accepted readback");
    Check(cvars.vars.at(expected[i].key).flags==17,"archive flags preserved on success");}
@@ -147,9 +147,9 @@ int main(){
  for(bool marker:{false,true}){
   Seed();cvars.refuse=marker?"com_performancePreset":"r_postAA";
   Check(!Common_ApplyPerformancePreset(openq4::PerformancePresets()[3]),"setter refusal rejected");
-  Check(cvars.calls.size()==(marker?110:109)&&instance.warnings==1&&cvars.modified==64,"rollback and global flags");
+  Check(cvars.calls.size()==(marker?124:123)&&instance.warnings==1&&cvars.modified==64,"rollback and global flags");
   for(const auto& [key,value]:cvars.vars)Check(value.value=="sentinel"&&value.flags==16,"all target values and flags restored");
-  if(!marker)Check(cvars.calls[54]=="com_performancePreset","first marker setter belongs only to rollback");
+  if(!marker)Check(cvars.calls[61]=="com_performancePreset","first marker setter belongs only to rollback");
  }
  Seed();auto invalid=openq4::PerformancePresets()[2];invalid.anisotropy=17;
  Check(!Common_ApplyPerformancePreset(invalid,true)&&instance.warnings==0&&instance.prints==0,"normalization rejected quietly");
@@ -163,7 +163,7 @@ int main(){
  for(int spec=0;spec<4;++spec){
   Seed();com_machineSpec.value=std::to_string(spec);Com_ExecMachineSpec_f({{"execMachineSpec"}});
   const char* names[]={"low","performance","balanced","ultra"};
-  Check(cvars.calls.size()==55&&cvars.vars.at("com_performancePreset").value==names[spec],"actual compatibility command uses complete canonical expansion only");
+  Check(cvars.calls.size()==62&&cvars.vars.at("com_performancePreset").value==names[spec],"actual compatibility command uses complete canonical expansion only");
   // Stock Low maps to Low, which keeps its 60 Hz on low-end GPUs without shadows.
   Check(cvars.vars.at("r_shadows").value==(spec==0?"0":"1"),"stock quality choices above Low keep the original shadows");
  }
@@ -215,6 +215,8 @@ int main(){
  Check(std::find(cvars.calls.begin(),cvars.calls.end(),"r_screenFraction")==cvars.calls.end()&&cvars.vars.at("r_postAA").value=="0"&&cvars.vars.at("com_performancePreset").value=="performance","console keeps the render scale and the automatic AA adjustment");
  renderer.config.version_string="Vulkan";
  Check(Common_CapturePerformancePresetSignals(got,error)&&got.postAAAvailable&&got.modernEffects&&!got.legacyRenderer,"native Vulkan capability independent of GL flags");
+ renderer.config.version_string="OpenGL ES 3.2";renderer.config.GLSL130Available=true;renderer.config.GLSLProgramAvailable=true;renderer.config.backendCaps.hasFBO=true;renderer.config.maxTextureSize=16384;
+ Check(Common_CapturePerformancePresetSignals(got,error)&&!got.postAAAvailable&&!got.modernEffects&&!got.legacyRenderer,"OpenGL ES exposes explicit classic limits without claiming desktop SMAA/modern effects");
  renderer.overrideConfig=false;
  com_platformProfile.value="desktop";got.systemRamMB=123;renderer.initialized=false;
  Check(!Common_CapturePerformancePresetSignals(got,error)&&got.systemRamMB==123,"uninitialized observation output unchanged");
@@ -431,6 +433,9 @@ def main():
     ('shadow-level-recipe','native','src/framework/PerformancePreset.cpp','{ "medium",   1, 1, 1, 2048,','{ "medium",   1, 1, 1, 1024,'),
     ('shadow-level-of-tier','native','src/framework/PerformancePreset.cpp','ShadowQualityLow, 0,','ShadowQualityOriginal, 0,'),
     ('shadow-custom-mix','native','src/framework/PerformancePreset.cpp','values.atlasSize==known.atlasSize&&',''),
+    ('volumetric-level-recipe','native','src/framework/PerformancePreset.cpp','{ "medium", 1, 2, 12, 16, 1, 1 }','{ "medium", 1, 2, 8, 16, 1, 1 }'),
+    ('volumetric-level-of-tier','native','src/framework/PerformancePreset.cpp','ShadowQualityLow, 0, VolumetricQualityLow,','ShadowQualityLow, 0, VolumetricQualityOff,'),
+    ('volumetric-custom-mix','native','src/framework/PerformancePreset.cpp','values.subviews==known.subviews','true'),
     ('phone-keeps-shadows','native','src/framework/PerformancePreset.cpp','tier=signals.mobile?LowPower:Low;','tier=Low;'),
     ('top-tier-without-cpu','native','src/framework/PerformancePreset.cpp','if(signals.logicalCpus>=8&&signals.logicalCpus<=4096){','if(true){'),
     ('capacity-class','native','src/framework/PerformancePreset.cpp','else if(vram>=PerformancePresetVram12GiB)tier=Quality;','else if(vram>=PerformancePresetVram8GiB)tier=Quality;'),

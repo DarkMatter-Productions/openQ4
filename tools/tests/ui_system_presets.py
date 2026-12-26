@@ -50,14 +50,16 @@ def evaluate(value,state):
 # (ExpandPerformancePreset), from the tables the generator read.
 def expansion(name):
     preset=system.PRESETS[name];level=system.SHADOW_LEVELS[preset['shadowQuality']]
+    volumetric=system.VOLUMETRIC_LEVELS[preset['volumetricQuality']]
     typed=lambda key,value:bool(value) if system.CATALOG[key][0]=='boolean' else value
     values={key:typed(key,level[field]) for key,field in system.SHADOW_SETTINGS}
+    values.update({key:typed(key,volumetric[field]) for key,field in system.VOLUMETRIC_SETTINGS})
     values.update({key:typed(key,preset[field]) for key,field in (('r_multiSamples','multiSamples'),('r_postAA','postAA'),
         ('image_anisotropy','anisotropy'),('r_bloom','bloom'),('r_ssao','ssao'),('r_hdrToneMap','hdrToneMap'),('r_hdrSceneTarget','hdrToneMap'),
         ('r_motionBlur','motionBlur'),('r_depthOfField','depthOfField'),('r_crt','crt'),('r_useLightGrid','useLightGrid'),
         ('r_shadowMapMaxUpdatesPerView','shadowMapMaxUpdates'),('com_maxfps','maxFps'))})
     values.update({'r_skipSpecular':False,'r_skipBump':False,'r_skipSky':False,'r_shadowMapCascadeCount':4,'r_shadowMapCascadeStabilize':True,
-        'com_performancePreset':name})
+        'r_volumetricStencilLights':0,'com_performancePreset':name})
     return {'settings.draft.'+key:value for key,value in values.items()}
 
 # The rows a preset fills, each with a value its preset never writes.
@@ -65,7 +67,8 @@ MARKED={'settings_msaa':('r_multiSamples',16),'settings_postaa':('r_postAA',4),'
     'settings_bloom':('r_bloom',None),'settings_ssao':('r_ssao',None),'settings_tonemap':('r_hdrToneMap',None),
     'settings_motionblur':('r_motionBlur',None),'settings_depthoffield':('r_depthOfField',None),'settings_crt':('r_crt',None),
     'settings_irradiance':('r_useLightGrid',None),'settings_specular':('r_skipSpecular',None),'settings_bump':('r_skipBump',None),
-    'settings_sky':('r_skipSky',None),'settings_shadows':('r_shadows',None)}
+    'settings_sky':('r_skipSky',None),'settings_shadows':('r_shadows',None),
+    'settings_volumetrics':('r_rendererFroxelVolumetrics',None)}
 
 def contract(page):
     index=nodes(page['root']); choice=index['settings_preset']['control']
@@ -178,11 +181,43 @@ class Presets(unittest.TestCase):
                 mixed=dict(chosen);value=mixed['settings.draft.'+key]
                 mixed['settings.draft.'+key]=(not value) if isinstance(value,bool) else value+1
                 self.assertEqual(evaluate(choice['value'],mixed),index if index<2 else 6,(index,key))
-        # Character Self-Shadows answers only under shadow maps.
+        # Character Self-Shadows answers only under shadow maps on non-GLES backends.
         gate=next(b['value'] for b in self.page['bindings'] if b['id']=='settings_character_self_shadow.enabled')
         for index in range(6):
-            state={**writes(index),'page.tab':3,'settings.open':True,'settings.phase':1,'settings.busy':False}
+            state={**writes(index),'page.tab':3,'settings.open':True,'settings.phase':1,'settings.busy':False,'settings.render.backend':'best'}
             self.assertEqual(bool(evaluate(gate,state)),index>=2,index)
+            self.assertFalse(bool(evaluate(gate,{**state,'settings.render.backend':'gles'})),('gles',index))
+    def test_volumetrics_is_one_choice_over_the_presets_ladder(self):
+        levels=system.VOLUMETRIC_LEVELS
+        self.assertEqual([level['name'] for level in levels],['off','low','medium','high','ultra'])
+        choice=self.nodes['settings_volumetrics']['control']
+        self.assertEqual((choice['role'],choice['action'],choice['label']),('choice','edit.volumetric-quality','#str_233587'))
+        self.assertNotIn('settings_volumetric_detail',self.nodes)
+        self.assertEqual([(o['label'],o['labelIndex'],o['value'],o.get('enabled',True)) for o in choice['options']],
+                         [('#str_234371',i,i,i<5) for i in range(6)])
+        action=self.page['actions']['edit.volumetric-quality']
+        self.assertEqual((action['input'],action['operation']),('number','settings.system.edit'))
+        writes=lambda level:{'settings.draft.'+key:evaluate(value,{'input':level}) for key,value in action['arguments'].items()}
+        for index,level in enumerate(levels):
+            chosen=writes(index)
+            for key,field in system.VOLUMETRIC_SETTINGS:
+                self.assertEqual(chosen['settings.draft.'+key],bool(level[field]) if system.CATALOG[key][0]=='boolean' else level[field],(index,key))
+            self.assertEqual(chosen['settings.draft.r_volumetricStencilLights'],0)
+            self.assertEqual(evaluate(choice['value'],chosen),index)
+            # Off is its switch alone; any changed active volumetric value is Custom.
+            for key,field in system.VOLUMETRIC_SETTINGS[1:]:
+                mixed=dict(chosen);value=mixed['settings.draft.'+key]
+                mixed['settings.draft.'+key]=(not value) if isinstance(value,bool) else (1 if value==2 else value+1)
+                self.assertEqual(evaluate(choice['value'],mixed),index if index==0 else 5,(index,key))
+        # Desktop-only effects/post controls answer on desktop backends and wait on GLES.
+        for ident, tab_idx in (('settings_volumetrics', 3), ('settings_bloom', 3), ('settings_ssao', 3),
+                               ('settings_tonemap', 3), ('settings_motionblur', 3), ('settings_depthoffield', 3),
+                               ('settings_crt', 3), ('settings_irradiance', 3), ('settings_postaa', 2)):
+            gate = next(b['value'] for b in self.page['bindings'] if b['id'] == ident + '.enabled')
+            for backend, expected in (('best', True), ('gl', True), ('vulkan', True), ('gles', False)):
+                state = {'page.tab': tab_idx, 'settings.open': True, 'settings.phase': 1, 'settings.busy': False,
+                         'settings.render.backend': backend}
+                self.assertEqual(bool(evaluate(gate, state)), expected, (ident, backend))
     def test_a_changed_row_is_marked_and_resets_to_its_preset(self):
         choice=self.nodes['settings_preset']['control']
         editable={'page.tab':0,'settings.open':True,'settings.phase':1,'settings.busy':False}
@@ -204,6 +239,7 @@ class Presets(unittest.TestCase):
             # A preset as written marks nothing and reads as itself.
             self.assertEqual(evaluate(choice['value'],written),name)
             self.assertEqual(evaluate(self.nodes['settings_shadows']['control']['value'],written),system.PRESETS[name]['shadowQuality'])
+            self.assertEqual(evaluate(self.nodes['settings_volumetrics']['control']['value'],written),system.PRESETS[name]['volumetricQuality'])
             for ident in (*MARKED,'settings_preset'):self.assertEqual(shown(ident,written),'none',(name,ident))
             # The frame cap is the display's: Auto-Detect's refresh rate is no change.
             capped={**written,'settings.draft.com_maxfps':written['settings.draft.com_maxfps']+21}
@@ -243,12 +279,14 @@ class Presets(unittest.TestCase):
         self.assertEqual({f.stem for f in files},{n+'_openq4' for n in ('english','french','german','italian','spanish','polish','russian',
             'brazilian','czech','hungarian','turkish','ukrainian')})
         for file in files:
-            for id in ('229976','229977','229978','230010','233300','233301','233302','233303'):
+            for id in ('229976','229977','229978','230010','233300','233301','233302','233303','233587','234371'):
                 values=re.findall(r'"#str_'+id+r'"\s+"([^"\r\n]+)"',file.read_text(encoding='utf-8'))
                 self.assertEqual(len(values),1,file.name+id)
                 if id=='229977':self.assertEqual(len(values[0].split(';')),len(PROFILES))
                 # Off, Original, four shadow-map levels and Custom.
                 if id=='233301':self.assertEqual(len(values[0].split(';')),7)
+                # Off, four volumetric levels and Custom.
+                if id=='234371':self.assertEqual(len(values[0].split(';')),6)
     def test_no_duplicate_profile_values_in_page(self):
         self.assertEqual(self.page['actions']['preset']['arguments'],{'name':{'input':'value'}})
         self.assertEqual(self.page['events']['autoDetect'][0]['then'],[{'op':'action','action':'autoDetect'}])

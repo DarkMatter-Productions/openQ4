@@ -32,8 +32,8 @@ limits, and `check` gates a candidate run against that file (exit 1 on a regress
 
 Release gate (FPS-09): `gate` is run, report and check in one command on the staged `.install` (the timed
 scenarios, three rounds of two passes, the build's own Ultra, Quality and Enhanced presets, OpenGL and Vulkan)
-and writes the gate record a release commits beside its notes. `--check-only --runs` gates runs that already
-exist, `--verify-record` checks a committed record without a GPU (the release workflow's step), and `self-test`
+and writes an optional benchmark record beside the release notes. `--check-only --runs` gates runs that already
+exist, `--verify-record` checks a committed record without a GPU, and `self-test`
 exercises budgets, check and the gate on synthetic runs without launching anything:
 
     python tools/tests/performance_suite.py gate --release X.Y.Z
@@ -2059,7 +2059,7 @@ def verify_gate_record(record: dict[str, Any], doc: dict[str, Any], version: str
 
 
 def cmd_gate_verify(args: argparse.Namespace) -> int:
-    """Check a committed gate record for a release (no GPU, no launch): the release workflow's step."""
+    """Check a committed gate record for a release without launching the game."""
     record_path = _absolute(args.verify_record)
     doc = load_budgets(_absolute(args.budgets))
     lines: list[str]
@@ -2523,7 +2523,7 @@ def build_parser() -> argparse.ArgumentParser:
     hitch.add_argument("--runs", nargs="+", required=True, help="run directories that hold hitch_firstuse launches")
     hitch.add_argument("--out", default="", help="also write the table as Markdown")
     hitch.set_defaults(func=cmd_hitch)
-    gate = sub.add_parser("gate", help="the release gate: run, report and check in one command, and write the gate record",
+    gate = sub.add_parser("gate", help="optional local benchmark: run, report, check and save results",
                           description="Run the timed scenarios at the build's own Ultra, Quality and Enhanced presets on OpenGL and Vulkan, "
                                       "report them and check them against the budgets, then write the gate record (JSON) and its table "
                                       "(Markdown). Exit 0 only when every budget in scope was measured and passed. The measuring run "

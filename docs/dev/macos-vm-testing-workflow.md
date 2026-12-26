@@ -298,9 +298,42 @@ It explicitly marks hosted output as build/package evidence rather than a
 completed manual Apple-hardware gameplay signoff.
 
 Run it from GitHub Actions as **macOS Debug**. Use `bridge=both` for broad
-coverage, or pick `opengl`/`metal` while chasing a focused issue. Enable
+coverage, including the Apple OpenAL compatibility build. To retry one check,
+pick `opengl`, `metal` or `openal`. The last option compiles against Apple's
+framework without running either graphics build. Enable
 `run_runtime_assetless` only when startup/runtime logs are needed; hosted macOS
 runner display capabilities can vary, so that step is allowed to fail while
 still publishing whatever logs were produced. A successful artifact from one
 selected bridge does not prove the other bridge; a `bridge=both` dispatch still
 publishes one scoped artifact per bridge.
+
+With both bridges selected, the OpenGL job runs the shared source checks once.
+Each bridge validates its own staged files after installation. For a single
+bridge, that job runs both kinds of checks. Keep `source_checks=all` for normal
+validation. If the only failure was a workflow contract and the remaining
+source checks already passed, choose `workflow` to recheck the contracts and
+continue the build. Record the original run alongside the retry.
+
+The modern composition test requests Apple's OpenGL 4.1 core profile. Startup
+checks keep the usual compatibility context. Vulkan validation uses the Homebrew
+loader and Khronos layer with the staged MoltenVK driver.
+
+To retry failed composition or Vulkan startup checks, enter the completed
+**macOS Debug** run number from the URL in `probe_run_id`. Select the affected
+bridge and use `retry_probe` to narrow the selection after a partial pass.
+The job checks the branch and recorded commit before using the archived app.
+It reports results for that build, even if the branch has advanced.
+When a renderer fix requires fresh binaries, leave the run ID empty and select
+`source_checks=renderer` with the affected bridge and probe. This rebuilds
+the app and tests the selected graphics path without repeating startup checks.
+These focused retries save diagnostic logs only. Choose the normal build to
+retain a complete app for later testing.
+For a composition failure on both builds, select `bridge=both`,
+`source_checks=renderer` and `retry_probe=modern`. One runner tests OpenGL,
+switches to Metal, confirms that the staged client changed, and tests it
+again. The job keeps separate logs and fails if either test fails.
+
+To verify a Metal fix on a newer commit, dispatch **Push Verification** on
+the updated branch with `only_jobs=macos-metal`. This runs the same build,
+payload validation and runtime checks as the full matrix's Metal entry.
+For a transient failure on the same commit, rerun just the failed job.

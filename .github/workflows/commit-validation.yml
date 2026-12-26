@@ -1,11 +1,28 @@
 name: Commit Validation
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      only_jobs:
+        description: "Optional job IDs for a targeted retry, separated by commas without spaces"
+        type: string
+        default: ""
+      smoke_shard:
+        description: "Script smoke shard"
+        type: choice
+        options: [both, "1", "2"]
+        default: both
+      python_shard:
+        description: "Windows Python shard"
+        type: choice
+        options: [both, "1", "2"]
+        default: both
 
 concurrency:
-  group: openq4-validation-${{ github.workflow }}-${{ github.ref }}
+  # A targeted dispatch must never cancel the full validation run.
+  group: openq4-validation-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (inputs.only_jobs || inputs.smoke_shard != 'both' || inputs.python_shard != 'both') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -15,12 +32,14 @@ jobs:
   # The check list below runs in two interleaved halves on parallel runners:
   # it is CPU-bound, and one 4-core runner took 26 minutes over it.
   script-smoke:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',script-smoke,')
     name: Validation Script Smoke (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        exclude: ${{ fromJSON(inputs.smoke_shard == '1' && '[{"shard":2}]' || inputs.smoke_shard == '2' && '[{"shard":1}]' || '[]') }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
 
@@ -495,6 +514,7 @@ jobs:
             tools/tests/oob_reply_budget_state.py \
             tools/tests/oob_reply_contract.py \
             tools/tests/network_security.py \
+            tools/tests/multiplayer_trust.py \
             tools/tests/untrusted_file_bounds.py \
             tools/tests/openurl_security.py \
             tools/tests/openq4_pure_pack.py \
@@ -563,6 +583,7 @@ jobs:
             tools/tests/renderer_supersampling_safety.py \
             tools/tests/renderer_vulkan_decal_compatibility.py \
             tools/tests/renderer_vulkan_gui_residency.py \
+            tools/tests/renderer_vulkan_frame_rings.py \
             tools/tests/renderer_vulkan_gui_upload.py \
             tools/tests/renderer_vulkan_md5r_compatibility.py \
             tools/tests/renderer_vulkan_probe_safety.py \
@@ -985,6 +1006,7 @@ jobs:
           python tools/tests/ui_generated_images.py
           python tools/tests/filesystem_case_segments.py
           python tools/tests/repository_path_portability.py
+          python tools/tests/comment_guard_test.py
           python tools/tests/roadmap_index_contract.py
           python tools/tests/pinned_archive_headers.py
           python tools/tests/filesystem_mod_manifest.py
@@ -1165,6 +1187,7 @@ jobs:
           python tools/tests/oob_reply_budget_state.py
           python tools/tests/oob_reply_contract.py
           python tools/tests/network_security.py
+          python tools/tests/multiplayer_trust.py
           python tools/tests/untrusted_file_bounds.py
           python tools/tests/openurl_security.py
           python tools/tests/openq4_pure_pack.py
@@ -1220,6 +1243,7 @@ jobs:
           python tools/tests/renderer_supersampling_safety.py
           python tools/tests/renderer_vulkan_decal_compatibility.py
           python tools/tests/renderer_vulkan_gui_residency.py
+          python tools/tests/renderer_vulkan_frame_rings.py
           python tools/tests/renderer_vulkan_gui_upload.py
           python tools/tests/renderer_vulkan_md5r_compatibility.py
           python tools/tests/renderer_vulkan_probe_safety.py
@@ -1459,6 +1483,7 @@ jobs:
   # the Linux x64 Clang Wayland job runs the SYSTEM page's non-English
   # 'locales' test suite; the others skip it (see meson.build).
   windows-x64-python-checks:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-x64-python-checks,')
     name: Windows x64 Python Checks (${{ matrix.shard }}/2)
     runs-on: windows-2025
     timeout-minutes: 90
@@ -1466,6 +1491,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        exclude: ${{ fromJSON(inputs.python_shard == '1' && '[{"shard":2}]' || inputs.python_shard == '2' && '[{"shard":1}]' || '[]') }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
       # The image now pairs the MSVC 14.52 STL, which refuses Clang older than
@@ -1504,6 +1530,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/validation/validate_pr.ps1 --skip-build --no-install --fail-on-dirty --python-shard ${{ matrix.shard }}/2
 
   macos-arm64-python-checks:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',macos-arm64-python-checks,')
     name: macOS ARM64 Python Checks
     runs-on: macos-15
     timeout-minutes: 90
@@ -1538,6 +1565,7 @@ jobs:
           bash tools/validation/validate_pr.sh --skip-build --no-install --fail-on-dirty
 
   windows-x64:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-x64,')
     name: Windows x64 Commit Validation
     runs-on: windows-2025
     timeout-minutes: 150
@@ -1655,11 +1683,14 @@ jobs:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
       CC: gcc
       CXX: g++
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',linux-arm64,')
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # Keep the commit history for versioning without storing old binary assets.
+          filter: blob:none
           fetch-depth: 0
 
       - name: Setup Python
@@ -1737,6 +1768,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep line numbers and assertions, but avoid duplicating full debug
+          # type information across the hundreds of test executables.
+          export CFLAGS="${CFLAGS:-} -g1"
+          export CXXFLAGS="${CXXFLAGS:-} -g1"
           shopt -s nullglob
           vulkan_icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           [[ ${#vulkan_icds[@]} -eq 1 && -f "${vulkan_icds[0]}" ]]
@@ -1786,6 +1821,7 @@ jobs:
           include-hidden-files: true
 
   windows-arm64:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-arm64,')
     name: Windows ARM64 Commit Validation
     runs-on: windows-11-arm
     # Match push validation's limit for the native ARM64 build and tests.
@@ -1875,12 +1911,12 @@ jobs:
           include-hidden-files: true
 
   linux-sanitizer:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',linux-sanitizer,')
     name: Linux x64 ASan+UBSan Commit Validation
     runs-on: ubuntu-24.04
-    # The instrumented build took 73 minutes at two jobs; the runner's four
-    # cores and 16 GB hold four. Leave time for native tests, staging, the
-    # Wayland smoke and its evidence upload.
-    timeout-minutes: 150
+    # The private runner reached 2051 of 2444 build steps in 150 minutes.
+    # Allow time for the remaining compile, native tests and Wayland smoke.
+    timeout-minutes: ${{ github.event.repository.private && 300 || 150 }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
       ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
@@ -1890,6 +1926,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # Keep the commit history for versioning without storing old binary assets.
+          filter: blob:none
           fetch-depth: 0
 
       - name: Setup Python
@@ -1964,6 +2002,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep line numbers and assertions, but avoid duplicating full debug
+          # type information across the hundreds of test executables.
+          export CFLAGS="${CFLAGS:-} -g1"
+          export CXXFLAGS="${CXXFLAGS:-} -g1"
           bash tools/validation/validate_pr.sh \
             --skip-python-tests \
             --no-install \
@@ -2052,6 +2094,7 @@ jobs:
           include-hidden-files: true
 
   linux-wayland:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',linux-wayland,')
     name: Linux ${{ matrix.arch_label }} ${{ matrix.compiler_label }} Wayland ${{ matrix.libdecor_label }} Commit Validation
     runs-on: ${{ matrix.runner }}
     # Leave time for the complete regression suite and fresh compiler builds.
@@ -2122,6 +2165,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # Keep the commit history for versioning without storing old binary assets.
+          filter: blob:none
           fetch-depth: 0
 
       - name: Setup Python
@@ -2204,6 +2249,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep line numbers and assertions, but avoid duplicating full debug
+          # type information across the hundreds of test executables.
+          export CFLAGS="${CFLAGS:-} -g1"
+          export CXXFLAGS="${CXXFLAGS:-} -g1"
 
           export XDG_RUNTIME_DIR="${RUNNER_TEMP}/openq4-wayland-runtime"
           rm -rf "${XDG_RUNTIME_DIR}"
@@ -2351,6 +2400,7 @@ jobs:
           include-hidden-files: true
 
   macos-arm64:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',macos-arm64,')
     name: macOS ARM64 ${{ matrix.bridge_label }} Commit Validation
     runs-on: macos-15
     timeout-minutes: 150

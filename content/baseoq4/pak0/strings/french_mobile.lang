@@ -6,4 +6,7 @@
 	"#str_235001"	"openQ4 sur iPhone, iPad et Apple Vision Pro se met à jour via SideStore, AltStore ou la source depuis laquelle vous l'avez installé, pas depuis le jeu."
 	"#str_235002"	"Redémarrage requis"
 	"#str_235003"	"Ce changement nécessite de redémarrer openQ4, ce qu'il ne peut pas faire seul sur cet appareil. Choisissez vos mods dans la page Mods des Réglages ; pour les autres changements, fermez openQ4 et rouvrez-le."
+	"#str_235004"	"Les préréglages de performance d'openQ4 ont changé depuis la dernière vérification de cet appareil. Utiliser les réglages recommandés avant de jouer ?"
+	"#str_235005"	"openQ4 peut adapter ses réglages graphiques à cet appareil. Utiliser les réglages recommandés avant de jouer ?"
+	"#str_235006"	"Vos réglages correspondent déjà à la recommandation pour cet appareil."
 }
