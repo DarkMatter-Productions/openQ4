@@ -727,6 +727,7 @@ extern idCVar net_mpHitscanDebug;
 
 extern idCVar bot_enable;
 extern idCVar bot_minPlayers;
+extern idCVar bot_withHumans;
 extern idCVar bot_skill;
 extern idCVar bot_debug;
 extern idCVar bot_debugNav;

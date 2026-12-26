@@ -2303,6 +2303,7 @@ restricts delivery by the team field.
 | --- | --- | --- |
 | `bot_enable` | `1` | Allow bots to be added at all. |
 | `bot_minPlayers` | `0` | Top the match up to this many players with bots. `0` disables. |
+| `bot_withHumans` | `0` | When set, `bot_minPlayers` fills only while a human player, human spectator or pending human connection is present; when the last human leaves, autofill bots are removed so an empty dedicated server can idle-pause, while manually added (`addbot`) bots stay. |
 | `bot_skill` | `3` | 1 (harmless) to 5 (unpleasant). Selects the baseline row every trait is read from - vision, reaction, aim steadiness, trigger discipline, decision quality. See "What each skill level feels like". |
 | `bot_skillVariance` | `0` | Spread skill up to this many levels either side of `bot_skill`, per bot, so a match is not all one difficulty. The roll is seeded from the client number, so it is stable for the life of that bot. A roll that would leave the 1..5 range is reflected back in rather than clamped, so a spread around skill 1 is a spread and not half a roster at exactly 1.0. |
 | `bot_characters` | `1` | Use the character files. `0` leaves every bot on the plain skill curve with a name from the pool and nothing to say. |
@@ -2319,7 +2320,7 @@ restricts delivery by the team field.
 | `bot_grapple` | `1` | Under the Classic ruleset, use the grappling hook wherever the server allows it (shortcuts, fall rescues, stalls). See "The Classic grappling hook". Archived. |
 
 Bots are server-side only. Everything a server operator is expected to set is
-archived - `bot_enable`, `bot_minPlayers`, `bot_skill`, `bot_skillVariance`,
+archived - `bot_enable`, `bot_minPlayers`, `bot_withHumans`, `bot_skill`, `bot_skillVariance`,
 `bot_characters`, `bot_chat`, `bot_chatDelay` and `bot_chatCPM` - so a dedicated
 server config can set them once. That is not cosmetic: a command-line `+set`
 never reaches a `CVAR_GAME` cvar, because the game module registers it after

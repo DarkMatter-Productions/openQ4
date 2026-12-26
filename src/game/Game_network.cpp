@@ -447,6 +447,7 @@ void idGameLocal::ServerClientConnect( int clientNum, const char *guid ) {
 	mpGame.ServerClientConnect( clientNum );
 	// openQ4 MP-17: a new connection, or a new map, proves its identity again
 	mpGame.IdentityClientConnect( clientNum );
+	botManager.OnClientConnect( clientNum );
 	Printf( "client %d connected.\n", clientNum );
 }
 

@@ -317,6 +317,7 @@ static const char *ARENA_SAVED_CVARS[] = {
 	"ui_team",
 	"bot_enable",
 	"bot_minPlayers",
+	"bot_withHumans",
 	"bot_characters",
 	"bot_skillVariance",
 	NULL

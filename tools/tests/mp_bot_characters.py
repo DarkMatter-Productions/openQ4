@@ -675,6 +675,126 @@ def validate_wiring() -> None:
         "bot character shutdown",
     )
 
+    # bot_withHumans gates bot_minPlayers autofill on connected/pending humans
+    # and removes only autofill bots when the last human leaves, keeping manual
+    # addbot bots intact while preserving default bot_withHumans 0 behaviour.
+    bot_h = strip_comments(read(mp / "bots" / "Bot.h"))
+    require(
+        bot_h,
+        "PickBotToRemove( bool autoFillOnly = false, bool allowInterruptLive = false ) const;",
+        "rvBotManager::PickBotToRemove defaults preserve original selection",
+    )
+
+    bot_cpp = strip_comments(read(mp / "bots" / "Bot.cpp"))
+    check_min_at = bot_cpp.index("void rvBotManager::CheckMinPlayers(")
+    check_min = braced_body(bot_cpp, check_min_at, "rvBotManager::CheckMinPlayers")
+    for needle in (
+        "bot_withHumans.GetBool()",
+        "humans == 0",
+        "clientConnectionPending[i]",
+        "bots[i].IsAutoFill()",
+        "RemoveBotAt( PickBotToRemove( true, true ) );",
+        "AddBot( NULL, -1, false, true )",
+        "RemoveBotAt( PickBotToRemove() );",
+    ):
+        require(check_min, needle, "rvBotManager::CheckMinPlayers bot_withHumans wiring")
+    require_order(
+        check_min,
+        "bot_withHumans.GetBool()",
+        "AddBot( NULL, -1, false, true )",
+        "bot_withHumans must gate bot_minPlayers before adding bots",
+    )
+    require_order(
+        check_min,
+        "AddBot( NULL, -1, false, true )",
+        "RemoveBotAt( PickBotToRemove() );",
+        "normal over-target removal must preserve default PickBotToRemove() selection",
+    )
+
+    # Point 1: pending connections must only influence the bot_withHumans human
+    # presence check and never alter players/connected counts.
+    has_player_at = check_min.index("if ( hasPlayer )")
+    has_player_open = check_min.index("{", has_player_at)
+    has_player_body = braced_body(check_min, has_player_at, "CheckMinPlayers hasPlayer branch")
+    non_player_rest = check_min[has_player_open + len(has_player_body) + 2 :]
+    for forbidden in ("connected++", "players++", "numBots++"):
+        if forbidden in non_player_rest:
+            raise AssertionError(
+                f"rvBotManager::CheckMinPlayers modifies {forbidden} outside the spawned-player branch"
+            )
+    pending_at = check_min.index("if ( clientConnectionPending[i] )")
+    pending_body = braced_body(check_min, pending_at, "CheckMinPlayers pending connection branch")
+    for needle in ("humans++", "IsRemoteHumanClientAddress( i )", "clientConnectionPending[i] = false;"):
+        require(pending_body, needle, "pending connection validation in CheckMinPlayers")
+    for forbidden in ("players", "connected"):
+        if forbidden in pending_body:
+            raise AssertionError(
+                f"pending connection branch in CheckMinPlayers must not touch {forbidden}"
+            )
+
+    # Point 2: autofill-only PickBotToRemove selection is restricted to the
+    # bot_withHumans empty-server drain; normal over-target uses PickBotToRemove().
+    empty_drain_at = check_min.index("if ( bot_withHumans.GetBool() && humans == 0 )")
+    empty_drain_open = check_min.index("{", empty_drain_at)
+    empty_drain_body = braced_body(check_min, empty_drain_at, "CheckMinPlayers bot_withHumans drain")
+    require(empty_drain_body, "RemoveBotAt( PickBotToRemove( true, true ) );", "empty-server autofill drain")
+    after_drain = check_min[empty_drain_open + len(empty_drain_body) + 2 :]
+    require(after_drain, "RemoveBotAt( PickBotToRemove() );", "default over-target removal path")
+    if "PickBotToRemove(" in after_drain.replace("PickBotToRemove()", ""):
+        raise AssertionError(
+            "normal over-target removal path in CheckMinPlayers must use default PickBotToRemove()"
+        )
+
+    # Point 3: bot slots and listen-server local clients must not be marked as
+    # pending human connections, and pre-begin drops clear pending flags.
+    on_connect_at = bot_cpp.index("void rvBotManager::OnClientConnect(")
+    on_connect = braced_body(bot_cpp, on_connect_at, "rvBotManager::OnClientConnect")
+    for needle in (
+        "allocatingBotSlot",
+        "bots[clientNum].IsActive()",
+        "IsRemoteHumanClientAddress( clientNum )",
+        "clientConnectionPending[clientNum] = false;",
+    ):
+        require(on_connect, needle, "rvBotManager::OnClientConnect pending guard")
+
+    add_bot_at = bot_cpp.index("bool rvBotManager::AddBot(")
+    add_bot = braced_body(bot_cpp, add_bot_at, "rvBotManager::AddBot")
+    require_order(
+        add_bot,
+        "allocatingBotSlot = true;",
+        "networkSystem->AllocateClientSlotForBot(",
+        "AddBot marks bot slot allocation before AllocateClientSlotForBot",
+    )
+    require_order(
+        add_bot,
+        "networkSystem->AllocateClientSlotForBot(",
+        "allocatingBotSlot = false;",
+        "AddBot clears bot slot allocation flag after AllocateClientSlotForBot",
+    )
+
+    async_server = strip_comments(read(ROOT / "src" / "framework" / "async" / "AsyncServer.cpp"))
+    drop_at = async_server.index("void idAsyncServer::DropClient(")
+    drop_body = braced_body(async_server, drop_at, "idAsyncServer::DropClient")
+    require_order(
+        drop_body,
+        "if ( client.clientState <= SCS_ZOMBIE )",
+        "game->ServerClientDisconnect( clientNum );",
+        "DropClient notifies game->ServerClientDisconnect for pre-begin drops",
+    )
+
+    game_net = strip_comments(read(mp / "Game_network.cpp"))
+    connect_at = game_net.index("void idGameLocal::ServerClientConnect(")
+    connect_body = braced_body(game_net, connect_at, "idGameLocal::ServerClientConnect")
+    require(connect_body, "botManager.OnClientConnect( clientNum );", "pending human connection tracking")
+    disconnect_at = game_net.index("void idGameLocal::ServerClientDisconnect(")
+    disconnect_body = braced_body(game_net, disconnect_at, "idGameLocal::ServerClientDisconnect")
+    require(disconnect_body, "botManager.OnClientDisconnect( clientNum );", "disconnect clears pending human tracking")
+
+    async_net = strip_comments(read(ROOT / "src" / "framework" / "async" / "AsyncNetwork.cpp"))
+    require(async_net, '"bot_withHumans"', "Net_CaptureServerReloadCVars preserves bot_withHumans")
+    arena_cpp = strip_comments(read(ROOT / "src" / "framework" / "ArenaCampaign.cpp"))
+    require(arena_cpp, '"bot_withHumans"', "ARENA_SAVED_CVARS preserves bot_withHumans")
+
     # A bot speaks through the same call the server makes for a human's say, so
     # the line is indistinguishable from a player's.  It ships private.
     mp_header = read(mp / "MultiplayerGame.h")
@@ -1413,9 +1533,9 @@ def validate_cvars_and_commands() -> None:
     cvar_table = doc[doc.index("\n## Cvars") :]
     cvar_table = cvar_table[: cvar_table.index("\n## ", 1)]
     documented = re.findall(r"^\|\s*`(bot_\w+)`\s*\|\s*`([^`]*)`\s*\|", cvar_table, re.MULTILINE)
-    if len(documented) < 14:
+    if len(documented) < 15:
         raise AssertionError(
-            f"docs/dev/mp-bots.md documents {len(documented)} bot cvars; the block has fourteen"
+            f"docs/dev/mp-bots.md documents {len(documented)} bot cvars; the block has at least fifteen"
         )
 
     command_table = doc[doc.index("\n## Commands") :]
@@ -1450,6 +1570,7 @@ def validate_cvars_and_commands() -> None:
     for name in (
         "bot_enable",
         "bot_minPlayers",
+        "bot_withHumans",
         "bot_skill",
         "bot_skillVariance",
         "bot_characters",
