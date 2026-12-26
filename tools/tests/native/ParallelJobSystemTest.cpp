@@ -1167,6 +1167,297 @@ void ExerciseMixedWorkloadAndConcurrentShutdown() {
 		"concurrent Shutdown() leaves all list and frame counters quiescent" );
 }
 
+void ExerciseReinitEpochAndExternalSlotReclamation() {
+	// 1. Sync -> threaded re-initialization must invalidate stale thread-local slots
+	// so main thread never collides with Worker 0's scratch slab or workerIndex.
+	idJobSystem system;
+	idJobSystemConfig syncCfg;
+	syncCfg.synchronous = true;
+	syncCfg.scratchBytesPerWorker = 16 * 1024;
+	Expect( system.Initialize( syncCfg ), "sync->threaded reinit: sync init succeeds" );
+	Expect( system.AllocFrameScratch( 64, 16 ) != nullptr, "sync->threaded reinit: sync scratch succeeds" );
+	system.Shutdown();
+
+	idJobSystemConfig thrCfg;
+	thrCfg.synchronous = false;
+	thrCfg.workerThreads = 4;
+	thrCfg.scratchBytesPerWorker = 16 * 1024;
+	Expect( system.Initialize( thrCfg ), "sync->threaded reinit: threaded init succeeds" );
+	Expect( system.GetCurrentWorkerIndex() >= 4,
+		"main thread workerIndex after sync->threaded reinit does not collide with workers 0..3" );
+
+	std::atomic<bool> startFlag( false );
+	std::atomic<bool> corruption( false );
+	struct ReinitScratchArg {
+		idJobSystem *sys;
+		std::atomic<bool> *start;
+		std::atomic<bool> *corruption;
+	} scratchArg = { &system, &startFlag, &corruption };
+	idFrameJobDesc workerJobs[4];
+	for ( int i = 0; i < 4; ++i ) {
+		workerJobs[ i ] = idFrameJobDesc( []( const idFrameJobContext &ctx ) {
+			ReinitScratchArg *a = static_cast<ReinitScratchArg *>( ctx.data );
+			while ( !a->start->load( std::memory_order_acquire ) ) {
+				std::this_thread::yield();
+			}
+			for ( int iter = 0; iter < 200; ++iter ) {
+				idJobScopedScratch scope( *a->sys );
+				unsigned char *buf = static_cast<unsigned char *>( a->sys->AllocFrameScratch( 256, 16 ) );
+				if ( buf != nullptr ) {
+					const unsigned char tag = static_cast<unsigned char>( 0x20 + ctx.workerIndex );
+					std::memset( buf, tag, 256 );
+					for ( int k = 0; k < 256; ++k ) {
+						if ( buf[ k ] != tag ) {
+							a->corruption->store( true, std::memory_order_relaxed );
+						}
+					}
+				}
+			}
+		}, &scratchArg );
+	}
+	const idJobCounter c = system.SubmitFrameJobs( workerJobs, 4, idJobLane::FOREGROUND );
+	startFlag.store( true, std::memory_order_release );
+	for ( int iter = 0; iter < 200; ++iter ) {
+		idJobScopedScratch scope( system );
+		unsigned char *buf = static_cast<unsigned char *>( system.AllocFrameScratch( 256, 16 ) );
+		if ( buf != nullptr ) {
+			std::memset( buf, 0xEE, 256 );
+			for ( int k = 0; k < 256; ++k ) {
+				if ( buf[ k ] != 0xEE ) {
+					corruption.store( true, std::memory_order_relaxed );
+				}
+			}
+		}
+	}
+	system.WaitForCounter( c, true );
+	Expect( !corruption.load( std::memory_order_acquire ),
+		"sync->threaded reinit keeps main thread and worker scratch slabs isolated" );
+	system.Shutdown();
+	Expect( system.AllocFrameScratch( 64, 16 ) == nullptr,
+		"AllocFrameScratch after Shutdown() fails closed with nullptr" );
+
+	// 2. Shrinking worker count across re-initialization (16 -> 2) keeps main scratch valid.
+	idJobSystem shrinkSys;
+	idJobSystemConfig bigCfg;
+	bigCfg.synchronous = false;
+	bigCfg.workerThreads = 16;
+	bigCfg.scratchBytesPerWorker = 16 * 1024;
+	Expect( shrinkSys.Initialize( bigCfg ), "16-worker init succeeds" );
+	Expect( shrinkSys.AllocFrameScratch( 64, 16 ) != nullptr, "16-worker main scratch succeeds" );
+	shrinkSys.Shutdown();
+
+	idJobSystemConfig smallCfg;
+	smallCfg.synchronous = false;
+	smallCfg.workerThreads = 2;
+	smallCfg.scratchBytesPerWorker = 16 * 1024;
+	Expect( shrinkSys.Initialize( smallCfg ), "2-worker shrink reinit succeeds" );
+	Expect( shrinkSys.AllocFrameScratch( 64, 16 ) != nullptr,
+		"main scratch remains valid after shrinking worker count 16->2" );
+
+	// 3. Sequential short-lived external threads reclaim external slots on exit.
+	int nullScratchCount = 0;
+	int workerCollisionCount = 0;
+	for ( int i = 0; i < 24; ++i ) {
+		std::thread ext( [&]() {
+			if ( shrinkSys.GetCurrentWorkerIndex() < 2 ) {
+				workerCollisionCount++;
+			}
+			if ( shrinkSys.AllocFrameScratch( 64, 16 ) == nullptr ) {
+				nullScratchCount++;
+			}
+		} );
+		ext.join();
+	}
+	Expect( nullScratchCount == 0 && workerCollisionCount == 0,
+		"sequential short-lived external threads reclaim slots without worker-index collision" );
+	shrinkSys.Shutdown();
+}
+
+void ExerciseParallelForFrameExceptionsAndBackgroundScratch() {
+	// 1. Caller-thread exception inside ParallelForFrame must drain workers cleanly
+	// before stack-local state leaves scope (no stack UAF) and match sync parity.
+	for ( int mode = 0; mode < 2; ++mode ) {
+		idJobSystem system;
+		idJobSystemConfig cfg;
+		cfg.synchronous = ( mode == 0 );
+		cfg.workerThreads = 4;
+		Expect( system.Initialize( cfg ), "ParallelForFrame exception parity system initializes" );
+
+		struct ExcState {
+			std::atomic<int> workersStarted;
+			std::atomic<int> workersFinished;
+			std::atomic<int> nonThrowingDone;
+			std::thread::id callerTid;
+		} st = { 0, 0, 0, std::this_thread::get_id() };
+
+		system.ParallelForFrame( 32, []( const idFrameJobContext &ctx ) {
+			ExcState *s = static_cast<ExcState *>( ctx.data );
+			if ( ctx.rangeStart == 0 ) {
+				if ( std::this_thread::get_id() == s->callerTid ) {
+					std::this_thread::sleep_for( std::chrono::milliseconds( 2 ) );
+				}
+				throw std::runtime_error( "expected parallel-for chunk failure" );
+			}
+			if ( std::this_thread::get_id() != s->callerTid ) {
+				s->workersStarted.fetch_add( 1, std::memory_order_relaxed );
+				std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+				s->workersFinished.fetch_add( 1, std::memory_order_relaxed );
+			}
+			s->nonThrowingDone.fetch_add( ctx.rangeEnd - ctx.rangeStart, std::memory_order_relaxed );
+		}, &st, 1, idJobLane::FOREGROUND );
+
+		Expect( st.workersFinished.load( std::memory_order_acquire ) == st.workersStarted.load( std::memory_order_acquire ),
+			"ParallelForFrame drains all worker chunks before returning after chunk exception" );
+		Expect( st.nonThrowingDone.load( std::memory_order_acquire ) == 31,
+			"ParallelForFrame completes all non-throwing chunks in sync and threaded modes" );
+		system.WaitAll();
+		const idJobSystemMetrics m = system.GetMetrics();
+		Expect( m.frameJobsFailed == 1 && m.activeFrameJobs == 0,
+			"ParallelForFrame accounts throwing chunk cleanly with zero leaked frame jobs" );
+		system.Shutdown();
+	}
+
+	// 2. BACKGROUND lane ParallelForFrame must auto-rewind scratch per chunk on caller & workers.
+	for ( int mode = 0; mode < 2; ++mode ) {
+		idJobSystem system;
+		idJobSystemConfig cfg;
+		cfg.synchronous = ( mode == 0 );
+		cfg.workerThreads = 2;
+		cfg.scratchBytesPerWorker = 16 * 1024;
+		Expect( system.Initialize( cfg ), "ParallelForFrame background scratch system initializes" );
+
+		struct BgScratchArg {
+			idJobSystem *sys;
+			std::atomic<int> nullAllocs;
+		} arg = { &system, 0 };
+
+		system.ParallelForFrame( 64, []( const idFrameJobContext &ctx ) {
+			BgScratchArg *a = static_cast<BgScratchArg *>( ctx.data );
+			if ( a->sys->AllocFrameScratch( 1024, 16 ) == nullptr ) {
+				a->nullAllocs.fetch_add( 1, std::memory_order_relaxed );
+			}
+		}, &arg, 1, idJobLane::BACKGROUND );
+
+		Expect( arg.nullAllocs.load( std::memory_order_acquire ) == 0,
+			"ParallelForFrame(BACKGROUND) rewinds per-chunk scratch in sync and threaded modes" );
+		system.Shutdown();
+	}
+}
+
+void ExerciseMultiAttacherTreiberSealAndShutdownContinuationOrdering() {
+	// 1. Concurrent multi-attacher Treiber-stack race against prerequisite sealing:
+	// stale nextContinuation links on CAS retry must never double-execute another chain.
+	{
+		idJobSystem system;
+		idJobSystemConfig cfg;
+		cfg.synchronous = false;
+		cfg.workerThreads = 4;
+		Expect( system.Initialize( cfg ), "multi-attacher seal-race system initializes" );
+
+		int exactRounds = 0;
+		const int totalRounds = 250;
+		for ( int round = 0; round < totalRounds; ++round ) {
+			std::atomic<int> roundExecs( 0 );
+			std::atomic<bool> releasePrereq( false );
+			const idFrameJobDesc prereqJob( []( const idFrameJobContext &ctx ) {
+				std::atomic<bool> *g = static_cast<std::atomic<bool> *>( ctx.data );
+				while ( !g->load( std::memory_order_acquire ) ) {
+					std::this_thread::yield();
+				}
+			}, &releasePrereq );
+			const idJobCounter prereq = system.SubmitFrameJobs( &prereqJob, 1, idJobLane::FOREGROUND );
+
+			const int kAttachers = 4;
+			std::vector<std::thread> attachers;
+			std::vector<idJobCounter> outCounters( kAttachers );
+			std::atomic<int> ready( 0 );
+			for ( int a = 0; a < kAttachers; ++a ) {
+				attachers.emplace_back( [&, a]() {
+					ready.fetch_add( 1, std::memory_order_release );
+					while ( ready.load( std::memory_order_acquire ) < kAttachers ) {
+						std::this_thread::yield();
+					}
+					idFrameJobDesc contJobs[2];
+					for ( int j = 0; j < 2; ++j ) {
+						contJobs[ j ] = idFrameJobDesc( []( const idFrameJobContext &ctx ) {
+							static_cast<std::atomic<int> *>( ctx.data )->fetch_add( 1, std::memory_order_relaxed );
+						}, &roundExecs );
+					}
+					outCounters[ a ] = system.SubmitFrameJobsAfter( prereq, contJobs, 2, idJobLane::FOREGROUND );
+				} );
+			}
+			while ( ready.load( std::memory_order_acquire ) < kAttachers ) {
+				std::this_thread::yield();
+			}
+			releasePrereq.store( true, std::memory_order_release );
+			for ( std::thread &t : attachers ) {
+				t.join();
+			}
+			for ( int a = 0; a < kAttachers; ++a ) {
+				system.WaitForCounter( outCounters[ a ], true );
+			}
+			system.WaitForCounter( prereq, true );
+			if ( roundExecs.load( std::memory_order_acquire ) == kAttachers * 2 ) {
+				exactRounds++;
+			}
+		}
+		system.WaitAll();
+		Expect( exactRounds == totalRounds && system.GetMetrics().activeFrameJobs == 0,
+			"concurrent multi-attacher SubmitFrameJobsAfter executes every continuation chain exactly once" );
+		system.Shutdown();
+	}
+
+	// 2. SubmitFrameJobsAfter racing with Shutdown() must wait for prerequisite before running inline.
+	{
+		idJobSystem system;
+		idJobSystemConfig cfg;
+		cfg.synchronous = false;
+		cfg.workerThreads = 2;
+		Expect( system.Initialize( cfg ), "shutdown continuation ordering system initializes" );
+
+		std::atomic<bool> prereqStarted( false );
+		std::atomic<bool> prereqFinished( false );
+		std::atomic<bool> orderViolation( false );
+		struct ShutdownPrereqArg {
+			std::atomic<bool> *started;
+			std::atomic<bool> *finished;
+		} parg = { &prereqStarted, &prereqFinished };
+		const idFrameJobDesc prereqJob( []( const idFrameJobContext &ctx ) {
+			ShutdownPrereqArg *a = static_cast<ShutdownPrereqArg *>( ctx.data );
+			a->started->store( true, std::memory_order_release );
+			std::this_thread::sleep_for( std::chrono::milliseconds( 25 ) );
+			a->finished->store( true, std::memory_order_release );
+		}, &parg );
+		const idJobCounter c1 = system.SubmitFrameJobs( &prereqJob, 1, idJobLane::FOREGROUND );
+		while ( !prereqStarted.load( std::memory_order_acquire ) ) {
+			std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+		}
+
+		std::thread shutdownThread( [&]() {
+			system.Shutdown( idJobShutdownMode::DRAIN );
+		} );
+		std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+
+		struct ShutdownDepArg {
+			std::atomic<bool> *prereqFinished;
+			std::atomic<bool> *violation;
+		} darg = { &prereqFinished, &orderViolation };
+		const idFrameJobDesc depJob( []( const idFrameJobContext &ctx ) {
+			ShutdownDepArg *a = static_cast<ShutdownDepArg *>( ctx.data );
+			if ( !a->prereqFinished->load( std::memory_order_acquire ) ) {
+				a->violation->store( true, std::memory_order_release );
+			}
+		}, &darg );
+		const idJobCounter c2 = system.SubmitFrameJobsAfter( c1, &depJob, 1, idJobLane::FOREGROUND );
+		system.WaitForCounter( c2, true );
+		system.ReleaseCounter( c1 );
+		shutdownThread.join();
+
+		Expect( !orderViolation.load( std::memory_order_acquire ),
+			"SubmitFrameJobsAfter during Shutdown() waits for prerequisite before inline execution" );
+	}
+}
+
 } // namespace
 
 int main() {
@@ -1191,6 +1482,9 @@ int main() {
 	ExercisePerWorkerScratchAllocator();
 	ExerciseSpinPolicyAndSubMillisecondLatency();
 	ExerciseMixedWorkloadAndConcurrentShutdown();
+	ExerciseReinitEpochAndExternalSlotReclamation();
+	ExerciseParallelForFrameExceptionsAndBackgroundScratch();
+	ExerciseMultiAttacherTreiberSealAndShutdownContinuationOrdering();
 
 	if ( failures != 0 ) {
 		std::fprintf( stderr, "ParallelJobSystemTest: %d failure(s)\n", failures );

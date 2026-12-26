@@ -52,7 +52,7 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
 | CORE-15 — Not started | None yet. | SIMD NLERP `BlendJoints` (`Simd_SSE2` and NEON), flat POD command-buffer pose evaluation and CPU skinning on `idJobSystem` workers, two-phase gather/prefix-sum jobified BSE particle vertex emission (`src/bse/`), and 48-bit smallest-three quaternion + sparse-keyframe binary animation cache packing (`CORE-10`/`CORE-14`) with exact `jobs_enable 0` parity. |
 | CORE-16 — Not started | None yet. | Stateless worker-local collision trace state (`idCollisionModelManagerLocal`) with 3-frame deferred trace-model recycling, opt-in normal-clustered max-area contact manifold reduction and omni-directional contacts, and a quantized frame-throttled LRU deferred AI/bot LOS visibility cache + 8×8 visibility grid (`MP-26`). |
 | CORE-17 — Partial | Warning summaries count repeats by exact message and support text filtering with `listWarnings`. | Core `idLib` and engine hygiene: union-backed `idBlockAlloc` with `FreeEmptyBlocks()`, 2D Morton/interleaved bitmask atlas allocator, fixed-storage 6×6 spatial math for AFs, thread-safe interned strings / `idBoundsShort` / explicit strong handles, regex warning filtering, and evaluation of a packed 32-byte GPU vertex upload stream preserving `color2[4]`. |
-| CORE-18 — Partial | Windows x64 (`CORE-18` Phase 0): upgraded `idJobSystem` (`ParallelJobSystem.*`, `JobTypes.h`) with per-worker lock-free Chase-Lev work-stealing deques, bounded MPMC injection/slot/counter rings, zero-allocation frame jobs with generation-tagged `idJobCounter` handles and lock-free continuation chains, caller-helps wait, bounded adaptive spin-pause-park (`jobs_spinMicroseconds 50`), foreground/background QoS lanes with hybrid P/E-core topology detection (`hybrid(12P/8E) -> fg=11 bg=8` + Windows EcoQoS), per-worker linear frame scratch slabs with lazy frame reset (`jobs_scratchKB 256`), POD cross-module `idCommon` ABI (`RENDER_API_VERSION 46`, `GAME_API_VERSION 70`), `RunParallelFor` non-pumping frame-job fast path, and `R_TTFForEachGlyphBlock` consolidation onto `JOB_LANE_BACKGROUND`. Verified via 21 native `openq4-job-system` tests (MSVC `0.20 s` + 5× Clang `-std=c++20 -Wall -Wextra -Werror`, avg `0.73–4.29 µs` `ParallelForFrame(64, grain=8)`), `openq4-level-load-pipeline`, `audio_decode_budget.py`, 20 contract suites, `performance_cvar_defaults.py`, and live SP Vulkan/GL `game/airdefense1` (`1777` entities, `28313` interactions, `r_vkValidation 1`: `0` errors) + MP dedicated `mp/q4dm1` (`351` entities across `jobs_enable 1/0` and `jobs_deterministic 1`, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`). | Linux x64/ARM64/macOS builds and ThreadSanitizer (`CORE-20`) runs; progressive consolidation of remaining ad-hoc background pools (`PBREnvironment`, `ImageManager`, `LightGridBake`) where measured. |
+| CORE-18 — Partial | Windows x64 + Linux x64/ARM64 native (`CORE-18` Phase 0): upgraded `idJobSystem` (`ParallelJobSystem.*`, `JobTypes.h`) with per-worker lock-free Chase-Lev work-stealing deques, bounded MPMC injection/slot/counter rings, zero-allocation frame jobs with generation-tagged `idJobCounter` handles and 64-bit generation-tagged lock-free continuation chains, caller-helps wait, bounded adaptive spin-pause-park (`jobs_spinMicroseconds 50`), foreground/background QoS lanes with hybrid P/E-core topology detection (`hybrid(12P/8E) -> fg=11 bg=8` + Windows EcoQoS + Linux `cpu_capacity`/`cpu_core`/`cpu_atom`), per-worker linear frame scratch slabs with epoch-validated identity, thread-exit external slot reclamation (`16` slots) and lazy frame reset (`jobs_scratchKB 256`), POD cross-module `idCommon` ABI (`RENDER_API_VERSION 46`, `GAME_API_VERSION 70`), `RunParallelFor` non-pumping frame-job fast path, and `R_TTFForEachGlyphBlock` consolidation onto `JOB_LANE_BACKGROUND`. Verified via 24 native `openq4-job-system` tests passing under Windows MSVC (`0.38 s`, 5/5), Windows Clang 20 `-Wall -Wextra -Werror` (`0.45–1.12 µs` `ParallelForFrame(64, grain=8)`, 5/5), Linux GCC 13, Linux Clang 18 **ThreadSanitizer (`0` data races)**, Linux Clang 18 **ASan+UBSan (`detect_stack_use_after_return=1`, `0` errors)**, and Linux ARM64 `aarch64-linux-gnu-g++` + `qemu-aarch64`, plus `openq4-level-load-pipeline`, `openq4-engine-thread-adoption`, `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`, 22 contract suites, `performance_cvar_defaults.py`, and live SP Vulkan/GL `game/airdefense1` (`1777` entities, `28313` interactions, `r_vkValidation 1`: `0` errors) + MP dedicated `mp/q4dm1` (`351` entities across `jobs_enable 1/0` and `jobs_deterministic 1`, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`). | Full Linux/macOS/FreeBSD/Android engine builds and macOS AppleClang QoS verification; progressive consolidation of remaining ad-hoc background pools (`PBREnvironment`, `ImageManager`, `LightGridBake`) where measured. |
 | CORE-19 — Not started | None yet. | Phase 3 safe parallel 60 Hz game simulation via Gather → Parallel Compute → Deterministic Commit on `CORE-18` frame jobs and `CORE-16` stateless collision: batched AI/bot/Horde (`MP-26`) perception and AAS path queries, parallel physics islands and AF/ragdoll solves (`PHYS-02`/`PHYS-03`), game-side animation and BSE simulation waves (`CORE-15`), and opt-in multi-core dedicated server mode with exact deterministic parity. |
 | CORE-20 — Not started | None yet. | Phase 4 multi-threading instrumentation, verification and scaling guardrails: lock-free per-thread timeline profiler feed (visualized in `TOOL-06` and exportable to trace JSON), automated TSan and `jobs_enable 1` vs `jobs_deterministic 1` parity gates, and cross-platform core/P+E/handheld/power scaling validation. |
 
@@ -653,30 +653,42 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   and `audio_decode_budget.py` pass; live SP/MP runs pass `jobsSelfTest PASS v1`
   and `jobsShutdown PASS v1` with matching `jobs_enable 0/1` behavior.
   Progress, 26 December 2026 ([evidence](../parallel-job-system.md#phase-0-work-stealing-frame-job-foundation-core-18-26-december-2026)):
-  implemented the complete Phase 0 scheduler, cross-module POD `idCommon` ABI
-  (`JobTypes.h`, `RENDER_API_VERSION 46`, `GAME_API_VERSION 70`), hybrid
-  P/E-core topology and QoS lane split (`jobs_hybridQoS 1`), bounded adaptive
+  implemented and hardened the complete Phase 0 scheduler, cross-module POD
+  `idCommon` ABI (`JobTypes.h`, `RENDER_API_VERSION 46`, `GAME_API_VERSION 70`),
+  hybrid P/E-core topology and QoS lane split (`jobs_hybridQoS 1`, including
+  Linux `cpu_capacity` and x86-64 `cpu_core`/`cpu_atom`), bounded adaptive
   spin-pause-park (`jobs_spinMicroseconds 50`), per-worker linear frame scratch
-  slabs (`jobs_scratchKB 256`, reset lazily at `idCommonLocal::Frame()`),
-  non-pumping `RunParallelFor` frame-job dispatch, and `R_TTFForEachGlyphBlock`
+  slabs (`jobs_scratchKB 256`, epoch-validated identity with 16 automatically
+  reclaimed external thread slots, reset lazily at `idCommonLocal::Frame()`),
+  64-bit generation-tagged continuation chains, RAII `ParallelForFrame` worker
+  drain guard with per-chunk `BACKGROUND` scratch scoping, non-pumping
+  `RunParallelFor` frame-job dispatch, and `R_TTFForEachGlyphBlock`
   consolidation onto `JOB_LANE_BACKGROUND`. Verified on Windows x64
-  (i7-13700H `hybrid(12P/8E) -> fg=11 bg=8`, RTX 4060): full 1,495-target MSVC
-  `debugoptimized` build and `.install/` staging clean; `openq4-job-system`
-  (21 suites including 4,096-job work-stealing stress, 1/4-worker nested
-  caller-helps fork-join, 2,500-iteration continuation seal-race, 9,000-job
-  pool-saturation fallback, scratch alignment/isolation/reset, and concurrent
-  `Shutdown()` admission-barrier race) passes under MSVC (`0.20 s`) and 5×
-  Clang 20 `-std=c++20 -O2 -Wall -Wextra -Werror` (`0.73–4.29 µs` average
-  `ParallelForFrame(64, grain=8)`); `openq4-level-load-pipeline`,
-  `audio_decode_budget.py`, `parallel_job_system.py`, `performance_cvar_defaults.py`
-  (`1020` cvars) and all 20 ABI/contract suites pass; live SP `game/airdefense1`
-  (Vulkan, `r_vkValidation 1` with `0` errors, OpenGL, `jobs_enable 1` vs `0`)
-  matches `1777` entities / `28313` interactions (`gameInit 3,691 -> 1,405 ms`,
-  `958` frame jobs, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`) and MP
-  dedicated `mp/q4dm1` matches `351` entities across `jobs_enable 1`,
-  `jobs_enable 0`, and `jobs_deterministic 1` (`1,387` frame jobs, `0` errors).
-  Remaining: Linux x64/ARM64/macOS builds, ThreadSanitizer qualification
-  (`CORE-20`), and migrating remaining ad-hoc background pools where justified.
+  (i7-13700H `hybrid(12P/8E) -> fg=11 bg=8`, RTX 4060) and Linux x64/ARM64
+  (WSL Ubuntu 24.04): full MSVC `debugoptimized` build and `.install/` staging
+  clean; `openq4-job-system` (24 suites including sync→threaded & 16→2 reinit
+  epoch isolation, short-lived external-thread slot reclamation, throwing
+  `ParallelForFrame` drain/parity & per-chunk `BACKGROUND` scratch scoping,
+  concurrent multi-attacher Treiber-stack seal races, `SubmitFrameJobsAfter`
+  during `Shutdown()` ordering, 4,096-job work-stealing stress, 1/4-worker
+  nested caller-helps, and 9,000-job pool-saturation fallback) passes 5/5 under
+  MSVC (`0.38 s`, `0.39–1.91 µs` `ParallelForFrame(64, grain=8)`), 5/5 under
+  Windows Clang 20 (`0.45–1.12 µs`), Linux GCC 13 `-Wall -Wextra -Werror`,
+  Linux Clang 18 ThreadSanitizer (`0` data races), Linux Clang 18 ASan+UBSan
+  (`detect_stack_use_after_return=1`, `0` errors), and Linux ARM64
+  `aarch64-linux-gnu-g++` + `qemu-aarch64`; `openq4-level-load-pipeline`,
+  `openq4-level-load-cache-format`, `openq4-engine-thread-adoption`,
+  `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`,
+  `parallel_job_system.py`, `performance_cvar_defaults.py` (`1020` cvars) and
+  all 22 ABI/contract suites pass; live SP `game/airdefense1` (Vulkan
+  `r_vkValidation 1` with `0` errors, OpenGL, `jobs_enable 1` vs `0`) matches
+  `1777` entities / `28313` interactions (`gameInit 4,808 -> 1,292 ms`, total
+  `6,662 -> 2,702 ms`, `830–949` frame jobs, `jobsSelfTest PASS v1`,
+  `jobsShutdown PASS v1`) and MP dedicated `mp/q4dm1` matches `351` entities
+  across `jobs_enable 1`, `jobs_enable 0`, and `jobs_deterministic 1` (`752`
+  frame jobs, `0` errors). Remaining: full Linux/macOS/FreeBSD/Android engine
+  builds, macOS AppleClang QoS verification, and migrating remaining ad-hoc
+  background pools where justified.
 - [ ] **CORE-19 — P2, implementation: deterministic parallel 60 Hz game
   simulation (Phase 3).** Parallelize heavy 60 Hz simulation stages on top of
   `CORE-18` frame jobs and `CORE-16` stateless lock-free collision using a

@@ -23,6 +23,16 @@ def reject(haystack: str, needle: str, context: str) -> None:
 
 def validate_public_contract() -> None:
     header = read("src/framework/ParallelJobSystem.h")
+    job_types = read("src/framework/JobTypes.h")
+    for token in (
+        "jobLane_t",
+        "JOB_LANE_FOREGROUND",
+        "JOB_LANE_BACKGROUND",
+        "jobCounter_t",
+        "idFrameJobContext",
+        "idFrameJobDesc",
+    ):
+        require(job_types, token, "cross-module POD job-system types")
     for token in (
         "idJobPriority",
         "LOW",
@@ -40,6 +50,16 @@ def validate_public_contract() -> None:
         "executionTimeMicroseconds",
         "queueHighWatermark",
         "priorityPromotions",
+        "idJobLane",
+        "idJobCounter",
+        "SubmitFrameJobs",
+        "SubmitFrameJobsAfter",
+        "WaitForCounter",
+        "ReleaseCounter",
+        "ParallelForFrame",
+        "AllocFrameScratch",
+        "ResetFrameScratch",
+        "DetectCpuTopology",
     ):
         require(header, token, "public job-system contract")
 
@@ -60,6 +80,12 @@ def validate_sleepable_bounded_scheduler() -> None:
     require(source, "JOB_LIST_STARVATION_THRESHOLD", "primary starvation selection class")
     require(source, "candidateIsStarved != selectedIsStarved", "starvation class precedence")
     require(source, "candidate->submitSequence", "deterministic scheduler tie-break")
+    require(source, "class ChaseLevDeque", "lock-free work-stealing deque")
+    require(source, "class BoundedMpmcRing", "bounded lock-free MPMC ring")
+    require(source, "PackContinuationState", "generation-tagged lock-free continuation state")
+    require(source, "activeEpoch", "epoch-validated thread-local worker/scratch identity")
+    require(source, "ReleaseExternalSlotForImpl", "external thread slot reclamation on exit")
+    require(source, "CounterDrainGuard", "RAII ParallelForFrame worker drain guard")
     reject(source, "std::this_thread::yield", "job scheduler")
     reject(source, "Sys_Sleep", "job scheduler")
     reject(source, "snapshot = activeLists", "allocation-free waiting-list refresh")
@@ -75,9 +101,14 @@ def validate_engine_lifecycle_and_policy() -> None:
         'jobs_deterministic( "jobs_deterministic"',
         'jobs_numThreads( "jobs_numThreads", "0"',
         'jobs_queueCapacity( "jobs_queueCapacity", "64"',
+        'jobs_spinMicroseconds( "jobs_spinMicroseconds", "50"',
+        'jobs_scratchKB( "jobs_scratchKB", "256"',
+        'jobs_hybridQoS( "jobs_hybridQoS", "1"',
         "!jobs_enable.GetBool() || jobs_deterministic.GetBool()",
         "jobSystem.Initialize( jobConfig )",
+        "jobSystem.ResetFrameScratch();",
         "jobSystem.Shutdown( idJobShutdownMode::CANCEL_PENDING )",
+        "shutdownJobMetrics.activeFrameJobs != 0",
         'AddCommand( "jobsStats"',
         'AddCommand( "jobsSelfTest"',
         "Job system initialized: mode=%s",
@@ -87,6 +118,9 @@ def validate_engine_lifecycle_and_policy() -> None:
         "jobsShutdown FAILED v1",
     ):
         require(common, token, "engine job-service lifecycle")
+    font_ttf = read("src/renderer/tr_fontTTF.cpp")
+    require(font_ttf, "common->RunFrameParallelFor", "TTF glyph rasterization consolidated on background lane")
+    require(font_ttf, "JOB_LANE_BACKGROUND", "TTF glyph rasterization background QoS lane")
 
 
 def validate_parallel_for_failures() -> None:
@@ -137,6 +171,9 @@ def validate_native_coverage_and_build() -> None:
         "allocation-free shutdown iteration cancels every shifted pending list",
         "ExerciseSynchronousShutdownJoin",
         "synchronous in-flight list is visible to shutdown cancellation",
+        "ExerciseReinitEpochAndExternalSlotReclamation",
+        "ExerciseParallelForFrameExceptionsAndBackgroundScratch",
+        "ExerciseMultiAttacherTreiberSealAndShutdownContinuationOrdering",
     ):
         require(native, token, "native job-system coverage")
 

@@ -9649,11 +9649,12 @@ void idCommonLocal::Shutdown( void ) {
 	// Running jobs receive cancellation and are joined; queued jobs never start.
 	jobSystem.Shutdown( idJobShutdownMode::CANCEL_PENDING );
 	const idJobSystemMetrics shutdownJobMetrics = jobSystem.GetMetrics();
-	if ( jobSystem.IsInitialized() || shutdownJobMetrics.queuedLists != 0 || shutdownJobMetrics.runningJobs != 0 ) {
-		Warning( "jobsShutdown FAILED v1 initialized=%d queued=%llu running=%llu",
+	if ( jobSystem.IsInitialized() || shutdownJobMetrics.queuedLists != 0 || shutdownJobMetrics.runningJobs != 0 || shutdownJobMetrics.activeFrameJobs != 0 ) {
+		Warning( "jobsShutdown FAILED v1 initialized=%d queued=%llu running=%llu activeFrame=%llu",
 			jobSystem.IsInitialized() ? 1 : 0,
 			static_cast<unsigned long long>( shutdownJobMetrics.queuedLists ),
-			static_cast<unsigned long long>( shutdownJobMetrics.runningJobs ) );
+			static_cast<unsigned long long>( shutdownJobMetrics.runningJobs ),
+			static_cast<unsigned long long>( shutdownJobMetrics.activeFrameJobs ) );
 	} else {
 		Printf( "jobsShutdown PASS v1 initialized=0 queued=0 running=0\n" );
 	}

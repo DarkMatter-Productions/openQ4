@@ -37,6 +37,7 @@ caller-helps waits, QoS worker lanes, and per-worker linear scratch slabs.
 #include <vector>
 
 #if defined( _WIN32 )
+#include <cwchar>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -58,6 +59,7 @@ caller-helps waits, QoS worker lanes, and per-worker linear scratch slabs.
 #include <sys/sysctl.h>
 #elif defined( __linux__ )
 #include <pthread.h>
+#include <sys/time.h>
 #include <sys/resource.h>
 #elif defined( __FreeBSD__ )
 #include <pthread.h>
@@ -94,12 +96,61 @@ inline void JobCpuPause() {
 	_mm_pause();
 #elif defined( _M_ARM64 )
 	__yield();
-#elif defined( __aarch64__ ) || defined( __arm__ )
+#elif defined( __aarch64__ ) || ( defined( __arm__ ) && defined( __ARM_ARCH ) && __ARM_ARCH >= 7 )
 	asm volatile( "yield" ::: "memory" );
 #else
 	std::atomic_signal_fence( std::memory_order_seq_cst );
 #endif
 }
+
+inline std::uint64_t PackContinuationState( const std::uint32_t gen, const std::uint32_t head ) {
+	return ( static_cast<std::uint64_t>( gen ) << 32 ) | static_cast<std::uint64_t>( head );
+}
+
+#if defined( __linux__ )
+unsigned int CountLinuxCpuListFile( const char *path ) {
+	std::ifstream listFile( path );
+	std::string text;
+	if ( !std::getline( listFile, text ) || text.empty() ) {
+		return 0;
+	}
+	unsigned int total = 0;
+	std::size_t pos = 0;
+	while ( pos < text.size() ) {
+		while ( pos < text.size() && ( text[ pos ] == ' ' || text[ pos ] == '\t' || text[ pos ] == ',' ) ) {
+			pos++;
+		}
+		if ( pos >= text.size() || text[ pos ] < '0' || text[ pos ] > '9' ) {
+			break;
+		}
+		unsigned int startCpu = 0;
+		while ( pos < text.size() && text[ pos ] >= '0' && text[ pos ] <= '9' ) {
+			startCpu = startCpu * 10u + static_cast<unsigned int>( text[ pos ] - '0' );
+			pos++;
+		}
+		unsigned int endCpu = startCpu;
+		if ( pos < text.size() && text[ pos ] == '-' ) {
+			pos++;
+			if ( pos >= text.size() || text[ pos ] < '0' || text[ pos ] > '9' ) {
+				return 0;
+			}
+			endCpu = 0;
+			while ( pos < text.size() && text[ pos ] >= '0' && text[ pos ] <= '9' ) {
+				endCpu = endCpu * 10u + static_cast<unsigned int>( text[ pos ] - '0' );
+				pos++;
+			}
+		}
+		if ( endCpu < startCpu || ( endCpu - startCpu ) > 1024u ) {
+			return 0;
+		}
+		total += ( endCpu - startCpu ) + 1u;
+		while ( pos < text.size() && text[ pos ] != ',' ) {
+			pos++;
+		}
+	}
+	return total;
+}
+#endif
 
 std::uint64_t JobClockMicroseconds() {
 	return static_cast<std::uint64_t>( std::chrono::duration_cast<std::chrono::microseconds>(
@@ -143,7 +194,7 @@ idJobCpuTopology DetectCpuTopologyInternal() {
 	topo.efficiencyCores = 0;
 	topo.isHybrid = false;
 
-#if defined( _WIN32 )
+#if defined( _WIN32 ) && defined( _WIN32_WINNT ) && ( _WIN32_WINNT >= 0x0A00 )
 	using GetCpuSetInfoFn = BOOL ( WINAPI * )( PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG );
 	HMODULE kernel32 = GetModuleHandleA( "kernel32.dll" );
 	if ( kernel32 != nullptr ) {
@@ -255,6 +306,16 @@ idJobCpuTopology DetectCpuTopologyInternal() {
 		topo.performanceCores = pCount;
 		topo.efficiencyCores = topo.totalLogicalCores - pCount;
 		topo.isHybrid = ( topo.performanceCores > 0 && topo.efficiencyCores > 0 );
+	} else {
+		// x86-64 Linux hybrid Intel CPUs expose PMU core/atom CPU lists in sysfs.
+		const unsigned int pCount = CountLinuxCpuListFile( "/sys/devices/cpu_core/cpus" );
+		const unsigned int eCount = CountLinuxCpuListFile( "/sys/devices/cpu_atom/cpus" );
+		if ( pCount > 0 && eCount > 0 ) {
+			topo.performanceCores = pCount;
+			topo.efficiencyCores = eCount;
+			topo.totalLogicalCores = pCount + eCount;
+			topo.isHybrid = true;
+		}
 	}
 #endif
 
@@ -332,6 +393,7 @@ void ConfigureWorkerThreadOs( const idJobLane lane, const unsigned int workerInd
 		}
 		if ( enableHybridQoS && lane == idJobLane::BACKGROUND ) {
 			SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
+#if defined( THREAD_POWER_THROTTLING_CURRENT_VERSION )
 			using SetThreadInfoFn = BOOL ( WINAPI * )( HANDLE, THREAD_INFORMATION_CLASS, LPVOID, DWORD );
 			FARPROC infoProc = GetProcAddress( kernel32, "SetThreadInformation" );
 			if ( infoProc != nullptr ) {
@@ -344,6 +406,7 @@ void ConfigureWorkerThreadOs( const idJobLane lane, const unsigned int workerInd
 				throttling.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
 				(void)setInfo( GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof( throttling ) );
 			}
+#endif
 		}
 	}
 #elif defined( __APPLE__ )
@@ -356,10 +419,14 @@ void ConfigureWorkerThreadOs( const idJobLane lane, const unsigned int workerInd
 			lane == idJobLane::FOREGROUND ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0 );
 	}
 #elif defined( __linux__ )
+#if defined( _GNU_SOURCE ) || defined( __ANDROID__ )
 	char nameBuf[16];
 	std::snprintf( nameBuf, sizeof( nameBuf ), "oq4-%s-%u",
 		lane == idJobLane::FOREGROUND ? "fg" : "bg", workerIndex );
 	(void)pthread_setname_np( pthread_self(), nameBuf );
+#else
+	(void)workerIndex;
+#endif
 	if ( enableHybridQoS && lane == idJobLane::BACKGROUND ) {
 		(void)setpriority( PRIO_PROCESS, 0, 5 );
 	}
@@ -376,16 +443,44 @@ void ConfigureWorkerThreadOs( const idJobLane lane, const unsigned int workerInd
 #endif
 }
 
+void ReleaseExternalSlotForImpl( idJobSystemImpl *impl, std::uint64_t boundEpoch, unsigned int extIndex );
+
 struct ThreadJobIdentity {
-	std::uint64_t instanceId;
-	unsigned int workerIndex;
-	unsigned int laneIndex;
-	unsigned int scratchSlot;
-	bool isWorker;
-	bool hasSlot;
+	std::weak_ptr<idJobSystemImpl> owner;
+	std::uint64_t instanceId = 0;
+	std::uint64_t initEpoch = 0;
+	unsigned int workerIndex = 0;
+	unsigned int laneIndex = 0;
+	unsigned int scratchSlot = 0;
+	unsigned int externalBitIndex = 0;
+	bool isWorker = false;
+	bool hasSlot = false;
+	bool ownsExternalBit = false;
+
+	void ReleaseExternalSlot() {
+		if ( ownsExternalBit ) {
+			if ( std::shared_ptr<idJobSystemImpl> locked = owner.lock() ) {
+				ReleaseExternalSlotForImpl( locked.get(), initEpoch, externalBitIndex );
+			}
+			owner.reset();
+			ownsExternalBit = false;
+		}
+		instanceId = 0;
+		initEpoch = 0;
+		workerIndex = 0;
+		laneIndex = 0;
+		scratchSlot = 0;
+		externalBitIndex = 0;
+		isWorker = false;
+		hasSlot = false;
+	}
+
+	~ThreadJobIdentity() {
+		ReleaseExternalSlot();
+	}
 };
 
-thread_local ThreadJobIdentity tl_jobIdentity = { 0, 0, 0, 0, false, false };
+thread_local ThreadJobIdentity tl_jobIdentity;
 
 #if defined( _MSC_VER )
 #pragma warning( push )
@@ -566,7 +661,7 @@ struct alignas( 64 ) FrameJobSlot {
 struct alignas( 64 ) CounterSlot {
 	std::atomic<std::uint32_t> generation;
 	std::atomic<std::int32_t> remaining;
-	std::atomic<std::uint32_t> continuationHead;
+	std::atomic<std::uint64_t> continuationState;
 	std::atomic<std::uint8_t> lane;
 	std::atomic<bool> inUse;
 	std::atomic<bool> completed;
@@ -574,7 +669,7 @@ struct alignas( 64 ) CounterSlot {
 	CounterSlot()
 		: generation( 1 )
 		, remaining( 0 )
-		, continuationHead( CONTINUATION_SEALED )
+		, continuationState( PackContinuationState( 1u, CONTINUATION_SEALED ) )
 		, lane( 0 )
 		, inUse( false )
 		, completed( true ) {
@@ -733,7 +828,10 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 	unsigned int totalScratchSlots;
 	std::size_t scratchBytesPerSlot;
 	std::atomic<std::uint64_t> scratchGeneration;
-	std::atomic<unsigned int> nextExternalSlotOffset;
+	std::atomic<std::uint64_t> activeEpoch;
+	std::uint64_t nextEpoch;
+	mutable std::mutex externalSlotMutex;
+	std::uint32_t externalSlotMask;
 
 	// Lock-free frame-job telemetry counters.
 	alignas( 64 ) std::atomic<std::uint64_t> frameJobsSubmittedMetric;
@@ -770,7 +868,9 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		, totalScratchSlots( 0 )
 		, scratchBytesPerSlot( 0 )
 		, scratchGeneration( 1 )
-		, nextExternalSlotOffset( 0 )
+		, activeEpoch( 0 )
+		, nextEpoch( 0 )
+		, externalSlotMask( 0 )
 		, frameJobsSubmittedMetric( 0 )
 		, frameJobsExecutedMetric( 0 )
 		, frameJobsExecutedInlineMetric( 0 )
@@ -808,7 +908,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 			counterSlots[ i ].generation.store( nextGen, std::memory_order_relaxed );
 			counterSlots[ i ].remaining.store( 0, std::memory_order_relaxed );
-			counterSlots[ i ].continuationHead.store( CONTINUATION_SEALED, std::memory_order_relaxed );
+			counterSlots[ i ].continuationState.store(
+				PackContinuationState( nextGen, CONTINUATION_SEALED ), std::memory_order_relaxed );
 			counterSlots[ i ].lane.store( 0, std::memory_order_relaxed );
 			counterSlots[ i ].inUse.store( false, std::memory_order_relaxed );
 			counterSlots[ i ].completed.store( true, std::memory_order_relaxed );
@@ -846,54 +947,92 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		frameCallerHelpRunsMetric.store( 0, std::memory_order_relaxed );
 
 		// Allocate cache-line-aligned per-worker and external-thread scratch slabs.
-		scratchBytesPerSlot = ( config.scratchBytesPerWorker + 63u ) & ~static_cast<std::size_t>( 63u );
-		totalScratchSlots = workerSlotCount + idJobSystem::MAX_EXTERNAL_WORKER_SLOTS;
-		nextExternalSlotOffset.store( 0, std::memory_order_relaxed );
-		scratchGeneration.fetch_add( 1, std::memory_order_relaxed );
+		{
+			std::lock_guard<std::mutex> extLock( externalSlotMutex );
+			externalSlotMask = 0;
+			scratchBytesPerSlot = ( config.scratchBytesPerWorker + 63u ) & ~static_cast<std::size_t>( 63u );
+			totalScratchSlots = workerSlotCount + idJobSystem::MAX_EXTERNAL_WORKER_SLOTS;
+			scratchGeneration.fetch_add( 1, std::memory_order_relaxed );
 
-		if ( scratchBytesPerSlot > 0 && totalScratchSlots > 0 ) {
-			const std::size_t totalBytes = static_cast<std::size_t>( totalScratchSlots ) * scratchBytesPerSlot + 64u;
-			scratchStorage.reset( new std::uint8_t[totalBytes] );
-			scratchSlabs.reset( new ScratchSlab[totalScratchSlots] );
-			std::uintptr_t rawAddr = reinterpret_cast<std::uintptr_t>( scratchStorage.get() );
-			std::uintptr_t alignedAddr = ( rawAddr + 63u ) & ~static_cast<std::uintptr_t>( 63u );
-			std::uint8_t *basePtr = reinterpret_cast<std::uint8_t *>( alignedAddr );
-			const std::uint64_t gen = scratchGeneration.load( std::memory_order_relaxed );
-			for ( unsigned int i = 0; i < totalScratchSlots; ++i ) {
-				scratchSlabs[ i ].base = basePtr + static_cast<std::size_t>( i ) * scratchBytesPerSlot;
-				scratchSlabs[ i ].capacity = scratchBytesPerSlot;
-				scratchSlabs[ i ].offset = 0;
-				scratchSlabs[ i ].generation = gen;
-				scratchSlabs[ i ].scopeDepth = 0;
-				scratchSlabs[ i ].peakBytes.store( 0, std::memory_order_relaxed );
+			if ( scratchBytesPerSlot > 0 && totalScratchSlots > 0 ) {
+				const std::size_t totalBytes = static_cast<std::size_t>( totalScratchSlots ) * scratchBytesPerSlot + 64u;
+				scratchStorage.reset( new std::uint8_t[totalBytes] );
+				scratchSlabs.reset( new ScratchSlab[totalScratchSlots] );
+				std::uintptr_t rawAddr = reinterpret_cast<std::uintptr_t>( scratchStorage.get() );
+				std::uintptr_t alignedAddr = ( rawAddr + 63u ) & ~static_cast<std::uintptr_t>( 63u );
+				std::uint8_t *basePtr = reinterpret_cast<std::uint8_t *>( alignedAddr );
+				const std::uint64_t gen = scratchGeneration.load( std::memory_order_relaxed );
+				for ( unsigned int i = 0; i < totalScratchSlots; ++i ) {
+					scratchSlabs[ i ].base = basePtr + static_cast<std::size_t>( i ) * scratchBytesPerSlot;
+					scratchSlabs[ i ].capacity = scratchBytesPerSlot;
+					scratchSlabs[ i ].offset = 0;
+					scratchSlabs[ i ].generation = gen;
+					scratchSlabs[ i ].scopeDepth = 0;
+					scratchSlabs[ i ].peakBytes.store( 0, std::memory_order_relaxed );
+				}
+			} else {
+				scratchStorage.reset();
+				scratchSlabs.reset();
+				totalScratchSlots = 0;
 			}
-		} else {
-			scratchStorage.reset();
-			scratchSlabs.reset();
-			totalScratchSlots = 0;
 		}
 	}
 
+	bool IsCurrentThreadWorker() const {
+		const std::uint64_t epoch = activeEpoch.load( std::memory_order_acquire );
+		return epoch != 0 &&
+			tl_jobIdentity.instanceId == instanceId &&
+			tl_jobIdentity.initEpoch == epoch &&
+			tl_jobIdentity.isWorker;
+	}
+
 	bool ResolveCallingThreadSlot( unsigned int &outSlot, unsigned int &outWorkerIndex ) {
-		if ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.hasSlot ) {
+		const std::uint64_t epoch = activeEpoch.load( std::memory_order_acquire );
+		if ( epoch == 0 || !initializedAtomic.load( std::memory_order_acquire ) ) {
+			return false;
+		}
+		if ( tl_jobIdentity.instanceId == instanceId &&
+			tl_jobIdentity.initEpoch == epoch &&
+			tl_jobIdentity.hasSlot ) {
 			outSlot = tl_jobIdentity.scratchSlot;
 			outWorkerIndex = synchronousAtomic.load( std::memory_order_relaxed ) ? 0u : tl_jobIdentity.workerIndex;
 			return true;
 		}
-		if ( !initializedAtomic.load( std::memory_order_acquire ) ) {
+		if ( tl_jobIdentity.ownsExternalBit ) {
+			tl_jobIdentity.ReleaseExternalSlot();
+		}
+		std::lock_guard<std::mutex> extLock( externalSlotMutex );
+		const std::uint64_t lockedEpoch = activeEpoch.load( std::memory_order_acquire );
+		if ( lockedEpoch == 0 || !initializedAtomic.load( std::memory_order_acquire ) ) {
 			return false;
 		}
-		const unsigned int extIndex = nextExternalSlotOffset.fetch_add( 1, std::memory_order_relaxed );
+		unsigned int extIndex = idJobSystem::MAX_EXTERNAL_WORKER_SLOTS;
+		for ( unsigned int bit = 0; bit < idJobSystem::MAX_EXTERNAL_WORKER_SLOTS; ++bit ) {
+			if ( ( externalSlotMask & ( 1u << bit ) ) == 0u ) {
+				externalSlotMask |= ( 1u << bit );
+				extIndex = bit;
+				break;
+			}
+		}
 		if ( extIndex >= idJobSystem::MAX_EXTERNAL_WORKER_SLOTS ) {
 			return false;
 		}
 		const unsigned int assignedSlot = workerSlotCount + extIndex;
+		if ( scratchSlabs != nullptr && assignedSlot < totalScratchSlots ) {
+			scratchSlabs[ assignedSlot ].offset = 0;
+			scratchSlabs[ assignedSlot ].scopeDepth = 0;
+			scratchSlabs[ assignedSlot ].generation = scratchGeneration.load( std::memory_order_acquire );
+		}
+		tl_jobIdentity.owner = shared_from_this();
 		tl_jobIdentity.instanceId = instanceId;
+		tl_jobIdentity.initEpoch = lockedEpoch;
 		tl_jobIdentity.workerIndex = assignedSlot;
 		tl_jobIdentity.laneIndex = static_cast<unsigned int>( idJobLane::FOREGROUND );
 		tl_jobIdentity.scratchSlot = assignedSlot;
+		tl_jobIdentity.externalBitIndex = extIndex;
 		tl_jobIdentity.isWorker = false;
 		tl_jobIdentity.hasSlot = true;
+		tl_jobIdentity.ownsExternalBit = true;
 		outSlot = assignedSlot;
 		outWorkerIndex = synchronousAtomic.load( std::memory_order_relaxed ) ? 0u : assignedSlot;
 		return true;
@@ -907,6 +1046,9 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		unsigned int workerIdx = 0;
 		if ( ResolveCallingThreadSlot( slot, workerIdx ) ) {
 			return workerIdx;
+		}
+		if ( initializedAtomic.load( std::memory_order_acquire ) && workerSlotCount > 0 ) {
+			return workerSlotCount + idJobSystem::MAX_EXTERNAL_WORKER_SLOTS - 1u;
 		}
 		return 0;
 	}
@@ -1020,7 +1162,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		pending.fetch_add( 1, std::memory_order_seq_cst );
 
 		bool pushed = false;
-		if ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.isWorker &&
+		if ( IsCurrentThreadWorker() &&
 			tl_jobIdentity.workerIndex < workerSlotCount &&
 			workerSlots[ tl_jobIdentity.workerIndex ].lane == lane ) {
 			pushed = workerSlots[ tl_jobIdentity.workerIndex ].deque.PushBottom( slotIndex );
@@ -1179,13 +1321,15 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		}
 		CounterSlot &counter = counterSlots[ counterIndex ];
 		if ( counter.remaining.fetch_sub( 1, std::memory_order_acq_rel ) == 1 ) {
-			const std::uint32_t contHead = counter.continuationHead.exchange(
-				CONTINUATION_SEALED, std::memory_order_acq_rel );
+			const std::uint32_t gen = counter.generation.load( std::memory_order_relaxed );
+			const std::uint64_t prevState = counter.continuationState.exchange(
+				PackContinuationState( gen, CONTINUATION_SEALED ), std::memory_order_acq_rel );
+			const std::uint32_t contHead = static_cast<std::uint32_t>( prevState & 0xFFFFFFFFu );
 			if ( contHead != CONTINUATION_EMPTY && contHead != CONTINUATION_SEALED ) {
 				EnqueueContinuationChain( contHead, callerWorkerIdx, isWorker );
 			}
 			// Publish completion strictly after sealing continuations so ReleaseCounter
-			// can never recycle this slot while continuationHead is still accessed.
+			// can never recycle this slot while continuationState is still accessed.
 			counter.completed.store( true, std::memory_order_seq_cst );
 			if ( frameCounterWaiters.load( std::memory_order_seq_cst ) > 0 ) {
 				{
@@ -1246,7 +1390,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			frameCallerHelpRunsMetric.fetch_add( 1, std::memory_order_relaxed );
 		}
 
-		const bool isWorker = ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.isWorker );
+		const bool isWorker = IsCurrentThreadWorker();
 		if ( localJob.counterIndex != INVALID_SLOT_INDEX ) {
 			NotifyCounterJobCompleted( localJob.counterIndex, workerIndex, isWorker );
 		}
@@ -1280,9 +1424,9 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		CounterSlot &slot = counterSlots[ idx ];
 		const std::uint32_t gen = slot.generation.load( std::memory_order_acquire );
 		slot.remaining.store( initialRemaining, std::memory_order_relaxed );
-		slot.continuationHead.store(
-			initialRemaining > 0 ? CONTINUATION_EMPTY : CONTINUATION_SEALED,
-			std::memory_order_relaxed );
+		slot.continuationState.store(
+			PackContinuationState( gen, initialRemaining > 0 ? CONTINUATION_EMPTY : CONTINUATION_SEALED ),
+			std::memory_order_release );
 		slot.lane.store( static_cast<std::uint8_t>( lane ), std::memory_order_relaxed );
 		slot.completed.store( initialRemaining <= 0, std::memory_order_relaxed );
 		slot.inUse.store( true, std::memory_order_release );
@@ -1379,8 +1523,9 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		frameJobsSubmittedMetric.fetch_add( validCount, std::memory_order_relaxed );
 
-		const unsigned int callerWorkerIdx = GetCallingWorkerIndexFast();
-		const bool isWorker = ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.isWorker );
+		const bool isWorker = IsCurrentThreadWorker();
+		unsigned int callerWorkerIdx = 0;
+		bool resolvedCallerWorkerIdx = false;
 		std::size_t pushedCount = 0;
 
 		for ( std::size_t i = 0; i < count; ++i ) {
@@ -1409,6 +1554,10 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 
 			// Pool or queue saturated: execute inline immediately so no work is dropped.
+			if ( !resolvedCallerWorkerIdx ) {
+				callerWorkerIdx = GetCallingWorkerIndexFast();
+				resolvedCallerWorkerIdx = true;
+			}
 			frameInlineFallbacksMetric.fetch_add( 1, std::memory_order_relaxed );
 			const bool scopeScratch = ( lane == idJobLane::BACKGROUND );
 			idJobScratchMark scratchMark;
@@ -1454,6 +1603,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			synchronousAtomic.load( std::memory_order_acquire ) ||
 			!acceptingAtomic.load( std::memory_order_acquire ) ||
 			workerSlotCount == 0 ) {
+			WaitForCounter( prerequisite, false );
 			ExecuteJobsInline( jobs, count, lane, false );
 			return idJobCounter();
 		}
@@ -1477,6 +1627,11 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 		}
 		if ( validCount == 0 ) {
+			return idJobCounter();
+		}
+		if ( validCount > static_cast<std::size_t>( ( std::numeric_limits<std::int32_t>::max )() ) ) {
+			WaitForCounter( prerequisite, false );
+			ExecuteJobsInline( jobs, count, lane, true );
 			return idJobCounter();
 		}
 
@@ -1518,8 +1673,10 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 					(void)freeFrameJobSlots.TryEnqueue( chainHead );
 					chainHead = next;
 				}
+				const std::uint32_t outGen = static_cast<std::uint32_t>( outCounterHandle.handle >> 32 );
 				counterSlots[ outCounterIndex ].remaining.store( 0, std::memory_order_relaxed );
-				counterSlots[ outCounterIndex ].continuationHead.store( CONTINUATION_SEALED, std::memory_order_relaxed );
+				counterSlots[ outCounterIndex ].continuationState.store(
+					PackContinuationState( outGen, CONTINUATION_SEALED ), std::memory_order_relaxed );
 				counterSlots[ outCounterIndex ].completed.store( true, std::memory_order_release );
 				ReleaseCounter( outCounterHandle );
 				DecrementActiveFrameJobs( static_cast<std::int64_t>( validCount ) );
@@ -1546,19 +1703,25 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		frameJobsSubmittedMetric.fetch_add( allocated, std::memory_order_relaxed );
 
-		// Atomically attach the chain to prerequisite's continuation stack.
-		// If prerequisite already sealed (finished concurrently), enqueue immediately.
-		std::uint32_t head = prereq.continuationHead.load( std::memory_order_acquire );
+		// Atomically attach the chain to prerequisite's generation-tagged continuation stack.
+		// If prerequisite already sealed or its CounterSlot has been recycled to a newer
+		// generation, reset chainTail's link (clearing any tentative link from a failed CAS)
+		// and enqueue our standalone chain immediately.
+		std::uint64_t state = prereq.continuationState.load( std::memory_order_acquire );
 		for ( ;; ) {
-			if ( head == CONTINUATION_SEALED ) {
+			const std::uint32_t stateGen = static_cast<std::uint32_t>( state >> 32 );
+			const std::uint32_t stateHead = static_cast<std::uint32_t>( state & 0xFFFFFFFFu );
+			if ( stateGen != prereqGen || stateHead == CONTINUATION_SEALED ) {
+				frameJobSlots[ chainTail ].nextContinuation = CONTINUATION_EMPTY;
 				const unsigned int callerWorkerIdx = GetCallingWorkerIndexFast();
-				const bool isWorker = ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.isWorker );
+				const bool isWorker = IsCurrentThreadWorker();
 				EnqueueContinuationChain( chainHead, callerWorkerIdx, isWorker );
 				break;
 			}
-			frameJobSlots[ chainTail ].nextContinuation = head;
-			if ( prereq.continuationHead.compare_exchange_weak(
-					head, chainHead, std::memory_order_acq_rel, std::memory_order_acquire ) ) {
+			frameJobSlots[ chainTail ].nextContinuation = stateHead;
+			const std::uint64_t desired = PackContinuationState( prereqGen, chainHead );
+			if ( prereq.continuationState.compare_exchange_weak(
+					state, desired, std::memory_order_acq_rel, std::memory_order_acquire ) ) {
 				break;
 			}
 		}
@@ -1600,7 +1763,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		const idJobLane preferredLane = static_cast<idJobLane>( slot.lane.load( std::memory_order_relaxed ) );
 		const unsigned int callerWorkerIdx = GetCallingWorkerIndexFast();
-		const bool isWorker = ( tl_jobIdentity.instanceId == instanceId && tl_jobIdentity.isWorker );
+		const bool isWorker = IsCurrentThreadWorker();
 		std::uint32_t localRng = 0xA511E9B3u ^ ( callerWorkerIdx * 0x9E3779B9u );
 		const unsigned int spinBudgetUs = config.frameSpinMicroseconds;
 
@@ -1686,7 +1849,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		std::uint32_t expectedGen = gen;
 		if ( slot.generation.compare_exchange_strong(
 				expectedGen, nextGen, std::memory_order_acq_rel, std::memory_order_acquire ) ) {
-			slot.continuationHead.store( CONTINUATION_SEALED, std::memory_order_relaxed );
+			slot.continuationState.store(
+				PackContinuationState( nextGen, CONTINUATION_SEALED ), std::memory_order_release );
 			slot.inUse.store( false, std::memory_order_release );
 			(void)freeCounterSlots.TryEnqueue( idx );
 		}
@@ -1698,7 +1862,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			return;
 		}
 		const int grain = minGrain > 1 ? minGrain : 1;
-		const int totalChunks = ( count + grain - 1 ) / grain;
+		const int totalChunks = 1 + ( count - 1 ) / grain;
+		const bool scopeScratch = ( lane == idJobLane::BACKGROUND );
 
 		const bool syncMode = !initializedAtomic.load( std::memory_order_acquire ) ||
 			synchronousAtomic.load( std::memory_order_acquire ) ||
@@ -1707,51 +1872,85 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		if ( syncMode || totalChunks <= 1 ) {
 			const unsigned int workerIdx = GetCallingWorkerIndexFast();
 			frameJobsSubmittedMetric.fetch_add( static_cast<std::uint64_t>( totalChunks ), std::memory_order_relaxed );
-			for ( int start = 0; start < count; start += grain ) {
-				const int end = ( std::min )( start + grain, count );
-				idFrameJobContext ctx;
-				ctx.data = data;
-				ctx.rangeStart = start;
-				ctx.rangeEnd = end;
-				ctx.workerIndex = workerIdx;
-				ctx.laneIndex = static_cast<unsigned int>( lane );
-				function( ctx );
+			for ( std::int64_t start = 0; start < count; start += grain ) {
+				const int end = static_cast<int>( ( std::min )( start + grain, static_cast<std::int64_t>( count ) ) );
+				idJobScratchMark scratchMark;
+				if ( scopeScratch ) {
+					scratchMark = BeginScratchScope();
+				}
+				bool failed = false;
+				try {
+					idFrameJobContext ctx;
+					ctx.data = data;
+					ctx.rangeStart = static_cast<int>( start );
+					ctx.rangeEnd = end;
+					ctx.workerIndex = workerIdx;
+					ctx.laneIndex = static_cast<unsigned int>( lane );
+					function( ctx );
+				} catch ( ... ) {
+					failed = true;
+				}
+				if ( scopeScratch ) {
+					EndScratchScope( scratchMark );
+				}
 				frameJobsExecutedMetric.fetch_add( 1, std::memory_order_relaxed );
 				frameJobsExecutedInlineMetric.fetch_add( 1, std::memory_order_relaxed );
+				if ( failed ) {
+					frameJobsFailedMetric.fetch_add( 1, std::memory_order_relaxed );
+				}
 			}
 			return;
 		}
 
 		struct ParallelForState {
+			idJobSystemImpl *owner;
 			int count;
 			int grain;
 			idFrameJobFunction function;
 			void *data;
-			std::atomic<int> nextIndex;
+			bool scopeScratch;
+			std::atomic<std::int64_t> nextIndex;
 		};
 
 		ParallelForState state;
+		state.owner = this;
 		state.count = count;
 		state.grain = grain;
 		state.function = function;
 		state.data = data;
+		state.scopeScratch = scopeScratch;
 		state.nextIndex.store( 0, std::memory_order_relaxed );
 
 		const auto chunkWorker = []( const idFrameJobContext &ctx ) {
 			ParallelForState *s = static_cast<ParallelForState *>( ctx.data );
 			for ( ;; ) {
-				const int start = s->nextIndex.fetch_add( s->grain, std::memory_order_relaxed );
+				const std::int64_t start = s->nextIndex.fetch_add( s->grain, std::memory_order_relaxed );
 				if ( start >= s->count ) {
 					break;
 				}
-				const int end = ( std::min )( start + s->grain, s->count );
-				idFrameJobContext itemCtx;
-				itemCtx.data = s->data;
-				itemCtx.rangeStart = start;
-				itemCtx.rangeEnd = end;
-				itemCtx.workerIndex = ctx.workerIndex;
-				itemCtx.laneIndex = ctx.laneIndex;
-				s->function( itemCtx );
+				const int end = static_cast<int>( ( std::min )( start + s->grain, static_cast<std::int64_t>( s->count ) ) );
+				idJobScratchMark scratchMark;
+				if ( s->scopeScratch ) {
+					scratchMark = s->owner->BeginScratchScope();
+				}
+				bool failed = false;
+				try {
+					idFrameJobContext itemCtx;
+					itemCtx.data = s->data;
+					itemCtx.rangeStart = static_cast<int>( start );
+					itemCtx.rangeEnd = end;
+					itemCtx.workerIndex = ctx.workerIndex;
+					itemCtx.laneIndex = ctx.laneIndex;
+					s->function( itemCtx );
+				} catch ( ... ) {
+					failed = true;
+				}
+				if ( s->scopeScratch ) {
+					s->owner->EndScratchScope( scratchMark );
+				}
+				if ( failed ) {
+					s->owner->frameJobsFailedMetric.fetch_add( 1, std::memory_order_relaxed );
+				}
 			}
 		};
 
@@ -1769,6 +1968,16 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		const idJobCounter counter = SubmitFrameJobs( descs.data(), dispatchCount, lane );
 
+		// Unconditionally drain all workers and release `counter` before stack-local
+		// `state` leaves scope, eliminating stack-use-after-return on any unwind.
+		struct CounterDrainGuard {
+			idJobSystemImpl *owner;
+			idJobCounter counter;
+			~CounterDrainGuard() {
+				owner->WaitForCounter( counter, true );
+			}
+		} drainGuard = { this, counter };
+
 		// Caller immediately participates in chunk claiming alongside workers.
 		const unsigned int callerWorkerIdx = GetCallingWorkerIndexFast();
 		idFrameJobContext callerCtx;
@@ -1778,8 +1987,6 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		callerCtx.workerIndex = callerWorkerIdx;
 		callerCtx.laneIndex = static_cast<unsigned int>( lane );
 		chunkWorker( callerCtx );
-
-		WaitForCounter( counter, true );
 	}
 
 	bool DependenciesReadyLocked( const idJobListState &list ) const {
@@ -2012,16 +2219,20 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			? idJobLane::FOREGROUND : idJobLane::BACKGROUND;
 		ConfigureWorkerThreadOs( lane, workerIndex, config.enableHybridQoS );
 
+		tl_jobIdentity.ReleaseExternalSlot();
 		tl_jobIdentity.instanceId = instanceId;
+		tl_jobIdentity.initEpoch = activeEpoch.load( std::memory_order_acquire );
 		tl_jobIdentity.workerIndex = workerIndex;
 		tl_jobIdentity.laneIndex = static_cast<unsigned int>( lane );
 		tl_jobIdentity.scratchSlot = workerIndex;
+		tl_jobIdentity.externalBitIndex = 0;
 		tl_jobIdentity.isWorker = true;
 		tl_jobIdentity.hasSlot = true;
+		tl_jobIdentity.ownsExternalBit = false;
 
 		struct IdentityResetGuard {
 			~IdentityResetGuard() {
-				tl_jobIdentity = { 0, 0, 0, 0, false, false };
+				tl_jobIdentity.ReleaseExternalSlot();
 			}
 		} identityGuard;
 
@@ -2362,6 +2573,26 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 #pragma warning( pop )
 #endif
 
+namespace {
+
+void ReleaseExternalSlotForImpl( idJobSystemImpl *impl, const std::uint64_t boundEpoch, const unsigned int extIndex ) {
+	if ( impl == nullptr || extIndex >= idJobSystem::MAX_EXTERNAL_WORKER_SLOTS ) {
+		return;
+	}
+	std::lock_guard<std::mutex> extLock( impl->externalSlotMutex );
+	if ( impl->activeEpoch.load( std::memory_order_acquire ) != boundEpoch ) {
+		return;
+	}
+	const unsigned int slotIndex = impl->workerSlotCount + extIndex;
+	if ( impl->scratchSlabs != nullptr && slotIndex < impl->totalScratchSlots ) {
+		impl->scratchSlabs[ slotIndex ].offset = 0;
+		impl->scratchSlabs[ slotIndex ].scopeDepth = 0;
+	}
+	impl->externalSlotMask &= ~( 1u << extIndex );
+}
+
+} // namespace
+
 idJobCancellationToken::idJobCancellationToken() {
 }
 
@@ -2547,6 +2778,12 @@ bool idJobSystem::Initialize( const idJobSystemConfig &requestedConfig ) {
 	impl->synchronousAtomic.store( impl->config.synchronous, std::memory_order_release );
 	impl->stoppingAtomic.store( false, std::memory_order_release );
 	impl->acceptingAtomic.store( true, std::memory_order_release );
+	{
+		std::lock_guard<std::mutex> extLock( impl->externalSlotMutex );
+		const std::uint64_t newEpoch = ++impl->nextEpoch;
+		impl->externalSlotMask = 0;
+		impl->activeEpoch.store( newEpoch, std::memory_order_release );
+	}
 	impl->initializedAtomic.store( true, std::memory_order_release );
 
 	if ( !impl->config.synchronous ) {
@@ -2565,6 +2802,11 @@ bool idJobSystem::Initialize( const idJobSystemConfig &requestedConfig ) {
 			impl->stoppingAtomic.store( true, std::memory_order_seq_cst );
 			impl->workCondition.notify_all();
 			std::vector<std::thread> startedWorkers = std::move( impl->workers );
+			{
+				std::lock_guard<std::mutex> extLock( impl->externalSlotMutex );
+				impl->activeEpoch.store( 0, std::memory_order_seq_cst );
+				impl->externalSlotMask = 0;
+			}
 			impl->initialized = false;
 			impl->initializedAtomic.store( false, std::memory_order_seq_cst );
 			lock.unlock();
@@ -2617,6 +2859,11 @@ void idJobSystem::Shutdown( const idJobShutdownMode mode ) {
 			impl->frameWaitCondition.notify_all();
 		}
 		workers = std::move( impl->workers );
+		{
+			std::lock_guard<std::mutex> extLock( impl->externalSlotMutex );
+			impl->activeEpoch.store( 0, std::memory_order_seq_cst );
+			impl->externalSlotMask = 0;
+		}
 		impl->initialized = false;
 		impl->initializedAtomic.store( false, std::memory_order_seq_cst );
 	}

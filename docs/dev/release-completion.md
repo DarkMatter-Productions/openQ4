@@ -16,6 +16,48 @@ still needs confirmation on Apple hardware.
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Phase 0 work-stealing job system foundation (CORE-18) & multi-threading roadmap, 26 December 2026
+
+- **Multi-threading roadmap (`CORE-18`, `REN-31`, `VK-09`, `CORE-19`, `CORE-20`):**
+  Recorded the five-phase multi-threading program in `docs/dev/roadmap.md` and
+  its category files (`86 / 212` tasks), covering the Phase 0 sub-millisecond
+  job system (`CORE-18`), Phase 1 parallel renderer front-end and per-worker
+  `R_FrameAlloc` (`REN-31` coordinating with `REN-07`/`CORE-15`/`REN-16`/`OPT-02`),
+  Phase 2 Vulkan secondary command buffer recording and async compute queue
+  overlap (`VK-09`), Phase 3 deterministic parallel 60 Hz simulation (`CORE-19`
+  with `CORE-16`/`MP-26`), and Phase 4 timeline instrumentation, TSan/parity
+  gates and cross-platform core/power scaling (`CORE-20`/`TOOL-06`).
+- **Phase 0 (`CORE-18`) work-stealing `idJobSystem` & cross-module POD ABI (`src/framework/JobTypes.h`, `src/framework/ParallelJobSystem.*`, `src/framework/Common.*`, `src/renderer/tr_fontTTF.cpp`):**
+  - Added lock-free per-worker Chase-Lev work-stealing deques (`4,096` slots),
+    bounded Vyukov MPMC injection/slot/counter rings, zero-allocation frame jobs
+    with 64-bit generation-tagged atomic counters and lock-free continuation
+    chains, caller-helps wait, bounded adaptive spin-pause-park
+    (`jobs_spinMicroseconds`, default `50`), hybrid P/E-core topology detection
+    with foreground/background QoS lanes (`jobs_hybridQoS`, default `1`), and
+    per-worker linear frame scratch slabs (`jobs_scratchKB`, default `256`, with
+    epoch-validated thread identity and automatic slot reclamation on thread
+    exit) alongside the existing `idJobList` service and exact `jobs_enable 0` /
+    `jobs_deterministic 1` parity.
+  - Appended 11 POD frame-job/scratch entry points to `idCommon`
+    (`RENDER_API_VERSION = 46`, `GAME_API_VERSION = 70`), routed non-pumping
+    `idCommon::RunParallelFor` onto the lock-free frame-job path, and
+    consolidated `R_TTFForEachGlyphBlock` onto `JOB_LANE_BACKGROUND`.
+- **Verification (Windows x64 + Linux x64/ARM64 native; full Linux/macOS/FreeBSD/Android engine builds remain open):**
+  24/24 native `openq4-job-system` suites pass under MSVC (`0.38 s`, 5/5),
+  Windows Clang 20 (`0.45–1.12 µs` `ParallelForFrame(64, grain=8)`, 5/5), Linux
+  GCC 13, Linux Clang 18 ThreadSanitizer (`0` data races), Linux Clang 18
+  ASan+UBSan (`detect_stack_use_after_return=1`, `0` errors), and Linux ARM64
+  `aarch64-linux-gnu-g++` + `qemu-aarch64`; `openq4-level-load-pipeline`,
+  `openq4-level-load-cache-format`, `openq4-engine-thread-adoption`,
+  `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`,
+  `performance_cvar_defaults.py` (`1020` cvars), and all 22 contract suites
+  pass; live staged `.install/` SP `game/airdefense1` (Vulkan `r_vkValidation 1`
+  `0` errors, Vulkan `jobs_enable 0`, OpenGL `jobs_enable 1`) matches `1777`
+  entities / `28313` interactions (`gameInit 4,808 -> 1,292 ms`) and MP
+  dedicated `mp/q4dm1` matches `351` entities across `jobs_enable 1/0` and
+  `jobs_deterministic 1` with `jobsSelfTest PASS v1` and `jobsShutdown PASS v1`.
+  See [parallel job system](parallel-job-system.md#phase-0-work-stealing-frame-job-foundation-core-18-26-december-2026).
+
 ## Retail distance comparison closes AUD-01, 26 December 2026
 
 - [x] AUD-01: The focused rendered comparison between retail Quake 4 1.4.2 and openQ4 passes all 21 audible placements and all 6 silent placements across three original looping shaders (`weapon_lightninggun_fireloop`, `weapon_lightninggun_hum`, `ambient_light_hum01`) in Hangar 1's portal-sky room, closing AUD-01 (`.tmp/aud01/dec25-openq4-r3/` and `.tmp/aud01/dec25-retail-r2/`, client SHA-256 `e371d466faf7183c6b055066fcce32da87c47e7b854e76101be560ef4ea761a4`, `game_x64.dll` SHA-256 `0f17df789fdd6e53ef79b850b05c5282d1a1f4b85b51e13566d0e09130314a82`, zero focus interruptions).

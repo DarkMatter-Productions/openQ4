@@ -201,7 +201,7 @@ struct idJobSystemMetrics {
 
 class idJobSystem {
 public:
-	static constexpr unsigned int MAX_EXTERNAL_WORKER_SLOTS = 8;
+	static constexpr unsigned int MAX_EXTERNAL_WORKER_SLOTS = 16;
 
 	idJobSystem();
 	~idJobSystem();
