@@ -6043,8 +6043,7 @@ static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int
 	const bool useParallel = bucketCount >= 2
 			&& VK_Device_AcquireWorkerSecondaryCmds( slot, bucketCount, secCmds );
 
-	if ( !useParallel ) {
-		VK_Device_NoteParallelFallback( bucketCount >= 2 );
+	auto drawProjectedInline = [&]() {
 		ri.flags = 0u;
 		vkCmdBeginRendering( cmd, &ri );
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, casterPipeline );
@@ -6123,6 +6122,11 @@ static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int
 		}
 		vkCmdEndRendering( cmd );
 		depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+	};
+
+	if ( !useParallel ) {
+		VK_Device_NoteParallelFallback( bucketCount >= 2 );
+		drawProjectedInline();
 		return;
 	}
 
@@ -6264,10 +6268,7 @@ static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int
 	}
 	if ( !allOk ) {
 		VK_Device_NoteParallelFallback( true );
-		ri.flags = 0u;
-		vkCmdBeginRendering( cmd, &ri );
-		vkCmdEndRendering( cmd );
-		depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		drawProjectedInline();
 		return;
 	}
 
@@ -6311,6 +6312,36 @@ static bool VK_ShadowMap_DrawPointCubeLayeredParallel( VkCommandBuffer cmd, int 
 	const viewLight_t *vLight = light.vLight;
 	const bool drawStatic = select != VK_SHADOW_CHAINS_DYNAMIC_ONLY;
 	const bool drawDynamic = select != VK_SHADOW_CHAINS_STATIC_ONLY;
+	const int minDraws = VK_Device_ParallelRecordMinDraws();
+	const int minCasters = Max( 4, Max( minDraws / 12, ( minDraws + 5 ) / 6 ) );
+
+	// Fast O(N) pointer pre-count before resolving geometry/descriptors so point lights
+	// below the parallel threshold take the inline path with zero duplicate work.
+	int estCasters = 0;
+	auto countChain = [&]( const drawSurf_t *surf ) {
+		for ( ; surf != NULL && estCasters < minCasters; surf = surf->nextOnLight ) {
+			++estCasters;
+		}
+	};
+	if ( drawStatic ) {
+		countChain( vLight->globalShadowMapCasters );
+	}
+	if ( drawDynamic ) {
+		countChain( vLight->globalShadowMapDynamicCasters );
+	}
+	if ( receiverPass == VK_SHADOW_RECEIVER_GLOBAL ) {
+		if ( drawStatic ) {
+			countChain( vLight->localShadowMapCasters );
+		}
+		if ( drawDynamic ) {
+			countChain( vLight->localShadowMapDynamicCasters );
+		}
+	}
+	if ( estCasters < minCasters ) {
+		VK_Device_NoteParallelFallback( false );
+		return false;
+	}
+
 	const bool windingMirrored = R_ShadowMapLightMirrorsCasterWinding( vLight );
 	const float alphaDensity = r_shadowMapAlphaDensity.GetFloat();
 
@@ -6367,9 +6398,7 @@ static bool VK_ShadowMap_DrawPointCubeLayeredParallel( VkCommandBuffer cmd, int 
 	}
 
 	const int casterCount = vkShadowParallelPointCasters.Num();
-	const int minDraws = VK_Device_ParallelRecordMinDraws();
-	const int minCasters = Max( 4, minDraws / 12 );
-	if ( casterCount * 6 < minDraws || casterCount < minCasters ) {
+	if ( ctx.unsupportedCaster || casterCount * 6 < minDraws || casterCount < minCasters ) {
 		VK_Device_NoteParallelFallback( false );
 		return false;
 	}
@@ -9108,9 +9137,43 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 			ri.pStencilAttachment =
 					VK_ShadowMap_UseStencilAttachment() ? &depth : NULL;
 
-			const bool useParallelProjected = !classicCommit
+			bool useParallelProjected = !classicCommit
 					&& !vkCtx.pipelineStatisticsEnabled
 					&& VK_Device_ParallelRecordActive();
+			if ( useParallelProjected ) {
+				// Fast O(N) pointer pre-count so light/medium projected segments skip
+				// POD staging completely and take the original inline loop directly.
+				const int projMinDraws = VK_Device_ParallelRecordMinDraws();
+				int estProjItems = 0;
+				for ( int i = 0; i < vkShadow.numLights && estProjItems < projMinDraws; ++i ) {
+					const vkShadowLightState_t &light = vkShadow.lights[ i ];
+					if ( !light.valid || light.pointLight || light.vLight == NULL ) {
+						continue;
+					}
+					const viewLight_t *vLight = light.vLight;
+					const int cascadeCount = idMath::ClampInt( 1, SHADOWMAP_PROJECTED_MAX_CASCADES, light.projectedState.cascadeCount );
+					for ( int passIndex = 0; passIndex < VK_SHADOW_RECEIVER_PASS_COUNT && estProjItems < projMinDraws; ++passIndex ) {
+						const vkShadowReceiverPass_t receiverPass = (vkShadowReceiverPass_t)passIndex;
+						const vkShadowPassState_t &pass = light.passes[ passIndex ];
+						if ( !pass.valid || pass.cacheHit || pass.sharesStatic || pass.resourcePass != receiverPass ) {
+							continue;
+						}
+						const bool globalOwnership = receiverPass == VK_SHADOW_RECEIVER_GLOBAL;
+						int passSurfs = 0;
+						for ( const drawSurf_t *s = vLight->globalShadowMapCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						for ( const drawSurf_t *s = vLight->globalShadowMapDynamicCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						if ( globalOwnership ) {
+							for ( const drawSurf_t *s = vLight->localShadowMapCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+							for ( const drawSurf_t *s = vLight->localShadowMapDynamicCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						}
+						estProjItems += passSurfs * cascadeCount;
+					}
+				}
+				if ( estProjItems < projMinDraws ) {
+					VK_Device_NoteParallelFallback( false );
+					useParallelProjected = false;
+				}
+			}
 			if ( useParallelProjected ) {
 				const float alphaDensity = r_shadowMapAlphaDensity.GetFloat();
 				vkShadowParallelProjItems.SetNum( 0, false );

@@ -212,6 +212,7 @@ void VK_PostProcess_BeginView( const viewDef_t *viewDef );
 // dedicated async compute queue right after Depth Fill so it overlaps with
 // shadow maps, direct lighting, and ambient rasterization.
 bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef );
+bool VK_PostProcess_ImageUsedByAsyncSSAO( const idImage *image );
 // Portal-sky mask: pair each backdrop view with the main view it backs, once
 // per executed command list; then, at the backdrop's depth clear, draw the
 // main view's world depth and keep the backdrop to the pixels it leaves far.
@@ -245,6 +246,7 @@ bool				VK_Exec_ReserveUniformSlice( int slot, size_t bytes, int alignment,
 bool				VK_Exec_FlushUniformSlice( int slot, int offset, size_t bytes );
 VkDescriptorPool	VK_Exec_DescriptorPool( void );
 bool				VK_Exec_CurrentDepthClean( void );
+uint64_t			VK_Exec_CurrentDepthSerial( void );
 VkSampleCountFlagBits VK_Exec_ActiveSampleCount( void );
 // Populate dynamic-rendering inheritance info for the active main target
 // without mutating the primary command buffer (so workers can record first).
@@ -263,7 +265,8 @@ VkRect2D			VK_Exec_ComputeScissorRect( const viewDef_t *viewDef, const idScreenR
 bool				VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
 							uint64_t &outSignaledGfxTimelineValue,
 							uint64_t nextSegmentWaitComputeValue = 0,
-							VkPipelineStageFlags2 nextSegmentWaitComputeStage = 0 );
+							VkPipelineStageFlags2 nextSegmentWaitComputeStage = 0,
+							bool nextSegmentWaitIsSSAO = false );
 // binds drawSurf->previousPositionCache at vertex binding 1 (temporal AA)
 bool				VK_Exec_BindPreviousPositions( VkCommandBuffer cmd, int slot, const drawSurf_t *surf );
 // streams vertices into the frame's vertex ring and binds them as binding 0

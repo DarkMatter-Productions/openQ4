@@ -122,21 +122,29 @@ void TestAsyncComputeTimelineAndQueueSelection( void ) {
 	Require( waitVal == 1 && waitStage == VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT, "consumed skin wait mismatch" );
 	Require( !VK_AsyncCompute_ConsumePendingGfxWait( slot, waitVal, waitStage ), "second consume should be empty" );
 
-	// 2. Async SSAO submits with gfxConsumeStage=0 so Segment 1 overlaps without waiting,
-	//    while submittedComputeValue still advances for slot retirement!
-	const uint64_t ssaoVal = VK_AsyncCompute_AdvanceTimeline( counter );
-	Require( ssaoVal == 2, "second timeline value must be 2" );
-	VK_AsyncCompute_NoteComputeSubmit( slot, ssaoVal, 0 );
-	Require( slot.submittedComputeValue == 2, "deferred compute must still track slot retirement value" );
-	Require( !VK_AsyncCompute_ConsumePendingGfxWait( slot, waitVal, waitStage ), "deferred SSAO must not stall Segment 1" );
+	// 2. Async SSAO submits onto its own dedicated ssaoTimeline with gfxConsumeStage=0
+	//    so Segment 1 overlaps without waiting AND Skinning/RT Prepare stay decoupled.
+	uint64_t ssaoCounter = 0;
+	const uint64_t ssaoVal = VK_AsyncCompute_AdvanceTimeline( ssaoCounter );
+	Require( ssaoVal == 1, "first SSAO timeline value must be 1" );
+	VK_AsyncCompute_NoteSSAOSubmit( slot, ssaoVal, 0 );
+	Require( slot.submittedSSAOValue == 1, "deferred SSAO must track slot retirement value on ssaoTimeline" );
+	Require( slot.submittedComputeValue == 1, "SSAO submit must not mutate per-slot compute timeline value" );
+	Require( !VK_AsyncCompute_ConsumePendingGfxWait( slot, waitVal, waitStage ), "deferred SSAO must not stall Segment 1 compute wait" );
+	Require( !VK_AsyncCompute_ConsumePendingGfxSSAOWait( slot, waitVal, waitStage ), "deferred SSAO must not stall Segment 1 SSAO wait" );
 
-	// 3. Consumer Segment 2 queues the deferred wait explicitly + merges multiple stages.
-	VK_AsyncCompute_NoteComputeSubmit( slot, ssaoVal, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
+	// 3. Consumer Segment 2 queues the deferred SSAO wait on ssaoTimeline independently
+	//    of RT Prepare's wait on per-slot asyncComputeTimelines[slot].
+	VK_AsyncCompute_NoteSSAOSubmit( slot, ssaoVal, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
 	const uint64_t rtVal = VK_AsyncCompute_AdvanceTimeline( counter );
 	VK_AsyncCompute_NoteComputeSubmit( slot, rtVal, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
-	Require( VK_AsyncCompute_ConsumePendingGfxWait( slot, waitVal, waitStage ), "merged wait missing" );
-	Require( waitVal == 3 && waitStage == ( VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT ),
-			"merged wait value or stage mask incorrect" );
+	Require( VK_AsyncCompute_ConsumePendingGfxWait( slot, waitVal, waitStage ), "RT compute wait missing" );
+	Require( waitVal == 2 && waitStage == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			"RT wait value or stage mask incorrect" );
+	Require( VK_AsyncCompute_ConsumePendingGfxSSAOWait( slot, waitVal, waitStage ), "SSAO wait missing" );
+	Require( waitVal == 1 && waitStage == VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			"SSAO wait value or stage mask incorrect" );
+	Require( !VK_AsyncCompute_ConsumePendingGfxSSAOWait( slot, waitVal, waitStage ), "second SSAO consume should be empty" );
 	++g_passed;
 
 	g_case = "queue_family_selection";

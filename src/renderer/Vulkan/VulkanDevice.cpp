@@ -100,6 +100,7 @@ static idCVar r_vkAsyncComputeRT( "r_vkAsyncComputeRT", "1", CVAR_RENDERER | CVA
 static vkParallelRecordStats_t vkParallelStats;
 static vkAsyncComputeStats_t vkAsyncStats;
 static uint64_t vkLastGlobalSSAOComputeValue = 0;
+static uint64_t vkLastWaitedGlobalSSAOValue = 0;
 static uint64_t vkPendingPriorFrameSSAOWait = 0;
 static idCVar r_vkDiagnosticCheckpoints( "r_vkDiagnosticCheckpoints", "0", CVAR_RENDERER | CVAR_BOOL,
 	"diagnostic: record GPU command-buffer breadcrumbs (VK_NV_device_diagnostic_checkpoints) and dump active queue checkpoints on VK_ERROR_DEVICE_LOST; applies on Vulkan device restart (vid_restart)" );
@@ -3948,6 +3949,7 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	vkParallelStats.totalSecondaryCmdsAllocated = 0;
 	vkAsyncStats.Reset();
 	vkLastGlobalSSAOComputeValue = 0;
+	vkLastWaitedGlobalSSAOValue = 0;
 	vkPendingPriorFrameSSAOWait = 0;
 	{
 		const uint32_t jobSlots = ( common != NULL ) ? common->GetMaxJobWorkerSlots() : 2u;
@@ -4001,14 +4003,23 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		memset( &timelineInfo, 0, sizeof( timelineInfo ) );
 		timelineInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 		timelineInfo.pNext = &timelineType;
-		if ( vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.asyncComputeTimeline ) != VK_SUCCESS
+		if ( vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.ssaoTimeline ) != VK_SUCCESS
 				|| vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.graphicsTimeline ) != VK_SUCCESS ) {
 			computeOk = false;
 		} else {
-			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.asyncComputeTimeline, "openQ4.asyncComputeTimeline" );
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.ssaoTimeline, "openQ4.ssaoTimeline" );
 			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.graphicsTimeline, "openQ4.graphicsTimeline" );
 		}
 		for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT && computeOk; ++slot ) {
+			if ( vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.asyncComputeTimelines[ slot ] ) != VK_SUCCESS ) {
+				computeOk = false;
+				break;
+			}
+			vkCtx.asyncComputeTimelineValues[ slot ] = 0u;
+			char semName[ 64 ];
+			idStr::snPrintf( semName, sizeof( semName ), "openQ4.asyncComputeTimeline[%d]", slot );
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.asyncComputeTimelines[ slot ], semName );
+
 			VkCommandPoolCreateInfo ccpci;
 			memset( &ccpci, 0, sizeof( ccpci ) );
 			ccpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -4018,8 +4029,10 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 				computeOk = false;
 				break;
 			}
+			char poolName[ 64 ];
+			idStr::snPrintf( poolName, sizeof( poolName ), "openQ4.asyncComputePool[%d]", slot );
 			VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_POOL,
-					(uint64_t)vkCtx.computeCommandPools[ slot ], va( "openQ4.asyncComputePool[%d]", slot ) );
+					(uint64_t)vkCtx.computeCommandPools[ slot ], poolName );
 			VkCommandBufferAllocateInfo ccbai;
 			memset( &ccbai, 0, sizeof( ccbai ) );
 			ccbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -4031,8 +4044,10 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 				break;
 			}
 			for ( uint32_t b = 0; b < VK_MAX_ASYNC_COMPUTE_BATCHES; ++b ) {
+				char cmdName[ 64 ];
+				idStr::snPrintf( cmdName, sizeof( cmdName ), "openQ4.asyncComputeCmd[%d][%u]", slot, b );
 				VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER,
-						(uint64_t)vkCtx.computeCommandBuffers[ slot ][ b ], va( "openQ4.asyncComputeCmd[%d][%u]", slot, b ) );
+						(uint64_t)vkCtx.computeCommandBuffers[ slot ][ b ], cmdName );
 			}
 			vkCtx.asyncComputeSlots[ slot ].Reset();
 		}
@@ -4041,15 +4056,20 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 			common->Printf( "Vulkan: dedicated async compute queue active (compute family %u <-> graphics family %u, timeline semaphores ready, r_vkAsyncCompute=%d)\n",
 					vkCtx.computeQueueFamily, vkCtx.graphicsQueueFamily, r_vkAsyncCompute.GetBool() ? 1 : 0 );
 		} else {
-			if ( vkCtx.asyncComputeTimeline != VK_NULL_HANDLE ) {
-				vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimeline, NULL );
-				vkCtx.asyncComputeTimeline = VK_NULL_HANDLE;
+			if ( vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+				vkDestroySemaphore( vkCtx.device, vkCtx.ssaoTimeline, NULL );
+				vkCtx.ssaoTimeline = VK_NULL_HANDLE;
 			}
 			if ( vkCtx.graphicsTimeline != VK_NULL_HANDLE ) {
 				vkDestroySemaphore( vkCtx.device, vkCtx.graphicsTimeline, NULL );
 				vkCtx.graphicsTimeline = VK_NULL_HANDLE;
 			}
 			for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT; ++slot ) {
+				if ( vkCtx.asyncComputeTimelines[ slot ] != VK_NULL_HANDLE ) {
+					vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimelines[ slot ], NULL );
+					vkCtx.asyncComputeTimelines[ slot ] = VK_NULL_HANDLE;
+				}
+				vkCtx.asyncComputeTimelineValues[ slot ] = 0u;
 				if ( vkCtx.computeCommandPools[ slot ] != VK_NULL_HANDLE ) {
 					vkDestroyCommandPool( vkCtx.device, vkCtx.computeCommandPools[ slot ], NULL );
 					vkCtx.computeCommandPools[ slot ] = VK_NULL_HANDLE;
@@ -4306,15 +4326,20 @@ void VK_Device_Shutdown( void ) {
 			vkDestroySemaphore( vkCtx.device, vkCtx.latencySleepSemaphore, NULL );
 			vkCtx.latencySleepSemaphore = VK_NULL_HANDLE;
 		}
-		if ( vkCtx.asyncComputeTimeline != VK_NULL_HANDLE ) {
-			vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimeline, NULL );
-			vkCtx.asyncComputeTimeline = VK_NULL_HANDLE;
+		if ( vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+			vkDestroySemaphore( vkCtx.device, vkCtx.ssaoTimeline, NULL );
+			vkCtx.ssaoTimeline = VK_NULL_HANDLE;
 		}
 		if ( vkCtx.graphicsTimeline != VK_NULL_HANDLE ) {
 			vkDestroySemaphore( vkCtx.device, vkCtx.graphicsTimeline, NULL );
 			vkCtx.graphicsTimeline = VK_NULL_HANDLE;
 		}
 		for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
+			if ( vkCtx.asyncComputeTimelines[ i ] != VK_NULL_HANDLE ) {
+				vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimelines[ i ], NULL );
+				vkCtx.asyncComputeTimelines[ i ] = VK_NULL_HANDLE;
+			}
+			vkCtx.asyncComputeTimelineValues[ i ] = 0u;
 			if ( vkCtx.computeCommandPools[ i ] != VK_NULL_HANDLE ) {
 				vkDestroyCommandPool( vkCtx.device, vkCtx.computeCommandPools[ i ], NULL );
 				vkCtx.computeCommandPools[ i ] = VK_NULL_HANDLE;
@@ -4328,6 +4353,7 @@ void VK_Device_Shutdown( void ) {
 		}
 		vkParallelStats.totalSecondaryCmdsAllocated = 0;
 		vkLastGlobalSSAOComputeValue = 0;
+		vkLastWaitedGlobalSSAOValue = 0;
 		vkPendingPriorFrameSSAOWait = 0;
 		for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
 			if ( vkCtx.acquireSemaphores[ i ] != VK_NULL_HANDLE ) {
@@ -5934,9 +5960,12 @@ bool VK_Device_AcquireWorkerSecondaryCmds( int slot, int bucketCount, VkCommandB
 				return false;
 			}
 			for ( uint32_t k = 0; k < chunk; ++k ) {
+				// Not va(): its shared ring is not thread-safe and this runs on the render thread.
+				char secName[ 64 ];
+				idStr::snPrintf( secName, sizeof( secName ), "openQ4.workerSecCmd[%d][%d][%u]",
+						slot, b, pool.allocatedCount + k );
 				VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER,
-						(uint64_t)pool.cmds[ pool.allocatedCount + k ],
-						va( "openQ4.workerSecCmd[%d][%d][%u]", slot, b, pool.allocatedCount + k ) );
+						(uint64_t)pool.cmds[ pool.allocatedCount + k ], secName );
 			}
 			pool.allocatedCount += chunk;
 			vkParallelStats.totalSecondaryCmdsAllocated += chunk;
@@ -6018,7 +6047,8 @@ bool VK_Device_AsyncComputeActive( void ) {
 			&& vkCtx.dedicatedComputeQueueActive
 			&& vkCtx.timelineSemaphoreEnabled
 			&& vkCtx.computeQueue != VK_NULL_HANDLE
-			&& vkCtx.asyncComputeTimeline != VK_NULL_HANDLE
+			&& vkCtx.asyncComputeTimelines[ 0 ] != VK_NULL_HANDLE
+			&& vkCtx.ssaoTimeline != VK_NULL_HANDLE
 			&& vkCtx.graphicsTimeline != VK_NULL_HANDLE
 			&& r_vkAsyncCompute.GetBool();
 }
@@ -6089,9 +6119,14 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 		uint64_t waitGfxTimelineValue, VkPipelineStageFlags2 waitGfxStage,
 		VkPipelineStageFlags2 signalComputeStage, VkPipelineStageFlags2 gfxConsumeStage,
 		const char *workloadTag, bool waitPriorSlotCompute,
-		VkPipelineStageFlags2 waitPriorComputeStage ) {
+		VkPipelineStageFlags2 waitPriorComputeStage, bool useSSAOTimeline ) {
 	if ( computeCmd == VK_NULL_HANDLE || !VK_Device_AsyncComputeActive()
 			|| vkCtx.presentationBlocked || slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return 0;
+	}
+	VkSemaphore targetTimeline = useSSAOTimeline
+			? vkCtx.ssaoTimeline : vkCtx.asyncComputeTimelines[ slot ];
+	if ( targetTimeline == VK_NULL_HANDLE ) {
 		return 0;
 	}
 	const VkResult endRes = vkEndCommandBuffer( computeCmd );
@@ -6101,9 +6136,11 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 		return 0;
 	}
 
-	const uint64_t priorComputeVal = waitPriorSlotCompute
+	const uint64_t priorComputeVal = ( waitPriorSlotCompute && !useSSAOTimeline )
 			? vkCtx.asyncComputeSlots[ slot ].submittedComputeValue : 0u;
-	const uint64_t signalValue = VK_AsyncCompute_AdvanceTimeline( vkCtx.asyncComputeTimelineValue );
+	const uint64_t signalValue = useSSAOTimeline
+			? VK_AsyncCompute_AdvanceTimeline( vkCtx.ssaoTimelineValue )
+			: VK_AsyncCompute_AdvanceTimeline( vkCtx.asyncComputeTimelineValues[ slot ] );
 
 	VkSemaphoreSubmitInfo waitInfos[ 2 ];
 	memset( waitInfos, 0, sizeof( waitInfos ) );
@@ -6117,7 +6154,7 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 	}
 	if ( priorComputeVal > 0u ) {
 		waitInfos[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-		waitInfos[ waitCount ].semaphore = vkCtx.asyncComputeTimeline;
+		waitInfos[ waitCount ].semaphore = vkCtx.asyncComputeTimelines[ slot ];
 		waitInfos[ waitCount ].value = priorComputeVal;
 		waitInfos[ waitCount ].stageMask = ( waitPriorComputeStage != 0 )
 				? waitPriorComputeStage : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -6127,7 +6164,7 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 	VkSemaphoreSubmitInfo signalInfo;
 	memset( &signalInfo, 0, sizeof( signalInfo ) );
 	signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-	signalInfo.semaphore = vkCtx.asyncComputeTimeline;
+	signalInfo.semaphore = targetTimeline;
 	signalInfo.value = signalValue;
 	signalInfo.stageMask = ( signalComputeStage != 0 ) ? signalComputeStage : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
@@ -6152,7 +6189,11 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 				workloadTag != NULL ? workloadTag : "async compute queue submit" );
 		return 0;
 	}
-	VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
+	if ( useSSAOTimeline ) {
+		VK_AsyncCompute_NoteSSAOSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
+	} else {
+		VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
+	}
 	vkAsyncStats.computeSubmits++;
 	vkAsyncStats.timelineSignals++;
 	if ( waitCount > 0u ) {
@@ -6162,39 +6203,66 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 }
 
 void VK_Device_QueueGfxAsyncComputeWait( int slot, uint64_t computeValue,
-		VkPipelineStageFlags2 gfxStage ) {
+		VkPipelineStageFlags2 gfxStage, bool isSSAOTimeline ) {
 	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT || computeValue == 0u || gfxStage == 0u ) {
 		return;
 	}
-	VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], computeValue, gfxStage );
+	if ( isSSAOTimeline ) {
+		VK_AsyncCompute_NoteSSAOSubmit( vkCtx.asyncComputeSlots[ slot ], computeValue, gfxStage );
+	} else {
+		VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], computeValue, gfxStage );
+	}
 }
 
 bool VK_Device_WaitSlotAsyncComputeIdle( int slot ) {
 	if ( !vkCtx.initialized || !vkCtx.dedicatedComputeQueueActive
-			|| vkCtx.asyncComputeTimeline == VK_NULL_HANDLE
 			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
 		return true;
 	}
-	const uint64_t waitVal = vkCtx.asyncComputeSlots[ slot ].submittedComputeValue;
-	if ( waitVal == 0 ) {
-		return true;
+	const vkAsyncComputeSlotState_t &state = vkCtx.asyncComputeSlots[ slot ];
+	VkSemaphore waitSems[ 2 ];
+	uint64_t waitVals[ 2 ];
+	uint32_t waitCount = 0u;
+	if ( state.submittedComputeValue > 0u && vkCtx.asyncComputeTimelines[ slot ] != VK_NULL_HANDLE ) {
+		uint64_t curVal = 0u;
+		const bool alreadyDone = vkGetSemaphoreCounterValue != NULL
+				&& vkGetSemaphoreCounterValue( vkCtx.device, vkCtx.asyncComputeTimelines[ slot ], &curVal ) == VK_SUCCESS
+				&& curVal >= state.submittedComputeValue;
+		if ( !alreadyDone ) {
+			waitSems[ waitCount ] = vkCtx.asyncComputeTimelines[ slot ];
+			waitVals[ waitCount ] = state.submittedComputeValue;
+			++waitCount;
+		}
 	}
-	uint64_t currentVal = 0;
-	if ( vkGetSemaphoreCounterValue != NULL
-			&& vkGetSemaphoreCounterValue( vkCtx.device, vkCtx.asyncComputeTimeline, &currentVal ) == VK_SUCCESS
-			&& currentVal >= waitVal ) {
+	if ( state.submittedSSAOValue > 0u && vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+		uint64_t curVal = 0u;
+		const bool alreadyDone = vkGetSemaphoreCounterValue != NULL
+				&& vkGetSemaphoreCounterValue( vkCtx.device, vkCtx.ssaoTimeline, &curVal ) == VK_SUCCESS
+				&& curVal >= state.submittedSSAOValue;
+		if ( !alreadyDone ) {
+			waitSems[ waitCount ] = vkCtx.ssaoTimeline;
+			waitVals[ waitCount ] = state.submittedSSAOValue;
+			++waitCount;
+		} else if ( state.submittedSSAOValue > vkLastWaitedGlobalSSAOValue ) {
+			vkLastWaitedGlobalSSAOValue = state.submittedSSAOValue;
+		}
+	}
+	if ( waitCount == 0u ) {
 		return true;
 	}
 	VkSemaphoreWaitInfo wi;
 	memset( &wi, 0, sizeof( wi ) );
 	wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-	wi.semaphoreCount = 1u;
-	wi.pSemaphores = &vkCtx.asyncComputeTimeline;
-	wi.pValues = &waitVal;
+	wi.semaphoreCount = waitCount;
+	wi.pSemaphores = waitSems;
+	wi.pValues = waitVals;
 	const VkResult waitRes = vkWaitSemaphores( vkCtx.device, &wi, UINT64_MAX );
 	if ( waitRes != VK_SUCCESS ) {
 		VK_Device_BlockPresentation( RDP_WAIT_FAILED, waitRes, "async compute timeline wait" );
 		return false;
+	}
+	if ( state.submittedSSAOValue > vkLastWaitedGlobalSSAOValue ) {
+		vkLastWaitedGlobalSSAOValue = state.submittedSSAOValue;
 	}
 	return true;
 }
@@ -6212,11 +6280,7 @@ void VK_Device_ResetAsyncComputeSlot( int slot ) {
 					slot, static_cast<int>( res ) );
 		}
 	}
-	state.computeCmdUsed = 0u;
-	state.gfxSplitUsed = 0u;
-	state.submittedComputeValue = 0u;
-	state.pendingGfxWaitValue = 0u;
-	state.pendingGfxWaitStage = 0u;
+	state.Reset();
 }
 
 void VK_Device_NoteAsyncComputeStat( int kind ) {
@@ -6233,13 +6297,18 @@ void VK_Device_NoteAsyncComputeStat( int kind ) {
 }
 
 void VK_Device_ArmPriorFrameSSAOWait( void ) {
-	if ( vkLastGlobalSSAOComputeValue > vkPendingPriorFrameSSAOWait ) {
+	// Only arm a prior-frame depth-overwrite guard when an async SSAO dispatch
+	// has not yet been waited on by graphicsQueue or retired on the CPU.
+	if ( vkLastGlobalSSAOComputeValue > vkLastWaitedGlobalSSAOValue
+			&& vkLastGlobalSSAOComputeValue > vkPendingPriorFrameSSAOWait ) {
 		vkPendingPriorFrameSSAOWait = vkLastGlobalSSAOComputeValue;
 	}
 }
 
 bool VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue ) {
-	if ( vkPendingPriorFrameSSAOWait == 0u ) {
+	if ( vkPendingPriorFrameSSAOWait == 0u
+			|| vkPendingPriorFrameSSAOWait <= vkLastWaitedGlobalSSAOValue ) {
+		vkPendingPriorFrameSSAOWait = 0u;
 		outValue = 0u;
 		return false;
 	}
@@ -6248,13 +6317,31 @@ bool VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue ) {
 	return true;
 }
 
+void VK_Device_NoteSSAOComputeWaited( uint64_t value ) {
+	if ( value > vkLastWaitedGlobalSSAOValue ) {
+		vkLastWaitedGlobalSSAOValue = value;
+	}
+	if ( vkPendingPriorFrameSSAOWait <= vkLastWaitedGlobalSSAOValue ) {
+		vkPendingPriorFrameSSAOWait = 0u;
+	}
+}
+
+bool VK_Device_HasUnwaitedSSAOCompute( uint64_t &outValue ) {
+	if ( vkLastGlobalSSAOComputeValue > vkLastWaitedGlobalSSAOValue ) {
+		outValue = vkLastGlobalSSAOComputeValue;
+		return true;
+	}
+	outValue = 0u;
+	return false;
+}
+
 uint64_t VK_Device_LastSSAOComputeValue( void ) {
 	return vkLastGlobalSSAOComputeValue;
 }
 
 void VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value ) {
-	if ( slot >= 0 && slot < VK_FRAMES_IN_FLIGHT ) {
-		vkCtx.asyncComputeSlots[ slot ].ssaoComputeValue = value;
+	if ( slot >= 0 && slot < VK_FRAMES_IN_FLIGHT && value > vkCtx.asyncComputeSlots[ slot ].submittedSSAOValue ) {
+		vkCtx.asyncComputeSlots[ slot ].submittedSSAOValue = value;
 	}
 	if ( value > vkLastGlobalSSAOComputeValue ) {
 		vkLastGlobalSSAOComputeValue = value;

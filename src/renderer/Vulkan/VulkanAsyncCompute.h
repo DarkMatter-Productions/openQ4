@@ -32,17 +32,21 @@ static const uint32_t VK_MAX_GFX_SPLIT_SEGMENTS = 4u;
 struct vkAsyncComputeSlotState_t {
 	uint32_t	computeCmdUsed;
 	uint32_t	gfxSplitUsed;
-	// Last timeline value submitted on computeQueue that references this slot's
-	// frame rings or per-slot resources. Must retire before resetting this slot.
+	// Last per-slot asyncComputeTimelines[slot] value submitted on computeQueue
+	// that references this slot's frame rings or per-slot resources (skinning / RT).
 	uint64_t	submittedComputeValue;
-	// Pending compute timeline value that the next graphics submission in this
-	// slot must wait on (and accumulated destination stage mask).
+	// Pending per-slot compute timeline value that the next graphics submission in
+	// this slot must wait on (and accumulated destination stage mask).
 	uint64_t	pendingGfxWaitValue;
 	uint64_t	pendingGfxWaitStage;
-	// Timeline value of the most recent async SSAO compute submission using
-	// shared depth copy images, so the next frame's depth copy waits before
-	// overwriting those depth images.
-	uint64_t	ssaoComputeValue;
+	// Last ssaoTimeline value submitted on computeQueue for this slot (kept on its
+	// own dedicated timeline semaphore so SSAO waiting on graphicsTimeline never
+	// conflicts with wait-free Skinning / RT Prepare submissions).
+	uint64_t	submittedSSAOValue;
+	// Pending ssaoTimeline value that the next graphics submission in this slot
+	// must wait on (e.g. Segment 2 SSAO resolve or mid-frame depth recapture).
+	uint64_t	pendingGfxWaitSSAOValue;
+	uint64_t	pendingGfxWaitSSAOStage;
 
 	void Reset( void ) {
 		memset( this, 0, sizeof( *this ) );
@@ -83,6 +87,19 @@ static inline void VK_AsyncCompute_NoteComputeSubmit( vkAsyncComputeSlotState_t 
 	}
 }
 
+static inline void VK_AsyncCompute_NoteSSAOSubmit( vkAsyncComputeSlotState_t &slot,
+		uint64_t signaledValue, uint64_t gfxConsumeStage ) {
+	if ( signaledValue > slot.submittedSSAOValue ) {
+		slot.submittedSSAOValue = signaledValue;
+	}
+	if ( gfxConsumeStage != 0 ) {
+		if ( signaledValue > slot.pendingGfxWaitSSAOValue ) {
+			slot.pendingGfxWaitSSAOValue = signaledValue;
+		}
+		slot.pendingGfxWaitSSAOStage |= gfxConsumeStage;
+	}
+}
+
 static inline bool VK_AsyncCompute_ConsumePendingGfxWait( vkAsyncComputeSlotState_t &slot,
 		uint64_t &outValue, uint64_t &outStage ) {
 	if ( slot.pendingGfxWaitValue == 0 || slot.pendingGfxWaitStage == 0 ) {
@@ -94,6 +111,20 @@ static inline bool VK_AsyncCompute_ConsumePendingGfxWait( vkAsyncComputeSlotStat
 	outStage = slot.pendingGfxWaitStage;
 	slot.pendingGfxWaitValue = 0;
 	slot.pendingGfxWaitStage = 0;
+	return true;
+}
+
+static inline bool VK_AsyncCompute_ConsumePendingGfxSSAOWait( vkAsyncComputeSlotState_t &slot,
+		uint64_t &outValue, uint64_t &outStage ) {
+	if ( slot.pendingGfxWaitSSAOValue == 0 || slot.pendingGfxWaitSSAOStage == 0 ) {
+		outValue = 0;
+		outStage = 0;
+		return false;
+	}
+	outValue = slot.pendingGfxWaitSSAOValue;
+	outStage = slot.pendingGfxWaitSSAOStage;
+	slot.pendingGfxWaitSSAOValue = 0;
+	slot.pendingGfxWaitSSAOStage = 0;
 	return true;
 }
 

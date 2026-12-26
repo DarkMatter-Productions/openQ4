@@ -61,16 +61,8 @@
 
 #undef snprintf
 #undef vsnprintf
-#ifndef INT_MAX
-#define INT_MAX		2147483647
-#endif
-#ifndef INT_MIN
-#define INT_MIN		( -2147483647 - 1 )
-#endif
-#ifndef UINT_MAX
-#define UINT_MAX	0xffffffffu
-#endif
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include "volk.h"
@@ -2304,12 +2296,15 @@ static struct {
 	// Per-view active async SSAO state (valid only for the kicked main view).
 	bool						valid;
 	int							frame;
+	int							lastKickedSlotFrame[ VK_FRAMES_IN_FLIGHT ];
 	const viewDef_t *			view;
 	int							slot;
 	int							width;
 	int							height;
+	int							specScale;
 	idImage *					worldDepth;
 	idImage *					finalDepth;
+	uint64_t					depthSerial;
 	uint64_t					computeValue;
 	vkPostSSAOBlock_t			block;
 } vkPostAsyncSSAO;
@@ -2352,6 +2347,9 @@ static void VK_Post_ShutdownAsyncSSAO( void ) {
 	}
 	memset( &vkPostAsyncSSAO, 0, sizeof( vkPostAsyncSSAO ) );
 	vkPostAsyncSSAO.frame = -1;
+	for ( int s = 0; s < VK_FRAMES_IN_FLIGHT; ++s ) {
+		vkPostAsyncSSAO.lastKickedSlotFrame[ s ] = -1;
+	}
 }
 
 static bool VK_Post_AsyncSSAOEnsureInit( void ) {
@@ -2476,6 +2474,9 @@ static bool VK_Post_AsyncSSAOEnsureInit( void ) {
 
 	vkPostAsyncSSAO.initialized = true;
 	vkPostAsyncSSAO.frame = -1;
+	for ( int s = 0; s < VK_FRAMES_IN_FLIGHT; ++s ) {
+		vkPostAsyncSSAO.lastKickedSlotFrame[ s ] = -1;
+	}
 	return true;
 }
 
@@ -2696,9 +2697,28 @@ static void VK_Post_AsyncSSAOUpdateSet( VkDescriptorSet set,
 	vkUpdateDescriptorSets( vkCtx.device, 6u, writes, 0u, NULL );
 }
 
+bool VK_PostProcess_ImageUsedByAsyncSSAO( const idImage *image ) {
+	if ( image == NULL ) {
+		return false;
+	}
+	if ( globalImages != NULL && image == globalImages->currentDepthImage ) {
+		return true;
+	}
+	if ( image == vkPostAsyncSSAO.worldDepth || image == vkPostAsyncSSAO.finalDepth ) {
+		return true;
+	}
+	if ( image == vkPostScene.ssaoWorldDepthActive
+			|| image == vkPostScene.ssaoWorldDepth[ 0 ]
+			|| image == vkPostScene.ssaoWorldDepth[ 1 ] ) {
+		return true;
+	}
+	return false;
+}
+
 bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
 	vkPostAsyncSSAO.valid = false;
-	if ( viewDef == NULL || !VK_Device_AsyncComputeSSAOEnabled()
+	if ( viewDef == NULL || viewDef->splitscreenActive
+			|| !VK_Device_AsyncComputeSSAOEnabled()
 			|| !VK_GuiExecutor_FrameIsOpen()
 			|| !VK_Post_SSAORequested( viewDef )
 			|| VK_Post_SSAOFieldValid( viewDef )
@@ -2708,6 +2728,11 @@ bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
 	}
 	const int slot = VK_Exec_ActiveFrameSlot();
 	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return false;
+	}
+	// Never mutate per-slot compute/resolve descriptor sets or async SSAO images
+	// twice within the same in-flight frame slot (e.g. dual main views / PiP).
+	if ( vkPostAsyncSSAO.lastKickedSlotFrame[ slot ] == backEnd.frameCount ) {
 		return false;
 	}
 	const int width = VK_Post_ViewWidth( viewDef );
@@ -2724,6 +2749,7 @@ bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
 	if ( !VK_Exec_CaptureViewDepth( viewDef ) ) {
 		return false;
 	}
+	const uint64_t kickDepthSerial = VK_Exec_CurrentDepthSerial();
 	idImage *finalDepth = globalImages->currentDepthImage;
 	const int bank = VK_Post_ScratchBank( viewDef );
 	idImage *worldDepth = finalDepth;
@@ -2937,14 +2963,14 @@ bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0 );
 
-	// Submit with gfxConsumeStage = 0 so graphics Segment 1 (Shadow Maps + Direct
-	// Interactions + Volumetrics + Ambient + Fog) runs WITHOUT stalling on SSAO!
-	// VK_Post_DrawSSAO flushes Segment 1 and chains this wait onto Segment 2 right
-	// before sampling occlusion[slot].
+	// Submit onto dedicated ssaoTimeline with gfxConsumeStage = 0 so graphics Segment 1
+	// (Shadow Maps + Direct Interactions + Volumetrics + Ambient + Fog) runs WITHOUT
+	// stalling on SSAO and unrelated wait-free compute batches (RT/next-frame skinning)
+	// never contend with SSAO's graphicsTimeline dependency.
 	const uint64_t ssaoComputeVal = VK_Device_SubmitAsyncComputeCmd( slot, asyncCmd,
 			gfxDepthTimelineVal, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0u,
-			"async.ssao" );
+			"async.ssao", false, 0u, true );
 	if ( ssaoComputeVal == 0u ) {
 		return false;
 	}
@@ -2953,12 +2979,15 @@ bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
 
 	vkPostAsyncSSAO.valid = true;
 	vkPostAsyncSSAO.frame = backEnd.frameCount;
+	vkPostAsyncSSAO.lastKickedSlotFrame[ slot ] = backEnd.frameCount;
 	vkPostAsyncSSAO.view = viewDef;
 	vkPostAsyncSSAO.slot = slot;
 	vkPostAsyncSSAO.width = width;
 	vkPostAsyncSSAO.height = height;
+	vkPostAsyncSSAO.specScale = specScale;
 	vkPostAsyncSSAO.worldDepth = worldDepth;
 	vkPostAsyncSSAO.finalDepth = finalDepth;
+	vkPostAsyncSSAO.depthSerial = kickDepthSerial;
 	vkPostAsyncSSAO.computeValue = ssaoComputeVal;
 	vkPostAsyncSSAO.block = baseBlock;
 	return true;
@@ -3019,12 +3048,14 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 		return false;
 	}
 	const int activeSlot = VK_Exec_ActiveFrameSlot();
+	const int activeSpecScale = R_SSAOHalfResolution() ? 2 : 1;
 	const bool asyncMatchedView = !field && vkPostAsyncSSAO.valid
 			&& vkPostAsyncSSAO.frame == backEnd.frameCount
 			&& vkPostAsyncSSAO.view == viewDef
 			&& vkPostAsyncSSAO.slot == activeSlot
 			&& vkPostAsyncSSAO.width == width
 			&& vkPostAsyncSSAO.height == height
+			&& vkPostAsyncSSAO.specScale == activeSpecScale
 			&& vkPostAsyncSSAO.worldDepth == worldDepth
 			&& vkPostAsyncSSAO.resolveSets[ activeSlot ] != VK_NULL_HANDLE;
 	bool useAsyncSSAO = false;
@@ -3032,23 +3063,29 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	vkPostSSAOBlock_t asyncBlock;
 	if ( asyncMatchedView ) {
 		vkPostAsyncSSAO.valid = false;
-		if ( VK_Exec_CurrentDepthClean() ) {
+		if ( VK_Exec_CurrentDepthClean()
+				&& vkPostAsyncSSAO.depthSerial == VK_Exec_CurrentDepthSerial() ) {
 			useAsyncSSAO = true;
 			asyncSSAOValue = vkPostAsyncSSAO.computeValue;
 			asyncBlock = vkPostAsyncSSAO.block;
 		} else {
+			// Depth changed or was recaptured after KickAsyncSSAO; synchronize
+			// ssaoTimeline before the synchronous fallback reads/overwrites depth.
+			VK_Device_QueueGfxAsyncComputeWait( activeSlot, vkPostAsyncSSAO.computeValue,
+					VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+					true );
 			VK_Device_NoteAsyncComputeStat( 1 );
 		}
 	}
 	if ( useAsyncSSAO ) {
 		// Split graphics Segment 1 (Shadows + Lighting + Ambient + Fog) from
 		// Segment 2 (SSAO Resolve + Post + HUD) so Segment 1 overlaps on hardware
-		// with async compute SSAO and only Segment 2 waits on asyncSSAOValue.
+		// with async compute SSAO and only Segment 2 waits on ssaoTimeline.
 		uint64_t unusedGfxVal = 0u;
 		if ( !VK_Exec_FlushGraphicsSegmentForAsyncCompute( false, unusedGfxVal,
-				asyncSSAOValue, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT ) ) {
+				asyncSSAOValue, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, true ) ) {
 			VK_Device_QueueGfxAsyncComputeWait( activeSlot, asyncSSAOValue,
-					VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
+					VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, true );
 		}
 	}
 	vkGpuPhaseScope drawTiming(VK_Exec_ActiveCmd(),VK_GPU_PHASE_SSAO_DRAW);

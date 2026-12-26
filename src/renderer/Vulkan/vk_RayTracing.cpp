@@ -4321,16 +4321,24 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		const VkPipelineStageFlags2 gfxConsumeStage = ( mode == 2 && !frameSnap.litParticles )
 			? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
 			: ( VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+		// Chain behind any prior same-slot compute submit (GPU skinning on asyncComputeTimelines[slot])
+		// to keep the per-slot timeline strictly ordered while staying completely decoupled from ssaoTimeline.
+		const VkPipelineStageFlags2 waitSkinStage = hadGpuPackJobs
+			? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+			: ( VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR );
 		const uint64_t rtComputeVal = VK_Device_SubmitAsyncComputeCmd(
 			slot,
 			cmd,
 			0u,
 			0u,
-			VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
+				| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+				| VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
 			gfxConsumeStage,
 			"async.rtPrepare",
-			hadGpuPackJobs,
-			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+			true,
+			waitSkinStage,
+			false );
 		prepareGuard.unsubmittedAsyncCmd = VK_NULL_HANDLE;
 		if ( rtComputeVal == 0u ) {
 			return false;

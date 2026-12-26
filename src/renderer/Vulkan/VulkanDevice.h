@@ -229,9 +229,13 @@ typedef struct vkDeviceContext_s {
 	VkQueue				computeQueue;
 	VkCommandPool		computeCommandPools[ VK_FRAMES_IN_FLIGHT ];
 	VkCommandBuffer		computeCommandBuffers[ VK_FRAMES_IN_FLIGHT ][ VK_MAX_ASYNC_COMPUTE_BATCHES ];
-	VkSemaphore			asyncComputeTimeline;
+	// Per-slot compute timelines (skinning / RT) stay isolated across frames in flight
+	// and from ssaoTimeline so unrelated workloads never stall or signal out of order.
+	VkSemaphore			asyncComputeTimelines[ VK_FRAMES_IN_FLIGHT ];
+	uint64_t			asyncComputeTimelineValues[ VK_FRAMES_IN_FLIGHT ];
+	VkSemaphore			ssaoTimeline;
+	uint64_t			ssaoTimelineValue;
 	VkSemaphore			graphicsTimeline;
-	uint64_t			asyncComputeTimelineValue;
 	uint64_t			graphicsTimelineValue;
 	vkAsyncComputeSlotState_t asyncComputeSlots[ VK_FRAMES_IN_FLIGHT ];
 	bool				timelineSemaphoreEnabled;
@@ -603,14 +607,17 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 			uint64_t waitGfxTimelineValue, VkPipelineStageFlags2 waitGfxStage,
 			VkPipelineStageFlags2 signalComputeStage, VkPipelineStageFlags2 gfxConsumeStage,
 			const char *workloadTag = NULL, bool waitPriorSlotCompute = false,
-			VkPipelineStageFlags2 waitPriorComputeStage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+			VkPipelineStageFlags2 waitPriorComputeStage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			bool useSSAOTimeline = false );
 void	VK_Device_QueueGfxAsyncComputeWait( int slot, uint64_t computeValue,
-			VkPipelineStageFlags2 gfxStage );
+			VkPipelineStageFlags2 gfxStage, bool isSSAOTimeline = false );
 bool	VK_Device_WaitSlotAsyncComputeIdle( int slot );
 void	VK_Device_ResetAsyncComputeSlot( int slot );
 void	VK_Device_NoteAsyncComputeStat( int kind );
 void	VK_Device_ArmPriorFrameSSAOWait( void );
 bool	VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue );
+void	VK_Device_NoteSSAOComputeWaited( uint64_t value );
+bool	VK_Device_HasUnwaitedSSAOCompute( uint64_t &outValue );
 uint64_t VK_Device_LastSSAOComputeValue( void );
 void	VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value );
 void	VK_Device_PrintParallelAndAsyncComputeInfo( bool reset = false );

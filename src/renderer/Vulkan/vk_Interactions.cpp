@@ -501,6 +501,10 @@ typedef struct vkInterParallelDraw_s {
 
 static idList<vkInterParallelDraw_t> vkInterParallelDraws;
 
+void VK_Interactions_ReleaseParallelScratch( void ) {
+	vkInterParallelDraws.Clear();
+}
+
 static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline = true );
 
 // This decision belongs to the whole view, including the post-fog material
@@ -4217,6 +4221,7 @@ static void VK_DrawCustomLightingStage( const shaderStage_t *surfaceStage,
 
 	if ( !native ) {
 		if ( interPass.parallelCapture ) {
+			const bool savedWeaponRange = interPass.weaponDepthRange;
 			VK_Inter_FlushParallelDraws( true );
 			// Re-establish surface primary state for this rare non-native authored draw.
 			if ( customInter.surf->geo->numIndexes > 0
@@ -4225,7 +4230,9 @@ static void VK_DrawCustomLightingStage( const shaderStage_t *surfaceStage,
 			}
 			VK_Exec_SetScissorClampedCached( interPass.cmd, interPass.captureScissor );
 			VkViewport vp = interPass.viewport;
-			vp.maxDepth = interPass.weaponDepthRange ? 0.5f : 1.0f;
+			vp.maxDepth = savedWeaponRange ? 0.5f : 1.0f;
+			interPass.weaponDepthRange = savedWeaponRange;
+			interPass.viewport.maxDepth = vp.maxDepth;
 			VK_Exec_CmdSetViewport( interPass.cmd, vp );
 			VK_Exec_CmdSetCullMode( interPass.cmd, interPass.captureCullMode );
 			VK_Exec_CmdSetDepthCompareOp( interPass.cmd, interPass.captureDepthCompareOp );
@@ -5718,7 +5725,7 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 
 	const int baseMinDraws = VK_Device_ParallelRecordMinDraws();
 	const int minDraws = ( VK_Exec_ActiveSampleCount() > VK_SAMPLE_COUNT_1_BIT )
-			? Max( baseMinDraws * 2, 384 ) : baseMinDraws;
+			? ( baseMinDraws * 2 ) : baseMinDraws;
 	const int maxWorkers = VK_Device_ParallelRecordMaxWorkers();
 	vkParallelBucketRange_t buckets[ VK_MAX_PARALLEL_RECORD_WORKERS ];
 	const int bucketCount = VK_ParallelRecord_ComputeBuckets( totalDraws, minDraws, maxWorkers, buckets );
@@ -5857,6 +5864,21 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 			localVerts += d.rawVertCount;
 			if ( d.isNativePBR ) { ++localPBR; }
 			if ( d.isShadowDraw ) { ++localShadow; }
+		}
+		if ( !isSecondary ) {
+			if ( boundMirrored ) {
+				vkCmdSetFrontFace( targetCmd, canonicalFront );
+			}
+			if ( boundBiasEnable ) {
+				vkCmdSetDepthBiasEnable( targetCmd, VK_FALSE );
+			}
+			if ( depthBoundsSupported && boundDepthBoundsEnable ) {
+				vkCmdSetDepthBoundsTestEnable( targetCmd, VK_FALSE );
+			}
+			if ( boundWeaponRange ) {
+				vp.maxDepth = 1.0f;
+				vkCmdSetViewport( targetCmd, 0, 1, &vp );
+			}
 		}
 		outDraws = localDraws;
 		outIndexes = localIndexes;
@@ -6060,6 +6082,10 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 			vkInterParallelDraws.SetNum( 0, false );
 			interPass.cmd = VK_Exec_ActiveCmd();
 			interPass.imageSetsValid = false;
+			interPass.cullModeValid = false;
+			interPass.weaponDepthRange = false;
+			interPass.viewport.maxDepth = 1.0f;
+			interPass.interactionDepthBoundsActive = false;
 			if ( restorePrimaryBaseline && interPass.cmd != VK_NULL_HANDLE ) {
 				VkViewport vp = interPass.viewport;
 				vp.maxDepth = 1.0f;
@@ -6068,6 +6094,9 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 				VK_Exec_CmdSetDepthWriteEnable( interPass.cmd, VK_FALSE );
 				VK_Exec_CmdSetDepthBiasEnable( interPass.cmd, VK_FALSE );
 				VK_Exec_CmdSetStencilTestEnable( interPass.cmd, VK_FALSE );
+				if ( depthBoundsSupported ) {
+					VK_Exec_CmdSetDepthBoundsTestEnable( interPass.cmd, VK_FALSE );
+				}
 				VK_Exec_CmdSetFrontFace( interPass.cmd, canonicalFront );
 				VkPipeline curPipe = interPass.shadowMode == 3 ? interPass.pipelineRTShadowed
 						: interPass.shadowMode == 2 ? interPass.pipelinePointShadowed
@@ -6080,11 +6109,20 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 			return;
 		}
 		VK_Device_NoteParallelFallback( true );
+		if ( !VK_Exec_MainRenderingScopeOpen() ) {
+			(void)VK_Exec_BeginMainRendering( false );
+			interPass.cmd = VK_Exec_ActiveCmd();
+		}
 	} else {
 		VK_Device_NoteParallelFallback( bucketCount >= 2 );
 	}
 
 	// Inline fallback on primary command buffer using the already-prepared POD draw list.
+	if ( !VK_Exec_MainRenderingScopeOpen() && !VK_Exec_BeginMainRendering( false ) ) {
+		vkInterParallelDraws.SetNum( 0, false );
+		return;
+	}
+	interPass.cmd = VK_Exec_ActiveCmd();
 	int draws = 0, indexes = 0, verts = 0, pbr = 0, shadow = 0;
 	recordDrawList( interPass.cmd, 0, totalDraws, false, draws, indexes, verts, pbr, shadow );
 	backEnd.pc.c_drawElements += draws;
@@ -6099,6 +6137,10 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 	vkInterParallelDraws.SetNum( 0, false );
 	VK_Exec_InvalidateStateCache();
 	interPass.imageSetsValid = false;
+	interPass.cullModeValid = false;
+	interPass.weaponDepthRange = false;
+	interPass.viewport.maxDepth = 1.0f;
+	interPass.interactionDepthBoundsActive = false;
 	if ( restorePrimaryBaseline && interPass.cmd != VK_NULL_HANDLE ) {
 		VkViewport vp = interPass.viewport;
 		vp.maxDepth = 1.0f;
@@ -6107,6 +6149,9 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 		VK_Exec_CmdSetDepthWriteEnable( interPass.cmd, VK_FALSE );
 		VK_Exec_CmdSetDepthBiasEnable( interPass.cmd, VK_FALSE );
 		VK_Exec_CmdSetStencilTestEnable( interPass.cmd, VK_FALSE );
+		if ( depthBoundsSupported ) {
+			VK_Exec_CmdSetDepthBoundsTestEnable( interPass.cmd, VK_FALSE );
+		}
 		VK_Exec_CmdSetFrontFace( interPass.cmd, canonicalFront );
 		VkPipeline curPipe = interPass.shadowMode == 3 ? interPass.pipelineRTShadowed
 				: interPass.shadowMode == 2 ? interPass.pipelinePointShadowed
@@ -6504,7 +6549,7 @@ void VK_Interactions_DrawLights( const viewDef_t *viewDef ) {
 	if ( parallelInteractionsEnabled ) {
 		const int baseMinDraws = VK_Device_ParallelRecordMinDraws();
 		const int effectiveMinDraws = ( VK_Exec_ActiveSampleCount() > VK_SAMPLE_COUNT_1_BIT )
-				? Max( baseMinDraws * 2, 384 ) : baseMinDraws;
+				? ( baseMinDraws * 2 ) : baseMinDraws;
 		int estSurfs = 0;
 		for ( const viewLight_t *vl = viewDef->viewLights; vl != NULL && estSurfs < effectiveMinDraws; vl = vl->next ) {
 			if ( vl->lightShader == NULL || vl->lightShader->IsFogLight() || vl->lightShader->IsBlendLight() ) {

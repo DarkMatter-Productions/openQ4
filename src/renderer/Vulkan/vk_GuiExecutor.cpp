@@ -959,6 +959,7 @@ typedef struct vkGuiExecutor_s {
 
 	// Clean _currentDepth capture tracking for zero-copy post-process reuse.
 	bool				currentDepthClean;
+	uint64_t			currentDepthSerial;
 	int					currentDepthFrame;
 	const viewDef_t *	currentDepthView;
 	idRenderTexture *	currentDepthTarget;
@@ -7003,11 +7004,13 @@ bool VK_GuiExecutor_PrepareStartup( void ) {
 }
 
 static void VK_Exec_ReleaseDepthParallelScratch( void );
+extern void VK_Interactions_ReleaseParallelScratch( void );
 
 void VK_GuiExecutor_Shutdown( void ) {
 	VK_GuiExecutor_StopAsyncPipelineWarmup( false );
 	vkPBRDescriptorCheckpoint.active = false;
 	VK_Exec_ReleaseDepthParallelScratch();
+	VK_Interactions_ReleaseParallelScratch();
 	// the post/scene/debug passes free their render textures and shader
 	// modules first; their pipelines are destroyed with the others below
 	// (a pipeline outlives the modules it was built from)
@@ -8228,8 +8231,8 @@ void VK_Exec_EndMainRenderingSecondary( void ) {
 	VK_Exec_EndMainRendering();
 }
 
-static uint32_t VK_Exec_BuildGfxWaitSemaphores( int slot, VkSemaphoreSubmitInfo outWaits[ 2 ] ) {
-	memset( outWaits, 0, sizeof( VkSemaphoreSubmitInfo ) * 2u );
+static uint32_t VK_Exec_BuildGfxWaitSemaphores( int slot, VkSemaphoreSubmitInfo outWaits[ 3 ] ) {
+	memset( outWaits, 0, sizeof( VkSemaphoreSubmitInfo ) * 3u );
 	uint32_t waitCount = 0u;
 	if ( vkExec.acquireWaitPending ) {
 		outWaits[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -8239,20 +8242,32 @@ static uint32_t VK_Exec_BuildGfxWaitSemaphores( int slot, VkSemaphoreSubmitInfo 
 	}
 	uint64_t waitComputeVal = 0u;
 	uint64_t waitComputeStage = 0u;
-	(void)VK_AsyncCompute_ConsumePendingGfxWait( vkCtx.asyncComputeSlots[ slot ], waitComputeVal, waitComputeStage );
-	uint64_t priorSSAOVal = 0u;
-	if ( VK_Device_ConsumePriorFrameSSAOWait( priorSSAOVal ) ) {
-		if ( priorSSAOVal > waitComputeVal ) {
-			waitComputeVal = priorSSAOVal;
-		}
-		waitComputeStage |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-	}
-	if ( waitComputeVal > 0u && waitComputeStage != 0u && vkCtx.asyncComputeTimeline != VK_NULL_HANDLE ) {
+	if ( VK_AsyncCompute_ConsumePendingGfxWait( vkCtx.asyncComputeSlots[ slot ], waitComputeVal, waitComputeStage )
+			&& vkCtx.asyncComputeTimelines[ slot ] != VK_NULL_HANDLE ) {
 		outWaits[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-		outWaits[ waitCount ].semaphore = vkCtx.asyncComputeTimeline;
+		outWaits[ waitCount ].semaphore = vkCtx.asyncComputeTimelines[ slot ];
 		outWaits[ waitCount ].value = waitComputeVal;
 		outWaits[ waitCount ].stageMask = waitComputeStage;
 		++waitCount;
+		VK_Device_NoteAsyncComputeStat( 5 );
+	}
+	uint64_t waitSSAOVal = 0u;
+	uint64_t waitSSAOStage = 0u;
+	(void)VK_AsyncCompute_ConsumePendingGfxSSAOWait( vkCtx.asyncComputeSlots[ slot ], waitSSAOVal, waitSSAOStage );
+	uint64_t priorSSAOVal = 0u;
+	if ( VK_Device_ConsumePriorFrameSSAOWait( priorSSAOVal ) ) {
+		if ( priorSSAOVal > waitSSAOVal ) {
+			waitSSAOVal = priorSSAOVal;
+		}
+		waitSSAOStage |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+	}
+	if ( waitSSAOVal > 0u && waitSSAOStage != 0u && vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+		outWaits[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+		outWaits[ waitCount ].semaphore = vkCtx.ssaoTimeline;
+		outWaits[ waitCount ].value = waitSSAOVal;
+		outWaits[ waitCount ].stageMask = waitSSAOStage;
+		++waitCount;
+		VK_Device_NoteSSAOComputeWaited( waitSSAOVal );
 		VK_Device_NoteAsyncComputeStat( 5 );
 	}
 	return waitCount;
@@ -8261,7 +8276,8 @@ static uint32_t VK_Exec_BuildGfxWaitSemaphores( int slot, VkSemaphoreSubmitInfo 
 bool VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
 		uint64_t &outSignaledGfxTimelineValue,
 		uint64_t nextSegmentWaitComputeValue,
-		VkPipelineStageFlags2 nextSegmentWaitComputeStage ) {
+		VkPipelineStageFlags2 nextSegmentWaitComputeStage,
+		bool nextSegmentWaitIsSSAO ) {
 	outSignaledGfxTimelineValue = 0u;
 	if ( !vkExec.frameOpen || vkCtx.presentationBlocked || !VK_Device_AsyncComputeActive() ) {
 		return false;
@@ -8313,7 +8329,7 @@ bool VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
 		}
 	}
 
-	VkSemaphoreSubmitInfo waitInfos[ 2 ];
+	VkSemaphoreSubmitInfo waitInfos[ 3 ];
 	const uint32_t waitCount = VK_Exec_BuildGfxWaitSemaphores( slot, waitInfos );
 
 	VkSemaphoreSubmitInfo signalInfo;
@@ -8324,9 +8340,9 @@ bool VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
 		signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
 		signalInfo.semaphore = vkCtx.graphicsTimeline;
 		signalInfo.value = signaledVal;
-		signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
-				| VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
-				| VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+		// Cover every depth write, MSAA resolve, transfer copy, and SHADER_READ_ONLY
+		// layout transition recorded in this segment before computeQueue reads depth.
+		signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 	}
 
 	VkCommandBufferSubmitInfo cmdInfo;
@@ -8385,7 +8401,8 @@ bool VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
 			r_vkResourceProfile.GetBool() ? &vkResourceProfile.stateCache : NULL );
 
 	if ( nextSegmentWaitComputeValue > 0u && nextSegmentWaitComputeStage != 0u ) {
-		VK_Device_QueueGfxAsyncComputeWait( slot, nextSegmentWaitComputeValue, nextSegmentWaitComputeStage );
+		VK_Device_QueueGfxAsyncComputeWait( slot, nextSegmentWaitComputeValue,
+				nextSegmentWaitComputeStage, nextSegmentWaitIsSSAO );
 	}
 	if ( wasMainScopeOpen && !VK_Exec_BeginMainRendering( false ) ) {
 		return false;
@@ -8685,6 +8702,7 @@ bool VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace, bool
 				&& vkExec.activeRenderTexture == vkExec.currentDepthTarget
 				&& vkExec.activeCubeFace == vkExec.currentDepthCubeFace ) {
 			vkExec.currentDepthClean = false;
+			++vkExec.currentDepthSerial;
 		}
 		if ( outConsumedClear != NULL ) {
 			*outConsumedClear = clearColor || clearDepth;
@@ -8921,6 +8939,7 @@ void VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthVal
 					&& vkExec.activeRenderTexture == vkExec.currentDepthTarget
 					&& vkExec.activeCubeFace == vkExec.currentDepthCubeFace ) {
 				vkExec.currentDepthClean = false;
+				++vkExec.currentDepthSerial;
 			}
 			VK_RenderPassTrim_NoteFoldedExplicitClear( vkExec.passTrim );
 			(void)VK_Exec_BeginMainRendering( false );
@@ -8944,6 +8963,7 @@ void VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthVal
 		if ( vkExec.activeRenderTexture == vkExec.currentDepthTarget
 				&& vkExec.activeCubeFace == vkExec.currentDepthCubeFace ) {
 			vkExec.currentDepthClean = false;
+			++vkExec.currentDepthSerial;
 		}
 		VkClearAttachment &attachment = attachments[ attachmentCount++ ];
 		attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -10429,6 +10449,16 @@ bool VK_Exec_CopyRender( idImage *image, int x, int y, int width, int height,
 		return VK_Feedback_CopyFailed( VKFB_DEST_ALIAS );
 	}
 	if ( copyDepth ) {
+		// Prevent cross-queue Write-After-Read if an in-flight async compute SSAO
+		// pass is still reading this depth copy image (_currentDepth or ssaoWorldDepth).
+		uint64_t unwaitedSSAO = 0u;
+		if ( vkExec.frameSlot >= 0 && vkExec.frameSlot < VK_FRAMES_IN_FLIGHT
+				&& VK_Device_HasUnwaitedSSAOCompute( unwaitedSSAO )
+				&& VK_PostProcess_ImageUsedByAsyncSSAO( image ) ) {
+			VK_Device_QueueGfxAsyncComputeWait( vkExec.frameSlot, unwaitedSSAO,
+					VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+					true );
+		}
 		if ( !VK_Image_MakeDepthCopyTarget( image, width, height, sourceFormat ) ) {
 			return VK_Feedback_CopyFailed( VKFB_DEPTH_TARGET );
 		}
@@ -11038,6 +11068,7 @@ static bool VK_Exec_CaptureCurrentDepth( const viewDef_t *viewDef ) {
 	}
 	backEnd.currentDepthCopied = true;
 	vkExec.currentDepthClean = true;
+	++vkExec.currentDepthSerial;
 	vkExec.currentDepthFrame = backEnd.frameCount;
 	vkExec.currentDepthView = viewDef;
 	vkExec.currentDepthTarget = vkExec.activeRenderTexture;
@@ -13200,7 +13231,7 @@ static bool VK_GuiExecutor_SubmitFrame( bool present ) {
 		}
 	}
 
-	VkSemaphoreSubmitInfo waitInfos[ 2 ];
+	VkSemaphoreSubmitInfo waitInfos[ 3 ];
 	const uint32_t waitCount = VK_Exec_BuildGfxWaitSemaphores( slot, waitInfos );
 	VkSemaphoreSubmitInfo signalInfo;
 	memset( &signalInfo, 0, sizeof( signalInfo ) );
@@ -15578,6 +15609,10 @@ bool VK_Exec_CurrentDepthClean( void ) {
 	return vkExec.currentDepthClean;
 }
 
+uint64_t VK_Exec_CurrentDepthSerial( void ) {
+	return vkExec.currentDepthSerial;
+}
+
 VkSampleCountFlagBits VK_Exec_ActiveSampleCount( void ) {
 	return vkExec.activePipelineTarget.samples != 0
 			? vkExec.activePipelineTarget.samples : VK_SAMPLE_COUNT_1_BIT;
@@ -17091,6 +17126,7 @@ static void VK_Exec_SetProgramStageDepthState( VkCommandBuffer cmd,
 	const bool depthWrite = ( bits & GLS_DEPTHMASK ) == 0;
 	if ( depthWrite && compareOp != VK_COMPARE_OP_EQUAL ) {
 		vkExec.currentDepthClean = false;
+		++vkExec.currentDepthSerial;
 	}
 	vkCmdSetDepthWriteEnable( cmd, depthWrite ? VK_TRUE : VK_FALSE );
 }
@@ -19837,6 +19873,7 @@ static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_
 			const bool depthWrite = ( bits & GLS_DEPTHMASK ) == 0;
 			if ( depthWrite && compareOp != VK_COMPARE_OP_EQUAL ) {
 				vkExec.currentDepthClean = false;
+				++vkExec.currentDepthSerial;
 			}
 			VK_Exec_CmdSetDepthWriteEnable( cmd, depthWrite ? VK_TRUE : VK_FALSE );
 			if ( bindCache != NULL ) { bindCache->depthWrite = depthWrite ? 1 : 0; }
@@ -21781,6 +21818,7 @@ void VK_GuiExecutor_Draw2DView( const viewDef_t *viewDef ) {
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
 	vkExec.currentDepthClean = false;
+	++vkExec.currentDepthSerial;
 	vkExec.smokeSceneColorFrame = -1;
 	vkExec.smokeSceneColorView = NULL;
 	if ( viewDef->numDrawSurfs <= 0 ) {
@@ -22213,15 +22251,16 @@ static bool VK_Exec_FillDepthPhaseParallel( int slot, const viewDef_t *viewDef,
 		bool filterPhase, bool snapshotOnlyPhase, int &outDrawnSurfaces ) {
 	outDrawnSurfaces = 0;
 	if ( !VK_Device_ParallelRecordActive() || vkCtx.pipelineStatisticsEnabled
+			|| vkExec.hasPendingLoadOverride || vkExec.passTrim.pendingWindowClear
 			|| r_showOverDraw.GetBool() || viewDef == NULL || drawSurfs == NULL || numDrawSurfs <= 0 ) {
 		return false;
 	}
 	const int baseMinDraws = VK_Device_ParallelRecordMinDraws();
 	// Splitting an MSAA dynamic-rendering scope flushes/reloads MSAA color+depth
-	// tiles across load/store boundaries; require a higher draw count when MSAA
-	// is active so CPU recording savings outweigh the extra MSAA scope split.
+	// tiles across load/store boundaries; double the threshold under MSAA (384 -> 768
+	// at defaults) while still honoring explicit low overrides for validation/testing.
 	const int minDraws = ( vkExec.activePipelineTarget.samples > VK_SAMPLE_COUNT_1_BIT )
-			? Max( baseMinDraws * 2, 384 ) : baseMinDraws;
+			? ( baseMinDraws * 2 ) : baseMinDraws;
 	if ( numDrawSurfs < minDraws ) {
 		VK_Device_NoteParallelFallback( false );
 		return false;
@@ -22643,9 +22682,7 @@ static bool VK_Exec_FillDepthPhaseParallel( int slot, const viewDef_t *viewDef,
 	// Phase 3 (calling thread): execute all secondary command buffers in exact deterministic order.
 	vkCmdExecuteCommands( vkExec.cmd, static_cast<uint32_t>( bucketCount ), secCmds );
 	VK_Exec_EndMainRenderingSecondary();
-	if ( !VK_Exec_BeginMainRendering( false ) ) {
-		return false;
-	}
+	(void)VK_Exec_BeginMainRendering( false );
 	int mergedDraws = 0;
 	for ( int b = 0; b < bucketCount; ++b ) {
 		backEnd.pc.c_drawElements += ctx.bucketDraws[ b ];
@@ -23422,6 +23459,7 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
 	vkExec.currentDepthClean = false;
+	++vkExec.currentDepthSerial;
 	vkExec.smokeSceneColorFrame = -1;
 	vkExec.smokeSceneColorView = NULL;
 	R_RasterSmoke_BeginView( viewDef );
@@ -23681,12 +23719,16 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 	// VK-09: kick GTAO/SSAO onto the dedicated async compute queue right after
 	// Depth Fill so depth-pack, occlusion, and bilateral filter overlap with
 	// shadow maps, direct interactions, volumetrics, ambient, and fog.
-	if ( !ssaoFieldPrepared && VK_PostProcess_KickAsyncSSAO( viewDef ) ) {
+	if ( !ssaoFieldPrepared ) {
+		const VkCommandBuffer prevCmd = cmd;
+		const bool asyncSSAOKicked = VK_PostProcess_KickAsyncSSAO( viewDef );
 		cmd = vkExec.cmd;
-		currentSpace = NULL;
-		weaponDepthRange = false;
-		viewport.maxDepth = 1.0f;
-		VK_Exec_CmdSetViewport( cmd, viewport );
+		if ( asyncSSAOKicked || cmd != prevCmd ) {
+			currentSpace = NULL;
+			weaponDepthRange = false;
+			viewport.maxDepth = 1.0f;
+			VK_Exec_CmdSetViewport( cmd, viewport );
+		}
 	}
 
 	// REN-26: scan view for reactive decals and render screen-space decal surface mask
