@@ -2,6 +2,7 @@
 //
 
 #include "tr_local.h"
+#include <atomic>
 #include <mutex>
 static std::recursive_mutex rendererMetricsMutex;
 #include "RendererBenchmarks.h"
@@ -758,7 +759,7 @@ static rendererCpuFrameClock_t::time_point rg_backendFinishTimes[2];
 static bool rg_backendFinishValid[2];
 static rendererUploadStats_t rg_frameUploadStats[2];
 static bool rg_rendererMetricsCaptureEnabledLastFrame = false;
-static bool rg_profilerOverlayActive = false;
+static std::atomic<bool> rg_profilerOverlayActive( false );
 
 struct rendererProfilerMetricsCache_t {
 	int frameCount = 0;
@@ -946,7 +947,7 @@ static bool R_RendererMetrics_GpuPassTimersAvailable( void ) {
 }
 
 static bool R_RendererMetrics_GpuTimersEnabled( void ) {
-	if ( ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) || !r_rendererGpuTimers.GetBool() ) {
+	if ( ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive.load( std::memory_order_relaxed ) ) || !r_rendererGpuTimers.GetBool() ) {
 		return false;
 	}
 	return R_RendererMetrics_GpuPassTimersAvailable();
@@ -1113,8 +1114,9 @@ void R_RendererMetrics_BeginFrame( int frameCount ) {
 	// rebuild below is dead work while metrics are off.
 	memset( &rg_rendererMetrics, 0, sizeof( rg_rendererMetrics ) );
 	rg_rendererMetrics.frameCount = frameCount;
-	rg_profilerOverlayActive = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 );
-	const bool captureEnabled = r_rendererMetrics.GetInteger() > 0 || rg_profilerOverlayActive;
+	const bool profilerActive = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 );
+	rg_profilerOverlayActive.store( profilerActive, std::memory_order_relaxed );
+	const bool captureEnabled = r_rendererMetrics.GetInteger() > 0 || profilerActive;
 	if ( captureEnabled && !rg_rendererMetricsCaptureEnabledLastFrame ) {
 		R_RendererMetrics_ResetGpuFrameTiming( "renderer metrics capture window started" );
 	}
@@ -1999,7 +2001,7 @@ void R_RendererMetrics_RecordClusteredLighting( const rendererClusteredLightingS
 // reads the counters, and it returns early with metrics off, so skip the
 // lock while they are off.
 void R_RendererMetrics_AddUploadBytes( int bytes ) {
-	if ( bytes <= 0 || ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) ) {
+	if ( bytes <= 0 || ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive.load( std::memory_order_relaxed ) ) ) {
 		return;
 	}
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
@@ -2008,7 +2010,7 @@ void R_RendererMetrics_AddUploadBytes( int bytes ) {
 }
 
 void R_RendererMetrics_AddBufferStall( void ) {
-	if ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) {
+	if ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive.load( std::memory_order_relaxed ) ) {
 		return;
 	}
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
@@ -2089,7 +2091,7 @@ void R_RendererMetrics_EndFrame( int frontEndMsec, int backEndMsec, int viewCoun
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
 	rendererMetricsFrame_t &rg_rendererMetrics = R_RendererMetrics_CurrentFrame();
 	const int metricsDetail = r_rendererMetrics.GetInteger();
-	const bool profilerActive = rg_profilerOverlayActive ||
+	const bool profilerActive = rg_profilerOverlayActive.load( std::memory_order_relaxed ) ||
 		( cvarSystem != NULL && cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 );
 	if ( metricsDetail <= 0 && !profilerActive ) {
 		return;

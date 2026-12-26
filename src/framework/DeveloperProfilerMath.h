@@ -80,23 +80,27 @@ inline FrameSummaryStats SummarizeFrameSamples( const float *cpuMs, const float 
 	constexpr int MAX_SORT = 256;
 	float sorted[MAX_SORT];
 	const int clamped = ( count > MAX_SORT ) ? MAX_SORT : count;
+	const int offset = ( count > MAX_SORT ) ? ( count - MAX_SORT ) : 0;
 
 	double cpuSum = 0.0;
 	double gpuSum = 0.0;
 	int gpuSamples = 0;
 	float maxCpu = 0.0f;
+	float lastCpu = 0.0f;
 
 	for ( int i = 0; i < clamped; ++i ) {
-		const float c = ( std::isfinite( cpuMs[ i ] ) && cpuMs[ i ] > 0.0f ) ? cpuMs[ i ] : 0.0f;
+		const int srcIdx = offset + i;
+		const float c = ( std::isfinite( cpuMs[ srcIdx ] ) && cpuMs[ srcIdx ] > 0.0f ) ? cpuMs[ srcIdx ] : 0.0f;
 		sorted[ i ] = c;
+		lastCpu = c;
 		cpuSum += static_cast<double>( c );
 		if ( c > maxCpu ) {
 			maxCpu = c;
 		}
-		if ( gpuMs != nullptr && gpuValid != nullptr && gpuValid[ i ] &&
-				std::isfinite( gpuMs[ i ] ) && gpuMs[ i ] > 0.0f ) {
-			gpuSum += static_cast<double>( gpuMs[ i ] );
-			out.lastGpuMs = gpuMs[ i ];
+		if ( gpuMs != nullptr && gpuValid != nullptr && gpuValid[ srcIdx ] &&
+				std::isfinite( gpuMs[ srcIdx ] ) && gpuMs[ srcIdx ] > 0.0f ) {
+			gpuSum += static_cast<double>( gpuMs[ srcIdx ] );
+			out.lastGpuMs = gpuMs[ srcIdx ];
 			gpuSamples++;
 		}
 	}
@@ -113,7 +117,7 @@ inline FrameSummaryStats SummarizeFrameSamples( const float *cpuMs, const float 
 	out.avgCpuMs = static_cast<float>( cpuSum / static_cast<double>( clamped ) );
 	out.p95CpuMs = sorted[ p95Idx ];
 	out.maxCpuMs = maxCpu;
-	out.lastCpuMs = sorted[ clamped - 1 ] > 0.0f ? cpuMs[ clamped - 1 ] : 0.0f;
+	out.lastCpuMs = lastCpu;
 	out.hasGpu = ( gpuSamples > 0 );
 	out.avgGpuMs = out.hasGpu ? static_cast<float>( gpuSum / static_cast<double>( gpuSamples ) ) : 0.0f;
 	out.fps = ( out.avgCpuMs > 0.05f ) ? ( 1000.0f / out.avgCpuMs ) : 0.0f;
@@ -127,26 +131,35 @@ inline TimelineSpanProjection ProjectTimelineSpan( const uint64_t spanStartUs, c
 	if ( windowDurationUs == 0 || trackWidth <= 0.0f ) {
 		return proj;
 	}
+	const uint64_t effEndUs = ( spanEndUs >= spanStartUs ) ? spanEndUs : spanStartUs;
 	const uint64_t windowEndUs = windowStartUs + windowDurationUs;
-	if ( spanEndUs < windowStartUs || spanStartUs > windowEndUs ) {
+	if ( effEndUs < windowStartUs || spanStartUs > windowEndUs ) {
 		return proj;
 	}
 	const uint64_t clampedStart = ( spanStartUs < windowStartUs ) ? windowStartUs : spanStartUs;
-	const uint64_t clampedEnd = ( spanEndUs > windowEndUs ) ? windowEndUs : spanEndUs;
+	const uint64_t clampedEnd = ( effEndUs > windowEndUs ) ? windowEndUs : effEndUs;
 	const double invWindow = 1.0 / static_cast<double>( windowDurationUs );
 	const double fracStart = static_cast<double>( clampedStart - windowStartUs ) * invWindow;
 	const double fracEnd = static_cast<double>( clampedEnd - windowStartUs ) * invWindow;
 
+	const float clampedMinW = ( minVisualWidth > trackWidth ) ? trackWidth : ( ( minVisualWidth > 0.0f ) ? minVisualWidth : 0.0f );
+	const float floorW = ( trackWidth < 1.0f ) ? trackWidth : 1.0f;
 	float x0 = trackX + static_cast<float>( fracStart * static_cast<double>( trackWidth ) );
 	float w = static_cast<float>( ( fracEnd - fracStart ) * static_cast<double>( trackWidth ) );
-	if ( w < minVisualWidth ) {
-		w = minVisualWidth;
+	if ( w < clampedMinW ) {
+		w = clampedMinW;
 	}
 	if ( x0 + w > trackX + trackWidth ) {
 		w = ( trackX + trackWidth ) - x0;
-		if ( w < 1.0f ) {
-			x0 = trackX + trackWidth - 1.0f;
-			w = 1.0f;
+		if ( w < floorW ) {
+			x0 = trackX + trackWidth - floorW;
+			w = floorW;
+		}
+	}
+	if ( x0 < trackX ) {
+		x0 = trackX;
+		if ( x0 + w > trackX + trackWidth ) {
+			w = trackWidth;
 		}
 	}
 	proj.x0 = x0;

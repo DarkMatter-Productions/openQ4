@@ -1316,6 +1316,19 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  vk_parallel_record_test = executable(
+    'openq4-vulkan-parallel-record-test',
+    files('tools/tests/native/VulkanParallelRecordTest.cpp'),
+    include_directories: [root_include_dir, include_directories('src/external/vulkan/include')],
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-vulkan-parallel-record',
+    vk_parallel_record_test,
+    timeout: 30,
+  )
+
   openq4_gpu_frame_timing_test = executable(
     'openq4-gpu-frame-timing-test',
     files('tools/tests/native/GpuFrameTimingTest.cpp'),
@@ -3982,11 +3995,6 @@ if build_engine
         'tools/tests/native/VulkanRenderPassTrimTest.cpp',
         include_directories: root_include_dir, install: false)
       test('openq4-vulkan-render-pass-trim', vk_render_pass_trim_test, timeout: 30)
-      vk_parallel_record_test = executable('openq4-vulkan-parallel-record-test',
-        'tools/tests/native/VulkanParallelRecordTest.cpp',
-        include_directories: [root_include_dir, include_directories('src/external/vulkan/include')],
-        dependencies: dependency('threads'), install: false)
-      test('openq4-vulkan-parallel-record', vk_parallel_record_test, timeout: 30)
     endif
 
     # Compile authored material shaders in process. The pinned, static compiler

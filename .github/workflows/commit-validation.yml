@@ -1954,6 +1954,7 @@ jobs:
           for attempt in 1 2 3; do
             if sudo apt-get update && sudo apt-get install -y \
               binutils \
+              clang \
               libasound2-dev \
               libdbus-1-dev \
               libdecor-0-dev \
@@ -2079,6 +2080,48 @@ jobs:
             --skip-official-pak-validation \
             --output-dir "${output_dir}"
 
+      - name: Run ThreadSanitizer multithreading native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use Clang's TSan v3 runtime (handles Ubuntu 24.04 high-entropy ASLR
+          # PIE mappings where GCC 13 libtsan aborts with unexpected memory mapping).
+          export CC=clang
+          export CXX=clang++
+          export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
+          meson setup .tmp/validation/linux-tsan-builddir \
+            --buildtype=debugoptimized \
+            -Dbuild_engine=false \
+            -Dbuild_games=true \
+            -Dbuild_native_tests=true \
+            -Duse_pch=false \
+            -Db_sanitize=thread \
+            -Db_lundef=false
+          meson compile -C .tmp/validation/linux-tsan-builddir \
+            openq4-job-system-test \
+            openq4-timeline-profiler-test \
+            openq4-frame-memory-arena-test \
+            openq4-bse-parallel-emit-test \
+            openq4-collision-parallel-test \
+            openq4-cm-real-parallel-test \
+            openq4-ai-visibility-cache-test \
+            openq4-physics-island-solver-test \
+            openq4-vulkan-parallel-record-test \
+            openq4-simd-blend-joints-test \
+            openq4-warning-summary-test
+          meson test -C .tmp/validation/linux-tsan-builddir --print-errorlogs \
+            openq4-job-system \
+            openq4-timeline-profiler \
+            openq4-frame-memory-arena \
+            openq4-bse-parallel-emit \
+            openq4-collision-parallel \
+            openq4-cm-real-parallel \
+            openq4-ai-visibility-cache \
+            openq4-physics-island-solver \
+            openq4-vulkan-parallel-record \
+            openq4-simd-blend-joints \
+            openq4-warning-summary
+
       - name: Publish sanitizer validation artifacts
         if: always()
         uses: actions/upload-artifact@v7
@@ -2087,6 +2130,7 @@ jobs:
           path: |
             .tmp/validation/linux-sanitizer-builddir/meson-logs
             .tmp/validation/linux-sanitizer-builddir/openq4_game_sources.json
+            .tmp/validation/linux-tsan-builddir/meson-logs
             .tmp/renderer-validation/sanitizer
           if-no-files-found: warn
           retention-days: 14

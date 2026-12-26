@@ -811,25 +811,33 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   scaling profiles (`jobs_powerProfile auto|performance|balanced|powersave` with
   zero idle spin and bounded workers on handheld/powersave hosts), permanent
   Meson registration of `openq4-timeline-profiler` and real-`src/cm`
-  `openq4-cm-real-parallel`, and `tools/tests/multithreading_parity_gate.py`
-  wired into `openq4_validate.py`, `commit-validation.yml`, and
-  `push-verification.yml`. Verified on Windows x64 (i7-13700H `12P/8E`, RTX 4060)
-  and WSL2 Linux x64/ARM64: 12/12 MSVC native tests pass; Linux Clang 18
-  TSan (`0` data races) and ASan+UBSan (`0` errors) pass on `TimelineProfilerTest`,
-  `ParallelJobSystemTest`, and real-`src/cm` `CollisionModelRealParallelTest`
-  (`1,800` queries × `4` passes × `8` workers, `100%` bit-exact); Linux ARM64
-  `aarch64-linux-gnu-g++ -Wall -Wextra -Werror` + `qemu-aarch64` passes
-  `TimelineProfilerTest`; 21/21 Python contract suites + CI YAML validation pass;
-  and live staged `.install/` `multithreading_parity_gate.py --runtime` passes on
-  both Vulkan (`r_vkValidation 1`: `0` errors) and OpenGL (`r_ignoreGLErrors 0`:
-  `0` errors), proving 3-way bit-exact SP `game/hub2` parity (`SIM_DIGEST 79da9c58c8e13f09`,
-  `PHYSICS_DIGEST f8cdc37718e26eaa`), dedicated `mp/q4dm1` parity (`351` entities),
-  rich Chrome/Perfetto JSON traces (`8,486` events across `21` threads on Vulkan;
-  `7,675` events across `20` threads on OpenGL), `timeline=off(0 events)` when
-  inactive, and `airdefense1` profile scaling (`serial-0 3,923 ms -> threads-8 3,197 ms`,
-  `powersave-cap workers=4 spinUs=0`). Remaining: physical handheld/Steam Deck
-  power-draw measurements, physical ARM64/macOS scaling runs, and remote Linux
-  CI TSan lane confirmation.
+  `openq4-cm-real-parallel`, `tools/tests/multithreading_parity_gate.py` wired
+  into `openq4_validate.py`, `commit-validation.yml`, and `push-verification.yml`,
+  and an automated Clang ThreadSanitizer multithreading native-test step in
+  `commit-validation.yml` (`linux-sanitizer`, running all 11 multithreading
+  targets under `-Db_sanitize=thread`). Verified on Windows x64 (i7-13700H
+  `12P/8E`, RTX 4060) and WSL2 Linux x64/ARM64: 12/12 MSVC native tests pass;
+  real Meson Linux Clang 18 TSan (`11/11`, `0` data races) and ASan+UBSan
+  (`11/11`, `0` errors) pass across `openq4-job-system`,
+  `openq4-timeline-profiler` (including post-`ClearTimeline()` fair-share,
+  rapid toggle/re-init, and math edge-case regressions), real-`src/cm`
+  `openq4-cm-real-parallel` (`1,800` queries × `4` passes × `8` workers, `100%`
+  bit-exact), `openq4-vulkan-parallel-record`, and all Phase 1–3 concurrent
+  suites; Linux ARM64 `aarch64-linux-gnu-g++ -Wall -Wextra -Werror` +
+  `qemu-aarch64` passes `TimelineProfilerTest`; 24/24 Python contract/ABI/lang
+  suites + CI YAML validation pass; and live staged `.install/`
+  `multithreading_parity_gate.py --runtime` passes on both Vulkan
+  (`r_vkValidation 1`: `0` errors) and OpenGL (`r_ignoreGLErrors 0`: `0`
+  errors), proving 3-way bit-exact SP `game/hub2` parity (`SIM_DIGEST
+  79da9c58c8e13f09`, `PHYSICS_DIGEST f8cdc37718e26eaa`), dedicated `mp/q4dm1`
+  parity (`351` entities), rich Chrome/Perfetto JSON traces (`7,863` events
+  across `21` threads on Vulkan; `7,507` events across `20` threads on OpenGL),
+  strict `jobsTraceExport` path-traversal/backslash rejection,
+  `timeline=off(0 events)` when inactive, and `airdefense1` profile scaling
+  (`serial-0 3,857 ms -> threads-8 3,163 ms`, `powersave-cap workers=4
+  spinUs=0`). Remaining: physical handheld/Steam Deck power-draw measurements,
+  physical ARM64/macOS scaling runs, and remote GitHub Actions TSan run
+  confirmation.
 
 ## TOOL completion checkpoints
 
@@ -849,7 +857,7 @@ macOS, a preview platform, is qualified through its own evidence gate.
 | TOOL-03 — Closed | Sandboxed child-process builds with progress, cancel and linked diagnostics; outputs published only after a whole successful build; isolated play client; editor state kept; authored and stock maps built and played with AI on the rebuilt navigation. | — |
 | TOOL-04 — Closed | Fault-injected storage and builds, external-edit detection, atomic saves, recovery, randomized undo/redo, renderer switch and resized restart, Windows and Linux runs, declared latency budgets met; the old restart label defect no longer reproduces. | — |
 | TOOL-05 — Not started | None yet. | Native Valve 220 brush texture-projection parsing in `idMapFile`/`dmap` (and load/preview support in `editorExperimental`), plus TrenchBroom game config, `.fgd` entity-definition export, preview texture/material export and `convertMapToValve220`. |
-| TOOL-06 — Partial | Windows x64 (`TOOL-06` / `CORE-20`, 26 December 2026): opt-in, zero-overhead-when-off developer profiler overlay (`com_showProfiler 0|1|2`, `com_profilerTimelineWindowMs`, `com_profilerWarningFilter`, `com_profilerPause`, `DeveloperProfilerMath.h`, `Console.cpp`, `RenderSystem::GetProfilerSnapshot` at `RENDER_API_VERSION 47`, `WarningSummary::CaptureSnapshot`) rendering live scrolling CPU stacked-phase + GPU frame-time graphs, Vulkan `VK-09` secondary-recording & async-compute / OpenGL GPU pass-timer telemetry, live per-thread `CORE-18`/`CORE-20` job-system timeline lanes (`Main`, `RenderThread`, `FG-*`, `BG-*`), unified `CORE-13` texture/model/audio & VRAM/LRU residency bars, and filtered `CORE-17` hashed warning summaries with 12-language localization (`#str_234430`–`#str_234439`). Verified visually and cleanly at `1280×720` on live SP `game/airdefense1` across Vulkan (`r_vkValidation 1`, `r_vkRenderThread 2`, `0` errors) and OpenGL (`r_ignoreGLErrors 0`, `0` errors) with `0` timeline events recorded when `com_showProfiler 0`. | Console watch expressions, regex warning filtering, and interactive in-viewport light/probe/PBR tuning backed by transactional editor saves (`TOOL-01`/`TOOL-02`) with MP cheat/pure-server guards. |
+| TOOL-06 — Partial | Windows x64 (`TOOL-06` / `CORE-20`, 26 December 2026): opt-in, zero-overhead-when-off developer profiler overlay (`com_showProfiler 0|1|2`, `com_profilerTimelineWindowMs`, `com_profilerWarningFilter`, `com_profilerPause`, `DeveloperProfilerMath.h`, `Console.cpp`, `RenderSystem::GetProfilerSnapshot` at `RENDER_API_VERSION 47`, `WarningSummary::CaptureSnapshot`) rendering live scrolling CPU stacked-phase + GPU frame-time graphs with non-overlapping budget pills and level-load history resets, Vulkan `VK-09` secondary-recording & async-compute / OpenGL GPU pass-timer telemetry, live per-thread `CORE-18`/`CORE-20` job-system timeline lanes (`Main`, `RenderThread`, `FG-*`, `BG-*`), unified `CORE-13` texture/model/audio & VRAM/LRU residency bars, and live-filterable `CORE-17` hashed warning summaries (including while paused) with UTF-8 codepoint-safe clipping and 12-language localization (`#str_234430`–`#str_234441`). Verified visually across `1920×1080`, `1280×720`, and `800×600` in English, Russian, and Ukrainian on live SP `game/airdefense1` & `game/hub2` (with audio enabled, `vid_restart`, live warnings, filter match/zero-match, and pause) across Vulkan (`r_vkValidation 1`, `r_vkRenderThread 2`, `0` errors) and OpenGL (`r_ignoreGLErrors 0`, `0` errors) with `0` timeline events recorded when `com_showProfiler 0`. | Console watch expressions, regex warning filtering, and interactive in-viewport light/probe/PBR tuning backed by transactional editor saves (`TOOL-01`/`TOOL-02`) with MP cheat/pure-server guards. |
 
 ## TOOL task evidence and acceptance
 
@@ -972,15 +980,19 @@ macOS, a preview platform, is qualified through its own evidence gate.
   `src/renderer/RenderSystem.{h,cpp}`, `src/renderer/RendererMetrics.{h,cpp}`,
   `src/renderer/Vulkan/VulkanDevice.{h,cpp}`, `RENDER_API_VERSION 47`,
   `GAME_API_VERSION 71`, localized across all 12 language tables via
-  `#str_234430`–`#str_234439`) providing live CPU phase-stacked + GPU frame-time
-  graphs, Vulkan `VK-09` parallel-recording/async-compute and OpenGL pass-timer
+  `#str_234430`–`#str_234441` with UTF-8 codepoint-safe clipping) providing live
+  CPU phase-stacked + GPU frame-time graphs, non-overlapping budget pills,
+  Vulkan `VK-09` parallel-recording/async-compute and OpenGL pass-timer
   readouts, prioritized live per-thread `CORE-18`/`CORE-20` job-system timeline
   lanes (`Main`, `RenderThread`, `FG-*`, `BG-*`), unified `CORE-13` asset/VRAM/LRU
-  residency panels, and filtered `CORE-17` hashed warning counts while keeping
-  the central 3D viewport unobstructed and paying zero allocations / zero
-  timeline recording when `com_showProfiler 0`. Verified via `openq4-timeline-profiler`
-  (MSVC + Linux Clang 18 TSan/ASan+UBSan + ARM64), `multithreading_parity_gate.py`,
-  and live staged `.install/` SP `game/airdefense1` captures on both Vulkan
+  residency panels (textures, models, and audio), and live-filterable `CORE-17`
+  hashed warning counts while keeping the central 3D viewport unobstructed and
+  paying zero allocations / zero timeline recording when `com_showProfiler 0`.
+  Verified via `openq4-timeline-profiler` (MSVC + Meson Linux Clang 18
+  TSan/ASan+UBSan + ARM64), `multithreading_parity_gate.py`, and live staged
+  `.install/` SP `game/airdefense1` & `game/hub2` captures across `1920×1080`,
+  `1280×720`, and `800×600` (English, Russian, Ukrainian; pause, live filter
+  updates, `vid_restart`, and audio residency) on both Vulkan
   (`r_vkValidation 1`, `r_vkRenderThread 2`: `0` errors) and OpenGL
   (`r_ignoreGLErrors 0`: `0` errors). Remaining: live console watch expressions,
   regex warning filtering, and interactive in-viewport light/probe/PBR tuning

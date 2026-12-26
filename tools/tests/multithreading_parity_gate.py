@@ -46,7 +46,7 @@ LANGUAGES = (
     "turkish",
     "ukrainian",
 )
-TOOL06_KEYS = tuple(f"#str_{i}" for i in range(234430, 234440))
+TOOL06_KEYS = tuple(f"#str_{i}" for i in range(234430, 234442))
 
 
 def read_text(rel: str) -> str:
@@ -163,6 +163,17 @@ def validate_contracts() -> None:
         "'openq4-vulkan-parallel-record'",
     ):
         require(meson, target, "meson.build permanent multithreading native tests")
+
+    commit_wf = read_text(".github/workflows/commit-validation.yml")
+    for token in (
+        "Run ThreadSanitizer multithreading native tests",
+        "-Db_sanitize=thread",
+        "openq4-cm-real-parallel",
+        "openq4-timeline-profiler",
+        "openq4-job-system",
+        "openq4-vulkan-parallel-record",
+    ):
+        require(commit_wf, token, "commit-validation.yml TSan multithreading lane")
 
 
 def check_stage_freshness(install_dir: Path, build_dir: Path) -> None:

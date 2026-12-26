@@ -1995,10 +1995,13 @@ void idCommonLocal::PrintFramePacingSnapshot( const char *reason ) {
 idCommonLocal::LoadingCheckpoint
 ==================
 */
+static bool commonProfilerLoadingResetPending = false;
+
 void idCommonLocal::LoadingCheckpoint( void ) {
 	if ( !Common_OnMainThread() || session == NULL ) {
 		return;
 	}
+	commonProfilerLoadingResetPending = true;
 	// The startup screen is offered first; a level load's screen otherwise.
 	session->PacifierUpdate();
 }
@@ -2558,6 +2561,7 @@ idCommonLocal::ClearWarnings
 void idCommonLocal::ClearWarnings( const char *reason ) {
 	warningCaption = reason;
 	warnings.Clear();
+	commonProfilerLoadingResetPending = true;
 }
 
 /*
@@ -5776,14 +5780,31 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 }
 
 static bool Common_JobTracePathOk( const char *path ) {
+	if ( path == NULL ) {
+		return false;
+	}
 	idStr candidate( path );
-	if ( candidate.Length() < 6 || candidate[0] == '/' || candidate[0] == '\\' ) {
+	const int len = candidate.Length();
+	if ( len < 6 || candidate[0] == '/' || candidate[0] == '\\' ) {
 		return false;
 	}
-	if ( candidate.Find( ".." ) != -1 || candidate.Find( ':' ) != -1 ) {
+	if ( candidate.Find( ".." ) != -1 || candidate.Find( ':' ) != -1 || candidate.Find( '\\' ) != -1 ) {
 		return false;
 	}
-	return idStr::Icmp( candidate.Right( 5 ), ".json" ) == 0;
+	for ( int i = 0; i < len; ++i ) {
+		const unsigned char ch = static_cast<unsigned char>( candidate[i] );
+		if ( ch < 0x20u || ch == 0x7Fu ) {
+			return false;
+		}
+	}
+	if ( idStr::Icmp( candidate.Right( 5 ), ".json" ) != 0 ) {
+		return false;
+	}
+	// Require a non-empty filename stem before ".json" (reject ".json" or "dir/.json").
+	if ( candidate[ len - 6 ] == '/' ) {
+		return false;
+	}
+	return true;
 }
 
 static void Com_JobsTraceClear_f( const idCmdArgs &args ) {
@@ -8544,6 +8565,7 @@ static const int COMMON_PROFILER_FRAME_HISTORY = 160;
 static openq4ProfilerFrameSample_t commonProfilerFrames[ COMMON_PROFILER_FRAME_HISTORY ];
 static int commonProfilerFrameHead = 0;
 static int commonProfilerFrameCount = 0;
+static bool commonProfilerWasActive = false;
 
 int Com_GetProfilerFrameHistory( openq4ProfilerFrameSample_t *outSamples, int maxSamples ) {
 	if ( outSamples == NULL || maxSamples <= 0 || commonProfilerFrameCount <= 0 ) {
@@ -8570,6 +8592,12 @@ void idCommonLocal::Frame( void ) {
 			Com_RefreshJobTimelineEnabled();
 		}
 		const bool profilerOverlayActive = ( com_showProfiler.GetInteger() > 0 );
+		if ( profilerOverlayActive && !commonProfilerWasActive ) {
+			commonProfilerFrameHead = 0;
+			commonProfilerFrameCount = 0;
+		}
+		commonProfilerWasActive = profilerOverlayActive;
+		commonProfilerLoadingResetPending = false;
 		const bool timelineActive = jobSystem.IsTimelineEnabled();
 		const uint64_t frameT0Us = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
@@ -8664,7 +8692,11 @@ void idCommonLocal::Frame( void ) {
 		}
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Draw);
 
-		if ( profilerOverlayActive && !com_profilerPause.GetBool() ) {
+		if ( commonProfilerLoadingResetPending ) {
+			commonProfilerFrameHead = 0;
+			commonProfilerFrameCount = 0;
+			commonProfilerLoadingResetPending = false;
+		} else if ( profilerOverlayActive && !com_profilerPause.GetBool() ) {
 			openq4ProfilerFrameSample_t sample = {};
 			sample.frameNumber = com_frameNumber;
 			sample.totalMs = static_cast<float>( frameTDrawUs >= frameT0Us ? ( frameTDrawUs - frameT0Us ) : 0u ) / 1000.0f;
@@ -9750,10 +9782,18 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 		}
 		jobConfig.powerProfile = parsedPowerProfile;
 		const char *platformProfileStr = com_platformProfile.GetString();
+		const bool steamDeckDisabled =
+			Common_IsEnvFlagTrue( Common_GetNonEmptyEnv( "OPENQ4_DISABLE_STEAMDECK_AUTODETECT" ) ) ||
+			Common_IsEnvFlagTrue( Common_GetNonEmptyEnv( "OPENQ4_NO_STEAMDECK_AUTODETECT" ) );
 		jobConfig.isHandheldHost = ( idStr::Icmp( platformProfileStr, "steamdeck" ) == 0 ) ||
 			( idStr::Icmp( platformProfileStr, "ios" ) == 0 ) ||
-			Common_HasSteamDeckHostSignal();
-		jobConfig.isLowPowerHost = ( idStr::Icmp( com_performancePreset.GetString(), "lowpower" ) == 0 );
+			( !steamDeckDisabled && Common_HasSteamDeckHostSignal() );
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+		jobConfig.isHandheldHost = true;
+#endif
+		jobConfig.isLowPowerHost = ( idStr::Icmp( com_performancePreset.GetString(), "lowpower" ) == 0 ) ||
+			Common_HasExplicitLowPowerHostSignal() ||
+			Common_HasRaspberryPiHostSignal();
 		if ( !jobSystem.Initialize( jobConfig ) ) {
 			FatalError( "Failed to initialize the portable job system" );
 		}

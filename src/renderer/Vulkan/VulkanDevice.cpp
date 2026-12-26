@@ -6362,23 +6362,34 @@ void VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value ) {
 }
 
 void VK_Device_PrintParallelAndAsyncComputeInfo( bool reset ) {
+	vkParallelRecordStats_t parallelCopy;
+	vkAsyncComputeStats_t asyncCopy;
+	{
+		std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+		parallelCopy = vkParallelStats;
+		asyncCopy = vkAsyncStats;
+		if ( reset ) {
+			vkParallelStats.Reset();
+			vkAsyncStats.Reset();
+		}
+	}
 	common->Printf( "Vulkan parallel secondary recording: active=%d cvar=%d minDraws=%d maxWorkers=%d pools=%u allocCmds=%u peakPerWorker=%u/%u passes(shProj=%llu shPoint=%llu depth=%llu inter=%llu) secCmds=%llu secDraws=%llu fallbacks(cap=%llu thr=%llu)\n",
 			VK_Device_ParallelRecordActive() ? 1 : 0,
 			r_vkParallelRecord.GetBool() ? 1 : 0,
 			VK_Device_ParallelRecordMinDraws(),
 			VK_Device_ParallelRecordMaxWorkers(),
 			vkCtx.workerCommandPoolCount,
-			vkParallelStats.totalSecondaryCmdsAllocated,
-			vkParallelStats.peakCmdsPerWorkerInSlot,
+			parallelCopy.totalSecondaryCmdsAllocated,
+			parallelCopy.peakCmdsPerWorkerInSlot,
 			VK_MAX_SECONDARY_CMDS_PER_WORKER,
-			static_cast<unsigned long long>( vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_PROJECTED ] ),
-			static_cast<unsigned long long>( vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_POINT ] ),
-			static_cast<unsigned long long>( vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_DEPTH_FILL ] ),
-			static_cast<unsigned long long>( vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_INTERACTIONS ] ),
-			static_cast<unsigned long long>( vkParallelStats.secondaryCmdsRecorded ),
-			static_cast<unsigned long long>( vkParallelStats.secondaryDrawsRecorded ),
-			static_cast<unsigned long long>( vkParallelStats.fallbacksCapacity ),
-			static_cast<unsigned long long>( vkParallelStats.fallbacksThreshold ) );
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_SHADOW_PROJECTED ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_SHADOW_POINT ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_DEPTH_FILL ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_INTERACTIONS ] ),
+			static_cast<unsigned long long>( parallelCopy.secondaryCmdsRecorded ),
+			static_cast<unsigned long long>( parallelCopy.secondaryDrawsRecorded ),
+			static_cast<unsigned long long>( parallelCopy.fallbacksCapacity ),
+			static_cast<unsigned long long>( parallelCopy.fallbacksThreshold ) );
 	common->Printf( "Vulkan async compute: active=%d dedicatedQueue=%d family=%u (gfx=%u) timeline=%d cvars(all=%d ssao=%d skin=%d rt=%d) submits=%llu splits=%llu ssao=%llu(dirty=%llu) skin=%llu rt=%llu timeline(sig=%llu wait=%llu) fallbacks(noq=%llu cap=%llu)\n",
 			VK_Device_AsyncComputeActive() ? 1 : 0,
 			vkCtx.dedicatedComputeQueueActive ? 1 : 0,
@@ -6389,20 +6400,16 @@ void VK_Device_PrintParallelAndAsyncComputeInfo( bool reset ) {
 			r_vkAsyncComputeSSAO.GetBool() ? 1 : 0,
 			r_vkAsyncComputeSkinning.GetBool() ? 1 : 0,
 			r_vkAsyncComputeRT.GetBool() ? 1 : 0,
-			static_cast<unsigned long long>( vkAsyncStats.computeSubmits ),
-			static_cast<unsigned long long>( vkAsyncStats.splitGraphicsSubmits ),
-			static_cast<unsigned long long>( vkAsyncStats.ssaoDispatches ),
-			static_cast<unsigned long long>( vkAsyncStats.ssaoDepthDirtyInvalidations ),
-			static_cast<unsigned long long>( vkAsyncStats.skinningDispatches ),
-			static_cast<unsigned long long>( vkAsyncStats.rtPrepareDispatches ),
-			static_cast<unsigned long long>( vkAsyncStats.timelineSignals ),
-			static_cast<unsigned long long>( vkAsyncStats.timelineWaits ),
-			static_cast<unsigned long long>( vkAsyncStats.fallbacksNoQueue ),
-			static_cast<unsigned long long>( vkAsyncStats.fallbacksBudget ) );
-	if ( reset ) {
-		vkParallelStats.Reset();
-		vkAsyncStats.Reset();
-	}
+			static_cast<unsigned long long>( asyncCopy.computeSubmits ),
+			static_cast<unsigned long long>( asyncCopy.splitGraphicsSubmits ),
+			static_cast<unsigned long long>( asyncCopy.ssaoDispatches ),
+			static_cast<unsigned long long>( asyncCopy.ssaoDepthDirtyInvalidations ),
+			static_cast<unsigned long long>( asyncCopy.skinningDispatches ),
+			static_cast<unsigned long long>( asyncCopy.rtPrepareDispatches ),
+			static_cast<unsigned long long>( asyncCopy.timelineSignals ),
+			static_cast<unsigned long long>( asyncCopy.timelineWaits ),
+			static_cast<unsigned long long>( asyncCopy.fallbacksNoQueue ),
+			static_cast<unsigned long long>( asyncCopy.fallbacksBudget ) );
 }
 
 void VK_Device_FillProfilerSnapshot( renderProfilerSnapshot_t &out ) {

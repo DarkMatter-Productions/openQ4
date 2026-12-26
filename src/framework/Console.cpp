@@ -6615,27 +6615,62 @@ static void ProfilerDrawClippedText( float x, float y, float maxWidth, float sca
 	if ( maxChars <= 0 ) {
 		return;
 	}
-	char clipped[ 256 ];
-	const int srcLen = static_cast<int>( strlen( text ) );
-	int drawLen = srcLen;
-	if ( srcLen <= maxChars && srcLen < static_cast<int>( sizeof( clipped ) ) ) {
-		idStr::Copynz( clipped, text, sizeof( clipped ) );
-	} else {
-		const int keep = Min( maxChars, static_cast<int>( sizeof( clipped ) ) - 1 );
-		if ( keep > 3 ) {
-			memcpy( clipped, text, static_cast<size_t>( keep - 3 ) );
-			clipped[ keep - 3 ] = '.';
-			clipped[ keep - 2 ] = '.';
-			clipped[ keep - 1 ] = '.';
-			clipped[ keep ] = '\0';
-			drawLen = keep;
-		} else {
-			memcpy( clipped, text, static_cast<size_t>( keep ) );
-			clipped[ keep ] = '\0';
-			drawLen = keep;
+
+	// Count rendered glyph cells (UTF-8 codepoints, skipping color escapes) and
+	// clip strictly on UTF-8 codepoint boundaries so multi-byte text (Cyrillic,
+	// diacritics) never truncates prematurely or splits a codepoint in half.
+	char clipped[ 384 ];
+	const int bufCap = static_cast<int>( sizeof( clipped ) ) - 1;
+	const char *p = text;
+	int totalCells = 0;
+	int fitByteLen = 0;
+	int fitCells = 0;
+	int ellipsisByteLen = 0;
+	int ellipsisCells = 0;
+	const int ellipsisTarget = ( maxChars > 3 ) ? ( maxChars - 3 ) : maxChars;
+	bool overflowed = false;
+
+	while ( *p != '\0' ) {
+		const int colorLen = idStr::ColorEscapeLength( p, NULL, NULL );
+		if ( colorLen > 0 ) {
+			p += colorLen;
+			continue;
 		}
+		unsigned int cp = 0;
+		const int cpBytes = Max( 1, LangDict_NextCodePoint( p, UTF8_MAX_BYTES, cp ) );
+		const int nextOffset = static_cast<int>( ( p - text ) + cpBytes );
+		totalCells++;
+		if ( totalCells <= maxChars && nextOffset <= bufCap ) {
+			fitByteLen = nextOffset;
+			fitCells = totalCells;
+		} else {
+			overflowed = true;
+		}
+		if ( totalCells <= ellipsisTarget && nextOffset <= bufCap - 3 ) {
+			ellipsisByteLen = nextOffset;
+			ellipsisCells = totalCells;
+		}
+		p += cpBytes;
 	}
-	const float drawX = rightAlign ? ( x + maxWidth - static_cast<float>( drawLen ) * charW ) : x;
+
+	int drawCells = 0;
+	if ( !overflowed ) {
+		memcpy( clipped, text, static_cast<size_t>( fitByteLen ) );
+		clipped[ fitByteLen ] = '\0';
+		drawCells = fitCells;
+	} else if ( maxChars > 3 ) {
+		memcpy( clipped, text, static_cast<size_t>( ellipsisByteLen ) );
+		clipped[ ellipsisByteLen + 0 ] = '.';
+		clipped[ ellipsisByteLen + 1 ] = '.';
+		clipped[ ellipsisByteLen + 2 ] = '.';
+		clipped[ ellipsisByteLen + 3 ] = '\0';
+		drawCells = ellipsisCells + 3;
+	} else {
+		memcpy( clipped, text, static_cast<size_t>( fitByteLen ) );
+		clipped[ fitByteLen ] = '\0';
+		drawCells = fitCells;
+	}
+	const float drawX = rightAlign ? ( x + maxWidth - static_cast<float>( drawCells ) * charW ) : x;
 	Con_DrawSizedStringExt( drawX, y, charW, charH, clipped, color, true );
 }
 
@@ -6668,11 +6703,17 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		idJobTimelineThreadInfo				timelineThreads[ MAX_TIMELINE_THREADS ];
 		size_t								timelineThreadCount = 0;
 		openq4WarningSummarySnapshot_t		warningSnap;
+		char								warningFilter[ 128 ] = {};
 	} cache;
 
 	const bool paused = com_profilerPause.GetBool();
 	const float windowMs = idMath::ClampFloat( 4.0f, 100.0f, com_profilerTimelineWindowMs.GetFloat() );
 	const uint64_t windowUs = static_cast<uint64_t>( windowMs * 1000.0f );
+	const char *activeWarnFilter = com_profilerWarningFilter.GetString();
+	if ( activeWarnFilter == NULL ) {
+		activeWarnFilter = "";
+	}
+	const bool warnFilterChanged = ( idStr::Cmp( cache.warningFilter, activeWarnFilter ) != 0 );
 
 	if ( !paused || !cache.initialized ) {
 		cache.initialized = true;
@@ -6685,7 +6726,12 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 			cache.timelineEvents, MAX_TIMELINE_EVENTS,
 			cache.timelineThreads, MAX_TIMELINE_THREADS,
 			&cache.timelineThreadCount, windowUs );
-		Com_GetWarningSummarySnapshot( com_profilerWarningFilter.GetString(), cache.warningSnap );
+		idStr::Copynz( cache.warningFilter, activeWarnFilter, sizeof( cache.warningFilter ) );
+		Com_GetWarningSummarySnapshot( cache.warningFilter, cache.warningSnap );
+	} else if ( warnFilterChanged ) {
+		// Allow live warning re-filtering even while frame/timeline capture is paused.
+		idStr::Copynz( cache.warningFilter, activeWarnFilter, sizeof( cache.warningFilter ) );
+		Com_GetWarningSummarySnapshot( cache.warningFilter, cache.warningSnap );
 	}
 
 	const openq4::DiagnosticSafeArea safe = SCR_GetDiagnosticSafeArea();
@@ -6849,14 +6895,22 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		}
 	}
 
-	// Draw crisp budget labels above frame bars on subtle dark pills so they stay readable.
-	for ( int b = 0; b < 3; ++b ) {
+	// Draw crisp budget labels above frame bars on subtle dark pills, top-down
+	// (60Hz -> 120Hz -> 240Hz), skipping any lower pill that would collide with
+	// a higher-priority pill on high-scale or compact graphs.
+	float lastPillBottom = -1e9f;
+	for ( int b = 2; b >= 0; --b ) {
 		if ( budgetMarks[ b ] > scaleMs ) {
 			continue;
 		}
 		const float lineY = graphY + graphH - ( budgetMarks[ b ] / scaleMs ) * graphH;
-		const float pillY = Max( graphY + 1.0f, lineY - 9.0f );
-		DrawSolidRect( graphX + graphW - 26.0f, pillY, 25.0f, 9.0f, idVec4( 0.02f, 0.03f, 0.05f, 0.82f ) );
+		const float pillH = 9.0f;
+		const float pillY = idMath::ClampFloat( graphY + 1.0f, graphY + graphH - pillH - 1.0f, lineY - pillH );
+		if ( pillY < lastPillBottom + 1.0f ) {
+			continue;
+		}
+		lastPillBottom = pillY + pillH;
+		DrawSolidRect( graphX + graphW - 26.0f, pillY, 25.0f, pillH, idVec4( 0.02f, 0.03f, 0.05f, 0.84f ) );
 		ProfilerDrawClippedText( graphX + graphW - 25.0f, pillY + 0.5f, 24.0f, uiScale,
 			budgetLabels[ b ], idVec4( 0.76f, 0.86f, 0.94f, 0.95f ), true );
 	}
@@ -6872,13 +6926,25 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		? ( static_cast<float>( cache.renderSnap.frameSubmitUs ) / 1000.0f )
 		: static_cast<float>( cache.renderSnap.backEndMsec );
 	const float gpuMsNow = cache.renderSnap.gpuFrameValid
-		? ( static_cast<float>( cache.renderSnap.gpuFrameUs ) / 1000.0f ) : 0.0f;
+		? ( static_cast<float>( cache.renderSnap.gpuFrameUs ) / 1000.0f )
+		: ( frameSummary.hasGpu ? frameSummary.lastGpuMs : 0.0f );
 
 	char passLine[ 256 ];
-	idStr::snPrintf( passLine, sizeof( passLine ),
-		"SIM %.2fms | DRAW %.2fms (FE %.2f BE %.2f) | WAIT %.2fms | GPU %.2fms (lat %df)",
-		lastSample.simMs, lastSample.drawMs, feMs, beMs, lastSample.waitMs,
-		gpuMsNow, cache.renderSnap.gpuLatencyFrames );
+	if ( cache.renderSnap.gpuFrameValid ) {
+		idStr::snPrintf( passLine, sizeof( passLine ),
+			"SIM %.2fms | DRAW %.2fms (FE %.2f BE %.2f) | WAIT %.2fms | GPU %.2fms (lat %df)",
+			lastSample.simMs, lastSample.drawMs, feMs, beMs, lastSample.waitMs,
+			gpuMsNow, cache.renderSnap.gpuLatencyFrames );
+	} else if ( frameSummary.hasGpu ) {
+		idStr::snPrintf( passLine, sizeof( passLine ),
+			"SIM %.2fms | DRAW %.2fms (FE %.2f BE %.2f) | WAIT %.2fms | GPU %.2fms",
+			lastSample.simMs, lastSample.drawMs, feMs, beMs, lastSample.waitMs,
+			gpuMsNow );
+	} else {
+		idStr::snPrintf( passLine, sizeof( passLine ),
+			"SIM %.2fms | DRAW %.2fms (FE %.2f BE %.2f) | WAIT %.2fms | GPU n/a",
+			lastSample.simMs, lastSample.drawMs, feMs, beMs, lastSample.waitMs );
+	}
 	DrawSolidRect( graphX, infoY + 1.5f, 4.0f, 5.5f, colGreen );
 	DrawSolidRect( graphX + 5.0f, infoY + 1.5f, 4.0f, 5.5f, colCyan );
 	DrawSolidRect( graphX + 10.0f, infoY + 1.5f, 4.0f, 5.5f, colMagenta );
@@ -6953,10 +7019,12 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 				float capMiB, const idVec4 &barCol ) {
 			const float mib = toMiB( sub.residentBytes );
 			const float lru = toMiB( sub.retainedLruBytes );
-			char line[ 128 ];
-			idStr::snPrintf( line, sizeof( line ), "%-8s %6.1fM (lru %.1f) [%d]",
-				label, mib, lru, sub.residentCount );
-			ProfilerDrawClippedText( rightX + 6.0f, ry, rightW - 12.0f, uiScale, line, colText );
+			const float labelColW = 54.0f;
+			ProfilerDrawClippedText( rightX + 6.0f, ry, labelColW, uiScale, label, colText );
+			char statsLine[ 96 ];
+			idStr::snPrintf( statsLine, sizeof( statsLine ), "%6.1fM (lru %.1f) [%d]",
+				mib, lru, sub.residentCount );
+			ProfilerDrawClippedText( rightX + 6.0f + labelColW, ry, rightW - 12.0f - labelColW, uiScale, statsLine, colText, true );
 			const float barX = rightX + 6.0f;
 			const float barY = ry + 9.5f;
 			const float barMaxW = rightW - 12.0f;
@@ -6990,10 +7058,9 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 
 		const char *warnTitle = ProfilerLocalized( "#str_234434", "WARNINGS" );
 		char warnHdr[ 128 ];
-		const char *warnFilter = com_profilerWarningFilter.GetString();
-		if ( warnFilter != NULL && warnFilter[ 0 ] != '\0' ) {
+		if ( cache.warningFilter[ 0 ] != '\0' ) {
 			idStr::snPrintf( warnHdr, sizeof( warnHdr ), "%s [%s]: %d/%d (%llu)",
-				warnTitle, warnFilter,
+				warnTitle, cache.warningFilter,
 				cache.warningSnap.matchedCount, cache.warningSnap.distinctCount,
 				static_cast<unsigned long long>( cache.warningSnap.matchedOccurrences ) );
 		} else {
@@ -7006,8 +7073,12 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		ProfilerDrawClippedText( rightX + 7.0f, warnY + 4.0f, rightW - 12.0f, uiScale, warnHdr, warnAccent );
 
 		if ( cache.warningSnap.topCount <= 0 ) {
+			const bool hasUnmatchedWarnings = ( cache.warningSnap.distinctCount > 0 );
+			const char *emptyMsg = hasUnmatchedWarnings
+				? ProfilerLocalized( "#str_234441", "0 WARNINGS MATCH FILTER" )
+				: ProfilerLocalized( "#str_234440", "0 WARNINGS RECORDED" );
 			ProfilerDrawClippedText( rightX + 7.0f, warnY + 18.0f, rightW - 12.0f, uiScale,
-				"0 warnings recorded", colGreen );
+				emptyMsg, hasUnmatchedWarnings ? colDim : colGreen );
 		} else {
 			const int maxWarnRows = Min( 3, cache.warningSnap.topCount );
 			for ( int wi = 0; wi < maxWarnRows; ++wi ) {
@@ -7045,7 +7116,9 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		static_cast<unsigned long long>( cache.jobMetrics.frameSpinHits ),
 		static_cast<unsigned long long>( cache.jobMetrics.scratchPeakBytes / 1024u ),
 		static_cast<unsigned long long>( cache.jobMetrics.scratchBytesPerWorker / 1024u ) );
-	ProfilerDrawClippedText( marginX + 7.0f, timelineY + 4.0f, usableW * 0.65f, uiScale, tlHeader, colAmber );
+	const float legStartX = marginX + usableW - 212.0f;
+	const float tlHeaderMaxW = Max( 40.0f, ( legStartX - ( marginX + 7.0f ) ) - 4.0f );
+	ProfilerDrawClippedText( marginX + 7.0f, timelineY + 4.0f, tlHeaderMaxW, uiScale, tlHeader, colAmber );
 
 	// Compact category legend on top-right of timeline header
 	const struct { const char *tag; uint8_t cat; } legend[] = {
@@ -7058,7 +7131,7 @@ void idConsoleLocal::DrawDeveloperProfiler( void ) const {
 		{ "BG",  JOB_TRACE_CAT_JOB_BG },
 		{ "WT",  JOB_TRACE_CAT_WAIT }
 	};
-	float legX = marginX + usableW - 212.0f;
+	float legX = legStartX;
 	for ( int li = 0; li < 8; ++li ) {
 		DrawSolidRect( legX, timelineY + 5.0f, 4.5f, 5.5f, ProfilerCategoryColor( legend[ li ].cat ) );
 		ProfilerDrawClippedText( legX + 5.5f, timelineY + 4.0f, 20.0f, uiScale, legend[ li ].tag, colDim );

@@ -1395,6 +1395,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		// Main/RenderThread or peer lanes.
 		unsigned int scanOrder[MAX_TIMELINE_SLOTS];
 		std::uint64_t slotEndIdx[MAX_TIMELINE_SLOTS];
+		bool slotActive[MAX_TIMELINE_SLOTS];
 		unsigned int scanCount = 0;
 		unsigned int activeEventSlotCount = 0;
 		for ( unsigned int slot = activeWorkers; slot < MAX_TIMELINE_SLOTS; ++slot ) {
@@ -1405,9 +1406,32 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		}
 		for ( unsigned int si = 0; si < scanCount; ++si ) {
 			const unsigned int slot = scanOrder[ si ];
-			const std::uint64_t endIdx = timelineBuffers[ slot ].writeIndex.load( std::memory_order_acquire );
+			const TimelineSlotBuffer &buf = timelineBuffers[ slot ];
+			const std::uint64_t endIdx = buf.writeIndex.load( std::memory_order_acquire );
 			slotEndIdx[ si ] = endIdx;
+			bool hasRecent = false;
 			if ( endIdx > 0u ) {
+				const TimelineCell &newest = buf.cells[ static_cast<std::size_t>( endIdx - 1u ) & TIMELINE_EVENTS_MASK ];
+				const std::uint64_t s1 = newest.seq.load( std::memory_order_acquire );
+				if ( ( s1 & 1u ) != 0u ) {
+					hasRecent = true;
+				} else if ( s1 != 0u ) {
+					const std::uint64_t endUs = newest.endUs.load( std::memory_order_relaxed );
+					const std::uint64_t meta = newest.packedMeta.load( std::memory_order_relaxed );
+					std::atomic_thread_fence( std::memory_order_acquire );
+					const std::uint64_t s2 = newest.seq.load( std::memory_order_relaxed );
+					if ( s1 != s2 ) {
+						hasRecent = true;
+					} else {
+						const std::uint16_t cellGen = static_cast<std::uint16_t>( ( meta >> 32 ) & 0xFFFFu );
+						if ( cellGen == activeGen16 && ( cutoffUs == 0u || endUs >= cutoffUs ) ) {
+							hasRecent = true;
+						}
+					}
+				}
+			}
+			slotActive[ si ] = hasRecent;
+			if ( hasRecent ) {
 				activeEventSlotCount++;
 			}
 		}
@@ -1421,7 +1445,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			bool slotHasEvent = false;
 
 			std::size_t slotEventLimit = TIMELINE_EVENTS_PER_SLOT;
-			if ( endIdx > 0u ) {
+			if ( slotActive[ si ] ) {
 				const unsigned int remainingActiveSlots = ( activeEventSlotCount > activeSlotsVisited )
 					? ( activeEventSlotCount - activeSlotsVisited ) : 1u;
 				activeSlotsVisited++;
@@ -1433,6 +1457,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 
 			std::size_t slotCopied = 0;
+			if ( slotActive[ si ] ) {
 			for ( std::uint64_t rev = endIdx; rev > beginIdx; --rev ) {
 				const std::uint64_t idx = rev - 1u;
 				const TimelineCell &cell = buf.cells[ static_cast<std::size_t>( idx ) & TIMELINE_EVENTS_MASK ];
@@ -1486,6 +1511,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 						snap.maxTimestampUs = endUs;
 					}
 				}
+			}
 			}
 
 			if ( outThreads != nullptr && writtenThreads < maxThreads &&
