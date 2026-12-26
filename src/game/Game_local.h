@@ -1101,6 +1101,7 @@ public:
 	void					RunParallelAuthoritativeAnimWave( void );
 	idEntity *				RunParallelPassivePhysicsWave( idEntity *firstPassive );
 	void					RunParallelClientDebrisPhysicsWave( void );
+	void					NoteParallelClientDebrisConsumed( void );
 	void					PrintParallelSimStats( void ) const;
 
 	const idDeclEntityDef *	FindEntityDef( const char *name, bool makeDefault = true ) const;

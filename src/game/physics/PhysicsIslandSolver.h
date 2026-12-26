@@ -59,6 +59,11 @@ struct IslandBodyDesc {
 		}
 		if ( numNeighbors < MAX_NEIGHBORS ) {
 			neighbors[numNeighbors++] = otherEntityNum;
+		} else {
+			// Conservative fallback: if a body touches more dynamic neighbors than
+			// our fixed inline table can represent, force it serial so coupled
+			// islands can never be split across workers.
+			forceSerial = true;
 		}
 	}
 };

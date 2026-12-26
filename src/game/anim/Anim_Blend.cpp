@@ -4315,7 +4315,10 @@ idAnimator::RemoveOriginOffset
 =====================
 */
 void idAnimator::RemoveOriginOffset( bool remove ) {
-	removeOriginOffset = remove;
+	if ( removeOriginOffset != remove ) {
+		removeOriginOffset = remove;
+		ForceUpdate();
+	}
 }
 
 /*
@@ -4507,6 +4510,7 @@ void idAnimator::CycleAnim( int channelNum, int animNum, int currentTime, int bl
 			newChannel->SetStartTime ( gameLocal.time - f * (newChannel->Length ( ) / newChannel->GetPlaybackRate()) );
 		}
 	}
+	ForceUpdate();
 }
 
 /*
@@ -4528,6 +4532,7 @@ void idAnimator::PlayAnim( int channelNum, int animNum, int currentTime, int ble
 	if ( entity ) {
 		entity->BecomeActive( TH_ANIMATE );
 	}
+	ForceUpdate();
 }
 
 /*
@@ -4558,6 +4563,7 @@ void idAnimator::SyncAnimChannels( int channelNum, int fromChannelNum, int curre
 	if ( entity ) {
 		entity->BecomeActive( TH_ANIMATE );
 	}
+	ForceUpdate();
 }
 
 // RAVEN BEGIN
@@ -4634,6 +4640,7 @@ void idAnimator::SetPlaybackRateScale( float scale ) {
 		}
 	}
 	playbackRateScale = scale;
+	ForceUpdate();
 }
 
 void idAnimator::SetPlaybackRate( const char* animName, float rate ) {
@@ -4649,6 +4656,7 @@ void idAnimator::SetPlaybackRate( int animHandle, float rate ) {
 	idAnim* anim = const_cast<idAnim*>( GetAnim(animHandle) );
 	if( anim ) {
 		anim->SetPlaybackRate( rate );
+		ForceUpdate();
 	}
 }
 // RAVEN END
@@ -4784,6 +4792,7 @@ void idAnimator::CollapseJoint ( jointHandle_t jointnum, jointHandle_t collapseT
 	jointMod->transform_axis = JOINTMOD_WORLD_OVERRIDE;
 	jointMod->mat.Zero ( );
 	jointMod->collapseJoint = collapseTo;
+	ForceUpdate();
 }
 
 /*

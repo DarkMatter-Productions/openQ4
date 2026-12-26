@@ -1709,12 +1709,38 @@ float idPhysics_AF::ComputeEnhancedTimeStep( int timeStepMSec, int endTimeMSec )
 	return MS2SEC( timeStepMSec ) * timeScale;
 }
 
+struct afParallelRollbackState_s {
+	float									lastTimeStep;
+	idList<idVec6>							externalForce;
+	idList<OpenQ4Physics::cachedContact_t>	enhancedCache;
+	idList<bool>							enhancedEmbedded;
+	idList<idVec3>							enhancedVerifiedOrigin;
+	idList<idMat3>							enhancedVerifiedAxis;
+	idList<int>								enhancedStopFrame;
+	idList<int>								enhancedZeroStopFrame;
+	idList<int>								constraintSolvedFrame;
+	idList<int>								constraintLmSize;
+	idList<float>							constraintLmData;
+	bool									valid;
+
+	afParallelRollbackState_s() : lastTimeStep( 0.0f ), valid( false ) {}
+};
+
+void idPhysics_AF::DeleteParallelRollback( afParallelRollbackState_s *ptr ) {
+	delete ptr;
+}
+
 bool idPhysics_AF::CanRunEnhancedParallel( int timeStepMSec, int endTimeMSec ) const {
 	if ( !gameLocal.enhancedPhysics || self == NULL || self->fl.isDormant || masterBody != NULL || bodies.Num() <= 0 ) {
 		return false;
 	}
 	if ( current.atRest >= 0 || af_enhancedDebug.GetInteger() != 0 ) {
 		return false;
+	}
+	for ( int i = 0; i < bodies.Num(); ++i ) {
+		if ( bodies[i] != NULL && ( bodies[i]->clipMask & CONTENTS_RENDERMODEL ) != 0 ) {
+			return false;
+		}
 	}
 	return ComputeEnhancedTimeStep( timeStepMSec, endTimeMSec ) > 0.0f;
 }
@@ -1785,6 +1811,34 @@ void idPhysics_AF::PrepareEnhancedStepParallel( int timeStepMSec, int endTimeMSe
 		changedAF = false;
 		linearTime = af_useLinearTime.GetBool();
 	}
+	if ( parallelRollback == NULL ) {
+		parallelRollback = new afParallelRollbackState_s();
+	}
+	afParallelRollbackState_s &rb = *parallelRollback;
+	rb.lastTimeStep = current.lastTimeStep;
+	rb.externalForce.SetNum( bodies.Num(), false );
+	for ( int i = 0; i < bodies.Num(); ++i ) {
+		rb.externalForce[i] = bodies[i]->current->externalForce;
+	}
+	rb.enhancedCache = enhancedCache;
+	rb.enhancedEmbedded = enhancedEmbedded;
+	rb.enhancedVerifiedOrigin = enhancedVerifiedOrigin;
+	rb.enhancedVerifiedAxis = enhancedVerifiedAxis;
+	rb.enhancedStopFrame = enhancedStopFrame;
+	rb.enhancedZeroStopFrame = enhancedZeroStopFrame;
+	rb.constraintSolvedFrame.SetNum( constraints.Num(), false );
+	rb.constraintLmSize.SetNum( constraints.Num(), false );
+	rb.constraintLmData.SetNum( 0, false );
+	for ( int i = 0; i < constraints.Num(); ++i ) {
+		rb.constraintSolvedFrame[i] = constraints[i]->enhancedSolvedFrame;
+		const int sz = constraints[i]->lm.GetSize();
+		rb.constraintLmSize[i] = sz;
+		for ( int j = 0; j < sz; ++j ) {
+			rb.constraintLmData.Append( constraints[i]->lm[j] );
+		}
+	}
+	rb.valid = true;
+
 	parallelPreparedTimeStep = ComputeEnhancedTimeStep( timeStepMSec, endTimeMSec );
 	parallelPreparedTimeStepMSec = timeStepMSec;
 	parallelPreparedEndTimeMSec = endTimeMSec;
@@ -1793,6 +1847,38 @@ void idPhysics_AF::PrepareEnhancedStepParallel( int timeStepMSec, int endTimeMSe
 	parallelEnergyClamps = 0;
 	parallelSolverFallbacks = 0;
 	parallelFallbackMs = 0.0;
+}
+
+void idPhysics_AF::RollbackEnhancedStepParallel( void ) {
+	if ( parallelRollback == NULL || !parallelRollback->valid ) {
+		return;
+	}
+	afParallelRollbackState_s &rb = *parallelRollback;
+	current.lastTimeStep = rb.lastTimeStep;
+	const int bodyCount = Min( bodies.Num(), rb.externalForce.Num() );
+	for ( int i = 0; i < bodyCount; ++i ) {
+		// ClearExternalForce() ran during parallel compute; preserve any force added
+		// after parallel compute (which triggered invalidation) by adding back pre-step force.
+		bodies[i]->current->externalForce += rb.externalForce[i];
+	}
+	enhancedCache = rb.enhancedCache;
+	enhancedEmbedded = rb.enhancedEmbedded;
+	enhancedVerifiedOrigin = rb.enhancedVerifiedOrigin;
+	enhancedVerifiedAxis = rb.enhancedVerifiedAxis;
+	enhancedStopFrame = rb.enhancedStopFrame;
+	enhancedZeroStopFrame = rb.enhancedZeroStopFrame;
+	int lmOffset = 0;
+	const int constraintCount = Min( constraints.Num(), rb.constraintSolvedFrame.Num() );
+	for ( int i = 0; i < constraintCount; ++i ) {
+		constraints[i]->enhancedSolvedFrame = rb.constraintSolvedFrame[i];
+		const int sz = rb.constraintLmSize[i];
+		constraints[i]->lm.SetSize( sz );
+		for ( int j = 0; j < sz && lmOffset < rb.constraintLmData.Num(); ++j ) {
+			constraints[i]->lm[j] = rb.constraintLmData[lmOffset++];
+		}
+	}
+	collisions.SetNum( 0, false );
+	rb.valid = false;
 }
 
 void idPhysics_AF::ComputeEnhancedStepParallel( int timeStepMSec, int endTimeMSec ) {
@@ -2062,31 +2148,38 @@ idPhysics_AF::EvaluateEnhanced
 ================
 */
 bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
-	if ( parallelPreparedFrame == gameLocal.framenum &&
-		 parallelPreparedTimeStepMSec == timeStepMSec &&
-		 parallelPreparedEndTimeMSec == endTimeMSec &&
-		 parallelPreparedGeneration == parallelStateGeneration ) {
+	if ( parallelPreparedFrame == gameLocal.framenum ) {
 		parallelPreparedFrame = -1;
-		OpenQ4Physics::Telemetry &telemetry = OpenQ4Physics::GetTelemetry();
-		if ( parallelSweptCounter > 0 ) {
-			telemetry.NoteCounter( OpenQ4Physics::COUNTER_SWEPT, parallelSweptCounter );
+		if ( parallelPreparedTimeStepMSec == timeStepMSec &&
+			 parallelPreparedEndTimeMSec == endTimeMSec &&
+			 parallelPreparedGeneration == parallelStateGeneration ) {
+			if ( parallelRollback != NULL ) {
+				parallelRollback->valid = false;
+			}
+			OpenQ4Physics::Telemetry &telemetry = OpenQ4Physics::GetTelemetry();
+			if ( parallelSweptCounter > 0 ) {
+				telemetry.NoteCounter( OpenQ4Physics::COUNTER_SWEPT, parallelSweptCounter );
+			}
+			if ( parallelEnergyClamps > 0 ) {
+				telemetry.NoteCounter( OpenQ4Physics::COUNTER_ENERGY_CLAMPS, parallelEnergyClamps );
+			}
+			if ( parallelSolverFallbacks > 0 ) {
+				telemetry.NoteCounter( OpenQ4Physics::COUNTER_SOLVER_FALLBACKS, parallelSolverFallbacks );
+			}
+			if ( parallelFallbackMs > 0.0 ) {
+				telemetry.NoteFallbackMs( parallelFallbackMs );
+			}
+			for ( int i = 0; i < bodies.Num(); i++ ) {
+				bodies[i]->clipModel->Link( self, bodies[i]->clipModel->GetId(), bodies[i]->next->worldOrigin, bodies[i]->next->worldAxis );
+			}
+			if ( enableCollision && !fastEval && ( !selfCollision || af_skipSelfCollision.GetBool() ) ) {
+				DisableClip();
+			}
+			return CommitEnhancedBodySolve( parallelPreparedTimeStep, parallelPreparedFinite );
 		}
-		if ( parallelEnergyClamps > 0 ) {
-			telemetry.NoteCounter( OpenQ4Physics::COUNTER_ENERGY_CLAMPS, parallelEnergyClamps );
-		}
-		if ( parallelSolverFallbacks > 0 ) {
-			telemetry.NoteCounter( OpenQ4Physics::COUNTER_SOLVER_FALLBACKS, parallelSolverFallbacks );
-		}
-		if ( parallelFallbackMs > 0.0 ) {
-			telemetry.NoteFallbackMs( parallelFallbackMs );
-		}
-		for ( int i = 0; i < bodies.Num(); i++ ) {
-			bodies[i]->clipModel->Link( self, bodies[i]->clipModel->GetId(), bodies[i]->next->worldOrigin, bodies[i]->next->worldAxis );
-		}
-		if ( enableCollision && !fastEval && ( !selfCollision || af_skipSelfCollision.GetBool() ) ) {
-			DisableClip();
-		}
-		return CommitEnhancedBodySolve( parallelPreparedTimeStep, parallelPreparedFinite );
+		// Mid-wave invalidation (e.g. external impulse/state change): cleanly restore pre-step
+		// AF transient state before running the authoritative serial fallback below.
+		RollbackEnhancedStepParallel();
 	}
 
 	const float timeStep = ComputeEnhancedTimeStep( timeStepMSec, endTimeMSec );

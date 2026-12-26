@@ -6076,8 +6076,15 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 			// bdube: client entities
 			rvClientEntity* cent;
 			for( cent = clientSpawnedEntities.Next(); cent != NULL; cent = cent->spawnNode.Next() ) {
-				cent->Think();			
-			}	
+				cent->Think();
+				if ( cent->IsType( rvClientMoveable::GetClassType() ) ) {
+					idPhysics *cphys = cent->GetPhysics();
+					if ( cphys != NULL && cphys->IsType( idPhysics_RigidBody::GetClassType() ) &&
+						 static_cast<idPhysics_RigidBody *>( cphys )->WasLastStepConsumedParallel() ) {
+						NoteParallelClientDebrisConsumed();
+					}
+				}
+			}
 		}
 
 		// service any pending events
@@ -11153,6 +11160,7 @@ struct gameParallelSimStats_t {
 	uint64_t	physicsCoupledBodies;
 	uint64_t	clientDebrisWaves;
 	uint64_t	clientDebrisBodies;
+	uint64_t	clientDebrisConsumed;
 	uint64_t	animWaves;
 	uint64_t	animPosesEvaluated;
 	double		lastPhysicsWaveMs;
@@ -11182,6 +11190,10 @@ static void Game_ParallelPhysicsIslandJob( const idFrameJobContext &ctx ) {
 }
 
 } // namespace
+
+void idGameLocal::NoteParallelClientDebrisConsumed( void ) {
+	s_parallelSimStats.clientDebrisConsumed++;
+}
 
 void idGameLocal::BeginParallelClipReadOnlyAllInstances( void ) {
 	for ( int i = 0; i < clip.Num(); ++i ) {
@@ -11276,8 +11288,22 @@ idEntity *idGameLocal::RunParallelPassivePhysicsWave( idEntity *firstPassive ) {
 	idEntity *waveEnd = NULL;
 	for ( idEntity *ent = firstPassive; ent != NULL; ent = ent->activeNode.Next() ) {
 		idPhysics *phys = ent->GetPhysics();
+		// Never speculate across exploding barrels (their Collide() can trigger RadiusDamage
+		// mid-wave) or active thinkers (live AI, players, vehicles, spline/stage moveables).
+		// Only pure TH_PHYSICS-only passive bodies and dead ragdolling idAI are eligible.
+		if ( ent->IsType( idExplodingBarrel::GetClassType() ) ) {
+			waveEnd = ent;
+			break;
+		}
+		const bool isDeadRagdollAI =
+			( ent->thinkFlags & TH_THINK ) != 0 &&
+			phys != NULL &&
+			phys->IsType( idPhysics_AF::GetClassType() ) &&
+			ent->IsType( idAI::GetClassType() ) &&
+			static_cast<const idAI *>( ent )->aifl.dead &&
+			static_cast<const idAI *>( ent )->move.moveType == MOVETYPE_DEAD;
 		if ( phys != NULL && ( ent->thinkFlags & TH_PHYSICS ) != 0 &&
-			 ( ( ent->thinkFlags & TH_THINK ) == 0 || ent->IsType( idAFEntity_Base::GetClassType() ) || ent->IsType( idMoveable::GetClassType() ) ) ) {
+			 ( ( ent->thinkFlags & TH_THINK ) == 0 || isDeadRagdollAI ) ) {
 			if ( phys->IsType( idPhysics_RigidBody::GetClassType() ) ) {
 				idPhysics_RigidBody *rb = static_cast<idPhysics_RigidBody *>( phys );
 				if ( rb->CanRunEnhancedParallel( msec ) ) {
@@ -11356,7 +11382,6 @@ idEntity *idGameLocal::RunParallelPassivePhysicsWave( idEntity *firstPassive ) {
 			rbCount++;
 			work.push_back( item );
 		} else if ( item.af != NULL ) {
-			item.af->PrepareEnhancedStepParallel( item.timeStepMSec, item.endTimeMSec );
 			afCount++;
 			work.push_back( item );
 		}
@@ -11364,6 +11389,15 @@ idEntity *idGameLocal::RunParallelPassivePhysicsWave( idEntity *firstPassive ) {
 
 	if ( work.size() < 2u ) {
 		return waveEnd;
+	}
+
+	// Prepare only after committing to parallel dispatch so aborted waves never mutate state.
+	for ( size_t i = 0; i < work.size(); ++i ) {
+		if ( work[ i ].rb != NULL ) {
+			work[ i ].rb->PrepareEnhancedStepParallel();
+		} else if ( work[ i ].af != NULL ) {
+			work[ i ].af->PrepareEnhancedStepParallel( work[ i ].timeStepMSec, work[ i ].endTimeMSec );
+		}
 	}
 
 	const double startTicks = idLib::sys->GetClockTicks();
@@ -11408,12 +11442,18 @@ void idGameLocal::RunParallelClientDebrisPhysicsWave( void ) {
 		if ( !cent->IsType( rvClientMoveable::GetClassType() ) ) {
 			continue;
 		}
+		if ( cent->GetBindMaster().GetEntity() != NULL ) {
+			continue;
+		}
 		idPhysics *phys = cent->GetPhysics();
 		if ( phys == NULL || !phys->IsType( idPhysics_RigidBody::GetClassType() ) ) {
 			continue;
 		}
 		idPhysics_RigidBody *rb = static_cast<idPhysics_RigidBody *>( phys );
 		if ( !rb->CanRunEnhancedParallel( msec ) ) {
+			continue;
+		}
+		if ( rb->GetOrigin() != cent->GetOrigin() || rb->GetAxis() != cent->GetAxis() ) {
 			continue;
 		}
 		openq4::physics::IslandBodyDesc d;
@@ -11435,7 +11475,11 @@ void idGameLocal::RunParallelClientDebrisPhysicsWave( void ) {
 	std::vector<gameParallelPhysicsJobItem_t> work;
 	work.reserve( partition.isolatedIndices.size() );
 	for ( size_t i = 0; i < partition.isolatedIndices.size(); ++i ) {
-		work.push_back( candidates[ static_cast<size_t>( partition.isolatedIndices[ i ] ) ] );
+		gameParallelPhysicsJobItem_t item = candidates[ static_cast<size_t>( partition.isolatedIndices[ i ] ) ];
+		if ( item.rb != NULL ) {
+			item.rb->PrepareEnhancedStepParallel();
+		}
+		work.push_back( item );
 	}
 
 	const double startTicks = idLib::sys->GetClockTicks();
@@ -11459,7 +11503,7 @@ void idGameLocal::PrintParallelSimStats( void ) const {
 	Printf(
 		"PARALLEL_SIM fgWorkers=%d bgWorkers=%d enhancedPhysics=%d "
 		"physWaves=%llu isoRB=%llu isoAF=%llu coupled=%llu lastPhysMs=%.3f "
-		"debrisWaves=%llu debrisBodies=%llu lastDebrisMs=%.3f "
+		"debrisWaves=%llu debrisBodies=%llu debrisConsumed=%llu lastDebrisMs=%.3f "
 		"animWaves=%llu animPoses=%llu lastAnimMs=%.3f "
 		"aiPercWaves=%llu aiPercRays=%llu lastAiPercMs=%.3f\n",
 		fgWorkers, bgWorkers, enhancedPhysics ? 1 : 0,
@@ -11470,6 +11514,7 @@ void idGameLocal::PrintParallelSimStats( void ) const {
 		s_parallelSimStats.lastPhysicsWaveMs,
 		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisWaves ),
 		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisBodies ),
+		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisConsumed ),
 		s_parallelSimStats.lastClientDebrisWaveMs,
 		static_cast<unsigned long long>( s_parallelSimStats.animWaves ),
 		static_cast<unsigned long long>( s_parallelSimStats.animPosesEvaluated ),

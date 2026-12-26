@@ -1322,10 +1322,12 @@ int idClip::ClipModelsTouchingBounds( const idBounds &bounds, int contentMask, i
 			if( !( sector->dynamicContents & contentMask ) ) {
 				continue;
 			}
-			if( sector->dynamicContentsStale && !parallelReadOnly ) {
-				UpdateDynamicContents( sector );
-				if( !( sector->dynamicContents & contentMask ) ) {
-					continue;
+			if( sector->dynamicContentsStale ) {
+				if ( !parallelReadOnly ) {
+					UpdateDynamicContents( sector );
+					if( !( sector->dynamicContents & contentMask ) ) {
+						continue;
+					}
 				}
 			}
 
@@ -1748,6 +1750,13 @@ idClip::TraceRenderModel
 */
 void idClip::TraceRenderModel( trace_t &trace, const idVec3 &start, const idVec3 &end, const float radius, const idMat3 &axis, idClipModel *touch ) const {
 	trace.fraction = 1.0f;
+
+	// gameRenderWorld->ModelTrace invokes R_EntityDefDynamicModel / R_RenderThread_SyncFrontEnd
+	// and is main-thread only; parallel workers must never hit render-model clip models.
+	if ( IsParallelReadOnly() ) {
+		assert( !IsParallelReadOnly() );
+		return;
+	}
 
 	// if the trace is passing through the bounds
 	if ( touch->absBounds.Expand( radius ).LineIntersection( start, end ) ) {

@@ -5,6 +5,7 @@
 #include "EnhancedSolver.h"
 
 namespace openq4 { namespace physics { struct IslandBodyDesc; } }
+struct afParallelRollbackState_s;
 
 /*
 ===================================================================================
@@ -1013,6 +1014,8 @@ private:
 	float					ComputeEnhancedTimeStep( int timeStepMSec, int endTimeMSec ) const;
 	void					ComputeEnhancedBodySolve( float timeStep, int endTimeMSec, bool masterMoved, bool parallelMode );
 	bool					CommitEnhancedBodySolve( float timeStep, bool finite );
+	void					RollbackEnhancedStepParallel( void );
+	static void				DeleteParallelRollback( afParallelRollbackState_s *ptr );
 	bool					EvaluateContactsEnhanced( float timeStep );
 	void					SetupContactConstraintsEnhanced( float timeStep );
 	void					AuxiliaryForcesEnhanced( float timeStep, bool parallelMode = false );
@@ -1045,6 +1048,7 @@ private:
 	int						parallelEnergyClamps;
 	int						parallelSolverFallbacks;
 	double					parallelFallbackMs;
+	afParallelRollbackState_s * parallelRollback;
 
 	// transient enhanced state: never saved or networked; rebuilt in one step
 	idList<float>			enhancedSeparation;			// gap of each contact this step

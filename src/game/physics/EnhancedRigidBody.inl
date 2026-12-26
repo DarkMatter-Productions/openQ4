@@ -218,7 +218,31 @@ bool idPhysics_RigidBody::CanRunEnhancedParallel( int timeStepMSec ) const {
 		timeStepMSec > 0 &&
 		!dropToFloor &&
 		clipModel != NULL &&
-		self != NULL;
+		self != NULL &&
+		( RigidBodyClipMask( clipMask ) & CONTENTS_RENDERMODEL ) == 0;
+}
+
+void idPhysics_RigidBody::PrepareEnhancedStepParallel( void ) {
+	// Match serial EvaluateEnhanced(): prune stale cached contacts before parallel compute.
+	int keptCached = 0;
+	for ( int c = 0; c < enhancedNumCached; c++ ) {
+		const OpenQ4Physics::cachedContact_t &cached = enhancedCache[c];
+		if ( cached.entityNum >= 0 && cached.entityNum < MAX_GENTITIES ) {
+			idEntity *other = gameLocal.entities[cached.entityNum];
+			if ( other && other != gameLocal.world && gameLocal.spawnIds[cached.entityNum] == cached.serial ) {
+				const idPhysics *otherPhysics = other->GetPhysics();
+				if ( !otherPhysics || cached.id < 0 || cached.id >= Max( 1, otherPhysics->GetNumClipModels() ) ||
+					 otherPhysics->GetContents( cached.id ) == 0 ) {
+					continue;
+				}
+			}
+		}
+		if ( keptCached != c ) {
+			enhancedCache[keptCached] = cached;
+		}
+		keptCached++;
+	}
+	enhancedNumCached = keptCached;
 }
 
 void idPhysics_RigidBody::GatherIslandDesc( openq4::physics::IslandBodyDesc &out, int timeStepMSec, int overrideEntityNum ) const {
@@ -238,7 +262,8 @@ void idPhysics_RigidBody::GatherIslandDesc( openq4::physics::IslandBodyDesc &out
 		}
 	}
 	const float radius = clipModel ? clipModel->GetBounds().GetRadius() : 0.0f;
-	const float pad = Max( 8.0f, rb_enhancedMargin.GetFloat() + 4.0f ) + radius;
+	const float omniPad = rb_enhancedOmniContacts.GetBool() ? ( vel.Length() * timeStep ) : 0.0f;
+	const float pad = Max( 8.0f, rb_enhancedMargin.GetFloat() + 4.0f ) + radius + omniPad;
 	swept.ExpandSelf( pad );
 	out.boundsMin[0] = swept[0].x;
 	out.boundsMin[1] = swept[0].y;
@@ -334,13 +359,17 @@ void idPhysics_RigidBody::ComputeEnhancedStep( int timeStepMSec, rbEnhancedParal
 
 	contactInfo_t swept[RB_CONTACTS_MAX];
 	int numSwept = 0;
+	idClip *clipWorld = gameLocal.GetEntityClipWorld( self );
+	const idEntity *clientOwnerPass = ( self != NULL && self->entityNumber == ENTITYNUM_CLIENT && clipModel != NULL ) ? clipModel->GetOwner() : NULL;
 	if ( rb_enhancedOmniContacts.GetBool() ) {
-		idClip *clipWorld = gameLocal.GetEntityClipWorld( self );
 		if ( clipWorld != NULL ) {
 			numSwept = clipWorld->OmniContacts( swept, RB_CONTACTS_MAX, current.i.position, dir.SubVec3( 0 ), depth,
-				clipModel, current.i.orientation, RigidBodyClipMask( clipMask ), self, NULL,
+				clipModel, current.i.orientation, RigidBodyClipMask( clipMask ), self, clientOwnerPass,
 				rb_enhancedManifoldReduction.GetBool(), 3 );
 		}
+	} else if ( clientOwnerPass != NULL && clipWorld != NULL ) {
+		numSwept = clipWorld->Contacts( swept, RB_CONTACTS_MAX, current.i.position, dir, depth, clipModel,
+									current.i.orientation, RigidBodyClipMask( clipMask ), self, clientOwnerPass );
 	} else {
 		numSwept = gameLocal.Contacts( self, swept, RB_CONTACTS_MAX, current.i.position, dir, depth, clipModel,
 									current.i.orientation, RigidBodyClipMask( clipMask ), self );
@@ -694,8 +723,13 @@ void idPhysics_RigidBody::ComputeEnhancedStep( int timeStepMSec, rbEnhancedParal
 	if ( numSwept >= RB_CONTACTS_MAX && translation.LengthSqr() > Square( 0.01f ) ) {
 		trace_t path;
 		out.sweptCounter++;
-		gameLocal.Translation( self, path, current.i.position, current.i.position + translation, clipModel, current.i.orientation,
-								RigidBodyClipMask( clipMask ), self );
+		if ( clientOwnerPass != NULL && clipWorld != NULL ) {
+			clipWorld->Translation( path, current.i.position, current.i.position + translation, clipModel, current.i.orientation,
+									RigidBodyClipMask( clipMask ), self, clientOwnerPass );
+		} else {
+			gameLocal.Translation( self, path, current.i.position, current.i.position + translation, clipModel, current.i.orientation,
+									RigidBodyClipMask( clipMask ), self );
+		}
 		if ( path.fraction < 1.0f ) {
 			translation *= path.fraction;
 			fraction *= path.fraction;
@@ -763,7 +797,10 @@ void idPhysics_RigidBody::ComputeEnhancedStep( int timeStepMSec, rbEnhancedParal
 					const idVec3 start = newCenter - centerOfMass * current.i.orientation;
 					out.sweptCounter++;
 					if ( overflowed ) {
-						if ( gameLocal.Rotation( self, rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self ) ) {
+						const bool rotHit = ( clientOwnerPass != NULL )
+							? clip->Rotation( rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self, clientOwnerPass )
+							: gameLocal.Rotation( self, rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self );
+						if ( rotHit ) {
 							rotationCollided = true;
 							newOrientation = rotationCollision.endAxis;
 							newCenter = rotationCollision.endpos + centerOfMass * newOrientation;
@@ -782,7 +819,10 @@ void idPhysics_RigidBody::ComputeEnhancedStep( int timeStepMSec, rbEnhancedParal
 						rotBounds.FromBoundsRotation( clipModel->GetBounds(), start, current.i.orientation, rotation );
 						const int numSweep = clip->ClipModelsTouchingBounds( rotBounds, mask, sweepList, 64 );
 						if ( numSweep >= 64 ) {
-							if ( gameLocal.Rotation( self, rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self ) ) {
+							const bool rotHit = ( clientOwnerPass != NULL )
+								? clip->Rotation( rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self, clientOwnerPass )
+								: gameLocal.Rotation( self, rotationCollision, start, rotation, clipModel, current.i.orientation, mask, self );
+							if ( rotHit ) {
 								rotationCollided = true;
 								newOrientation = rotationCollision.endAxis;
 								newCenter = rotationCollision.endpos + centerOfMass * newOrientation;
@@ -1072,6 +1112,7 @@ idPhysics_RigidBody::EvaluateEnhanced
 ================
 */
 bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
+	parallelLastStepConsumed = false;
 	// rest, drop-to-floor placement and zero steps behave exactly as legacy
 	if ( current.atRest >= 0 || timeStepMSec <= 0 || dropToFloor ) {
 		return EvaluateLegacy( timeStepMSec, endTimeMSec );
@@ -1082,6 +1123,7 @@ bool idPhysics_RigidBody::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) 
 		 parallelPreparedTimeStepMSec == timeStepMSec &&
 		 parallelPreparedGeneration == parallelStateGeneration ) {
 		parallelPreparedFrame = -1;
+		parallelLastStepConsumed = true;
 		return CommitEnhancedStep( timeStepMSec, endTimeMSec, *parallelResult );
 	}
 

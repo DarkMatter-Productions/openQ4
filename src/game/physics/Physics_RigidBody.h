@@ -138,7 +138,9 @@ public:	// common physics interface
 	// CORE-19: Deterministic parallel island solve hooks (enhanced mode only).
 	bool					CanRunEnhancedParallel( int timeStepMSec ) const;
 	void					GatherIslandDesc( openq4::physics::IslandBodyDesc &out, int timeStepMSec, int overrideEntityNum = -1 ) const;
+	void					PrepareEnhancedStepParallel( void );
 	void					ComputeEnhancedStepParallel( int timeStepMSec, int endTimeMSec );
+	bool					WasLastStepConsumedParallel( void ) const { return parallelLastStepConsumed; }
 	void					InvalidateParallelStep( void ) { parallelStateGeneration++; }
 
 protected:
@@ -216,6 +218,7 @@ private:
 	int						parallelPreparedTimeStepMSec;
 	unsigned int			parallelPreparedGeneration;
 	unsigned int			parallelStateGeneration;
+	bool					parallelLastStepConsumed;
 // openQ4 END
 };
 

@@ -2034,7 +2034,7 @@ private:
 
 // RAVEN BEGIN
 // jscott: avoid pointer hackery pokery and use the compiler
-	static thread_local alignas( 16 ) float tempPtr[MATX_MAX_TEMP];
+	alignas( 16 ) static thread_local float tempPtr[MATX_MAX_TEMP];
 //	static float *	tempPtr;				// pointer to 16 byte aligned temporary memory
 // RAVEN END
 	static thread_local int tempIndex;		// index into memory pool, wraps around

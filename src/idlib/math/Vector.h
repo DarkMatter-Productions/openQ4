@@ -1945,7 +1945,7 @@ private:
 	float *			p;						// memory the vector is stored
 
 // RAVEN BEGIN
-	static thread_local alignas( 16 ) float tempPtr[VECX_MAX_TEMP];	// used to store intermediate results
+	alignas( 16 ) static thread_local float tempPtr[VECX_MAX_TEMP];	// used to store intermediate results
 //	static float *	tempPtr;				// pointer to 16 byte aligned temporary memory
 // RAVEN END
 	static thread_local int tempIndex;		// index into memory pool, wraps around

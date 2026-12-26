@@ -461,6 +461,7 @@ struct cm_debugRotationFailure_t {
 	idMat3				modelAxis;
 };
 
+static std::mutex cmDebugFailureMutex;
 static cm_debugTranslationFailure_t translationFailure;
 static cm_debugRotationFailure_t rotationFailure;
 
@@ -476,6 +477,7 @@ static void CM_FreeDebugTrmModel( idCollisionModel *&trmModel ) {
 #include "../sys/sys_public.h"
 
 void idCollisionModelManagerLocal::ClearDebugFailures( void ) {
+	std::lock_guard<std::mutex> lock( cmDebugFailureMutex );
 	CM_FreeDebugTrmModel( translationFailure.trmModel );
 	translationFailure.valid = false;
 	translationFailure.hasTrm = false;
@@ -490,6 +492,7 @@ void idCollisionModelManagerLocal::ClearDebugFailures( void ) {
 void idCollisionModelManagerLocal::CaptureTranslationFailure( const idVec3 &start, const idVec3 &end,
 													const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 													idCollisionModel *model, const idVec3 &modelOrigin, const idMat3 &modelAxis ) {
+	std::lock_guard<std::mutex> lock( cmDebugFailureMutex );
 	CM_FreeDebugTrmModel( translationFailure.trmModel );
 
 	translationFailure.valid = true;
@@ -510,6 +513,7 @@ void idCollisionModelManagerLocal::CaptureTranslationFailure( const idVec3 &star
 void idCollisionModelManagerLocal::CaptureRotationFailure( const idVec3 &start, const idRotation &rotation,
 												const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 												idCollisionModel *model, const idVec3 &modelOrigin, const idMat3 &modelAxis ) {
+	std::lock_guard<std::mutex> lock( cmDebugFailureMutex );
 	CM_FreeDebugTrmModel( rotationFailure.trmModel );
 
 	rotationFailure.valid = true;

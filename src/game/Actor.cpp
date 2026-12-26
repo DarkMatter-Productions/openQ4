@@ -2108,10 +2108,6 @@ bool idActor::CanSeeFrom ( const idVec3& from, const idEntity *ent, bool useFov 
 	if ( aiManager.QueryCachedLOS( this, from, toPos, MASK_OPAQUE, cachedVisible ) ) {
 		return cachedVisible;
 	}
-	if ( IsType( idAI::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) &&
-		 aiManager.QueryVisibilityGrid( ent, from, cachedVisible ) ) {
-		return cachedVisible;
-	}
 
 	trace_t tr;
 	gameLocal.TracePoint( this, tr, from, toPos, MASK_OPAQUE, this );

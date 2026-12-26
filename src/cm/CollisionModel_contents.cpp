@@ -119,10 +119,10 @@ CM_SetTrmEdgeSidedness
 */
 static ID_INLINE unsigned int CM_SetTrmEdgeSidedness( cm_traceWork_t *tw, const uint32_t edgeIdx, const idPluecker &bpl, const idPluecker &epl, const int bitNum ) {
 	cm_visitedSidedSlot_t &slot = tw->visited->AcquireEdgeSlot( edgeIdx );
-	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+	if ( !(slot.sideSet & (1u<<bitNum)) ) {
 		const float fl = bpl.PermutedInnerProduct( epl );
-		slot.side = ( slot.side & ~( 1u << bitNum ) ) | ( FLOATSIGNBITSET( fl ) << bitNum );
-		slot.sideSet |= ( 1u << bitNum );
+		slot.side = (slot.side & ~(1u<<bitNum)) | (FLOATSIGNBITSET( fl ) << bitNum);
+		slot.sideSet |= (1u<<bitNum);
 	}
 	return slot.side;
 }
@@ -134,15 +134,15 @@ CM_SetTrmPolygonSidedness
 */
 static ID_INLINE unsigned int CM_SetTrmPolygonSidedness( cm_traceWork_t *tw, const uint32_t vertIdx, const idVec3 &vp, const idPlane &plane, const int bitNum ) {
 	cm_visitedSidedSlot_t &slot = tw->visited->AcquireVertexSlot( vertIdx );
-	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+	if ( !(slot.sideSet & (1u<<bitNum)) ) {
 		const float fl = plane.Distance( vp );
 		/* cannot use float sign bit because it is undetermined when fl == 0.0f */
 		if ( fl < 0.0f ) {
-			slot.side |= ( 1u << bitNum );
+			slot.side |= (1u<<bitNum);
 		} else {
-			slot.side &= ~( 1u << bitNum );
+			slot.side &= ~(1u<<bitNum);
 		}
-		slot.sideSet |= ( 1u << bitNum );
+		slot.sideSet |= (1u<<bitNum);
 	}
 	return slot.side;
 }
@@ -598,10 +598,13 @@ int idCollisionModelManagerLocal::ContentsTrmVolume( trace_t *results, const idV
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
+	tw.trace.c.id = 0;
 	tw.trace.c.material = NULL;
 	tw.trace.c.materialType = NULL;
 	tw.hitPoly = NULL;
 	tw.getContacts = false;
+	tw.contacts = NULL;
+	tw.maxContacts = 0;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = false;

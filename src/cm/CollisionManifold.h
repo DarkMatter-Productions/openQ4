@@ -282,7 +282,7 @@ inline int ReduceContactManifold(
 inline void BuildOmniContactDirections( const ManifoldVec3 &primaryDir, ManifoldVec3 outDirs[6] ) {
 	ManifoldVec3 d0 = primaryDir;
 	const float lenSqr = d0.LengthSqr();
-	if ( lenSqr > 1e-12f ) {
+	if ( std::isfinite( lenSqr ) && lenSqr > 1e-12f ) {
 		const float invLen = 1.0f / std::sqrt( lenSqr );
 		d0 = d0 * invLen;
 	} else {
@@ -330,6 +330,7 @@ inline int ReduceContactManifold(
 		adapted[i].separation = ( separations != nullptr ) ? separations[i] : 0.0f;
 		adapted[i].entityNum = contacts[i].entityNum;
 		adapted[i].subId = contacts[i].id;
+		adapted[i].originalIndex = i;
 	}
 	return ReduceContactManifold( adapted, count, outIndices, maxOutIndices, config );
 }

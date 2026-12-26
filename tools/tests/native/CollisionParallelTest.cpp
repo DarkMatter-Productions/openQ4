@@ -143,7 +143,9 @@ static void TestOmniContactDirections() {
 		ManifoldVec3( 0.0f, 0.0f, -1.0f ),
 		ManifoldVec3( 1.0f, 0.0f, 0.0f ),
 		ManifoldVec3( 0.3f, -0.7f, 0.65f ),
-		ManifoldVec3( 0.0f, 0.0f, 0.0f )	// degenerate zero vector fallback
+		ManifoldVec3( 0.0f, 0.0f, 0.0f ),	// degenerate zero vector fallback
+		ManifoldVec3( std::nanf( "" ), 1.0f, 0.0f ),
+		ManifoldVec3( HUGE_VALF, 0.0f, 0.0f )
 	};
 	for ( const ManifoldVec3 &p : primaries ) {
 		ManifoldVec3 dirs[6];

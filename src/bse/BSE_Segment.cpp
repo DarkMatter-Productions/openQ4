@@ -855,11 +855,18 @@ void rvSegment::RenderTrail(rvBSE* effect, const renderEffect_s* owner, idRender
 	RenderMotion(effect, owner, model, pt, time);
 }
 
-bool rvSegment::CanParallelRender(void) {
+bool rvSegment::CanParallelRender(const idRenderModel* model) {
+	if (!model) {
+		return false;
+	}
 	if (!Active()) {
 		return true;
 	}
-	if (GetHasMotionTrail() || mSurfaceIndex < 0) {
+	if (GetHasMotionTrail() || mSurfaceIndex < 0 || mSurfaceIndex >= model->NumSurfaces()) {
+		return false;
+	}
+	const modelSurface_t* surf = model->Surface(mSurfaceIndex);
+	if (!surf || !surf->geometry) {
 		return false;
 	}
 	const rvSegmentTemplate* st = GetSegmentTemplate();

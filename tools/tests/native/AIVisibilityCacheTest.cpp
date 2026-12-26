@@ -103,6 +103,23 @@ static void TestLRUEvictionTTLAndBudget() {
 	// Beyond 2*ttl (frame 17, age 7 > 6): always MISS_SYNC_FALLBACK.
 	TEST_REQUIRE( cache.Query( VisVec3( 64.0f, 0.0f, 0.0f ), VisVec3( 0.0f, 100.0f, 0.0f ), 1, -1, 17, vis, frac ) == VisLookupStatus::MISS_SYNC_FALLBACK );
 
+	// Churn evictions well past bucket 3/4 load rebuild threshold (capacity=16 -> buckets=32 -> rebuild at 8 evictions)
+	// and verify 1:1 bucket/entry invariants with zero duplicate buckets or lost keys.
+	cfg.ttlFrames = 3;
+	cache.Configure( cfg );
+	for ( int i = 0; i < 128; ++i ) {
+		cache.Store( VisVec3( static_cast<float>( i * 32 ), 64.0f, 0.0f ), VisVec3( 0.0f, 100.0f, 0.0f ),
+			1, -1, ( i & 1 ) != 0, 1.0f, i, 30 );
+		TEST_REQUIRE( cache.ValidateInvariants() );
+	}
+	for ( int i = 112; i < 128; ++i ) {
+		int32_t h = -1;
+		TEST_REQUIRE( cache.Query( VisVec3( static_cast<float>( i * 32 ), 64.0f, 0.0f ), VisVec3( 0.0f, 100.0f, 0.0f ),
+			1, -1, 30, vis, frac, &h ) == VisLookupStatus::HIT_FRESH );
+		TEST_REQUIRE( h == i && vis == ( ( i & 1 ) != 0 ) );
+	}
+	TEST_REQUIRE( cache.ValidateInvariants() );
+
 	// TTL == 0 disables cache completely (always exact sync fallback).
 	cfg.ttlFrames = 0;
 	cache.Configure( cfg );

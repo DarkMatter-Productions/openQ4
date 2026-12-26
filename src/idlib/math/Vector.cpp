@@ -450,7 +450,7 @@ const char *idVec6::ToString( int precision ) const {
 //===============================================================
 
 // RAVEN BEGIN
-thread_local alignas( 16 ) float idVecX::tempPtr[VECX_MAX_TEMP];
+alignas( 16 ) thread_local float idVecX::tempPtr[VECX_MAX_TEMP];
 //float *	idVecX::tempPtr = (float *) ( ( (int) idVecX::temp + 15 ) & ~15 );
 // RAVEN END
 thread_local int idVecX::tempIndex = 0;

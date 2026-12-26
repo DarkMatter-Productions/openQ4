@@ -128,6 +128,15 @@ static void TestPartitionEdgeCasesAndTopologies() {
 	TEST_REQUIRE( out.isolatedIndices.size() == 1 && barrierTest[out.isolatedIndices[0]].entityNum == 20 );
 	TEST_REQUIRE( out.coupledIndices.size() == 2 );
 
+	// Neighbor-overflow safety: exceeding MAX_NEIGHBORS must conservatively forceSerial.
+	IslandBodyDesc overflowBody = MakeBox( 900, 5000, 0, 0, 16 );
+	for ( int n = 1; n <= IslandBodyDesc::MAX_NEIGHBORS + 3; ++n ) {
+		overflowBody.AddNeighbor( n );
+	}
+	TEST_REQUIRE( overflowBody.forceSerial );
+	PartitionPhysicsIslands( &overflowBody, 1, out );
+	TEST_REQUIRE( out.isolatedIndices.empty() && out.coupledIndices.size() == 1 );
+
 	// Permutation invariance: shuffling input produces identical entityNum island sets & ordering.
 	std::vector<IslandBodyDesc> perm = {
 		MakeBox( 5, 0, 0, 0, 12 ),

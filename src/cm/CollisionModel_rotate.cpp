@@ -1288,6 +1288,9 @@ void idCollisionModelManagerLocal::Rotation180( trace_t *results, const idVec3 &
 	tw.trace.c.materialType = NULL;
 	tw.hitPoly = NULL;
 	tw.getContacts = false;
+	tw.contacts = NULL;
+	tw.maxContacts = 0;
+	tw.numContacts = 0;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = true;

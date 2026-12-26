@@ -163,7 +163,7 @@ void VisibilityCache::RebuildBuckets() {
 	tombstoneCount = 0;
 	for ( int32_t i = 0; i < static_cast<int32_t>( entries.size() ); ++i ) {
 		if ( entries[static_cast<size_t>( i )].occupied ) {
-			InsertBucket( entries[static_cast<size_t>( i )].hash, i );
+			InsertBucketNoRebuild( entries[static_cast<size_t>( i )].hash, i );
 		}
 	}
 }
@@ -189,10 +189,7 @@ int32_t VisibilityCache::FindEntry( const VisCacheKey &key, uint64_t hash ) cons
 	return -1;
 }
 
-void VisibilityCache::InsertBucket( uint64_t hash, int32_t entryIndex ) {
-	if ( ( entryCount + tombstoneCount + 1u ) * 4u >= buckets.size() * 3u ) {
-		RebuildBuckets();
-	}
+void VisibilityCache::InsertBucketNoRebuild( uint64_t hash, int32_t entryIndex ) {
 	size_t pos = static_cast<size_t>( hash ) & bucketMask;
 	size_t firstTombstone = buckets.size();
 	for ( size_t probes = 0; probes < buckets.size(); ++probes ) {
@@ -222,6 +219,19 @@ void VisibilityCache::InsertBucket( uint64_t hash, int32_t entryIndex ) {
 			--tombstoneCount;
 		}
 	}
+}
+
+void VisibilityCache::InsertBucket( uint64_t hash, int32_t entryIndex ) {
+	if ( ( entryCount + tombstoneCount + 1u ) * 4u >= buckets.size() * 3u ) {
+		RebuildBuckets();
+		// Store() marks entries[entryIndex].occupied = 1 before calling InsertBucket(),
+		// so RebuildBuckets() already indexed this slot cleanly without duplication.
+		if ( entryIndex >= 0 && static_cast<size_t>( entryIndex ) < entries.size() &&
+			 entries[static_cast<size_t>( entryIndex )].occupied ) {
+			return;
+		}
+	}
+	InsertBucketNoRebuild( hash, entryIndex );
 }
 
 void VisibilityCache::RemoveBucket( uint64_t hash, int32_t entryIndex ) {
@@ -452,6 +462,61 @@ VisCacheStats VisibilityCache::GetStats() const {
 	VisCacheStats out = stats;
 	out.activeEntries = static_cast<uint32_t>( entryCount );
 	return out;
+}
+
+bool VisibilityCache::ValidateInvariants() const {
+	// 1. Verify hash table has exact 1:1 bucket mapping with zero duplicate entryIndex slots.
+	std::vector<uint8_t> seen( entries.size(), 0u );
+	size_t activeBuckets = 0;
+	size_t actualTombstones = 0;
+	for ( size_t i = 0; i < buckets.size(); ++i ) {
+		const int32_t idx = buckets[i].entryIndex;
+		if ( idx == -2 ) {
+			++actualTombstones;
+		} else if ( idx >= 0 ) {
+			if ( static_cast<size_t>( idx ) >= entries.size() ) {
+				return false;
+			}
+			if ( seen[static_cast<size_t>( idx )] != 0u ) {
+				return false; // duplicate bucket entry!
+			}
+			if ( !entries[static_cast<size_t>( idx )].occupied ) {
+				return false;
+			}
+			seen[static_cast<size_t>( idx )] = 1u;
+			++activeBuckets;
+		}
+	}
+	if ( activeBuckets != entryCount || actualTombstones != tombstoneCount ) {
+		return false;
+	}
+	// 2. Verify every occupied entry is indexed and findable, and LRU list matches entryCount.
+	size_t occupiedCount = 0;
+	for ( size_t i = 0; i < entries.size(); ++i ) {
+		if ( entries[i].occupied ) {
+			if ( seen[i] == 0u || FindEntry( entries[i].key, entries[i].hash ) != static_cast<int32_t>( i ) ) {
+				return false;
+			}
+			++occupiedCount;
+		}
+	}
+	if ( occupiedCount != entryCount ) {
+		return false;
+	}
+	size_t lruLen = 0;
+	int32_t prev = -1;
+	for ( int32_t cur = mruHead; cur >= 0; ) {
+		if ( static_cast<size_t>( cur ) >= entries.size() || lruLen > entryCount ) {
+			return false;
+		}
+		if ( entries[static_cast<size_t>( cur )].prev != prev || !entries[static_cast<size_t>( cur )].occupied ) {
+			return false;
+		}
+		prev = cur;
+		cur = entries[static_cast<size_t>( cur )].next;
+		++lruLen;
+	}
+	return lruLen == entryCount && prev == lruTail;
 }
 
 void VisibilityCache::ResetStats() {

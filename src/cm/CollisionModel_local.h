@@ -555,6 +555,7 @@ public:
 			ownsHeap = true;
 		}
 		ctx->visited.BeginTrace();
+		memset( static_cast<void *>( &ctx->tw.trace ), 0, sizeof( ctx->tw.trace ) );
 		ctx->tw.visited = &ctx->visited;
 	}
 

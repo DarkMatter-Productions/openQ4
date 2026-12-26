@@ -1094,7 +1094,7 @@ void BotCombatPrecomputeSightBatch( idPlayer *const *observers, int numObservers
 		return;
 	}
 
-	botCombatSightPairJob_t jobs[ MAX_CLIENTS * MAX_CLIENTS ];
+	static botCombatSightPairJob_t jobs[ MAX_CLIENTS * MAX_CLIENTS ];
 	int numJobs = 0;
 
 	const bool isTeamGame = gameLocal.IsTeamGame();
@@ -1228,7 +1228,7 @@ bool BotCombatFindVisibleAimPoint( idPlayer *observer, idPlayer *target,
 	idVec3 pelvis = bounds.GetCenter();
 	pelvis.z = bounds[0].z + height * BOTCOMBAT_PELVIS_FRACTION;
 
-	const idVec3 samples[7] = {
+	const idVec3 samples[] = {
 		chest,
 		head,
 		pelvis,

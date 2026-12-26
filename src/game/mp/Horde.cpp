@@ -5533,12 +5533,11 @@ void rvHordeGameState::UpdateMonsters( void ) {
 	}
 
 	// CORE-19: Batch Horde monster-to-fighter LOS raycasts and direct AAS routing
-	// cache warming in parallel over lock-free idClip and thread-safe idAASLocal
-	// before serial round-robin target selection commits.
+	// cache warming over lock-free idClip and thread-safe idAASLocal before serial
+	// round-robin target selection commits. Runs the same gather/commit set inline
+	// when workers are disabled so jobs_enable 0 and 1 populate identical cache state.
 	const int count = monsters.Num();
-	if ( count >= 2 && g_parallelPerception.GetBool() &&
-		 common != NULL &&
-		 common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 ) {
+	if ( count >= 2 && g_parallelPerception.GetBool() && ai_visCache.GetBool() && ai_visCacheTTLFrames.GetInteger() > 0 ) {
 		struct hordePerceptionJob_t {
 			const idAI *	monster;
 			idClip *		clipWorld;
@@ -5626,7 +5625,7 @@ void rvHordeGameState::UpdateMonsters( void ) {
 				for ( int idx = ctx.rangeStart; idx < ctx.rangeEnd; ++idx ) {
 					hordePerceptionJob_t &j = jobs[ idx ];
 					trace_t tr;
-					j.clipWorld->Translation( tr, j.fromEye, j.toEye, NULL, mat3_identity, MASK_OPAQUE, NULL, NULL );
+					j.clipWorld->Translation( tr, j.fromEye, j.toEye, NULL, mat3_identity, MASK_OPAQUE, j.monster, NULL );
 					j.visible = ( tr.fraction >= 1.0f );
 					j.fraction = tr.fraction;
 					j.hitEntityNum = tr.c.entityNum;
@@ -5636,7 +5635,13 @@ void rvHordeGameState::UpdateMonsters( void ) {
 					}
 				}
 			};
-			common->RunFrameParallelFor( hordeJobs.Num(), hordeJobFn, hordeJobs.Ptr(), 4, JOB_LANE_FOREGROUND );
+			const bool runParallel = common != NULL && common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
+			if ( runParallel ) {
+				common->RunFrameParallelFor( hordeJobs.Num(), hordeJobFn, hordeJobs.Ptr(), 4, JOB_LANE_FOREGROUND );
+			} else {
+				idFrameJobContext inlineCtx = { hordeJobs.Ptr(), 0, hordeJobs.Num(), 0, 0 };
+				hordeJobFn( inlineCtx );
+			}
 
 			// Deterministic main-thread commit into AI visibility cache.
 			for ( int ji = 0; ji < hordeJobs.Num(); ++ji ) {
@@ -6365,11 +6370,8 @@ void rvHordeGameState::RecoverStalls( void ) {
 			idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
 			if ( p != NULL ) {
 				bool gridSeen = false;
-				if ( aiManager.QueryVisibilityGrid( p, m->GetEyePosition(), gridSeen ) ) {
-					if ( gridSeen ) {
-						return true;
-					}
-					continue;
+				if ( aiManager.QueryVisibilityGrid( p, m->GetEyePosition(), gridSeen ) && gridSeen ) {
+					return true;
 				}
 				if ( p->CanSee( m, false ) ) {
 					return true;

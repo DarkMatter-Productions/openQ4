@@ -162,6 +162,7 @@ public:
 
 	size_t GetPendingCount() const { return pendingRequests.size(); }
 	size_t GetEntryCount() const { return entryCount; }
+	bool ValidateInvariants() const;
 	VisCacheStats GetStats() const;
 	void ResetStats();
 
@@ -185,6 +186,7 @@ private:
 
 	void RebuildBuckets();
 	int32_t FindEntry( const VisCacheKey &key, uint64_t hash ) const;
+	void InsertBucketNoRebuild( uint64_t hash, int32_t entryIndex );
 	void InsertBucket( uint64_t hash, int32_t entryIndex );
 	void RemoveBucket( uint64_t hash, int32_t entryIndex );
 	void TouchMRU( int32_t entryIndex );

@@ -405,13 +405,13 @@ void rvBSE::InitModel(idRenderModel* model)
 	}
 }
 
-bool rvBSE::CanParallelRender(void)
+bool rvBSE::CanParallelRender(const idRenderModel* model)
 {
-	if (!bse_render.GetInteger()) {
+	if (!bse_render.GetInteger() || !model) {
 		return false;
 	}
 	for (int i = 0; i < mSegments.Num(); ++i) {
-		if (!mSegments[i].CanParallelRender()) {
+		if (!mSegments[i].CanParallelRender(model)) {
 			return false;
 		}
 	}

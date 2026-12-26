@@ -537,6 +537,7 @@ idPhysics_RigidBody::idPhysics_RigidBody( void ) {
 	parallelPreparedTimeStepMSec = 0;
 	parallelPreparedGeneration = 0;
 	parallelStateGeneration = 0;
+	parallelLastStepConsumed = false;
 
 #ifdef RB_TIMINGS
 	lastTimerReset = 0;
@@ -870,9 +871,9 @@ void idPhysics_RigidBody::Activate( void ) {
 		// something that is still settling: it waits for the whole quiet window
 		// next time instead of resting early with its island.
 		enhancedEarlyRestBlocked = gameLocal.time - current.atRest < ENHANCED_EARLY_REST_HOLD_MSEC;
+		parallelStateGeneration++;
 	}
 	current.atRest = -1;
-	parallelStateGeneration++;
 	self->BecomeActive( TH_PHYSICS );
 }
 
@@ -1427,7 +1428,13 @@ void idPhysics_RigidBody::SetOrigin( const idVec3 &newOrigin, int id ) {
 	clipModel->Link( self, clipModel->GetId(), current.i.position, clipModel->GetAxis() );
 // RAVEN END
 
-	Activate();
+	// openQ4: rvClientEntity::RunPhysics pushes the unchanged pose every frame before
+	// Evaluate(); avoid invalidating a precomputed parallel step on an awake identity push.
+	if ( current.atRest >= 0 || current.i.position != oldPosition ) {
+		Activate();
+	} else {
+		self->BecomeActive( TH_PHYSICS );
+	}
 }
 
 /*
@@ -1457,7 +1464,11 @@ void idPhysics_RigidBody::SetAxis( const idMat3 &newAxis, int id ) {
 	clipModel->Link( self, clipModel->GetId(), clipModel->GetOrigin(), current.i.orientation );
 // RAVEN END
 
-	Activate();
+	if ( current.atRest >= 0 || current.i.orientation != oldOrientation ) {
+		Activate();
+	} else {
+		self->BecomeActive( TH_PHYSICS );
+	}
 }
 
 /*

@@ -3052,7 +3052,7 @@ const char *idMat6::ToString( int precision ) const {
 
 // RAVEN BEGIN
 // jscott: avoid pointer hackery pokery and use the compiler
-thread_local alignas( 16 ) float idMatX::tempPtr[MATX_MAX_TEMP];
+alignas( 16 ) thread_local float idMatX::tempPtr[MATX_MAX_TEMP];
 //float *	idMatX::tempPtr = (float *) ( ( (int) idMatX::temp + 15 ) & ~15 );
 // RAVEN END
 thread_local int idMatX::tempIndex = 0;

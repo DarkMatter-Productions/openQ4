@@ -466,7 +466,7 @@ void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* def
 		if (def->effect != NULL &&
 			def->dynamicModel != NULL &&
 			def->dynamicModel->IsDynamicModel() == DM_STATIC &&
-			def->effect->CanParallelRender()) {
+			def->effect->CanParallelRender(def->dynamicModel)) {
 			parallelDefs.Append(def);
 		} else {
 			serialDefs.Append(def);
@@ -474,6 +474,25 @@ void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* def
 	}
 
 	if (parallelDefs.Num() >= 4) {
+		// Release any renderer vertex-cache handles on the main thread before worker
+		// dispatch: idVertexCache::Free and R_RenderThread_SyncFrontEnd are main-thread only.
+		for (int i = 0; i < parallelDefs.Num(); ++i) {
+			idRenderModel* model = parallelDefs[i]->dynamicModel;
+			const int numSurfs = model->NumSurfaces();
+			bool hasCachedBuffers = false;
+			for (int s = 0; s < numSurfs; ++s) {
+				const modelSurface_t* surf = model->Surface(s);
+				const srfTriangles_t* tri = surf ? surf->geometry : NULL;
+				if (tri != NULL && (tri->ambientCache != NULL || tri->shadowCache != NULL || tri->indexCache != NULL)) {
+					hasCachedBuffers = true;
+					break;
+				}
+			}
+			if (hasCachedBuffers) {
+				model->FreeVertexCache();
+			}
+		}
+
 		struct bseParallelEffectBatch_t {
 			rvRenderEffectLocal** defs;
 			const viewDef_s* view;

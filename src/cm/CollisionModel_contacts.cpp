@@ -56,6 +56,7 @@ int idCollisionModelManagerLocal::Contacts( contactInfo_t *contacts, const int m
 								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 								idCollisionModel *model, const idVec3 &origin, const idMat3 &modelAxis ) {
 	trace_t results;
+	memset( &results, 0, sizeof( results ) );
 	idVec3 end;
 	int numContacts = 0;
 

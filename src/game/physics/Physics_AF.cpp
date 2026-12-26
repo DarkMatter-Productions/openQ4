@@ -6894,6 +6894,7 @@ idPhysics_AF::idPhysics_AF( void ) {
 	parallelEnergyClamps = 0;
 	parallelSolverFallbacks = 0;
 	parallelFallbackMs = 0.0;
+	parallelRollback = NULL;
 
 #ifdef AF_TIMINGS
 	lastTimerReset = 0;
@@ -6907,6 +6908,11 @@ idPhysics_AF::~idPhysics_AF
 */
 idPhysics_AF::~idPhysics_AF( void ) {
 	int i;
+
+	if ( parallelRollback != NULL ) {
+		DeleteParallelRollback( parallelRollback );
+		parallelRollback = NULL;
+	}
 
 	trees.DeleteContents( true );
 
@@ -7824,6 +7830,7 @@ idPhysics_AF::RestoreState
 void idPhysics_AF::RestoreState( void ) {
 	int i;
 
+	parallelStateGeneration++;
 	current = saved;
 	enhancedQuietFrames = 0;		// openQ4: quiet steps counted on the state this replaces do not carry over
 	enhancedQuietOrigin.SetNum( 0, false );

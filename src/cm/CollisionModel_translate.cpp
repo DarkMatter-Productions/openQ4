@@ -202,10 +202,10 @@ CM_SetVertexSidedness
 */
 static ID_INLINE unsigned int CM_SetVertexSidedness( cm_traceWork_t *tw, const uint32_t vertIdx, const idPluecker &vpl, const idPluecker &epl, const int bitNum ) {
 	cm_visitedSidedSlot_t &slot = tw->visited->AcquireVertexSlot( vertIdx );
-	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+	if ( !(slot.sideSet & (1u << bitNum)) ) {
 		const float fl = vpl.PermutedInnerProduct( epl );
-		slot.side = ( slot.side & ~( 1u << bitNum ) ) | ( FLOATSIGNBITSET( fl ) << bitNum );
-		slot.sideSet |= ( 1u << bitNum );
+		slot.side = (slot.side & ~(1u << bitNum)) | (FLOATSIGNBITSET( fl ) << bitNum);
+		slot.sideSet |= (1u << bitNum);
 	}
 	return slot.side;
 }
@@ -219,10 +219,10 @@ CM_SetEdgeSidedness
 */
 static ID_INLINE unsigned int CM_SetEdgeSidedness( cm_traceWork_t *tw, const uint32_t edgeIdx, const idPluecker &vpl, const idPluecker &epl, const int bitNum ) {
 	cm_visitedSidedSlot_t &slot = tw->visited->AcquireEdgeSlot( edgeIdx );
-	if ( !( slot.sideSet & ( 1u << bitNum ) ) ) {
+	if ( !(slot.sideSet & (1u << bitNum)) ) {
 		const float fl = vpl.PermutedInnerProduct( epl );
-		slot.side = ( slot.side & ~( 1u << bitNum ) ) | ( FLOATSIGNBITSET( fl ) << bitNum );
-		slot.sideSet |= ( 1u << bitNum );
+		slot.side = (slot.side & ~(1u << bitNum)) | (FLOATSIGNBITSET( fl ) << bitNum);
+		slot.sideSet |= (1u << bitNum);
 	}
 	return slot.side;
 }
@@ -938,30 +938,48 @@ void idCollisionModelManagerLocal::TranslationInternal( trace_t *results, const 
 		tw.pointTrace = true;
 		// trace through the model
 		idCollisionModelManagerLocal::TraceThroughModel( &tw );
-		// store results
-		*results = tw.trace;
-		results->endpos = start + results->fraction * (end - start);
-		results->endAxis = mat3_identity;
-
-		if ( results->fraction < 1.0f ) {
-			// rotate trace plane normal if there was a collision with a rotated model
+		if ( tw.getContacts ) {
 			if ( model_rotated ) {
-				results->c.normal *= modelAxis;
-				results->c.point *= modelAxis;
+				for ( i = 0; i < tw.numContacts; i++ ) {
+					tw.contacts[i].normal *= modelAxis;
+					tw.contacts[i].point *= modelAxis;
+				}
 			}
-			results->c.point += modelOrigin;
-			results->c.dist += modelOrigin * results->c.normal;
-		}
+			if ( modelOrigin != vec3_origin ) {
+				for ( i = 0; i < tw.numContacts; i++ ) {
+					tw.contacts[i].point += modelOrigin;
+					tw.contacts[i].dist += modelOrigin * tw.contacts[i].normal;
+				}
+			}
+			if ( numContactsOut != NULL ) {
+				*numContactsOut = tw.numContacts;
+			}
+		} else {
+			// store results
+			*results = tw.trace;
+			results->endpos = start + results->fraction * (end - start);
+			results->endAxis = mat3_identity;
+
+			if ( results->fraction < 1.0f ) {
+				// rotate trace plane normal if there was a collision with a rotated model
+				if ( model_rotated ) {
+					results->c.normal *= modelAxis;
+					results->c.point *= modelAxis;
+				}
+				results->c.point += modelOrigin;
+				results->c.dist += modelOrigin * results->c.normal;
+			}
 // jmarshall - quake 4
-		if ( results->c.materialType == NULL && results->c.material )
-		{
-			results->c.materialType = results->c.material->GetMaterialType();
-		}
-		else if ( results->c.material == NULL )
-		{
-			results->c.materialType = NULL;
-		}
+			if ( results->c.materialType == NULL && results->c.material )
+			{
+				results->c.materialType = results->c.material->GetMaterialType();
+			}
+			else if ( results->c.material == NULL )
+			{
+				results->c.materialType = NULL;
+			}
 // jmarshall end
+		}
 
 		if ( numContactsOut != NULL ) {
 			*numContactsOut = tw.numContacts;
@@ -1180,18 +1198,18 @@ void idCollisionModelManagerLocal::TranslationInternal( trace_t *results, const 
 			results->c.point += modelOrigin;
 			results->c.dist += modelOrigin * results->c.normal;
 		}
-	}
 
 // jmarshall - quake 4
-	if ( results->c.materialType == NULL && results->c.material )
-	{
-		results->c.materialType = results->c.material->GetMaterialType();
-	}
-	else if ( results->c.material == NULL )
-	{
-		results->c.materialType = NULL;
-	}
+		if ( results->c.materialType == NULL && results->c.material )
+		{
+			results->c.materialType = results->c.material->GetMaterialType();
+		}
+		else if ( results->c.material == NULL )
+		{
+			results->c.materialType = NULL;
+		}
 // jmarshall end
+	}
 
 #ifdef _DEBUG
 	// test for missed collisions
