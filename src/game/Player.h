@@ -1237,6 +1237,7 @@ public:
 	void					ClampCash( float minCash, float maxCash );
 	void					SetCash( float newCashAmount );
 	void					ResetCash();
+	void					ResetBuyingLoadout( void );
 // RITUAL END
 
 	bool					IsFakeClient( void ) const { return entityNumber == ENTITYNUM_NONE; }

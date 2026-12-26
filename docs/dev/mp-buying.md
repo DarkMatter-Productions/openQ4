@@ -30,6 +30,25 @@ and DeadZone). The match rules allow `buying_enabled` in the same modes
 DeadZone, so a casual CTF server with buying on had its imported rules rejected
 ("competitive rules rejected field 28") and its match never left warmup.
 
+Because `si_isBuyingEnabled` (and `si_teamDamage`) are archived CVars,
+`idMultiplayerGame::InitializeCompetitiveRules` masks casual imports by
+`GTF_BUYING` (and `GTF_TEAM`) so enabling buying in one mode—or leaving it
+saved in config—never rejects a casual rules draft or traps Horde, Tourney,
+Duel, Clan Arena, Freeze Tag or Red Rover in warmup, while
+`MirrorCompetitiveRulesToLegacy` leaves the archived CVar untouched outside
+modes where the rule applies. Create Server (desktop, touch and classic)
+locks or hides Buying for non-`GTF_BUYING` modes, and vote/admin entry points
+refuse enabling buying in unsupported modes or under fixed-loadout modifiers
+(Instagib / Weapon Arena).
+
+`rvGameState::NewState` authoritatively clears `isBuyingAllowedRightNow` on
+`WARMUP`, `COUNTDOWN` and `GAMEREVIEW` (so dedicated servers do not leave
+buying open across same-map restarts), clears team powerups and resets bought
+loadouts (`idPlayer::ResetBuyingLoadout`, also used on map restarts and team
+switches), while `idPlayer::SpawnToPoint` and cash-award hooks gate buying
+carryover and payouts on `IsBuyingAllowedRightNow()`. `idGameLocal::IsTeamPowerups`
+gates on `IsBuyingAllowedInTheCurrentGameMode()` and excludes `GTF_ARENA | GTF_ONEFLAG`.
+
 ## The catalog and the rules
 
 `buyCatalog` in `src/game/mp/Buying.cpp` lists every item either set of

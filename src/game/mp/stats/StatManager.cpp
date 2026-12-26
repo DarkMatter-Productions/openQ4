@@ -794,10 +794,11 @@ void rvStatManager::GivePlayerCashForAward( idPlayer* player, inGameAward_t awar
 	if( !gameLocal.isMultiplayer )
 		return;
 	
-	if( !gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() )
+	if( !gameLocal.mpGame.IsBuyingAllowedRightNow() )
 		return;
 
-	mpGameState_t mpGameState = gameLocal.mpGame.GetGameState()->GetMPGameState();
+	rvGameState *gs = gameLocal.mpGame.GetGameState();
+	mpGameState_t mpGameState = gs != NULL ? gs->GetMPGameState() : INACTIVE;
 	if( mpGameState != GAMEON && mpGameState != SUDDENDEATH )
 		return;
 

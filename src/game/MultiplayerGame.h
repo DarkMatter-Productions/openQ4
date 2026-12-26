@@ -1284,6 +1284,7 @@ public:
 	void			OpenLocalBuyMenu( void );
 	void			RedrawLocalBuyMenu( void );
 	void			GiveCashToTeam( int team, float cashAmount );
+	void			ClearTeamPowerups( void );
 	bool			IsBuyingAllowedInTheCurrentGameMode( void );
 	bool			IsBuyingAllowedRightNow( void );
 // RITUAL END

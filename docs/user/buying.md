@@ -12,8 +12,9 @@ menu completed, with its prices, weapon mods and an extra team powerup. You do
 not need The Awakening installed to play by its rules.
 
 Buying works in Deathmatch, Team DM, the four Capture the Flag modes and
-DeadZone. Tourney, Duel and the round modes (Clan Arena, Freeze Tag, Red Rover)
-are played with a fixed loadout and have no buy menu.
+DeadZone. Tourney, Duel, Horde and the round modes (Clan Arena, Freeze Tag, Red
+Rover) do not use the buy menu; Create Server locks the **Buying** option for
+them and keeps any saved setting from affecting those matches.
 
 ## Opening the buy menu
 

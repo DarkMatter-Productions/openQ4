@@ -294,6 +294,9 @@ void rvGameState::GameStateChanged( void ) {
 		const bool arenaCampaign = gameLocal.mpGame.IsArenaCampaignMatch();
 		if( currentState == WARMUP ) {
 			gameLocal.mpGame.DismissStatSummary();
+			if ( gameLocal.mpGame.GetCurrentMenu() == 4 ) {
+				gameLocal.mpGame.DisableMenu();
+			}
 			gameLocal.mpGame.FlushMatchPhaseAnnouncerSounds( WARMUP );
 			const bool quietWarmup = IsWarmupDelayed() ||
 				( !gameLocal.serverInfo.GetBool( "si_warmup" ) && gameLocal.gameType != GAME_TOURNEY );
@@ -320,6 +323,9 @@ void rvGameState::GameStateChanged( void ) {
 				statManager->Init();
 			}
 		} else if( currentState == COUNTDOWN ) {
+			if ( gameLocal.mpGame.GetCurrentMenu() == 4 ) {
+				gameLocal.mpGame.DisableMenu();
+			}
 			if ( arenaCampaign ) {
 				player->GUIMainNotice( "" );
 			} else if( gameLocal.gameType != GAME_TOURNEY ) {
@@ -806,6 +812,7 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 		case WARMUP: {
 			// A cancelled countdown or completed match must not lend its timers
 			// to the next warmup, including restarts on the same map.
+			gameLocal.mpGame.isBuyingAllowedRightNow = false;
 			nextState = INACTIVE;
 			nextStateTime = 0;
 			fragLimitTimeout = 0;
@@ -825,9 +832,11 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			//asalmon: clear out lingering team scores.
 			gameLocal.mpGame.ClearTeamScores();
 			// openQ4: when entering a fresh warmup (for example same-map NEXTGAME -> WARMUP),
-			// clear individual scores, leader crowns, and ready flags so the next warmup
-			// starts from a clean 0-0 slate instead of carrying over previous match totals.
+			// clear individual scores, leader crowns, ready flags, bought loadouts and team
+			// powerups so the next warmup starts from a clean 0-0 slate instead of carrying
+			// over previous match totals or purchases.
 			if ( currentState != COUNTDOWN ) {
+				gameLocal.mpGame.ClearTeamPowerups();
 				for ( i = 0; i < gameLocal.numClients; i++ ) {
 					idEntity *ent = gameLocal.entities[ i ];
 					if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
@@ -835,6 +844,9 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 					}
 					idPlayer *p = static_cast<idPlayer *>( ent );
 					p->SetLeader( false );
+					p->inventory.carryOverWeapons = 0;
+					memset( p->inventory.weaponMods, 0, sizeof( p->inventory.weaponMods ) );
+					p->ResetCash();
 					gameLocal.mpGame.SetPlayerScore( p, 0 );
 					gameLocal.mpGame.SetPlayerTeamScore( p, 0 );
 				}
@@ -868,6 +880,7 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			// Every accepted entry, including a typed referee/operator force-ready,
 			// owns its start deadline. Run's automatic warmup path is only one
 			// caller and cannot be the sole place that schedules live play.
+			gameLocal.mpGame.isBuyingAllowedRightNow = false;
 			nextState = GAMEON;
 			nextStateTime = gameLocal.time + 1000 * gameLocal.serverInfo.GetInt( "si_countDown" );
 			// openQ4: MMREX-style non-combative countdown. Clear stray warmup
@@ -901,6 +914,17 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			// allow damage in warmup
 			fragLimitTimeout = 0;
 			gameLocal.mpGame.ResetCountdownCancelGrace();
+			gameLocal.mpGame.isBuyingAllowedRightNow = false;
+			gameLocal.mpGame.ClearTeamPowerups();
+			for( i = 0; i < gameLocal.numClients; i++ ) {
+				idEntity *ent = gameLocal.entities[ i ];
+				if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+					continue;
+				}
+				idPlayer* player = static_cast< idPlayer* >(ent);
+				player->ResetBuyingLoadout();
+				player->ResetCash();
+			}
 			//gameLocal.mpGame.EnableDamage( true );
 			gameLocal.LocalMapRestart();
 // RITUAL BEGIN
@@ -1034,6 +1058,8 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			break;
 		}
 		case GAMEREVIEW: {
+			gameLocal.mpGame.isBuyingAllowedRightNow = false;
+			gameLocal.mpGame.ClearTeamPowerups();
 			// Capture every authoritative end-of-match consumer before review
 			// spectates the field.  This also covers disconnect/forfeit transitions
 			// that happen outside idMultiplayerGame::Run.
@@ -1064,7 +1090,11 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 // RITUAL BEGIN
 // squirrel: support for Buying in multiplayer
 				idPlayer* player = static_cast< idPlayer* >(ent);
-				player->inventory.carryOverWeapons = 0;
+				if ( !keepArenaTableau ) {
+					player->ResetBuyingLoadout();
+				} else {
+					player->inventory.carryOverWeapons = 0;
+				}
 				player->ResetCash();
 				player->forcedReady = false;
 				if ( !keepArenaTableau ) {
@@ -1088,6 +1118,17 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 
 			// only restart in team games if si_suddenDeathRestart is set.
 			if( !gameLocal.IsTeamGame() || gameLocal.serverInfo.GetBool( "si_suddenDeathRestart" ) ) {
+				gameLocal.mpGame.isBuyingAllowedRightNow = false;
+				gameLocal.mpGame.ClearTeamPowerups();
+				for( i = 0; i < gameLocal.numClients; i++ ) {
+					idEntity *ent = gameLocal.entities[ i ];
+					if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+						continue;
+					}
+					idPlayer* player = static_cast< idPlayer* >(ent);
+					player->ResetBuyingLoadout();
+					player->ResetCash();
+				}
 				gameLocal.LocalMapRestart();
 			}
 

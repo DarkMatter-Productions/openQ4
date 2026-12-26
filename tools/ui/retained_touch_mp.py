@@ -759,7 +759,7 @@ def touch_createserver() -> dict:
     footer (Reset icon + Ban List icon + 1-word START), and touch Ban List &
     Reset modals."""
     from retained_create_server import (
-        CAPTURE_TYPES, CHOICES, CONTROL_TYPES, CREATE_TABS, CYCLE_PRESETS,
+        BUYING_TYPES, CAPTURE_TYPES, CHOICES, CONTROL_TYPES, CREATE_TABS, CYCLE_PRESETS,
         CYCLE_ROWS, DUEL_TYPES, FRAG_TYPES, HEADINGS, MAP_ROWS,
         MAPCYCLE_BYTES, MOTD_BYTES, NAME_BYTES, PASSWORDS, ROUND_TYPES,
         SETTINGS, TEAM_TYPES, TOURNEY_TYPES, WAVE_TYPES, _cycle_state_and_actions,
@@ -1267,8 +1267,9 @@ def touch_createserver() -> dict:
         lock_unless(doc, "create-spectatorlock", _s("create.spectators"))
         not_ig = _not(_s("create.instagib"))
         free_lo = _and(not_ig, _eq(_s("create.weaponarena"), 0))
-        for ident in ("create-weaponstay", "create-buying", "create-frenzy"):
+        for ident in ("create-weaponstay", "create-frenzy"):
             lock_unless(doc, ident, free_lo)
+        lock_unless(doc, "create-buying", _and(free_lo, among(BUYING_TYPES)))
         for ident in ("create-vampiric", "create-weaponarena", "create-powerups"):
             lock_unless(doc, ident, not_ig)
         lock_unless(doc, "create-quadhog", _and(not_ig, _eq(_s("create.gametype"), 0)))

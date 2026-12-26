@@ -18173,16 +18173,16 @@ windowDef Desktop
 			set "pop_b_createAdv_12::visible" "1" ;
 			set "pop_b_createAdv_13::visible" "1" ;
 			set "si_pure" "0" ;
-			if ( "gui::currentGametype" == 1 ) { // Do not allow buying in Tourney (Tourney = 1)
+			if ( "gui::currentGametype" == 1 || "gui::currentGametype" == 6 || "gui::currentGametype" == 7 || "gui::currentGametype" == 8 || "gui::currentGametype" == 9 || "gui::currentGametype" == 12 ) { // Only allow buying in GTF_BUYING modes
 				set "pop_b_createAdv_14::visible" "0" ;
 				set "pop_createAdv_b14::matcolor" "$desktop::grey1_4" ;
-				set "pop_b_createAdv_14::visible" "0" ;
 				set "pop_createAdv_allowBuying_val::visible" "0";
+				set "pop_createAdv_allowBuying_val::noevents" "1" ;
 			} else {
 				set "pop_b_createAdv_14::visible" "1" ;
 				set "pop_createAdv_b14::matcolor" "$desktop::corner" ;
-				set "pop_b_createAdv_14::visible" "1" ;	
-				set "pop_createAdv_allowBuying_val::visible" "1";		
+				set "pop_createAdv_allowBuying_val::visible" "1";
+				set "pop_createAdv_allowBuying_val::noevents" "0" ;
 			}
 			set "pop_b_createAdv_15::visible" "1" ;
 			set "pop_b_createAdv_16::visible" "1" ;
@@ -18199,7 +18199,6 @@ windowDef Desktop
 			set "pop_createAdv_allowSpec_val::noevents" "0" ;
 			set "pop_createAdv_allowWarmup_val::noevents" "0" ;
 			set "pop_createAdv_allowVoice_val::noevents" "0" ;
-			set "pop_createAdv_allowBuying_val::noevents" "0" ;
 			set "pop_createAdv_botFill_val::noevents" "0" ;
 			set "pop_createAdv_botSkill_val::noevents" "0" ;
 		}

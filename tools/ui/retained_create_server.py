@@ -319,6 +319,7 @@ CAPTURE_TYPES = (3, 4, 10, 11)
 CONTROL_TYPES = (5,)
 WAVE_TYPES = (12,)             # Horde: its run ends on si_hordeWaves, no limit row here (MP-26)
 TEAM_TYPES = (2, 3, 4, 5, 7, 8, 9, 10, 11)
+BUYING_TYPES = (0, 2, 3, 4, 5, 10, 11)  # GTF_BUYING: DM, Team DM, the four CTF modes and DeadZone
 TOURNEY_TYPES = (1,)
 DUEL_TYPES = (6,)
 ROUND_TYPES = (7, 8, 9)       # the round modes, which end on si_roundLimit (GTF_ROUNDLIMIT)
@@ -915,8 +916,9 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float, mod
     lock_unless(doc, "create-spectatorlock", {"state": "create.spectators"})
     not_instagib = {"op": "!", "args": [{"state": "create.instagib"}]}
     free_loadout = {"op": "&&", "args": [not_instagib, {"op": "==", "args": [{"state": "create.weaponarena"}, 0]}]}
-    for ident in ("create-weaponstay", "create-buying", "create-frenzy"):
+    for ident in ("create-weaponstay", "create-frenzy"):
         lock_unless(doc, ident, free_loadout)
+    lock_unless(doc, "create-buying", {"op": "&&", "args": [free_loadout, among(BUYING_TYPES)]})
     for ident in ("create-vampiric", "create-weaponarena", "create-powerups"):
         lock_unless(doc, ident, not_instagib)
     lock_unless(doc, "create-quadhog", {"op": "&&", "args": [not_instagib, {"op": "==", "args": [{"state": "create.gametype"}, 0]}]})

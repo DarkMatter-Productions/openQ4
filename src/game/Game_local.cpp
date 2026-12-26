@@ -2865,6 +2865,15 @@ void idGameLocal::MapRestart( int instance ) {
 		SetGameType();
 
 		mpGame.isBuyingAllowedRightNow = false;
+		mpGame.ClearTeamPowerups();
+		for ( int clientNum = 0; clientNum < numClients; clientNum++ ) {
+			idEntity *ent = entities[ clientNum ];
+			if ( ent && ent->IsType( idPlayer::GetClassType() ) && ( instance == -1 || ent->GetInstance() == instance ) ) {
+				idPlayer *player = static_cast< idPlayer * >( ent );
+				player->ResetBuyingLoadout();
+				player->ResetCash();
+			}
+		}
 
 		if ( i != newInfo.GetNumKeyVals() || rulesetChanged || mpMapHost.HasPendingCycleChange() ) {
 			gameLocal.sessionCommand = "nextMap";
@@ -13630,13 +13639,13 @@ idGameLocal::IsTeamPowerups
 ===============
 */
 bool idGameLocal::IsTeamPowerups( void ) {
-	if ( !serverInfo.GetBool( "si_isBuyingEnabled" ) || mpGame.HasFixedLoadout() ) {
+	if ( !mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
 		return false;
 	}
 	if ( !IsTeamGameType() ) {
 		return false;
 	}
-	return ( gameType != GAME_ARENA_CTF );
+	return !MPGameTypeHasAny( gameType, GTF_ARENA | GTF_ONEFLAG );
 }
 
 /*

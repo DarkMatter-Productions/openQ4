@@ -2441,7 +2441,9 @@ bool rvItemCTFFlag::GiveToPlayer( idPlayer* player, bool updateHud ) {
 			ResetFlag ( teamPowerup );
 // RITUAL BEGIN
 // squirrel: Mode-agnostic buymenus
-			player->GiveCash( (float)gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_flagReturned", 0 ) );
+			if ( gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
+				player->GiveCash( (float)gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_flagReturned", 0 ) );
+			}
 // RITUAL END
 		} else if ( player->PowerUpActive ( enemyPowerup ) ) {
 			// If they have the enemy flag then they score
@@ -2464,7 +2466,9 @@ bool rvItemCTFFlag::GiveToPlayer( idPlayer* player, bool updateHud ) {
 	player->GivePowerUp( enemyPowerup, -1 );
 // RITUAL BEGIN
 // squirrel: Mode-agnostic buymenus
-	player->GiveCash( (float)gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_flagStolen", 0 ) );
+	if ( gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
+		player->GiveCash( (float)gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_flagStolen", 0 ) );
+	}
 // RITUAL END
 	return true;
 }

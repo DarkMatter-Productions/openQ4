@@ -156,6 +156,30 @@ def check_player() -> None:
     spawn = function_body(player, "void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_angles )")
     saved = spawn.index("memcpy( carriedWeaponMods, inventory.weaponMods, sizeof( carriedWeaponMods ) );")
     assert saved < spawn.index("Init();") < spawn.index("inventory.weaponMods[ weaponIndex ] |= carriedWeaponMods[ weaponIndex ];")
+    assert "IsBuyingAllowedRightNow()" in spawn
+    reset_loadout = function_body(player, "void idPlayer::ResetBuyingLoadout( void )")
+    assert "inventory.carryOverWeapons = 0;" in reset_loadout
+    assert "inventory.weapons = 0;" in reset_loadout
+    assert "memset( inventory.weaponMods, 0, sizeof( inventory.weaponMods ) );" in reset_loadout
+    # Dedicated & listen servers both clear isBuyingAllowedRightNow and reset
+    # bought loadouts/team powerups across match transitions and restarts.
+    gamestate = read("src/game/mp/GameState.cpp")
+    new_state = function_body(gamestate, "bool rvGameState::NewState( mpGameState_t newState )")
+    for case_name, next_case in (("case WARMUP:", "case COUNTDOWN:"),
+                                 ("case COUNTDOWN:", "case GAMEON:"),
+                                 ("case GAMEREVIEW:", "case SUDDENDEATH:")):
+        block = new_state[new_state.index(case_name):new_state.index(next_case)]
+        assert "gameLocal.mpGame.isBuyingAllowedRightNow = false;" in block, case_name
+    gameon_block = new_state[new_state.index("case GAMEON:"):new_state.index("case GAMEREVIEW:")]
+    assert gameon_block.index("player->ResetBuyingLoadout();") < gameon_block.index("gameLocal.LocalMapRestart();")
+    assert "gameLocal.mpGame.ClearTeamPowerups();" in gameon_block
+    game_local = read("src/game/Game_local.cpp")
+    team_powerups = function_body(game_local, "bool idGameLocal::IsTeamPowerups( void )")
+    assert "mpGame.IsBuyingAllowedInTheCurrentGameMode()" in team_powerups
+    assert "GTF_ARENA | GTF_ONEFLAG" in team_powerups
+    mp = read("src/game/MultiplayerGame.cpp")
+    switch_team = function_body(mp, "void idMultiplayerGame::SwitchToTeam( int clientNum, int oldteam, int newteam )")
+    assert "p->ResetBuyingLoadout();" in switch_team
     # Every client builds each weapon with its mods.
     write = function_body(player, "void idPlayer::WriteToSnapshot( idBitMsgDelta &msg ) const")
     assert write.rstrip("}").rstrip().endswith("WriteWeaponModsToSnapshot( msg );"), write[-200:]
@@ -194,6 +218,14 @@ def check_votes() -> None:
     assert 'publish( va( "mp.admin.buying%d", i ), common->GetLocalizedString( MP_BuyingModeName( i ) ) );' in mp
     assert "MP_BuyingModeFromOnOff( mainGui->GetStateInt( \"buying\" ), currentBuying )" in mp
     assert "int			buying;			// buyingMode_t" in read("src/game/MultiplayerGame.h")
+    # Buying votes and admin applies must honor GTF_BUYING and fixed-loadout rules.
+    packed_vote = function_body(mp, "void idMultiplayerGame::ServerCallPackedVote(")
+    assert '!MPGameTypeHasAny( targetGameType->type, GTF_BUYING )' in packed_vote
+    assert 'targetInstagib || targetArena > 0' in packed_vote
+    legacy_vote = function_body(mp, "void idMultiplayerGame::ServerCallVote(")
+    assert '!MPGameTypeHasAny( gameLocal.gameType, GTF_BUYING ) || HasFixedLoadout()' in legacy_vote
+    admin_apply = function_body(mp, "bool idMultiplayerGame::HandleServerAdminCommands(")
+    assert 'MPGameTypeHasAny( requestedGameType->type, GTF_BUYING )' in admin_apply
     network = read("src/game/Game_network.cpp")
     assert "( voteData.m_buying < BUYING_MODE_OFF || voteData.m_buying >= BUYING_MODE_COUNT ) ||" in network
 
@@ -249,6 +281,19 @@ def check_card(items: list) -> None:
     assert "mp.vote.buying_count" in escape["state"] and "mp.admin.buying_count" in escape["state"]
     create = document("content/baseoq4/pak0/guis/menu/createserver.rui")
     assert create["state"]["create.buying"]["type"] == "number"
+    # Create Server (desktop and touch) locks Buying outside GTF_BUYING modes.
+    for path in ("content/baseoq4/pak0/guis/menu/createserver.rui",
+                 "content/baseoq4/pak0/guis/menu/touch/createserver.rui"):
+        doc_json = document(path)
+        buying_enabled = next(
+            (b for b in doc_json["bindings"] if b["node"] == "create-buying" and b["property"] == "enabled"),
+            None,
+        )
+        assert buying_enabled is not None, path
+        expr = json.dumps(buying_enabled["value"])
+        assert "create.gametype" in expr and "create.instagib" in expr and "create.weaponarena" in expr, (path, expr)
+    create_py = read("tools/ui/retained_create_server.py")
+    assert "BUYING_TYPES = (0, 2, 3, 4, 5, 10, 11)" in create_py
 
 
 def check_strings(items: list) -> None:

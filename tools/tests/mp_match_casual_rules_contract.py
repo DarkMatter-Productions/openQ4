@@ -100,8 +100,28 @@ int main() {
                 }
             }
         }
+        // Archived si_isBuyingEnabled and si_teamDamage must never trap non-buying
+        // or non-team modes (such as Horde, Tourney, Duel, Clan Arena, Freeze Tag
+        // or Red Rover) in warmup by importing an invalid casual rules draft.
+        for (int buying=0; buying<=1; ++buying) {
+            for (int teamDamage=0; teamDamage<=1; ++teamDamage) {
+                for (int useReady=0; useReady<=1; ++useReady) {
+                    Defaults(); gameLocal.gameType=mode;
+                    gameLocal.serverInfo.Set("si_warmup","1");
+                    gameLocal.serverInfo.Set("si_useReady",useReady?"1":"0");
+                    gameLocal.serverInfo.Set("si_isBuyingEnabled",buying?"1":"0");
+                    gameLocal.serverInfo.Set("si_teamDamage",teamDamage?"1":"0");
+                    idMultiplayerGame mp;
+                    CHECK(mp.InitializeCompetitiveRules());
+                    CHECK(mp.competitiveRulesValidForSession);
+                    const auto& rules=mp.matchRules.Committed();
+                    CHECK(rules.GetBool(MP_RULE_BUYING_ENABLED)==(buying && MPGameTypeHasAny(mode, GTF_BUYING)));
+                    CHECK(rules.GetBool(MP_RULE_TEAM_DAMAGE)==(teamDamage && MPGameTypeHasAny(mode, GTF_TEAM)));
+                }
+            }
+        }
     }
-    std::puts("production casual import: all modes, warmup/ready switches and zero/full thresholds: PASS");
+    std::puts("production casual import: all modes, warmup/ready switches, buying/team-damage mode masking: PASS");
 }
 '''
 

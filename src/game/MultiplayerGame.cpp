@@ -7902,11 +7902,17 @@ bool idMultiplayerGame::InitializeCompetitiveRules( void ) {
 			gameLocal.serverInfo.GetInt( "si_suddenDeathRespawnIncrease" ), failure );
 		imported = imported && draft.SetInteger( MP_RULE_SUDDEN_DEATH_RESPAWN_MAX,
 			gameLocal.serverInfo.GetInt( "si_suddenDeathRespawnMax" ), failure );
+		// openQ4: si_teamDamage and si_isBuyingEnabled are archived across modes.
+		// Mask them to the modes whose rules allow them so a host switching into
+		// Horde, Tourney, Duel, Clan Arena, Freeze Tag or Red Rover never imports
+		// an invalid casual draft and gets trapped in warmup.
+		const bool teamMode = MPGameTypeHasAny( gameLocal.gameType, GTF_TEAM );
+		const bool buyingMode = MPGameTypeHasAny( gameLocal.gameType, GTF_BUYING );
 		imported = imported && draft.SetBool( MP_RULE_TEAM_DAMAGE,
-			gameLocal.serverInfo.GetBool( "si_teamDamage" ), failure );
+			teamMode && gameLocal.serverInfo.GetBool( "si_teamDamage" ), failure );
 		imported = imported && draft.SetBool( MP_RULE_FORFEIT_ON_EMPTY_TEAM, false, failure );
 		imported = imported && draft.SetBool( MP_RULE_BUYING_ENABLED,
-			gameLocal.serverInfo.GetBool( "si_isBuyingEnabled" ), failure );
+			buyingMode && gameLocal.serverInfo.GetBool( "si_isBuyingEnabled" ), failure );
 		// openQ4 MP-12: casual team timeouts (si_timeouts, si_timeoutLength). The
 		// rules core wants the count and the length together, in a mode with sides.
 		const bool casualTimeoutMode = MPGameTypeHasAny( gameLocal.gameType, GTF_TEAM ) ||
@@ -8327,10 +8333,16 @@ void idMultiplayerGame::MirrorCompetitiveRulesToLegacy( void ) {
 	MIRROR_MATCH_INT( si_suddenDeathRespawnDelay, "si_suddenDeathRespawnDelay", MP_RULE_SUDDEN_DEATH_RESPAWN_DELAY );
 	MIRROR_MATCH_INT( si_suddenDeathRespawnIncrease, "si_suddenDeathRespawnIncrease", MP_RULE_SUDDEN_DEATH_RESPAWN_INCREASE );
 	MIRROR_MATCH_INT( si_suddenDeathRespawnMax, "si_suddenDeathRespawnMax", MP_RULE_SUDDEN_DEATH_RESPAWN_MAX );
-	const bool teamDamage = rules.GetBool( MP_RULE_TEAM_DAMAGE );
-	cvarSystem->SetCVarBool( "si_teamDamage", teamDamage );
-	gameLocal.serverInfo.SetBool( "si_teamDamage", teamDamage );
-	MIRROR_MATCH_BOOL( si_isBuyingEnabled, "si_isBuyingEnabled", MP_RULE_BUYING_ENABLED );
+	// openQ4: preserve archived si_teamDamage and si_isBuyingEnabled preferences
+	// when running modes where those rules do not apply, matching si_overtime above.
+	if ( MPGameTypeHasAny( gameLocal.gameType, GTF_TEAM ) ) {
+		const bool teamDamage = rules.GetBool( MP_RULE_TEAM_DAMAGE );
+		cvarSystem->SetCVarBool( "si_teamDamage", teamDamage );
+		gameLocal.serverInfo.SetBool( "si_teamDamage", teamDamage );
+	}
+	if ( MPGameTypeHasAny( gameLocal.gameType, GTF_BUYING ) ) {
+		MIRROR_MATCH_BOOL( si_isBuyingEnabled, "si_isBuyingEnabled", MP_RULE_BUYING_ENABLED );
+	}
 
 #undef MIRROR_MATCH_BOOL
 #undef MIRROR_MATCH_INT
@@ -12043,7 +12055,7 @@ void idMultiplayerGame::FlagCaptured( idPlayer *player ) {
 		
 // RITUAL BEGIN
 // squirrel: Mode-agnostic buymenus
-		if( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() )
+		if( gameLocal.mpGame.IsBuyingAllowedRightNow() )
 		{
 			float teamCashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "teamCashAward_flagCapture", 0 );
 			GiveCashToTeam( player->team, teamCashAward );
@@ -15381,12 +15393,19 @@ void idMultiplayerGame::ServerCallPackedVote( int clientNum, const idBitMsg &msg
 	// buying
 	if ( 0 != ( voteData.m_fieldFlags & VOTEFLAG_BUYING ) ) {
 		voteData.m_buying = msg.ReadByte();
+		const char *targetGameTypeName = ( voteData.m_fieldFlags & VOTEFLAG_GAMETYPE ) != 0 ?
+			VoteGameTypeToString( voteData.m_gameType ) : gameLocal.serverInfo.GetString( "si_gameType" );
+		const mpGameTypeInfo_t *targetGameType = MPGameTypeByName( targetGameTypeName );
 		if ( voteData.m_buying < BUYING_MODE_OFF || voteData.m_buying >= BUYING_MODE_COUNT ) {
 			common->DPrintf( "client %d: invalid buying vote value %d\n", clientNum, voteData.m_buying );
 			validVote = false;
 			voteData.m_fieldFlags &= ( ~VOTEFLAG_BUYING );
-		}
-		if ( voteData.m_buying == MP_BuyingModeFromCVars() ) {
+		} else if ( voteData.m_buying != BUYING_MODE_OFF &&
+			( targetGameType == NULL || !MPGameTypeHasAny( targetGameType->type, GTF_BUYING ) ) ) {
+			gameLocal.ServerSendChatMessage( clientNum, "server", "#str_233607" );
+			validVote = false;
+			voteData.m_fieldFlags &= ( ~VOTEFLAG_BUYING );
+		} else if ( voteData.m_buying == MP_BuyingModeFromCVars() ) {
 			gameLocal.ServerSendChatMessage( clientNum, "server", "#str_122013" );
 			validVote = false;
 			voteData.m_fieldFlags &= ( ~VOTEFLAG_BUYING );
@@ -15495,6 +15514,21 @@ void idMultiplayerGame::ServerCallPackedVote( int clientNum, const idBitMsg &msg
 	}
 	if ( !ValidateVoteExtensionFields( clientNum, voteData ) ) {
 		validVote = false;
+	}
+	// openQ4: buying has no effect under Instagib or a Weapon Arena; refuse a
+	// ballot that enables buying while leaving either fixed-loadout rule active.
+	if ( ( voteData.m_fieldFlags & VOTEFLAG_BUYING ) != 0 && voteData.m_buying != BUYING_MODE_OFF ) {
+		const bool targetInstagib = ( voteData.m_fieldFlags & VOTEFLAG_INSTAGIB ) != 0 ? ( voteData.m_instagib != 0 ) :
+			( ( voteData.m_fieldFlags & VOTEFLAG_MODIFIER ) != 0 && ( voteData.m_modifierMask & MPModifierBit( MPMOD_INSTAGIB ) ) != 0 ) ?
+				( ( voteData.m_modifierValues & MPModifierBit( MPMOD_INSTAGIB ) ) != 0 ) :
+				gameLocal.serverInfo.GetBool( "si_instagib" );
+		const int targetArena = ( voteData.m_fieldFlags & VOTEFLAG_ARENA ) != 0 ? voteData.m_weaponArena :
+			rvMPModifiers::WeaponArenaByName( gameLocal.serverInfo.GetString( "si_weaponArena" ) );
+		if ( targetInstagib || targetArena > 0 ) {
+			gameLocal.ServerSendChatMessage( clientNum, "server", "#str_233607" );
+			validVote = false;
+			voteData.m_fieldFlags &= ( ~VOTEFLAG_BUYING );
+		}
 	}
 
 	if ( wireFieldFlags & VOTEFLAG_KICK ) {
@@ -18613,6 +18647,20 @@ int idMultiplayerGame::GetMapWeaponMask( void ) {
 		const int slot = resolver->SlotForWeapon( weaponName );
 		if ( slot >= 0 && slot < MAX_WEAPONS ) {
 			mask |= 1 << slot;
+		}
+	}
+
+	// openQ4: in buying modes map weapon pickups are suppressed, so warmup
+	// practice hands out the weapons this server's buying rules actually sell.
+	if ( IsBuyingAllowedInTheCurrentGameMode() ) {
+		for ( int i = 0; i < buyCatalogCount; i++ ) {
+			if ( buyCatalog[ i ].category != BUY_CATEGORY_WEAPONS || !mpBuyingManager.IsItemSold( buyCatalog[ i ].item ) ) {
+				continue;
+			}
+			const int slot = resolver->SlotForWeapon( buyCatalog[ i ].item );
+			if ( slot >= 0 && slot < MAX_WEAPONS ) {
+				mask |= 1 << slot;
+			}
 		}
 	}
 
@@ -29420,6 +29468,12 @@ void idMultiplayerGame::ServerCallVote( int clientNum, const idBitMsg &msg ) {
 				common->DPrintf( "client %d: invalid buying vote value: '%s'\n", clientNum, value );
 				return;
 			}
+			if ( vote_buying != BUYING_MODE_OFF &&
+				( !MPGameTypeHasAny( gameLocal.gameType, GTF_BUYING ) || HasFixedLoadout() ) ) {
+				gameLocal.ServerSendChatMessage( clientNum, "server", "#str_233607" );
+				common->DPrintf( "client %d: buying is not supported in this mode\n", clientNum );
+				return;
+			}
 			if ( vote_buying == MP_BuyingModeFromServerInfo( gameLocal.serverInfo ) ) {
 				gameLocal.ServerSendChatMessage( clientNum, "server", "#str_122013" );
 				common->DPrintf( "client %d: already at the voted buying mode\n", clientNum );
@@ -29925,7 +29979,7 @@ void idMultiplayerGame::SwitchToTeam( int clientNum, int oldteam, int newteam ) 
 			p->SetPrivateCameraView( NULL );
 		}
 //RITUAL BEGIN
-		p->inventory.carryOverWeapons = 0;
+		p->ResetBuyingLoadout();
 		p->ResetCash();
 //RITUAL END
 		// openQ4: changing sides during warmup or countdown withdraws your ready,
@@ -31105,7 +31159,8 @@ bool idMultiplayerGame::HandleServerAdminCommands( serverAdminData_t &data ) {
 		anyChanges = true;
 	} 
 
-	if ( MP_BuyingModeFromServerInfo( gameLocal.serverInfo ) != data.buying )
+	const bool buyingSupported = MPGameTypeHasAny( requestedGameType->type, GTF_BUYING );
+	if ( buyingSupported && MP_BuyingModeFromServerInfo( gameLocal.serverInfo ) != data.buying )
 		restartNeeded = true;
 
 	idStr normTargetMap;
@@ -31184,7 +31239,7 @@ bool idMultiplayerGame::HandleServerAdminCommands( serverAdminData_t &data ) {
 		si_timeLimit.SetInteger( data.timeLimit );
 		anyChanges = true;
 	}
-	if ( data.buying != MP_BuyingModeFromServerInfo( gameLocal.serverInfo ) ) {
+	if ( buyingSupported && data.buying != MP_BuyingModeFromServerInfo( gameLocal.serverInfo ) ) {
 		MP_SetBuyingModeCVars( data.buying );
 		anyChanges = true;
 		restartNeeded = true;
@@ -33488,6 +33543,17 @@ bool idMultiplayerGame::IsBuyingAllowedRightNow( void )
 	return ( IsBuyingAllowedInTheCurrentGameMode() && isBuyingAllowedRightNow );
 }
 
+
+void idMultiplayerGame::ClearTeamPowerups( void ) {
+	for ( int i = 0; i < TEAM_MAX; i++ ) {
+		for ( int j = 0; j < MAX_TEAM_POWERUPS; j++ ) {
+			teamPowerups[i][j].powerup = 0;
+			teamPowerups[i][j].time = 0;
+			teamPowerups[i][j].endTime = 0;
+			teamPowerups[i][j].update = false;
+		}
+	}
+}
 
 void idMultiplayerGame::AddTeamPowerup(int powerup, int time, int team)
 {

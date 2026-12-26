@@ -3937,7 +3937,8 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	// buying mode carries over come back with it below.
 	int carriedWeaponMods[ MAX_WEAPONS ];
 	memcpy( carriedWeaponMods, inventory.weaponMods, sizeof( carriedWeaponMods ) );
-	if ( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
+	const bool preserveBuyingLoadout = gameLocal.isMultiplayer && gameLocal.mpGame.IsBuyingAllowedRightNow();
+	if ( preserveBuyingLoadout ) {
 		// Record previous weapons for later restoration
 		inventory.carryOverWeapons &= ~CARRYOVER_WEAPONS_MASK;
 		inventory.carryOverWeapons |= inventory.weapons;
@@ -4074,7 +4075,7 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 
 // RITUAL BEGIN
 // squirrel: Mode-agnostic buymenus
-	if( gameLocal.isMultiplayer && gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() )
+	if( preserveBuyingLoadout )
 	{
 		// restore previous weapons
 		inventory.weapons |= inventory.carryOverWeapons & CARRYOVER_WEAPONS_MASK;
@@ -14197,33 +14198,31 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 
 // squirrel: Mode-agnostic buymenus
 	if ( gameLocal.isMultiplayer ) {
-		if ( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
-			if ( gameLocal.mpGame.GetGameState()->GetMPGameState() != WARMUP ) {
-				/// Remove the player's armor
-				inventory.armor = 0;
+		if ( gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
+			/// Remove the player's armor
+			inventory.armor = 0;
 
-				/// Preserve this player's weapons at the state of his death, to be restored on respawn
-				carryOverCurrentWeapon = currentWeapon;
-				inventory.carryOverWeapons = inventory.weapons;
+			/// Preserve this player's weapons at the state of his death, to be restored on respawn
+			carryOverCurrentWeapon = currentWeapon;
+			inventory.carryOverWeapons = inventory.weapons;
 
-				if ( attacker ) {
-					idPlayer* killer = NULL;
-					if ( attacker->IsType( idPlayer::Type ) ) {
-						killer = static_cast<idPlayer*>(attacker);
-						if ( killer == this ) {
-							// Killed by self
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingSelf", 0 );
-							killer->GiveCash( cashAward );
-						}
-						else if ( gameLocal.IsTeamGame() && killer->team == team ) {
-							// Killed by teammate
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingTeammate", 0 );
-							killer->GiveCash( cashAward );
-						} else {
-							// Killed by enemy
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetOpponentKillCashAward();
-							killer->GiveCash( cashAward );
-						}
+			if ( attacker ) {
+				idPlayer* killer = NULL;
+				if ( attacker->IsType( idPlayer::Type ) ) {
+					killer = static_cast<idPlayer*>(attacker);
+					if ( killer == this ) {
+						// Killed by self
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingSelf", 0 );
+						killer->GiveCash( cashAward );
+					}
+					else if ( gameLocal.IsTeamGame() && killer->team == team ) {
+						// Killed by teammate
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingTeammate", 0 );
+						killer->GiveCash( cashAward );
+					} else {
+						// Killed by enemy
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetOpponentKillCashAward();
+						killer->GiveCash( cashAward );
 					}
 				}
 			}
@@ -14380,7 +14379,7 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 		if( PowerUpActive( POWERUP_CTF_STROGGFLAG ) || PowerUpActive( POWERUP_CTF_MARINEFLAG ) || PowerUpActive( POWERUP_CTF_ONEFLAG ) ) {
 			idPlayer* killer = (idPlayer*)attacker;
 			if ( killer != NULL && killer->IsType( idPlayer::GetClassType() ) && killer != this ) {
-				if ( killer->team != team ) {
+				if ( killer->team != team && gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
 					// killing the flag carrier gives killer double cash
 					killer->GiveCash( (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingOpponentFlagCarrier", 0 ) );
 				}
@@ -22665,6 +22664,23 @@ void idPlayer::ResetCash()
 	float maxCash = (float) gameLocal.serverInfo.GetInt("si_buyModeMaxCredits");
 	buyMenuCash = (float) gameLocal.serverInfo.GetInt("si_buyModeStartingCredits");
 	ClampCash( minCash, maxCash );
+}
+
+/*
+================
+idPlayer::ResetBuyingLoadout
+
+openQ4: clears bought weapons, weapon mods, pending dead-buy carryovers and any
+latched warmup arsenal before a match boundary, map restart or team switch so
+SpawnToPoint never carries prior-match purchases into a fresh round or team.
+================
+*/
+void idPlayer::ResetBuyingLoadout( void ) {
+	inventory.carryOverWeapons = 0;
+	inventory.weapons = 0;
+	memset( inventory.weaponMods, 0, sizeof( inventory.weaponMods ) );
+	warmupArsenalGranted = false;
+	warmupArsenalRestoreWeapons = 0;
 }
 
 /**
