@@ -138,7 +138,12 @@
 // 45 - idRenderSystem appends SetActiveViewSlot, GetActiveViewSlot,
 //      SetUIViewportOverride, GetUIViewportOverride, SetScenePresentViewport,
 //      GetScenePresentViewport and SetSplitscreenActive for MP-25 splitscreen.
-#define RENDER_API_VERSION			45
+// 46 - idCommon appends CORE-18 Phase 0 frame-job ABI (GetParallelWorkerCountForLane,
+//      GetMaxJobWorkerSlots, GetCurrentJobWorkerIndex, SubmitFrameJobs,
+//      SubmitFrameJobsAfter, WaitForJobCounter, IsJobCounterComplete,
+//      ReleaseJobCounter, RunFrameParallelFor, AllocJobFrameScratch,
+//      ResetJobFrameScratch).
+#define RENDER_API_VERSION			46
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

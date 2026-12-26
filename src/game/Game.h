@@ -808,7 +808,12 @@ extern rvGameLog *				gameLog;
 //     ClientSendReliableMessageForClient / ClientSendVoiceForClient, idGame
 //     appends multi-seat registration/view/snapshot/menu/listener hooks, and
 //     idSoundWorld appends PlaceListeners.
-const int GAME_API_VERSION		= 69;
+// 70: CORE-18 Phase 0 frame-job ABI: idCommon appends GetParallelWorkerCountForLane,
+//     GetMaxJobWorkerSlots, GetCurrentJobWorkerIndex, SubmitFrameJobs,
+//     SubmitFrameJobsAfter, WaitForJobCounter, IsJobCounterComplete,
+//     ReleaseJobCounter, RunFrameParallelFor, AllocJobFrameScratch, and
+//     ResetJobFrameScratch.
+const int GAME_API_VERSION		= 70;
 
 // openQ4 (CORE-07): what the engine loads the game library for. The logical
 // module names game_sp and game_mp (com_activeGameModule) are these two modes of

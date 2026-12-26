@@ -14,7 +14,7 @@ Status reconciled on 29 November 2026 against the task checkboxes, the UI regist
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **86 / 207** (121 open) |
+| Roadmap tasks closed | **86 / 212** (126 open) |
 | Categories | 21: 1 complete, 19 partial, 1 not started; the nine OPT decisions are not scored |
 | UI requirements | 0 / 317 verified (120 partial, 197 pending); 0 / 358 migration variants and 0 / 7 final gates accepted |
 | Quality frame-time gate | Failing: p99 of 7.30-8.40 ms on Vulkan and 9.25-10.90 ms on OpenGL against 6.67 ms (28 November) |
@@ -28,9 +28,9 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | --- | ---: | ---: | --- |
 | [Governance (GOV)](#governance-and-baseline-evidence) | 100% | 3 / 3 | None; maintenance only |
 | [High refresh (HF)](#high-refresh-presentation-and-input) | 82% | 6 / 9 | Quality p99 floor, physical latency and motion review |
-| [Vulkan (VK)](#vulkan-rendering) | 88% | 5 / 8 | Driver breadth, pacing, HDR display check |
+| [Vulkan (VK)](#vulkan-rendering) | 78% | 5 / 9 | Driver breadth, pacing, HDR display check, multi-threaded secondary recording & async compute |
 | [Ray tracing (RT)](#vulkan-ray-tracing) | 92% | 13 / 14 | Linux/second-vendor RT, Awakening, remaining stock-map Rule 6 breadth |
-| [Modern rendering (REN)](#modern-rendering-engine) | 61% | 15 / 30 | Lighting ownership, dual-cube/per-face point-shadow caching, G-buffer GTAO/SSR, auto-PBR, transparency overdraw capping, IES lights |
+| [Modern rendering (REN)](#modern-rendering-engine) | 59% | 15 / 31 | Lighting ownership, parallel front-end, dual-cube/per-face point-shadow caching, G-buffer GTAO/SSR, auto-PBR, transparency overdraw capping, IES lights |
 | [Frame rate (FPS)](#frame-rate-recovery-and-performance-budgets) | 80% | 7 / 10 | 0.13.2 regressions, one stall, CPU cost |
 | [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 9 | Real-headset gameplay, comfort and budgets |
 | [Android (AND)](#android-and-mobile-rendering) | 78% | 1 / 5 | Physical Adreno/Mali/SD/portrait breadth, release-signing continuity, Quest headset |
@@ -43,7 +43,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
 | [Steam (STEAM)](#steam-integration) | 0% | 0 / 6 | Identity, licence and distribution decisions first |
-| [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 80% / 67% | 12 / 17, 4 / 6 | CORE-07 macOS/human check; glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
+| [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 72% / 67% | 12 / 20, 4 / 6 | CORE-07 macOS/human check; work-stealing `idJobSystem` & parallel 60 Hz sim/guardrails (CORE-18..20), glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 9 decisions | Choose scope before any implementation |
 | [Release (REL)](#release-qualification-and-completion-rules) | 55% | 0 / 4 | Other platforms, human reviews, signing, promotion |
 
@@ -92,6 +92,7 @@ Stable on Windows x64, experimental on Linux and macOS. Authored material parity
 - **VK-01** Extend the supported driver/platform matrix. *P1, partial.*
 - **VK-02** Visible presentation pacing. *P1, partial.*
 - **VK-08** HDR display output. *P2, partial.*
+- **VK-09** Multi-threaded Vulkan secondary command buffer recording and async compute queue overlap (Phase 2). *P2, not started.*
 
 Closed: VK-03, VK-04, VK-05, VK-06, VK-07.
 
@@ -126,6 +127,7 @@ Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, paral
 - **REN-28** Stock-asset auto-PBR classification and drop-in sidecar texture maps. *P2, not started.*
 - **REN-29** Screen-tile transparency overdraw capping and cross-emitter particle batching. *P2, not started.*
 - **REN-30** IES photometric light profiles. *P2, not started.*
+- **REN-31** Parallel renderer front-end and lock-free per-worker frame allocation (Phase 1). *P2, not started.*
 
 Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-15, REN-17, REN-18, REN-19, REN-22, REN-24, REN-25, REN-26, REN-27.
 
@@ -330,6 +332,9 @@ Loading safety, compilers, core map-editor tools (TOOL-01 through TOOL-04), and 
 - **CORE-15** SIMD joint blending, jobified skeletal pose/BSE emission and compact animation caches. *P2, not started.*
 - **CORE-16** Thread-safe collision queries, contact manifold reduction and deferred AI visibility cache. *P2, not started.*
 - **CORE-17** Core `idLib` allocators, atlas packing, spatial math and diagnostic warning hygiene. *P3, partial.*
+- **CORE-18** High-frequency work-stealing `idJobSystem` foundation (Phase 0). *P2, partial.*
+- **CORE-19** Deterministic parallel 60 Hz game simulation (Phase 3). *P2, not started.*
+- **CORE-20** Multi-threading timeline instrumentation, TSan/parity gates and cross-platform scaling (Phase 4). *P2, not started.*
 - **TOOL-05** Valve 220 `.map` and TrenchBroom authoring interoperability. *P2, not started.*
 - **TOOL-06** Interactive in-engine developer profiler and live lighting/PBR inspector. *P3, not started.*
 

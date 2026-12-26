@@ -514,36 +514,18 @@ read, so the blocks run at once. The caller merges results in index order.
 template< typename body_t >
 static void R_TTFForEachGlyphBlock( int count, body_t &&body ) {
 	static const int blockGlyphs = 32;
-	const unsigned int hardware = std::thread::hardware_concurrency();
-	const int workers = count >= blockGlyphs * 4
-		? idMath::ClampInt( 0, 7, hardware > 1 ? static_cast<int>( hardware ) - 1 : 0 ) : 0;
-	if ( workers == 0 ) {
+	if ( count < blockGlyphs * 4 || common == NULL || common->GetParallelWorkerCount() <= 0 ) {
 		body( 0, count );
 		return;
 	}
-	std::atomic<int> nextBlock( 0 );
-	const auto run = [&]() {
-		for ( ;; ) {
-			const int first = nextBlock.fetch_add( blockGlyphs );
-			if ( first >= count ) {
-				return;
-			}
-			body( first, Min( count, first + blockGlyphs ) );
-		}
+	struct glyphBlockRunner_t {
+		body_t *body;
 	};
-	std::vector<std::thread> threads;
-	threads.reserve( static_cast<size_t>( workers ) );
-	for ( int i = 0; i < workers; i++ ) {
-		try {
-			threads.emplace_back( run );
-		} catch ( ... ) {
-			break;
-		}
-	}
-	run();
-	for ( std::thread &thread : threads ) {
-		thread.join();
-	}
+	glyphBlockRunner_t runner = { &body };
+	common->RunFrameParallelFor( count, []( const jobRangeContext_t &ctx ) {
+		glyphBlockRunner_t *r = static_cast<glyphBlockRunner_t *>( ctx.data );
+		( *r->body )( ctx.rangeStart, ctx.rangeEnd );
+	}, &runner, blockGlyphs, JOB_LANE_BACKGROUND );
 }
 
 /*

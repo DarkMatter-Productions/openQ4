@@ -12,7 +12,7 @@ Sources: [modernization history](../archive/2026-10-18/idtech5-modernization-roa
 
 ## REN completion checkpoints
 
-**Estimate: 61%; 15/30 tasks closed (21 December 2026).** PBR, temporal features, qualified shared
+**Estimate: 59%; 15/31 tasks closed (26 December 2026).** PBR, temporal features, qualified shared
 rendering domains (REN-01), opt-in shape-preserving character mesh refinement
 (REN-14), opt-in filmic blue-noise output dithering (REN-15), opt-in blue-noise
 Vogel-disk shadow PCF (REN-17), adaptive shadow-map tiers with VRAM auto-budgeting
@@ -67,6 +67,7 @@ capping with cross-emitter batching, and IES photometric light profiles.
 | REN-28 — Not started | None yet. | Opt-in stock-asset auto-PBR material classification table (with live tuning) and automatic drop-in sidecar texture discovery (`_orm` / `_rmao` packed PBR maps and baked per-model `_ao` occlusion maps with directional micro-shadows without `.mtr` edits) on OpenGL and Vulkan, keeping stock classic shading as the unchanged default. |
 | REN-29 — Not started | None yet. | Opt-in screen-tile transparency overdraw capping (per-tile fixed ring-buffer dropping farthest occluded layers) and cross-emitter transparent/BSE particle batching with separate emissive and absorbing index streams on OpenGL and Vulkan, bounding worst-case combat fill-rate spikes on iGPUs/mobile/VR (`FPS-10`, `VR-04`) with exact per-segment rollback. |
 | REN-30 — Not started | None yet. | Opt-in clean-room IESNA LM-63 photometric light profile loader and symmetry-aware candela projection image generator for modern PBR/community maps (`REN-05`) on OpenGL and Vulkan, with editor preview support and zero effect on stock lights. |
+| REN-31 — Not started | None yet. | Phase 1 true frame pipelining and parallel renderer front-end built on `CORE-18`: lock-free per-worker `R_FrameAlloc` slabs, parallel portal/frustum/light-interaction visibility culling, parallel dynamic geometry / deforms / MD5 skeletal skinning and two-phase BSE particle emission (`CORE-15`), GPU skinning promotion coordination (`OPT-02`), GPU-driven culling and indirect draws (`REN-16`), and `r_vkRenderThread` Stage 2 overlap promotion (`REN-07`) with exact `jobs_enable 0` parity. |
 
 ## REN task evidence and acceptance
 
@@ -2115,3 +2116,22 @@ capping with cross-emitter batching, and IES photometric light profiles.
   Vulkan (including shadow-mapped lights and `r_rayTracing`), pass native
   parser/fuzz bounds tests on Windows and Linux, honor pure-server rules, and
   pass `r_vkValidation 1` with zero errors.
+- [ ] **REN-31 — P2, implementation: parallel renderer front-end and lock-free
+  per-worker frame allocation (Phase 1).** Move the CPU renderer front end off
+  its single-threaded bottleneck onto `CORE-18` frame jobs while coordinating
+  with `REN-07` (`r_vkRenderThread` Stage 2 frame pipelining), `CORE-15`
+  (SIMD/jobified skeletal poses and two-phase BSE emission), `OPT-02` (GPU
+  skinning promotion), and `REN-16` (occlusion culling and GPU-driven indirect
+  draws): (1) replace shared mutable `R_FrameAlloc` contention with lock-free
+  per-worker frame-memory slabs merged deterministically into view draw lists;
+  (2) parallelize entity/light culling, portal visibility and static/dynamic
+  light-interaction preparation across workers; and (3) parallelize dynamic
+  geometry preparation (deforms, decals, CPU MD5 skinning and two-phase BSE
+  particle vertex emission) with deterministic draw-surface ordering before
+  back-end submission. Acceptance: bit-identical or within-tolerance captures
+  between `jobs_enable 1` and `jobs_enable 0` across OpenGL and Vulkan
+  (including `r_vkRenderThread 0/2`, mirrors/subviews and VR stereo), zero
+  Vulkan validation or GL errors, ASan/UBSan-clean slab lifetimes across
+  `vid_restart` and map cycles, and measurable front-end CPU frame-time and
+  p99 reductions on `airdefense1`, `hub2`, `combat_airdefense1` and Horde
+  scenes (`FPS-08`).

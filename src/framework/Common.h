@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __COMMON_H__
 
 #include "UsercmdGen.h"
+#include "JobTypes.h"
 
 /*
 ==============================================================
@@ -399,6 +400,22 @@ public:
 	// rest, and the first error is raised with Error() once the workers stop.
 	virtual int					GetParallelWorkerCount( void ) const = 0;
 	virtual void				RunParallelFor( int count, void ( *func )( int index, void *userData ), void *userData, int minGrain = 1, bool pumpLoading = false ) = 0;
+
+	// Appended for CORE-18 (Phase 0): high-frequency zero-allocation frame jobs,
+	// atomic completion counters with continuations, caller-helps wait, QoS
+	// foreground/background worker lanes, and per-worker linear frame scratch
+	// allocators across the engine/renderer/game ABI boundary.
+	virtual int					GetParallelWorkerCountForLane( jobLane_t lane ) const = 0;
+	virtual unsigned int		GetMaxJobWorkerSlots( void ) const = 0;
+	virtual unsigned int		GetCurrentJobWorkerIndex( void ) const = 0;
+	virtual jobCounter_t		SubmitFrameJobs( const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual jobCounter_t		SubmitFrameJobsAfter( jobCounter_t prerequisite, const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual void				WaitForJobCounter( jobCounter_t counter, bool releaseAfterWait = true ) = 0;
+	virtual bool				IsJobCounterComplete( jobCounter_t counter ) const = 0;
+	virtual void				ReleaseJobCounter( jobCounter_t counter ) = 0;
+	virtual void				RunFrameParallelFor( int count, jobFrameFunction_t func, void *userData, int minGrain = 1, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual void *				AllocJobFrameScratch( size_t bytes, size_t alignment = 16 ) = 0;
+	virtual void				ResetJobFrameScratch( void ) = 0;
 
 	const char* GetLocalizedString(const char* key, int langIndex) { return GetLanguageDict()->GetString(key); }
 	const char* GetLocalizedString(const char* key) { return GetLanguageDict()->GetString(key); }

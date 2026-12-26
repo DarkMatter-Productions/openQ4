@@ -168,6 +168,9 @@ idCVar jobs_enable( "jobs_enable", "1", CVAR_BOOL | CVAR_ARCHIVE | CVAR_INIT | C
 idCVar jobs_deterministic( "jobs_deterministic", OPENQ4_JOBS_DETERMINISTIC_DEFAULT, CVAR_BOOL | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "execute every job inline in deterministic insertion order (default on dedicated servers)" );
 idCVar jobs_numThreads( "jobs_numThreads", "0", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "portable job worker threads (0 = automatic, 1..32 = explicit)", 0, 32, idCmdSystem::ArgCompletion_Integer<0,32> );
 idCVar jobs_queueCapacity( "jobs_queueCapacity", "64", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "maximum admitted job lists; saturated submissions fail explicitly and remain retryable", 1, 1024, idCmdSystem::ArgCompletion_Integer<1,1024> );
+idCVar jobs_spinMicroseconds( "jobs_spinMicroseconds", "50", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "bounded adaptive spin-pause budget in microseconds for foreground frame-job bursts (0 = park immediately)", 0, 2000, idCmdSystem::ArgCompletion_Integer<0,2000> );
+idCVar jobs_scratchKB( "jobs_scratchKB", "256", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "per-worker linear frame scratch slab size in KiB (0 = disabled)", 0, 16384, idCmdSystem::ArgCompletion_Integer<0,16384> );
+idCVar jobs_hybridQoS( "jobs_hybridQoS", "1", CVAR_BOOL | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "apply OS QoS / P+E-core lane hints for foreground and background job workers" );
 #define ASYNCSOUND_INFO "0: mix sound inline, 1: memory mapped async mix, 2: callback mixing, 3: write async mix"
 #if defined( MACOS_X )
 idCVar com_asyncSound( "com_asyncSound", "2", CVAR_INTEGER|CVAR_SYSTEM|CVAR_ROM, ASYNCSOUND_INFO );
@@ -1421,6 +1424,17 @@ public:
 	virtual void				StartupCheckpoint( void );
 	virtual int					GetParallelWorkerCount( void ) const;
 	virtual void				RunParallelFor( int count, void ( *func )( int index, void *userData ), void *userData, int minGrain = 1, bool pumpLoading = false );
+	virtual int					GetParallelWorkerCountForLane( jobLane_t lane ) const;
+	virtual unsigned int		GetMaxJobWorkerSlots( void ) const;
+	virtual unsigned int		GetCurrentJobWorkerIndex( void ) const;
+	virtual jobCounter_t		SubmitFrameJobs( const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND );
+	virtual jobCounter_t		SubmitFrameJobsAfter( jobCounter_t prerequisite, const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND );
+	virtual void				WaitForJobCounter( jobCounter_t counter, bool releaseAfterWait = true );
+	virtual bool				IsJobCounterComplete( jobCounter_t counter ) const;
+	virtual void				ReleaseJobCounter( jobCounter_t counter );
+	virtual void				RunFrameParallelFor( int count, jobFrameFunction_t func, void *userData, int minGrain = 1, jobLane_t lane = JOB_LANE_FOREGROUND );
+	virtual void *				AllocJobFrameScratch( size_t bytes, size_t alignment = 16 );
+	virtual void				ResetJobFrameScratch( void );
 	virtual void				DPrintf( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				Warning( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				DWarning( const char *fmt, ...) id_attribute((format(printf,2,3)));
@@ -2131,6 +2145,32 @@ void idCommonLocal::RunParallelFor( int count, void ( *func )( int index, void *
 		}
 	};
 
+	if ( !pumpLoading ) {
+		auto frameWorkerEntry = []( const idFrameJobContext &context ) {
+			parallelForState_t *s = static_cast<parallelForState_t *>( context.data );
+			const bool mainThread = Common_OnMainThread();
+			for ( int start = s->Claim(); start >= 0; start = s->Claim() ) {
+				s->RunChunk( start, mainThread );
+			}
+		};
+		idFrameJobDesc descs[32];
+		const int cappedWorkers = Min( dispatchWorkers, 32 );
+		for ( int w = 0; w < cappedWorkers; ++w ) {
+			descs[ w ] = idFrameJobDesc( frameWorkerEntry, &state, 0, count );
+		}
+		const idJobCounter counter = jobSystem.SubmitFrameJobs(
+			descs, static_cast<std::size_t>( cappedWorkers ), idJobLane::FOREGROUND );
+		for ( int start = state.Claim(); start >= 0; start = state.Claim() ) {
+			state.RunChunk( start, true );
+		}
+		jobSystem.WaitForCounter( counter, true );
+		if ( state.failed.load( std::memory_order_acquire ) ) {
+			Common_FlushOffMainThreadPrints();
+			Error( "%s", state.error );
+		}
+		return;
+	}
+
 	std::unique_ptr<idJobList> list = jobSystem.CreateJobList(
 		"RunParallelFor",
 		static_cast<std::size_t>( dispatchWorkers ),
@@ -2194,6 +2234,127 @@ void idCommonLocal::RunParallelFor( int count, void ( *func )( int index, void *
 		Common_FlushOffMainThreadPrints();
 		Error( "%s", state.error );
 	}
+}
+
+static idJobLane Common_ToJobLane( const jobLane_t lane ) {
+	return ( lane == JOB_LANE_BACKGROUND ) ? idJobLane::BACKGROUND : idJobLane::FOREGROUND;
+}
+
+/*
+==================
+idCommonLocal::GetParallelWorkerCountForLane
+==================
+*/
+int idCommonLocal::GetParallelWorkerCountForLane( jobLane_t lane ) const {
+	if ( !jobSystem.IsInitialized() || jobSystem.IsSynchronous() ) {
+		return 0;
+	}
+	return static_cast<int>( jobSystem.GetWorkerThreadCountForLane( Common_ToJobLane( lane ) ) );
+}
+
+/*
+==================
+idCommonLocal::GetMaxJobWorkerSlots
+==================
+*/
+unsigned int idCommonLocal::GetMaxJobWorkerSlots( void ) const {
+	return jobSystem.GetMaxWorkerSlotCount();
+}
+
+/*
+==================
+idCommonLocal::GetCurrentJobWorkerIndex
+==================
+*/
+unsigned int idCommonLocal::GetCurrentJobWorkerIndex( void ) const {
+	return jobSystem.GetCurrentWorkerIndex();
+}
+
+/*
+==================
+idCommonLocal::SubmitFrameJobs
+==================
+*/
+jobCounter_t idCommonLocal::SubmitFrameJobs( const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane ) {
+	jobCounter_t result = { 0 };
+	if ( jobs == NULL || jobCount <= 0 ) {
+		return result;
+	}
+	result.handle = jobSystem.SubmitFrameJobs(
+		jobs, static_cast<std::size_t>( jobCount ), Common_ToJobLane( lane ) ).handle;
+	return result;
+}
+
+/*
+==================
+idCommonLocal::SubmitFrameJobsAfter
+==================
+*/
+jobCounter_t idCommonLocal::SubmitFrameJobsAfter( jobCounter_t prerequisite, const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane ) {
+	jobCounter_t result = { 0 };
+	if ( jobs == NULL || jobCount <= 0 ) {
+		return result;
+	}
+	result.handle = jobSystem.SubmitFrameJobsAfter(
+		idJobCounter( prerequisite.handle ), jobs, static_cast<std::size_t>( jobCount ), Common_ToJobLane( lane ) ).handle;
+	return result;
+}
+
+/*
+==================
+idCommonLocal::WaitForJobCounter
+==================
+*/
+void idCommonLocal::WaitForJobCounter( jobCounter_t counter, bool releaseAfterWait ) {
+	jobSystem.WaitForCounter( idJobCounter( counter.handle ), releaseAfterWait );
+}
+
+/*
+==================
+idCommonLocal::IsJobCounterComplete
+==================
+*/
+bool idCommonLocal::IsJobCounterComplete( jobCounter_t counter ) const {
+	return jobSystem.IsCounterComplete( idJobCounter( counter.handle ) );
+}
+
+/*
+==================
+idCommonLocal::ReleaseJobCounter
+==================
+*/
+void idCommonLocal::ReleaseJobCounter( jobCounter_t counter ) {
+	jobSystem.ReleaseCounter( idJobCounter( counter.handle ) );
+}
+
+/*
+==================
+idCommonLocal::RunFrameParallelFor
+==================
+*/
+void idCommonLocal::RunFrameParallelFor( int count, jobFrameFunction_t func, void *userData, int minGrain, jobLane_t lane ) {
+	if ( count <= 0 || func == NULL ) {
+		return;
+	}
+	jobSystem.ParallelForFrame( count, func, userData, minGrain, Common_ToJobLane( lane ) );
+}
+
+/*
+==================
+idCommonLocal::AllocJobFrameScratch
+==================
+*/
+void *idCommonLocal::AllocJobFrameScratch( size_t bytes, size_t alignment ) {
+	return jobSystem.AllocFrameScratch( bytes, alignment );
+}
+
+/*
+==================
+idCommonLocal::ResetJobFrameScratch
+==================
+*/
+void idCommonLocal::ResetJobFrameScratch( void ) {
+	jobSystem.ResetFrameScratch();
 }
 
 /*
@@ -5508,10 +5669,15 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 	( void )args;
 	const idJobSystemMetrics metrics = jobSystem.GetMetrics();
 	common->Printf(
-		"Job system: initialized=%s mode=%s workers=%u accepting=%s queued=%llu/%d highWater=%llu running=%llu sleeping=%llu\n",
+		"Job system: initialized=%s mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) accepting=%s queued=%llu/%d highWater=%llu running=%llu sleeping=%llu\n",
 		jobSystem.IsInitialized() ? "yes" : "no",
 		metrics.synchronous ? "synchronous" : "threaded",
 		metrics.workerThreads,
+		metrics.foregroundWorkers,
+		metrics.backgroundWorkers,
+		metrics.topology.isHybrid ? "hybrid" : "symmetric",
+		metrics.topology.performanceCores,
+		metrics.topology.efficiencyCores,
 		metrics.accepting ? "yes" : "no",
 		static_cast<unsigned long long>( metrics.queuedLists ),
 		jobs_queueCapacity.GetInteger(),
@@ -5533,6 +5699,20 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 		static_cast<unsigned long long>( metrics.priorityPromotions ),
 		static_cast<unsigned long long>( metrics.totalExecutionMicroseconds ),
 		static_cast<unsigned long long>( metrics.totalWaitMicroseconds ) );
+	common->Printf(
+		"Frame jobs: submitted=%llu executed=%llu inline=%llu failed=%llu stolen=%llu continuations=%llu callerHelps=%llu spinHits=%llu fallbacks=%llu active=%llu scratchPeak=%llu/%lluB\n",
+		static_cast<unsigned long long>( metrics.frameJobsSubmitted ),
+		static_cast<unsigned long long>( metrics.frameJobsExecuted ),
+		static_cast<unsigned long long>( metrics.frameJobsExecutedInline ),
+		static_cast<unsigned long long>( metrics.frameJobsFailed ),
+		static_cast<unsigned long long>( metrics.frameJobsStolen ),
+		static_cast<unsigned long long>( metrics.frameContinuationsTriggered ),
+		static_cast<unsigned long long>( metrics.frameCallerHelpRuns ),
+		static_cast<unsigned long long>( metrics.frameSpinHits ),
+		static_cast<unsigned long long>( metrics.frameInlineFallbacks ),
+		static_cast<unsigned long long>( metrics.activeFrameJobs ),
+		static_cast<unsigned long long>( metrics.scratchPeakBytes ),
+		static_cast<unsigned long long>( metrics.scratchBytesPerWorker ) );
 }
 
 static void Com_VerifyFastMapParse_f( const idCmdArgs &args ) {
@@ -5653,6 +5833,56 @@ static void Com_JobsSelfTest_f( const idCmdArgs &args ) {
 		passed &= batch->Wait();
 	}
 
+	// Phase 0 (CORE-18): verify work-stealing frame jobs, continuation fan-out,
+	// parallel-for, and per-worker scratch allocation alongside idJobList.
+	std::atomic<int> frameStage( 0 );
+	std::atomic<int> frameSum( 0 );
+	std::atomic<bool> frameOrderError( false );
+	struct frameSelfTestData_t {
+		std::atomic<int> *stage;
+		std::atomic<int> *sum;
+		std::atomic<bool> *orderError;
+		int expectedStage;
+		int nextStage;
+	};
+	frameSelfTestData_t fgStage1 = { &frameStage, &frameSum, &frameOrderError, 0, 1 };
+	frameSelfTestData_t fgStage2 = { &frameStage, &frameSum, &frameOrderError, 1, 2 };
+	const idFrameJobDesc stage1Desc( []( const idFrameJobContext &ctx ) {
+		frameSelfTestData_t *d = static_cast<frameSelfTestData_t *>( ctx.data );
+		void *scratch = jobSystem.AllocFrameScratch( 128, 32 );
+		if ( scratch != nullptr && ( reinterpret_cast<uintptr_t>( scratch ) & 31u ) != 0 ) {
+			d->orderError->store( true, std::memory_order_release );
+		}
+		if ( d->stage->load( std::memory_order_acquire ) != d->expectedStage ) {
+			d->orderError->store( true, std::memory_order_release );
+		}
+		d->stage->store( d->nextStage, std::memory_order_release );
+	}, &fgStage1 );
+	const idFrameJobDesc stage2Desc( []( const idFrameJobContext &ctx ) {
+		frameSelfTestData_t *d = static_cast<frameSelfTestData_t *>( ctx.data );
+		if ( d->stage->load( std::memory_order_acquire ) != d->expectedStage ) {
+			d->orderError->store( true, std::memory_order_release );
+		}
+		d->stage->store( d->nextStage, std::memory_order_release );
+	}, &fgStage2 );
+	if ( passed ) {
+		const idJobCounter c1 = jobSystem.SubmitFrameJobs( &stage1Desc, 1, idJobLane::FOREGROUND );
+		const idJobCounter c2 = jobSystem.SubmitFrameJobsAfter( c1, &stage2Desc, 1, idJobLane::BACKGROUND );
+		jobSystem.WaitForCounter( c2, true );
+		jobSystem.ReleaseCounter( c1 );
+		jobSystem.ParallelForFrame( 64, []( const idFrameJobContext &ctx ) {
+			std::atomic<int> *acc = static_cast<std::atomic<int> *>( ctx.data );
+			int local = 0;
+			for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+				local += i + 1;
+			}
+			acc->fetch_add( local, std::memory_order_relaxed );
+		}, &frameSum, 8, idJobLane::FOREGROUND );
+		passed &= !frameOrderError.load( std::memory_order_acquire );
+		passed &= frameStage.load( std::memory_order_acquire ) == 2;
+		passed &= frameSum.load( std::memory_order_acquire ) == ( 64 * 65 ) / 2;
+	}
+
 	const idJobSystemMetrics after = jobSystem.GetMetrics();
 	passed &= !dependencyFailed.load( std::memory_order_acquire );
 	passed &= phase.load( std::memory_order_acquire ) == 2;
@@ -5660,6 +5890,7 @@ static void Com_JobsSelfTest_f( const idCmdArgs &args ) {
 	passed &= after.submittedLists >= before.submittedLists + 3;
 	passed &= after.executedJobs >= before.executedJobs + 10;
 	passed &= after.failedLists == before.failedLists;
+	passed &= after.frameJobsFailed == before.frameJobsFailed;
 
 	if ( passed ) {
 		common->Printf( "jobsSelfTest PASS v1 mode=%s workers=%u phase=%d batch=%d\n",
@@ -8190,6 +8421,7 @@ static void Common_EndFrameWork(int frame) {
 
 void idCommonLocal::Frame( void ) {
 	try {
+		jobSystem.ResetFrameScratch();
 		Common_FlushOffMainThreadPrints();
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();
@@ -9306,13 +9538,24 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 		jobConfig.workerThreads = jobConfig.synchronous ? 0 :
 			idJobSystem::ResolveWorkerThreadCount( jobs_numThreads.GetInteger() );
 		jobConfig.maxQueuedLists = static_cast<std::size_t>( jobs_queueCapacity.GetInteger() );
+		jobConfig.frameSpinMicroseconds = static_cast<unsigned int>( Max( 0, jobs_spinMicroseconds.GetInteger() ) );
+		jobConfig.scratchBytesPerWorker = static_cast<std::size_t>( Max( 0, jobs_scratchKB.GetInteger() ) ) * 1024u;
+		jobConfig.enableHybridQoS = jobs_hybridQoS.GetBool();
 		if ( !jobSystem.Initialize( jobConfig ) ) {
 			FatalError( "Failed to initialize the portable job system" );
 		}
-		Printf( "Job system initialized: mode=%s workers=%u queueCapacity=%d (jobs_enable=%d deterministic=%d)\n",
+		const idJobCpuTopology jobTopo = jobSystem.GetCpuTopology();
+		Printf( "Job system initialized: mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) queueCapacity=%d spinUs=%d scratchKB=%d (jobs_enable=%d deterministic=%d)\n",
 			jobSystem.IsSynchronous() ? "synchronous" : "threaded",
 			jobSystem.GetWorkerThreadCount(),
+			jobSystem.GetWorkerThreadCountForLane( idJobLane::FOREGROUND ),
+			jobSystem.GetWorkerThreadCountForLane( idJobLane::BACKGROUND ),
+			jobTopo.isHybrid ? "hybrid" : "symmetric",
+			jobTopo.performanceCores,
+			jobTopo.efficiencyCores,
 			jobs_queueCapacity.GetInteger(),
+			jobs_spinMicroseconds.GetInteger(),
+			jobs_scratchKB.GetInteger(),
 			jobs_enable.GetBool() ? 1 : 0,
 			jobs_deterministic.GetBool() ? 1 : 0 );
 
