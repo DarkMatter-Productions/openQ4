@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from game_regression_suite import RegressionTemporaryDirectory
 
@@ -911,7 +912,7 @@ def source_discovery_contract() -> None:
     lister = ROOT / "tools/build/list_sources.py"
     listed = subprocess.run(
         [
-            os.environ.get("PYTHON", "python"),
+            os.environ.get("PYTHON", sys.executable),
             str(lister),
             str(ROOT / "src"),
             "game",

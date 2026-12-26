@@ -46,8 +46,9 @@ def validate_meson_selection() -> None:
     glew_meson = read("subprojects/glew/meson.build")
     glew_options = read("subprojects/glew/meson_options.txt")
 
+    require(root_meson, "is_unix_desktop = host_system == 'linux' or host_system == 'freebsd'", "root Meson Unix desktop alias")
     require(root_meson, "glew_default_options = fallback_opt", "root Meson GLEW defaults")
-    require(root_meson, "if host_system == 'linux' and use_sdl3_backend", "root Meson Linux SDL3 branch")
+    require(root_meson, "if is_unix_desktop and use_sdl3_backend", "root Meson Unix desktop SDL3 branch")
     require(root_meson, "glew_default_options += ['openq4_sdl3_loader=true']", "root Meson GLEW SDL3 loader option")
     require(root_meson, "glew_sp = subproject('glew', default_options: glew_default_options)", "root Meson bundled GLEW selection")
     require(root_meson, "glew_dep = glew_sp.get_variable('glew_dep')", "root Meson bundled GLEW dependency")

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from game_regression_suite import RegressionTemporaryDirectory
 
@@ -182,7 +183,7 @@ def static_contracts(header: str, source: str) -> None:
     # hand-maintained build-list edit.
     listing = subprocess.run(
         [
-            "python",
+            sys.executable,
             str(ROOT / "tools/build/list_sources.py"),
             str(ROOT / "src"),
             "game",

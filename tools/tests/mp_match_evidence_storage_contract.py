@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import os
 from pathlib import Path
@@ -238,7 +239,7 @@ def static_contracts(header: str, source: str, adapter_header: str,
 
     listing = subprocess.run(
         [
-            "python",
+            sys.executable,
             str(ROOT / "tools/build/list_sources.py"),
             str(ROOT / "src"),
             "game",

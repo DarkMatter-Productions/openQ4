@@ -26,7 +26,7 @@ def main():
   prepared,provision,_=sdl_source.provision_source(None,specification,out);sdl=prepared/'include'
  if not (sdl/'SDL3/SDL_events.h').is_file():raise RuntimeError('Explicit SDL public header tree is absent')
 
- flags=['/nologo','/std:c++20','/EHsc','/W4','/WX','/wd4100','/wd4505','/wd4458','/MTd' if a.msvc_debug else '/MT'] if msvc else ['-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-parameter','-Wno-unused-variable','-Wno-misleading-indentation','-Wno-missing-field-initializers']
+ flags=['/nologo','/std:c++20','/EHsc','/W4','/WX','/wd4100','/wd4505','/wd4458','/MTd' if a.msvc_debug else '/MT'] if msvc else ['-std=c++20','-pthread','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-parameter','-Wno-unused-variable','-Wno-misleading-indentation','-Wno-missing-field-initializers']
  includes=[out,ROOT,ROOT/'src/sys/sdl3',ROOT/'src/framework',ROOT/'src/ui/retained',ROOT/'src/ui/application',ROOT/'subprojects/packagefiles/sdl3/include',sdl]
  flags+=[('/I' if msvc else '-I')+str(p) for p in includes]
  if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']

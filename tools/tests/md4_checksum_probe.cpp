@@ -12,8 +12,8 @@ struct checksumVector_t {
 };
 
 int main() {
-#if !defined( __linux__ )
-#error This checksum probe must be compiled on Linux.
+#if !defined( __linux__ ) && !defined( __FreeBSD__ )
+#error This checksum probe must be compiled on Linux or FreeBSD.
 #endif
 
 	static_assert( sizeof( UINT4 ) == 4, "MD4 words must stay 32-bit on LP64 targets" );

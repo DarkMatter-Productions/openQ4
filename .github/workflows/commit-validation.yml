@@ -416,6 +416,7 @@ jobs:
             tools/tests/linux_metadata_fuzz.py \
             tools/tests/linux_packaging_guidance.py \
             tools/tests/linux_sanitizer_ci.py \
+            tools/tests/freebsd_platform_contract.py \
             tools/tests/linux_sdl3_glew_loader.py \
             tools/tests/linux_vsync_support.py \
             tools/tests/linux_wayland_build_contract.py \
@@ -1090,6 +1091,7 @@ jobs:
           python tools/tests/linux_packaging_guidance.py
           python tools/tests/linux_pk4_legacy_tools.py
           python tools/tests/linux_sanitizer_ci.py
+          python tools/tests/freebsd_platform_contract.py
           python tools/tests/linux_sdl3_glew_loader.py
           python tools/tests/linux_vsync_support.py
           python tools/tests/linux_wayland_build_contract.py

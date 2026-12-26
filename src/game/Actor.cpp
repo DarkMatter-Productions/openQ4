@@ -460,7 +460,7 @@ idActor::idActor( void )
 	disablePain			= true;
 	allowEyeFocus		= false;
 	
-	blink_anim			= NULL;
+	blink_anim			= 0;
 	blink_time			= 0;
 	blink_min			= 0;
 	blink_max			= 0;
@@ -2736,7 +2736,7 @@ int idActor::GetAnim( int channel, const char *animname, bool forcePrefix ) {
 		if ( anim ) {
 			return anim;
 		} else if ( forcePrefix ) {
-			return NULL;
+			return 0;
 		}
 	}
 
@@ -4354,7 +4354,7 @@ void idActor::EnableAnimState ( int channel ) {
 }
 
 bool idActor::HasAnim ( int channel, const char* animname, bool forcePrefix ) {
-	return GetAnim( channel, animname, forcePrefix ) != NULL;
+	return GetAnim( channel, animname, forcePrefix ) != 0;
 }
 
 bool idActor::AnimDone ( int channel, int blendFrames ) {

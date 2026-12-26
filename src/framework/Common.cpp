@@ -8918,7 +8918,7 @@ void idCommonLocal::LoadGameDLL( void ) {
 	GetGameAPI = (GetGameAPI_t) Sys_DLL_GetProcAddress( gameDLL, "GetGameAPI" );
 	if ( !GetGameAPI ) {
 		Com_UnloadGameModuleBinary( gameDLL, gameModuleCompletions );
-		gameDLL = NULL;
+		gameDLL = 0;
 		loadedGameDLLPath.Clear();
 		common->FatalError( "couldn't find game DLL API" );
 		return;
@@ -8947,7 +8947,7 @@ void idCommonLocal::LoadGameDLL( void ) {
 	const gameExport_t *gameExportPtr = GetGameAPI( &gameImport );
 	if ( gameExportPtr == NULL ) {
 		Com_UnloadGameModuleBinary( gameDLL, gameModuleCompletions );
-		gameDLL = NULL;
+		gameDLL = 0;
 		loadedGameDLLPath.Clear();
 		common->FatalError(
 			"game module '%s' returned no export table from GetGameAPI",
@@ -8959,7 +8959,7 @@ void idCommonLocal::LoadGameDLL( void ) {
 	Com_SetGameModuleLoadPhase( GAME_MODULE_PHASE_VERIFY_API_VERSION );
 	if ( gameExport.version != GAME_API_VERSION ) {
 		Com_UnloadGameModuleBinary( gameDLL, gameModuleCompletions );
-		gameDLL = NULL;
+		gameDLL = 0;
 		loadedGameDLLPath.Clear();
 		common->FatalError( "wrong game DLL API version (expected %d, got %d)", GAME_API_VERSION, gameExport.version );
 		return;
@@ -9000,7 +9000,7 @@ void idCommonLocal::UnloadGameDLL( void ) {
 	Com_SetGameModuleLoadPhase( GAME_MODULE_PHASE_BINARY_UNLOAD );
 	if ( gameDLL ) {
 		Com_UnloadGameModuleBinary( gameDLL, gameModuleCompletions );
-		gameDLL = NULL;
+		gameDLL = 0;
 	}
 	loadedGameDLLPath.Clear();
 	game = NULL;

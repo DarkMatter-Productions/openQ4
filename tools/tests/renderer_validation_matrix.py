@@ -1946,7 +1946,7 @@ def filter_vulkan_module_cases(cases: list[dict[str, Any]], runtime_dir: Path) -
     # Linux can run the actual Vulkan renderer under Xvfb using Mesa's
     # lavapipe driver. A staged module is required on every host; CI selects
     # its required cases explicitly, so missing modules never filter them out.
-    if sys.platform in ("win32", "linux", "darwin") and vk_module_path(runtime_dir).is_file():
+    if (sys.platform in ("win32", "linux", "darwin") or sys.platform.startswith("freebsd")) and vk_module_path(runtime_dir).is_file():
         if sys.platform != "darwin":
             return cases
         # the empty-driver lever works on the Khronos loader's driver list;

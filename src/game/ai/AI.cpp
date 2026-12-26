@@ -1173,7 +1173,7 @@ void idAI::Spawn( void ) {
 	
 	// Talking?
 	const char* npc;
-	if ( spawnArgs.GetString( "npc_name", NULL, &npc ) != NULL && *npc ) {
+	if ( spawnArgs.GetString( "npc_name", NULL, &npc ) && *npc ) {
 		if ( spawnArgs.GetBool ( "follows", "0" ) ) {
 			SetTalkState ( TALK_FOLLOW );
 		} else {

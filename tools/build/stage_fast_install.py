@@ -108,7 +108,7 @@ def runtime_stage_policy(platform_name: str) -> RuntimeStagePolicy:
             WINDOWS_FOREIGN_RUNTIME_PATTERNS,
             WINDOWS_FOREIGN_RUNTIME_PATTERNS,
         )
-    if platform_name == "linux":
+    if platform_name == "linux" or platform_name.startswith("freebsd"):
         return RuntimeStagePolicy(
             LINUX_ROOT_RUNTIME_PATTERNS,
             LINUX_GAME_RUNTIME_PATTERNS,

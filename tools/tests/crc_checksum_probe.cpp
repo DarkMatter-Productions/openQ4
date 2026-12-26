@@ -30,8 +30,8 @@ struct checksumVector_t {
 };
 
 int main() {
-#if !defined( __linux__ )
-#error This checksum probe must be compiled on Linux.
+#if !defined( __linux__ ) && !defined( __FreeBSD__ )
+#error This checksum probe must be compiled on Linux or FreeBSD.
 #endif
 
 	static_assert( sizeof( unsigned long ) == 8, "Linux x64/arm64 must use LP64 for this probe" );

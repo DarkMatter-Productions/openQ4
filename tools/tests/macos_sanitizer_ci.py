@@ -78,7 +78,7 @@ def validate_workflow() -> None:
 
 def validate_wiring_and_docs() -> None:
     meson = read("meson.build")
-    require(meson, "if host_system in ['linux', 'android', 'darwin']\n  if cpp.has_argument('-fno-sanitize=vptr')",
+    require(meson, "if host_system in ['linux', 'freebsd', 'android', 'darwin']\n  if cpp.has_argument('-fno-sanitize=vptr')",
             "Darwin cross-module UBSan support")
     require(meson, "cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']", "cross-module RTTI boundary")
     for target in ("engine_cpp_args", "engine_objcpp_args", "game_common_cpp_args", "bse_cpp_args"):

@@ -1059,6 +1059,12 @@ double Sys_GetApproximateProcessorFrequencyHz( void ) {
 		ret = static_cast<double>( freqMhz ) * 1000000.0;
 		return ret;
 	}
+	unsigned long long tscFreq = 0;
+	size_t tscFreqLen = sizeof( tscFreq );
+	if ( sysctlbyname( "machdep.tsc_freq", &tscFreq, &tscFreqLen, NULL, 0 ) == 0 && tscFreq > 0 ) {
+		ret = static_cast<double>( tscFreq );
+		return ret;
+	}
 	return ret;
 #else
 	idStr cpuInfoText;

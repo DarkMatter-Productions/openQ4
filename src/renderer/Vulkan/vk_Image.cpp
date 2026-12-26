@@ -149,7 +149,7 @@ static void VK_Image_EvictSplitResizeOwner( const idImage *owner ) {
 }
 
 static bool VK_Image_TrySwapOrParkSplitResize( const idImage *owner, unsigned int &texnum,
-		idImageOpts &opts, uint64 &storageGen, int width, int height,
+		idImageOpts &opts, uint64_t &storageGen, int width, int height,
 		textureFormat_t format, int numLevels ) {
 	if ( backEnd.viewDef == NULL || !backEnd.viewDef->splitscreenActive
 			|| !vkCtx.initialized || opts.textureType != TT_2D || opts.numMSAASamples > 1 ) {

@@ -9,8 +9,11 @@
 #ifdef _WIN32
 #include <malloc.h>
 #define _alloca16 _alloca
-#else
+#elif defined(__has_include) && __has_include(<alloca.h>)
 #include <alloca.h>
+#define _alloca16 alloca
+#else
+#include <cstdlib>
 #define _alloca16 alloca
 #endif
 #define MEM_SCOPED_TAG(a,b)

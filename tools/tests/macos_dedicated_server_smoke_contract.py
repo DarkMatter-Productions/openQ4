@@ -119,7 +119,7 @@ def main() -> None:
     require(meson[snapshot:snapshot + 120], "\n  dedicated_shares_client_sources = true\n", "dedicated targets share the client list by default")
     for added in re.finditer(r"openq4_dedicated_sources\s*\+=\s*(files\([^)]*\)|\[[^\]]*\])", meson):
         reject(added.group(1), "NativeInputDriver", "the dedicated server never links the client's native input driver")
-    for platform in ("  if windows_gl_free_ded\n", "  if host_system == 'linux'\n"):
+    for platform in ("  if windows_gl_free_ded\n", "  if is_unix_desktop\n"):
         block = meson[meson.index(platform, snapshot):facade]
         require(block[:200], "dedicated_shares_client_sources = false", "dedicated targets with their own source list")
     sources = read("tools/build/meson_sources.py")

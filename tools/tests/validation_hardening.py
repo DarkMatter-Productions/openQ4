@@ -67,19 +67,22 @@ def expect_argument_error(callback, text: str, label: str) -> None:
     raise AssertionError(f"{label} unexpectedly succeeded")
 
 
-def with_host_flags(windows: bool, linux: bool, macos: bool, callback) -> None:
+def with_host_flags(windows: bool, linux: bool, macos: bool, callback, *, freebsd: bool = False) -> None:
     original_windows = VALIDATOR.host_is_windows
     original_linux = VALIDATOR.host_is_linux
     original_macos = VALIDATOR.host_is_macos
+    original_freebsd = VALIDATOR.host_is_freebsd
     VALIDATOR.host_is_windows = lambda: windows
     VALIDATOR.host_is_linux = lambda: linux
     VALIDATOR.host_is_macos = lambda: macos
+    VALIDATOR.host_is_freebsd = lambda: freebsd
     try:
         callback()
     finally:
         VALIDATOR.host_is_windows = original_windows
         VALIDATOR.host_is_linux = original_linux
         VALIDATOR.host_is_macos = original_macos
+        VALIDATOR.host_is_freebsd = original_freebsd
 
 
 def validate_positive_integer_arguments() -> None:
@@ -548,6 +551,128 @@ def validate_linux_runtime_dependency_guards() -> None:
         )
     finally:
         VALIDATOR.readelf_output = original_readelf_output
+
+
+def validate_freebsd_runtime_dependency_and_hardening_guards() -> None:
+    root = WORK / "freebsd-deps"
+    client_x64 = root / ".install" / "openQ4-client_x64"
+    dedicated_x64 = root / ".install" / "openQ4-ded_x64"
+    game_x64 = root / ".install" / "baseoq4" / "game_x64.so"
+    desktop = root / ".install" / "share" / "applications" / "openq4.desktop"
+    write_file(client_x64)
+    write_file(dedicated_x64)
+    write_file(game_x64)
+    write_file(desktop, b"[Desktop Entry]\nType=Application\nName=openQ4\nExec=openQ4-client_x64\n")
+    VALIDATOR.validate_freebsd_launch_metadata(root, root / ".install", [client_x64])
+
+    original_readelf_output = VALIDATOR.readelf_output
+    dynamic_section = ""
+
+    def fake_readelf_output(path: Path, args: list[str], source_root: Path) -> str:
+        if source_root != root:
+            raise AssertionError(f"unexpected FreeBSD readelf root: {source_root}")
+        if args == ["-h"]:
+            # FreeBSD base elftoolchain readelf uses lowercase x86-64.
+            return (
+                "  Class:                             ELF64\n"
+                "  Type:                              DYN (Shared object file)\n"
+                "  Machine:                           Advanced Micro Devices x86-64\n"
+            )
+        if args == ["-W", "-l"]:
+            return (
+                "  GNU_RELRO      0x1000 0x2000 0x2000 0x100 0x100 R   0x1\n"
+                "  GNU_STACK      0x0000 0x0000 0x0000 0x000 0x000 RW  0\n"
+            )
+        if args == ["-W", "-d"]:
+            return dynamic_section
+        if args == ["--wide", "--dyn-syms"]:
+            return (
+                "   127: 00000000002929e0   341 FUNC    GLOBAL DEFAULT   14 GetGameAPI\n"
+                "   128: 000000000082ee50   172 FUNC    GLOBAL DEFAULT   14 openQ4_Mem_GetModuleStats\n"
+            )
+        raise AssertionError(f"unexpected FreeBSD readelf args: {args!r}")
+
+    try:
+        VALIDATOR.readelf_output = fake_readelf_output
+        # FreeBSD base elftoolchain readelf prints NEEDED without parentheses.
+        dynamic_section = """
+ 0x0000000000000001 NEEDED               Shared library: [libdl.so.1]
+ 0x0000000000000001 NEEDED               Shared library: [libexecinfo.so.1]
+ 0x0000000000000001 NEEDED               Shared library: [libc++.so.1]
+ 0x0000000000000001 NEEDED               Shared library: [libcxxrt.so.1]
+ 0x0000000000000001 NEEDED               Shared library: [libm.so.5]
+ 0x0000000000000001 NEEDED               Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 NEEDED               Shared library: [libthr.so.3]
+ 0x0000000000000001 NEEDED               Shared library: [libc.so.7]
+ 0x000000000000001e FLAGS                BIND_NOW
+ 0x000000006ffffffb FLAGS_1              NOW PIE
+"""
+        VALIDATOR.validate_linux_binary_hardening(
+            root,
+            [(client_x64, "x64", False), (dedicated_x64, "x64", False), (game_x64, "x64", True)],
+        )
+        VALIDATOR.validate_freebsd_dedicated_runtime_dependencies(
+            root,
+            [(dedicated_x64, "x64"), (game_x64, "x64")],
+        )
+
+        for forbidden_library in ("libSDL3.so.0", "libopenal.so.1", "libX11.so.6", "libGL.so.1", "libvulkan.so.1"):
+            dynamic_section = f" 0x0000000000000001 NEEDED               Shared library: [{forbidden_library}]\n"
+            expect_validation_error(
+                lambda: VALIDATOR.validate_freebsd_dedicated_runtime_dependencies(
+                    root,
+                    [(dedicated_x64, "x64")],
+                ),
+                forbidden_library,
+                f"FreeBSD dedicated dependency guard for {forbidden_library}",
+            )
+    finally:
+        VALIDATOR.readelf_output = original_readelf_output
+
+    # Verify FreeBSD elftoolchain readelf --dyn-syms fallback to -W -D -s.
+    original_which = VALIDATOR.shutil.which
+    original_run = VALIDATOR.subprocess.run
+    seen_commands: list[list[str]] = []
+
+    def fake_elftoolchain_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen_commands.append(cmd)
+        if cmd[1:3] == ["--wide", "--dyn-syms"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "",
+                "readelf: unrecognized option `--dyn-syms'\nUsage: readelf [options] file...\n",
+            )
+        if cmd[1:4] == ["-W", "-D", "-s"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "   127: 00000000002929e0   341 FUNC    GLOBAL DEFAULT   14 GetGameAPI\n",
+                "",
+            )
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            "",
+            "readelf: unrecognized option `--bogus'\n",
+        )
+
+    try:
+        VALIDATOR.shutil.which = lambda name: "/usr/bin/readelf" if name == "readelf" else None
+        VALIDATOR.subprocess.run = fake_elftoolchain_run
+        fallback_out = VALIDATOR.readelf_output(game_x64, ["--wide", "--dyn-syms"], root)
+        if "GetGameAPI" not in fallback_out:
+            raise AssertionError(f"Expected FreeBSD readelf -W -D -s fallback output, got: {fallback_out!r}")
+        if [cmd[1:4] for cmd in seen_commands] != [["--wide", "--dyn-syms", str(game_x64)], ["-W", "-D", "-s"]]:
+            raise AssertionError(f"Unexpected readelf fallback sequence: {seen_commands!r}")
+        expect_validation_error(
+            lambda: VALIDATOR.readelf_output(game_x64, ["--bogus"], root),
+            "readelf failed",
+            "elftoolchain exit-0 unrecognized option fail-closed guard",
+        )
+    finally:
+        VALIDATOR.shutil.which = original_which
+        VALIDATOR.subprocess.run = original_run
 
 
 def validate_windows_pdb_architecture_match() -> None:
@@ -1353,6 +1478,7 @@ def main() -> None:
         validate_game_module_architecture_match()
         validate_retired_game_module_guard()
         validate_linux_runtime_dependency_guards()
+        validate_freebsd_runtime_dependency_and_hardening_guards()
         validate_windows_pdb_architecture_match()
         validate_python_test_failure_aggregation()
         validate_validation_wiring()
