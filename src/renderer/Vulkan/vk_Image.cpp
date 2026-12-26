@@ -37,7 +37,9 @@
 #ifndef UINT_MAX
 #define UINT_MAX	0xffffffffu
 #endif
+#include <atomic>
 #include <cstdio>
+#include <mutex>
 #include "volk.h"
 #include "vk_mem_alloc.h"
 
@@ -78,7 +80,7 @@ Image table
 ====================
 */
 static vkImageEntry_t vkImages[ VK_MAX_IMAGES ];
-static unsigned int vkImageGenerationCounter = 1;
+static std::atomic<unsigned int> vkImageGenerationCounter( 1 );
 static bool vkImageTableWarned = false;
 
 // openQ4 (MP-25): 3P splitscreen (1+2) alternates _currentRender and _currentDepth
@@ -472,12 +474,14 @@ static int VK_Image_AnisotropicDriverBiasMillis( int anisotropy ) {
 // with dynamic resolution moving the bias. A sampler is a few bytes of device
 // state (maxSamplerAllocationCount is at least 4000).
 static const int VK_MAX_SAMPLERS = 1024;
+static std::mutex vkSamplerMutex;
 static vkSamplerKey_t vkSamplerKeys[ VK_MAX_SAMPLERS ];
 static VkSampler vkSamplers[ VK_MAX_SAMPLERS ];
 static int vkNumSamplers = 0;
 
 static VkSampler VK_Image_GetSampler( textureFilter_t filter, textureRepeat_t repeat, bool mips,
 		bool explicitMipChain = false, int lodBiasStep = 0 ) {
+	std::lock_guard<std::mutex> samplerLock( vkSamplerMutex );
 	const imageFilterState_t defaultFilter = R_GetDefaultImageFilterState();
 	const int defaultFilterMode = filter == TF_DEFAULT ? static_cast<int>( defaultFilter.mode ) : -1;
 	// Explicit linear/nearest filters select the base level even if the image
@@ -1012,10 +1016,13 @@ void VK_Image_ShutdownAll( void ) {
 	VK_Image_ReleaseDepthResolveScratch( false );
 	// the next device counts its own reductions and warns once again
 	memset( &vkTextureBudgetStats, 0, sizeof( vkTextureBudgetStats ) );
-	for ( int i = 0; i < vkNumSamplers; i++ ) {
-		vkDestroySampler( vkCtx.device, vkSamplers[ i ], NULL );
+	{
+		std::lock_guard<std::mutex> samplerLock( vkSamplerMutex );
+		for ( int i = 0; i < vkNumSamplers; i++ ) {
+			vkDestroySampler( vkCtx.device, vkSamplers[ i ], NULL );
+		}
+		vkNumSamplers = 0;
 	}
-	vkNumSamplers = 0;
 }
 
 /*
@@ -1503,7 +1510,7 @@ void idImage::AllocImage( void ) {
 		}
 	}
 	entry.everUploaded = false;
-	entry.generation = vkImageGenerationCounter++;
+	entry.generation = vkImageGenerationCounter.fetch_add( 1, std::memory_order_relaxed );
 	entry.sampler = VK_Image_GetSampler( filter, repeat, entry.numMips > 1, false, SamplerLodBiasStep() );
 	if ( entry.sampler == VK_NULL_HANDLE ) R_ImagePolicyObserveError( "Vulkan image sampler creation failed" );
 	if ( droppedLevels > 0 ) {
@@ -1538,6 +1545,7 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	}
 	const uint32_t numLayers = isCube ? 6u : 1u;
 
+	R_RenderThread_Sync( "image" );
 	if ( image->GetUploadWidth() != width || image->GetUploadHeight() != height ) {
 		image->Resize( width, height );
 	}
@@ -1669,7 +1677,7 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	entry->viewType = isCube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
 	entry->depth = 1;
 	entry->everUploaded = false;
-	entry->generation = vkImageGenerationCounter++;
+	entry->generation = vkImageGenerationCounter.fetch_add( 1, std::memory_order_relaxed );
 	if ( vkCtx.debugUtilsEnabled && image->GetName() != NULL && image->GetName()[ 0 ] != '\0' ) {
 		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)newImage, va( "img:%s", image->GetName() ) );
 		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)newView, va( "view:%s", image->GetName() ) );
@@ -2391,7 +2399,7 @@ void idImage::SetTexParameters( void ) {
 	// anisotropy change that does not apply to it) leaves them valid.
 	if ( sampler != entry->sampler ) {
 		entry->sampler = sampler;
-		entry->generation = vkImageGenerationCounter++;
+		entry->generation = vkImageGenerationCounter.fetch_add( 1, std::memory_order_relaxed );
 	}
 }
 
@@ -2407,13 +2415,14 @@ across later sampler refreshes; reallocation clears the flag again.
 ====================
 */
 bool VK_Image_UseExplicitMipChain( unsigned int texnum ) {
+	R_RenderThread_Sync( "image" );
 	vkImageEntry_t *entry = VK_Image_GetEntry( texnum );
 	if ( entry == NULL || entry->numMips <= 1 ) {
 		return false;
 	}
 	entry->explicitMipChain = true;
 	entry->sampler = VK_Image_GetSampler( TF_LINEAR, TR_CLAMP, true, true );
-	entry->generation = vkImageGenerationCounter++;
+	entry->generation = vkImageGenerationCounter.fetch_add( 1, std::memory_order_relaxed );
 	return entry->sampler != VK_NULL_HANDLE;
 }
 
@@ -2433,11 +2442,11 @@ void idImage::Resize( int width, int height ) {
 		return;
 	}
 	if ( !R_ImagePolicyContentMutation() ) return;
+	R_RenderThread_Sync( "image" );
 	if ( VK_Image_TrySwapOrParkSplitResize( this, texnum, opts, storageGeneration,
 			width, height, opts.format, opts.numLevels ) ) {
 		return;
 	}
-	R_RenderThread_Sync( "image" );
 	opts.width = width;
 	opts.height = height;
 	vkSplitResizeParking = true;
@@ -2447,11 +2456,11 @@ void idImage::Resize( int width, int height ) {
 
 void idImage::RespecifyColorCopyTarget( int width, int height ) {
 	if ( width <= 0 || height <= 0 || !R_ImagePolicyContentMutation() ) return;
+	R_RenderThread_Sync( "image" );
 	if ( VK_Image_TrySwapOrParkSplitResize( this, texnum, opts, storageGeneration,
 			width, height, FMT_RGBA8, 1 ) ) {
 		return;
 	}
-	R_RenderThread_Sync( "image" );
 	opts.format = FMT_RGBA8;
 	opts.numLevels = 1;
 	opts.width = width;

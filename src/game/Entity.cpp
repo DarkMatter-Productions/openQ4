@@ -2251,10 +2251,14 @@ void idEntity::UpdatePresentationPose( void ) {
 	const int presentationTime = gameLocal.GetPresentationAnimationTimeMsec();
 	bool hasPresentationJoints = false;
 	if ( animator != NULL && presentationTime >= 0 && renderEntity.hModel != NULL ) {
-		// Pull the authoritative joints current before taking the isolated draw
-		// sample.  This is the work the normal renderer callback would do later.
-		animator->CreateFrame( gameLocal.time, false );
-		hasPresentationJoints = animator->CreatePresentationFrame( presentationTime, &presentationJoints );
+		if ( animator->ConsumePrecomputedPresentationFrame( gameLocal.time, presentationTime, &presentationJoints ) ) {
+			hasPresentationJoints = true;
+		} else {
+			// Pull the authoritative joints current before taking the isolated draw
+			// sample.  This is the work the normal renderer callback would do later.
+			animator->CreateFrame( gameLocal.time, false );
+			hasPresentationJoints = animator->CreatePresentationFrame( presentationTime, &presentationJoints );
+		}
 	}
 
 	if ( !hasInterpolatedRoot && !hasPresentationJoints && clientEntities.IsListEmpty() ) {

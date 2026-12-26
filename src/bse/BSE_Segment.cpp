@@ -14,6 +14,7 @@
 #include "BSE_SpawnDomains.h"
 #include "BSE.h"
 #include "ParticleOrder.h"
+#include "BSE_ParallelEmit.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -926,6 +927,238 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 	const bool hasBurnTrail = (pt->GetTrailType() == TRAIL_BURN);
 	const int requiredVerts = pt->GetVertexCount();
 	const int baseRequiredIndexes = pt->GetIndexCount();
+
+	// CORE-15: two-phase gather/count -> exclusive prefix-sum -> parallel vertex
+	// emission for large fixed-topology segments without burn trails.
+	const bool parallelTypeEligible =
+		particleType == PTYPE_SPRITE ||
+		particleType == PTYPE_LINE ||
+		particleType == PTYPE_ORIENTED ||
+		particleType == PTYPE_LINKED ||
+		particleType == PTYPE_ORIENTEDLINKED ||
+		particleType == PTYPE_MODEL;
+	const bool useParallelEmit =
+		parallelTypeEligible &&
+		!hasBurnTrail &&
+		mUsedCount >= 128 &&
+		bse_parallelEmit.GetBool() &&
+		common != NULL &&
+		common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
+
+	if ( useParallelEmit ) {
+		struct ParallelEmitCandidate {
+			rvParticle* particle;
+			idVec3 pos;
+			bool hasPos;
+		};
+		struct SortedDrawParticle {
+			rvParticle* particle;
+			float distance;
+			std::size_t sequence;
+			idVec3 pos;
+		};
+
+		static thread_local std::vector<ParallelEmitCandidate> candidates;
+		static thread_local std::vector<openq4::bse::ParticleEmitSpan> spans;
+		candidates.clear();
+		candidates.reserve( static_cast<size_t>( mUsedCount ) );
+
+		if ( !depthSort && !inverseOrder ) {
+			for ( rvParticle* p = mUsedHead; p; p = p->GetNext() ) {
+				if ( prefetchBytes > 0 && p->GetNext() ) {
+					BSE_PrefetchBytes( p->GetNext(), prefetchBytes );
+				}
+				if ( infiniteDuration ) {
+					p->ExtendLife( time + 1.0f );
+				}
+				candidates.push_back( { p, vec3_origin, false } );
+			}
+		} else if ( !depthSort && inverseOrder ) {
+			for ( rvParticle* p = mUsedTail; p; p = p->GetPrev() ) {
+				if ( prefetchBytes > 0 && p->GetPrev() ) {
+					BSE_PrefetchBytes( p->GetPrev(), prefetchBytes );
+				}
+				if ( infiniteDuration ) {
+					p->ExtendLife( time + 1.0f );
+				}
+				candidates.push_back( { p, vec3_origin, false } );
+			}
+		} else {
+			static thread_local std::vector<SortedDrawParticle> drawList;
+			drawList.clear();
+			drawList.reserve( static_cast<size_t>( mUsedCount ) );
+			for ( rvParticle* p = mUsedHead; p; p = p->GetNext() ) {
+				if ( prefetchBytes > 0 && p->GetNext() ) {
+					BSE_PrefetchBytes( p->GetNext(), prefetchBytes );
+				}
+				idVec3 pos;
+				p->EvaluatePosition( effect, pt, pos, time );
+				drawList.push_back( { p, ( pos - view[0] ).LengthSqr(), drawList.size(), pos } );
+			}
+			const int drawCount = static_cast<int>( drawList.size() );
+			if ( drawCount > 1 ) {
+				openq4::bse::SortParticleDepth( drawList.data(), drawCount );
+			}
+			if ( inverseOrder ) {
+				for ( int i = drawCount - 1; i >= 0; --i ) {
+					if ( infiniteDuration ) {
+						drawList[i].particle->ExtendLife( time + 1.0f );
+					}
+					candidates.push_back( { drawList[i].particle, drawList[i].pos, true } );
+				}
+			} else {
+				for ( int i = 0; i < drawCount; ++i ) {
+					if ( infiniteDuration ) {
+						drawList[i].particle->ExtendLife( time + 1.0f );
+					}
+					candidates.push_back( { drawList[i].particle, drawList[i].pos, true } );
+				}
+			}
+		}
+
+		const int candidateCount = static_cast<int>( candidates.size() );
+		spans.resize( static_cast<size_t>( candidateCount ) );
+
+		const openq4::bse::ParticleEmitPlanTotals totals = openq4::bse::BuildParticleEmitPrefixPlan(
+			candidateCount,
+			requiredVerts,
+			baseRequiredIndexes,
+			linkedStrip,
+			maxVerts,
+			maxIndexes,
+			[&]( int idx, int runningVerts, int &outVerts, int &outIndexes ) -> bool {
+				rvParticle* p = candidates[idx].particle;
+				if ( !p ) {
+					return false;
+				}
+				float evalTime = 0.0f;
+				if ( !p->GetEvaluationTime( time, evalTime, false ) ) {
+					return false;
+				}
+				switch ( particleType ) {
+				case PTYPE_SPRITE:
+				case PTYPE_LINE:
+				case PTYPE_ORIENTED:
+					outVerts = 4;
+					outIndexes = 6;
+					return true;
+				case PTYPE_LINKED:
+				case PTYPE_ORIENTEDLINKED:
+					outVerts = 2;
+					outIndexes = ( runningVerts > 0 ) ? 6 : 0;
+					return true;
+				case PTYPE_MODEL: {
+					const rvModelParticle* mp = static_cast<const rvModelParticle*>( p );
+					const idRenderModel* pm = mp->GetModel();
+					if ( !pm || pm->NumSurfaces() <= 0 ) {
+						return false;
+					}
+					const modelSurface_t* surf = pm->Surface( 0 );
+					if ( !surf || !surf->geometry ) {
+						return false;
+					}
+					const srfTriangles_t* src = surf->geometry;
+					if ( !src->verts || !src->indexes || src->numVerts <= 0 || src->numIndexes <= 0 ) {
+						return false;
+					}
+					outVerts = src->numVerts;
+					outIndexes = src->numIndexes;
+					return true;
+				}
+				default:
+					return false;
+				}
+			},
+			spans.data() );
+
+		if ( totals.emittedCount > 0 ) {
+			struct ParallelEmitBatch {
+				const ParallelEmitCandidate* candidates;
+				const openq4::bse::ParticleEmitSpan* spans;
+				const rvBSE* effect;
+				rvParticleTemplate* pt;
+				idMat3 view;
+				idDrawVert* verts;
+				glIndex_t* indexes;
+				int maxVerts;
+				int maxIndexes;
+				int particleType;
+				float time;
+			};
+
+			ParallelEmitBatch batch;
+			batch.candidates = candidates.data();
+			batch.spans = spans.data();
+			batch.effect = effect;
+			batch.pt = pt;
+			batch.view = view;
+			batch.verts = tri->verts;
+			batch.indexes = tri->indexes;
+			batch.maxVerts = maxVerts;
+			batch.maxIndexes = maxIndexes;
+			batch.particleType = particleType;
+			batch.time = time;
+
+			auto emitJob = []( const idFrameJobContext &ctx ) {
+				const ParallelEmitBatch* b = static_cast<const ParallelEmitBatch*>( ctx.data );
+				srfTriangles_t localTri;
+				localTri.verts = b->verts;
+				localTri.indexes = b->indexes;
+				localTri.numAllocedVerts = b->maxVerts;
+				localTri.numAllocedIndices = b->maxIndexes;
+
+				for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+					const openq4::bse::ParticleEmitSpan &span = b->spans[i];
+					const ParallelEmitCandidate &cand = b->candidates[span.sourceIndex];
+					const idVec3* prePos = cand.hasPos ? &cand.pos : NULL;
+
+					localTri.numVerts = span.baseVert;
+					localTri.numIndexes = span.baseIndex;
+
+					switch ( b->particleType ) {
+					case PTYPE_SPRITE:
+						static_cast<rvSpriteParticle*>( cand.particle )->rvSpriteParticle::Render(
+							b->effect, b->pt, b->view, &localTri, b->time, 1.0f, prePos );
+						break;
+					case PTYPE_LINE:
+						static_cast<rvLineParticle*>( cand.particle )->rvLineParticle::Render(
+							b->effect, b->pt, b->view, &localTri, b->time, 1.0f, prePos );
+						break;
+					case PTYPE_ORIENTED:
+						static_cast<rvOrientedParticle*>( cand.particle )->rvOrientedParticle::Render(
+							b->effect, b->pt, b->view, &localTri, b->time, 1.0f, prePos );
+						break;
+					case PTYPE_LINKED:
+					case PTYPE_ORIENTEDLINKED:
+						static_cast<rvLinkedParticle*>( cand.particle )->rvLinkedParticle::Render(
+							b->effect, b->pt, b->view, &localTri, b->time, 1.0f, prePos );
+						break;
+					case PTYPE_MODEL:
+						static_cast<rvModelParticle*>( cand.particle )->rvModelParticle::Render(
+							b->effect, b->pt, b->view, &localTri, b->time, 1.0f, prePos );
+						break;
+					default:
+						break;
+					}
+				}
+			};
+
+			if ( totals.emittedCount >= 128 ) {
+				common->RunFrameParallelFor( totals.emittedCount, emitJob, &batch, 64, JOB_LANE_FOREGROUND );
+			} else {
+				idFrameJobContext inlineCtx = { &batch, 0, totals.emittedCount, 0, 0 };
+				emitJob( inlineCtx );
+			}
+
+			tri->numVerts = totals.totalVerts;
+			tri->numIndexes = totals.totalIndexes;
+			rendered = totals.emittedCount;
+		}
+
+		BSE_BoundTriSurf( tri );
+		BSE_AddRendered( rendered );
+		return;
+	}
 
 	auto renderParticle = [&](rvParticle* p, const idVec3* preEvaluatedPos = NULL) -> bool {
 		if (!p) {

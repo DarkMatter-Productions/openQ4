@@ -1480,7 +1480,7 @@ void idMD5Mesh::BuildGpuSkinningSidecar( int numJoints ) {
 idMD5Mesh::TransformVerts
 ====================
 */
-void idMD5Mesh::TransformVerts( idDrawVert *verts, const idJointMat *entJoints ) {
+void idMD5Mesh::TransformVerts( idDrawVert *verts, const idJointMat *entJoints ) const {
 	SIMDProcessor->TransformVerts( verts, texCoords.Num(), entJoints, scaledWeights, weightIndex, numWeights );
 }
 
@@ -1491,7 +1491,7 @@ idMD5Mesh::TransformScaledVerts
 Special transform to make the mesh seem fat or skinny.  May be used for zombie deaths
 ====================
 */
-void idMD5Mesh::TransformScaledVerts( idDrawVert *verts, const idJointMat *entJoints, float scale ) {
+void idMD5Mesh::TransformScaledVerts( idDrawVert *verts, const idJointMat *entJoints, float scale ) const {
 	OPENQ4_ALLOC16_SCRATCH( idVec4, scaledWeights, numWeights );
 	SIMDProcessor->Mul( scaledWeights[0].ToFloatPtr(), scale, this->scaledWeights[0].ToFloatPtr(), numWeights * 4 );
 	SIMDProcessor->TransformVerts( verts, texCoords.Num(), entJoints, scaledWeights, weightIndex, numWeights );
@@ -1674,6 +1674,99 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 			gpuSkinningContractAttached );
 	}
 	R_TemporalPresentation_MarkPositionsDrawn( tri );
+}
+
+/*
+====================
+idMD5Mesh::SkinPreparedSurface
+
+Worker-thread-safe CPU skinning step for a surface whose allocations, UVs,
+temporal history capture, and GPU skinning contract have already been prepared
+on the main thread. Never touches shared idMD5Mesh/idRenderModelMD5 mutable
+fields, global allocators, or non-atomic performance counters.
+====================
+*/
+void idMD5Mesh::SkinPreparedSurface( md5MeshSkinWork_t &work ) const {
+	srfTriangles_t *tri = work.tri;
+	const renderEntity_t *ent = work.ent;
+	const idJointMat *entJoints = work.entJoints;
+	const bool useLegacySkinScale = ( ent != NULL && ent->shaderParms[ SHADERPARM_MD5_SKINSCALE ] != 0.0f );
+	const uint64 cpuSkinStart = work.trackCpuSkinStats ? R_GpuSkinning_ReadMicroseconds() : 0;
+
+	if ( useLegacySkinScale ) {
+		TransformScaledVerts( tri->verts, entJoints, ent->shaderParms[ SHADERPARM_MD5_SKINSCALE ] );
+		tri->tangentsCalculated = false;
+	} else if ( scaledBaseVectors != NULL && weights != NULL ) {
+		if ( work.gpuSkinningContractAttached ) {
+			SIMDProcessor->TransformVertsNew( tri->verts, deformInfo->numOutputVerts, tri->bounds,
+				ent != NULL ? ent->joints : entJoints, scaledBaseVectors, weights, numWeights );
+			tri->tangentsCalculated = false;
+		} else if ( work.useNewSkinning && work.calculateTangents && baseVectors != NULL ) {
+			if ( work.useFastSkinning ) {
+				SIMDProcessor->TransformVertsAndTangentsFast( tri->verts, deformInfo->numOutputVerts, tri->bounds,
+					entJoints, baseVectors, weights, numWeights );
+			} else {
+				SIMDProcessor->TransformVertsAndTangents( tri->verts, deformInfo->numOutputVerts, tri->bounds,
+					entJoints, baseVectors, weights, numWeights );
+			}
+			tri->tangentsCalculated = true;
+		} else {
+			SIMDProcessor->TransformVertsNew( tri->verts, deformInfo->numOutputVerts, tri->bounds,
+				entJoints, scaledBaseVectors, weights, numWeights );
+			tri->tangentsCalculated = false;
+		}
+	} else {
+		TransformVerts( tri->verts, entJoints );
+		tri->tangentsCalculated = false;
+	}
+
+	if ( useLegacySkinScale || scaledBaseVectors == NULL || weights == NULL ) {
+		const int base = deformInfo->numOutputVerts - deformInfo->numMirroredVerts;
+		for ( int i = 0; i < deformInfo->numMirroredVerts; ++i ) {
+			tri->verts[base + i] = tri->verts[deformInfo->mirroredVerts[i]];
+		}
+		R_BoundTriSurf( tri );
+	}
+
+	if ( work.deriveBiTangents && tri->tangentsCalculated ) {
+		for ( int i = 0; i < deformInfo->numOutputVerts; ++i ) {
+			idVec3 bitangent = tri->verts[i].normal.Cross( tri->verts[i].tangents[0] );
+			if ( bitangent * tri->verts[i].tangents[1] < 0.0f ) {
+				bitangent = -bitangent;
+			}
+			tri->verts[i].tangents[1] = bitangent;
+		}
+	}
+
+	if ( !tri->tangentsCalculated && !work.useDeferredTangents && !work.gpuSkinningContractAttached ) {
+		// facePlanes were pre-allocated on the main thread when needed, so pass
+		// allocFacePlanes=false to guarantee workers never call idBlockAlloc.
+		R_DeriveTangents( tri, false );
+	}
+
+	if ( work.backTri != NULL ) {
+		srfTriangles_t *backTri = work.backTri;
+		backTri->bounds = tri->bounds;
+		backTri->deformedSurface = false;
+		backTri->tangentsCalculated = false;
+		backTri->facePlanesCalculated = false;
+		memcpy( backTri->verts, tri->verts, tri->numVerts * sizeof( backTri->verts[0] ) );
+		for ( int i = 0; i < backTri->numVerts; ++i ) {
+			backTri->verts[i].normal = vec3_origin - backTri->verts[i].normal;
+		}
+		for ( int i = 0; i < backTri->numIndexes; i += 3 ) {
+			backTri->indexes[i + 0] = tri->indexes[i + 1];
+			backTri->indexes[i + 1] = tri->indexes[i + 0];
+			backTri->indexes[i + 2] = tri->indexes[i + 2];
+		}
+	}
+
+	if ( work.trackCpuSkinStats ) {
+		const uint64 cpuSkinEnd = R_GpuSkinning_ReadMicroseconds();
+		work.cpuSkinElapsedUs = cpuSkinEnd >= cpuSkinStart ? ( cpuSkinEnd - cpuSkinStart ) : 0;
+	} else {
+		work.cpuSkinElapsedUs = 0;
+	}
 }
 
 /*
@@ -2766,6 +2859,267 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModelInternal( const struct r
 	}
 
 	return staticModel;
+}
+
+/*
+====================
+idRenderModelMD5::PrepareParallelSurfaces
+
+Main-thread surface allocation, LOD check, temporal history capture, and GPU
+skinning contract setup for parallel MD5 skinning (CORE-15 / REN-31).
+entJoints already holds transformedJoints (when gpuJointPaletteReady) or
+ent->joints.
+====================
+*/
+bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent, const struct viewEntity_s *vEnt,
+		const idJointMat *entJoints, bool gpuJointPaletteReady, idRenderModelStatic *staticModel,
+		idList<md5MeshSkinWork_t> &outMeshWork ) {
+	if ( ent == NULL || entJoints == NULL || staticModel == NULL ) {
+		return false;
+	}
+
+	tr.pc.c_generateMd5++;
+	staticModel->bounds.Clear();
+
+	const bool useNewSkinning = r_useNewSkinning.GetBool();
+	const bool useFastSkinning = r_useFastSkinning.GetBool();
+	const bool deriveBiTangents = r_deriveBiTangents.GetBool();
+	const bool useDeferredTangents = r_useDeferredTangents.GetBool();
+	const bool useGpuSkinning = r_gpuSkinning.GetBool();
+	const bool trackCpuSkinStats = useGpuSkinning || r_rendererMetrics.GetInteger() > 0;
+	const bool useLegacySkinScale = ( ent->shaderParms[ SHADERPARM_MD5_SKINSCALE ] != 0.0f );
+
+	for ( int i = 0; i < meshes.Num(); ++i ) {
+		idMD5Mesh *mesh = &meshes[i];
+
+		if ( i < static_cast<int>( sizeof( unsigned int ) * 8 )
+				&& ( static_cast<unsigned int>( ent->suppressSurfaceMask ) & ( 1u << i ) ) != 0 ) {
+			staticModel->DeleteSurfaceWithId( i );
+			staticModel->DeleteSurfaceWithId( i + MD5_BackSideSurfaceIdOffset );
+			mesh->surfaceNum = -1;
+			continue;
+		}
+
+		const idMaterial *shader = R_RemapShaderBySkin( mesh->shader, ent->customSkin, ent->customShader );
+		if ( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) ) {
+			staticModel->DeleteSurfaceWithId( i );
+			staticModel->DeleteSurfaceWithId( i + MD5_BackSideSurfaceIdOffset );
+			mesh->surfaceNum = -1;
+			continue;
+		}
+
+		int surfaceNum = -1;
+		modelSurface_t *surf = NULL;
+		if ( staticModel->FindSurfaceWithId( i, surfaceNum ) ) {
+			mesh->surfaceNum = surfaceNum;
+			surf = &staticModel->surfaces[surfaceNum];
+		} else {
+			idRenderModelOverlay::RemoveOverlaySurfacesFromModel( staticModel );
+			mesh->surfaceNum = staticModel->NumSurfaces();
+			surf = &staticModel->surfaces.Alloc();
+			surf->geometry = NULL;
+			surf->shader = NULL;
+			surf->id = i;
+			surf->mOriginalSurfaceName = NULL;
+		}
+
+		gpuSkinningSurface_t gpuSkinningSurface;
+		const bool hasGpuSkinningContract = ( surf->geometry != NULL
+			&& R_GpuSkinning_GetSurface( surf->geometry, gpuSkinningSurface ) );
+		const bool needsSkin = ( surf->geometry != NULL && !surf->geometry->tangentsCalculated && !hasGpuSkinningContract )
+			|| mesh->UpdateLod( ent, vEnt, surf );
+
+		srfTriangles_t *frontTri = NULL;
+		srfTriangles_t *backTri = NULL;
+
+		if ( needsSkin ) {
+			tr.pc.c_deformedSurfaces++;
+			tr.pc.c_deformedVerts += mesh->deformInfo->numOutputVerts;
+			tr.pc.c_deformedIndexes += mesh->deformInfo->numIndexes;
+
+			surf->shader = mesh->shader;
+			if ( surf->geometry != NULL ) {
+				if ( surf->geometry->numVerts == mesh->deformInfo->numOutputVerts
+						&& surf->geometry->numIndexes == mesh->deformInfo->numIndexes ) {
+					R_FreeStaticTriSurfVertexCaches( surf->geometry );
+				} else {
+					R_FreeStaticTriSurf( surf->geometry );
+					surf->geometry = R_AllocStaticTriSurf();
+				}
+			} else {
+				surf->geometry = R_AllocStaticTriSurf();
+			}
+
+			srfTriangles_t *tri = surf->geometry;
+			R_GpuSkinning_ClearSurfaceContract( tri, GPU_SKINNING_FALLBACK_NONE );
+
+			tri->deformedSurface = true;
+			tri->deformedFrame = tr.frameCount;
+			tri->tangentsCalculated = false;
+			tri->facePlanesCalculated = false;
+			tri->numIndexes = mesh->deformInfo->numIndexes;
+			tri->indexes = mesh->deformInfo->indexes;
+			tri->silIndexes = mesh->deformInfo->silIndexes;
+			tri->numMirroredVerts = mesh->deformInfo->numMirroredVerts;
+			tri->mirroredVerts = mesh->deformInfo->mirroredVerts;
+			tri->numDupVerts = mesh->deformInfo->numDupVerts;
+			tri->dupVerts = mesh->deformInfo->dupVerts;
+			tri->numSilEdges = mesh->deformInfo->numSilEdges;
+			tri->silEdges = mesh->deformInfo->silEdges;
+			tri->dominantTris = mesh->deformInfo->dominantTris;
+			tri->numVerts = mesh->deformInfo->numOutputVerts;
+
+			R_TemporalPresentation_CapturePreviousPositions( tri );
+
+			if ( tri->verts == NULL ) {
+				R_AllocStaticTriSurfVerts( tri, tri->numVerts );
+				for ( int vi = 0; vi < mesh->deformInfo->numSourceVerts; ++vi ) {
+					tri->verts[vi].Clear();
+					tri->verts[vi].st = mesh->texCoords[vi];
+				}
+				const int base = mesh->deformInfo->numOutputVerts - mesh->deformInfo->numMirroredVerts;
+				for ( int vi = 0; vi < mesh->deformInfo->numMirroredVerts; ++vi ) {
+					tri->verts[base + vi] = tri->verts[mesh->deformInfo->mirroredVerts[vi]];
+				}
+			}
+
+			const bool allowGpuSkinning = gpuJointPaletteReady && !shader->HasGui();
+			bool gpuContractAttached = false;
+			if ( useLegacySkinScale ) {
+				R_GpuSkinning_ClearSurfaceContract( tri, GPU_SKINNING_FALLBACK_SKIN_SCALE );
+			} else if ( !allowGpuSkinning ) {
+				R_GpuSkinning_ClearSurfaceContract( tri, GPU_SKINNING_FALLBACK_UNSUPPORTED_PASS );
+			} else if ( !useGpuSkinning ) {
+				R_GpuSkinning_ClearSurfaceContract( tri, GPU_SKINNING_FALLBACK_DISABLED );
+			} else if ( !useNewSkinning ) {
+				R_GpuSkinning_ClearSurfaceContract( tri, GPU_SKINNING_FALLBACK_UNSUPPORTED_PASS );
+			} else {
+				gpuContractAttached = R_GpuSkinning_AttachSurfaceContract(
+					tri, mesh->gpuBindPoseVerts.Ptr(), mesh->gpuSkinningVerts.Ptr(), mesh->gpuBindPoseVerts.Num(),
+					entJoints[0].ToFloatPtr(), mesh->gpuSkinningNumJoints,
+					GPU_SKINNING_JOINT_FLOATS, false, mesh->gpuSkinningFallback, mesh->gpuSkinningJointBound );
+			}
+
+			// Determine if SkinPreparedSurface will call R_DeriveTangents and
+			// pre-allocate facePlanes on the main thread when needed.
+			const bool willComputeTangentsInSkin = !useLegacySkinScale && !gpuContractAttached
+				&& mesh->scaledBaseVectors != NULL && mesh->weights != NULL
+				&& useNewSkinning && mesh->baseVectors != NULL;
+			if ( !willComputeTangentsInSkin && !useDeferredTangents && !gpuContractAttached
+					&& tri->dominantTris == NULL && tri->facePlanes == NULL ) {
+				R_AllocStaticTriSurfPlanes( tri, tri->numIndexes );
+			}
+
+			frontTri = tri;
+
+			if ( shader->ShouldCreateBackSides() ) {
+				modelSurface_t *backSurf = NULL;
+				if ( staticModel->FindSurfaceWithId( i + MD5_BackSideSurfaceIdOffset, surfaceNum ) ) {
+					backSurf = &staticModel->surfaces[surfaceNum];
+				} else {
+					idRenderModelOverlay::RemoveOverlaySurfacesFromModel( staticModel );
+					backSurf = &staticModel->surfaces.Alloc();
+					backSurf->geometry = NULL;
+					backSurf->shader = NULL;
+					backSurf->id = i + MD5_BackSideSurfaceIdOffset;
+					backSurf->mOriginalSurfaceName = NULL;
+				}
+				backSurf->shader = mesh->shader;
+				if ( backSurf->geometry != NULL ) {
+					if ( backSurf->geometry->numVerts == frontTri->numVerts
+							&& backSurf->geometry->numIndexes == frontTri->numIndexes ) {
+						R_FreeStaticTriSurfVertexCaches( backSurf->geometry );
+					} else {
+						R_FreeStaticTriSurf( backSurf->geometry );
+						backSurf->geometry = NULL;
+					}
+				}
+				if ( backSurf->geometry == NULL ) {
+					backSurf->geometry = R_AllocStaticTriSurf();
+					R_AllocStaticTriSurfVerts( backSurf->geometry, frontTri->numVerts );
+					R_AllocStaticTriSurfIndexes( backSurf->geometry, frontTri->numIndexes );
+					backSurf->geometry->numVerts = frontTri->numVerts;
+					backSurf->geometry->numIndexes = frontTri->numIndexes;
+				}
+				R_GpuSkinning_ClearSurfaceContract( backSurf->geometry, GPU_SKINNING_FALLBACK_UNSUPPORTED_PASS );
+				backTri = backSurf->geometry;
+			} else {
+				staticModel->DeleteSurfaceWithId( i + MD5_BackSideSurfaceIdOffset );
+			}
+
+			md5MeshSkinWork_t work;
+			work.mesh = mesh;
+			work.ent = ent;
+			work.entJoints = entJoints;
+			work.tri = frontTri;
+			work.backTri = backTri;
+			work.calculateTangents = true;
+			work.gpuSkinningContractAttached = gpuContractAttached;
+			work.useNewSkinning = useNewSkinning;
+			work.useFastSkinning = useFastSkinning;
+			work.deriveBiTangents = deriveBiTangents;
+			work.useDeferredTangents = useDeferredTangents;
+			work.trackCpuSkinStats = trackCpuSkinStats;
+			work.cpuSkinElapsedUs = 0;
+			outMeshWork.Append( work );
+		} else if ( surf->geometry != NULL ) {
+			if ( surf->geometry->tempAmbientCache && surf->geometry->tempAmbientCacheFrame != tr.frameCount ) {
+				surf->geometry->ambientCache = NULL;
+				surf->geometry->tempAmbientCache = false;
+				surf->geometry->tempAmbientCacheFrame = 0;
+			}
+			R_TemporalPresentation_CapturePreviousPositions( surf->geometry );
+			R_TemporalPresentation_MarkPositionsDrawn( surf->geometry );
+			frontTri = surf->geometry;
+
+			if ( shader->ShouldCreateBackSides() ) {
+				modelSurface_t *backSurf = NULL;
+				if ( staticModel->FindSurfaceWithId( i + MD5_BackSideSurfaceIdOffset, surfaceNum ) ) {
+					backSurf = &staticModel->surfaces[surfaceNum];
+				} else {
+					idRenderModelOverlay::RemoveOverlaySurfacesFromModel( staticModel );
+					backSurf = &staticModel->surfaces.Alloc();
+					backSurf->geometry = NULL;
+					backSurf->shader = NULL;
+					backSurf->id = i + MD5_BackSideSurfaceIdOffset;
+					backSurf->mOriginalSurfaceName = NULL;
+				}
+				backSurf->shader = mesh->shader;
+				R_CopyAndReverseTriangles( frontTri, &backSurf->geometry );
+			} else {
+				staticModel->DeleteSurfaceWithId( i + MD5_BackSideSurfaceIdOffset );
+			}
+		}
+	}
+
+	return true;
+}
+
+/*
+====================
+idRenderModelMD5::FinalizeParallelSurfaces
+====================
+*/
+void idRenderModelMD5::FinalizeParallelSurfaces( idRenderModelStatic *staticModel,
+		const md5MeshSkinWork_t *meshWork, int numMeshWork ) const {
+	for ( int i = 0; i < numMeshWork; ++i ) {
+		const md5MeshSkinWork_t &work = meshWork[i];
+		if ( work.trackCpuSkinStats ) {
+			R_GpuSkinning_RecordCpuSkinning( work.cpuSkinElapsedUs, work.tri->numVerts,
+				work.gpuSkinningContractAttached );
+		}
+		R_TemporalPresentation_MarkPositionsDrawn( work.tri );
+	}
+
+	staticModel->bounds.Clear();
+	for ( int i = 0; i < staticModel->surfaces.Num(); ++i ) {
+		const modelSurface_t &surf = staticModel->surfaces[i];
+		// Match InstantiateDynamicModelInternal: only front surfaces contribute to bounds.
+		if ( surf.id >= 0 && surf.id < MD5_BackSideSurfaceIdOffset && surf.geometry != NULL ) {
+			staticModel->bounds.AddPoint( surf.geometry->bounds[0] );
+			staticModel->bounds.AddPoint( surf.geometry->bounds[1] );
+		}
+	}
 }
 
 /*

@@ -265,6 +265,22 @@ protected:
 ===============================================================================
 */
 
+struct md5MeshSkinWork_t {
+	const class idMD5Mesh *		mesh;
+	const struct renderEntity_s *	ent;
+	const idJointMat *			entJoints;
+	srfTriangles_t *			tri;
+	srfTriangles_t *			backTri;
+	bool						calculateTangents;
+	bool						gpuSkinningContractAttached;
+	bool						useNewSkinning;
+	bool						useFastSkinning;
+	bool						deriveBiTangents;
+	bool						useDeferredTangents;
+	bool						trackCpuSkinStats;
+	uint64						cpuSkinElapsedUs;
+};
+
 class idMD5Mesh {
 	friend class				idRenderModelMD5;
 	friend class				rvRenderModelMD5R;
@@ -275,6 +291,7 @@ public:
 
  	void						ParseMesh( idLexer &parser, int numJoints, const idJointMat *joints );
 	void						UpdateSurface( const struct renderEntity_s *ent, const idJointMat *joints, modelSurface_t *surf, bool calculateTangents = true, bool allowGpuSkinning = true );
+	void						SkinPreparedSurface( md5MeshSkinWork_t &work ) const;
 	void						UpdateBaseTraceSurface( const struct renderEntity_s *ent, const idJointMat *joints, modelSurface_t *surf );
 	idBounds					CalcBounds( const idJointMat *joints );
 	bool						AddPosedBoundsOffsets( posedBoundsJointBox_t *boxes, int numJoints, float &weightSum ) const;
@@ -318,8 +335,8 @@ private:
 	bool						UpdateLod( const struct renderEntity_s *ent, const struct viewEntity_s *viewEnt, const modelSurface_t *surf );
 	void						BuildFromParsedMesh( const struct md5ParsedMesh_s &parsed, int numJoints, const idJointMat *joints, const idList<idVec3> *preservedShadingNormals = NULL );
 	void						BuildGpuSkinningSidecar( int numJoints );
-	void						TransformVerts( idDrawVert *verts, const idJointMat *joints );
-	void						TransformScaledVerts( idDrawVert *verts, const idJointMat *joints, float scale );
+	void						TransformVerts( idDrawVert *verts, const idJointMat *joints ) const;
+	void						TransformScaledVerts( idDrawVert *verts, const idJointMat *joints, float scale ) const;
 };
 
 class idRenderModelMD5 : public idRenderModelStatic {
@@ -362,6 +379,9 @@ public:
 	idRenderModel *				InstantiateBaseTraceModel( const struct renderEntity_s *ent, idRenderModel *cachedModel );
 	idRenderModel *				InstantiateShadowDynamicModel( const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel );
 	void						AccumulateRefinementStats( int &refinedMeshes, int &patchMeshes, int &baseVerts, int &refinedVerts, int &baseTris, int &refinedTris, float &maxDisp ) const;
+	bool						IsPurgedModel( void ) const { return purged; }
+	bool						PrepareParallelSurfaces( const struct renderEntity_s *ent, const struct viewEntity_s *vEnt, const idJointMat *entJoints, bool gpuJointPaletteReady, idRenderModelStatic *staticModel, idList<md5MeshSkinWork_t> &outMeshWork );
+	void						FinalizeParallelSurfaces( idRenderModelStatic *staticModel, const md5MeshSkinWork_t *meshWork, int numMeshWork ) const;
 
 private:
 	idRenderModel *				InstantiateDynamicModelInternal( const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel, dword surfMask, bool shadowOnly );

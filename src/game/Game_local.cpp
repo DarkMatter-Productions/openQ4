@@ -11094,9 +11094,78 @@ Presentation-only pass.  Re-anchors everything that moved this tic onto the same
 interpolated presentation time the first-person camera is drawn at.
 ================
 */
+struct gameParallelPoseBatch_t {
+	animPoseEvalCmd_t *				cmds;
+	const animPoseJointModCmd_t *	mods;
+};
+
+static void Game_ParallelEvalPoseJob( const idFrameJobContext &ctx ) {
+	gameParallelPoseBatch_t *batch = static_cast<gameParallelPoseBatch_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		idAnimator::ExecutePoseEvalCommand( batch->cmds[i], batch->mods );
+	}
+}
+
 void idGameLocal::UpdatePresentationEntityPoses( void ) {
 	idEntity *ent;
 	idEntity *next;
+
+	// CORE-15: gather active animators into flat POD command buffers and
+	// evaluate authoritative + presentation skeletal poses in parallel across
+	// CORE-18 foreground workers before the serial UpdateEntityDef commit pass.
+	const int presentationTime = GetPresentationAnimationTimeMsec();
+	if ( g_parallelAnimPose.GetBool()
+			&& presentationTime >= 0
+			&& g_debugAnim.GetInteger() == -1
+			&& !( inCinematic && skipCinematic )
+			&& common != NULL
+			&& common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 ) {
+		int candidateCount = 0;
+		for ( ent = presentationEntities.Next(); ent != NULL; ent = ent->presentationNode.Next() ) {
+			if ( ent->GetAnimator() != NULL && ent->GetRenderEntity()->hModel != NULL ) {
+				candidateCount++;
+			}
+		}
+
+		if ( candidateCount >= 6 ) {
+			const bool showSkel = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "r_showSkel" ) != 0 );
+			const float jointModFraction = GetPresentationInterpolationFraction();
+			idList<animPoseJointModCmd_t> modBuffer;
+			idList<animPoseEvalCmd_t> authCmds;
+			idList<animPoseEvalCmd_t> presCmds;
+			modBuffer.SetGranularity( 32 );
+			authCmds.SetGranularity( 32 );
+			presCmds.SetGranularity( 32 );
+
+			for ( ent = presentationEntities.Next(); ent != NULL; ent = ent->presentationNode.Next() ) {
+				idAnimator *animator = ent->GetAnimator();
+				if ( animator != NULL && ent->GetRenderEntity()->hModel != NULL ) {
+					animator->PrepareParallelPoseCommands( time, presentationTime, showSkel,
+						jointModFraction, modBuffer, authCmds, presCmds );
+				}
+			}
+
+			if ( authCmds.Num() > 0 ) {
+				gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
+				if ( authCmds.Num() >= 6 ) {
+					common->RunFrameParallelFor( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 2, JOB_LANE_FOREGROUND );
+				} else {
+					idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
+					Game_ParallelEvalPoseJob( inlineCtx );
+				}
+			}
+
+			if ( presCmds.Num() > 0 ) {
+				gameParallelPoseBatch_t presBatch = { presCmds.Ptr(), modBuffer.Ptr() };
+				if ( presCmds.Num() >= 6 ) {
+					common->RunFrameParallelFor( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 2, JOB_LANE_FOREGROUND );
+				} else {
+					idFrameJobContext inlineCtx = { &presBatch, 0, presCmds.Num(), 0, 0 };
+					Game_ParallelEvalPoseJob( inlineCtx );
+				}
+			}
+		}
+	}
 
 	int updated = 0;
 	for ( ent = presentationEntities.Next(); ent != NULL; ent = next ) {

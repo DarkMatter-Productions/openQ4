@@ -127,7 +127,7 @@ Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, paral
 - **REN-28** Stock-asset auto-PBR classification and drop-in sidecar texture maps. *P2, not started.*
 - **REN-29** Screen-tile transparency overdraw capping and cross-emitter particle batching. *P2, not started.*
 - **REN-30** IES photometric light profiles. *P2, not started.*
-- **REN-31** Parallel renderer front-end and lock-free per-worker frame allocation (Phase 1). *P2, not started.*
+- **REN-31** Parallel renderer front-end and lock-free per-worker frame allocation (Phase 1). *P2, partial.*
 
 Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-15, REN-17, REN-18, REN-19, REN-22, REN-24, REN-25, REN-26, REN-27.
 
@@ -329,7 +329,7 @@ Loading safety, compilers, core map-editor tools (TOOL-01 through TOOL-04), and 
 
 - **CORE-07** One game module. *P1, partial.*
 - **CORE-14** glTF 2.0 static and skeletal model/animation pipeline. *P2, not started.*
-- **CORE-15** SIMD joint blending, jobified skeletal pose/BSE emission and compact animation caches. *P2, not started.*
+- **CORE-15** SIMD joint blending, jobified skeletal pose/BSE emission and compact animation caches. *P2, partial.*
 - **CORE-16** Thread-safe collision queries, contact manifold reduction and deferred AI visibility cache. *P2, not started.*
 - **CORE-17** Core `idLib` allocators, atlas packing, spatial math and diagnostic warning hygiene. *P3, partial.*
 - **CORE-18** High-frequency work-stealing `idJobSystem` foundation (Phase 0). *P2, partial.*

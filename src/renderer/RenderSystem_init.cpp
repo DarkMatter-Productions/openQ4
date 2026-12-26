@@ -991,6 +991,7 @@ idCVar r_useDeferredTangents( "r_useDeferredTangents", "1", CVAR_RENDERER | CVAR
 idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER | CVAR_BOOL, "cache snapshots of dynamic models" );
 idCVar r_useRepeatedStateReuse( "r_useRepeatedStateReuse", "1", CVAR_RENDERER | CVAR_BOOL, "keep model-space dynamic snapshots across transform-only entity updates so repeated-state presentation frames skip CPU re-skinning" );
 idCVar r_useNewSkinning( "r_useNewSkinning", "1", CVAR_RENDERER | CVAR_BOOL, "use retail-style SIMD MD5 skinning data" );
+idCVar r_parallelFrontEnd( "r_parallelFrontEnd", "1", CVAR_RENDERER | CVAR_BOOL, "parallelize renderer front-end visibility culling, dynamic model skinning, and surface preparation on foreground jobs" );
 idCVar r_gpuSkinning( "r_gpuSkinning", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use exact four-weight GPU deformation for eligible animated surfaces" );
 idCVar r_md5Subdivision( "r_md5Subdivision", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "shape-preserving Phong subdivision for animated MD5 characters: 0 = off, 1 = medium (4x tris), 2 = high (16x tris)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_md5SubdivisionCreaseAngle( "r_md5SubdivisionCreaseAngle", "45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "face dihedral angle threshold in degrees above which edges refine linearly as creases during MD5 mesh refinement", 5.0f, 180.0f );

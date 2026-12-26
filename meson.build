@@ -1212,6 +1212,44 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_simd_blend_joints_test = executable(
+    'openq4-simd-blend-joints-test',
+    files('tools/tests/native/SimdBlendJointsTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-simd-blend-joints',
+    openq4_simd_blend_joints_test,
+    timeout: 30,
+  )
+
+  openq4_frame_memory_arena_test = executable(
+    'openq4-frame-memory-arena-test',
+    files('tools/tests/native/FrameMemoryArenaTest.cpp'),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-frame-memory-arena',
+    openq4_frame_memory_arena_test,
+    timeout: 30,
+  )
+
+  openq4_bse_parallel_emit_test = executable(
+    'openq4-bse-parallel-emit-test',
+    files('tools/tests/native/BSEParallelEmitTest.cpp'),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-bse-parallel-emit',
+    openq4_bse_parallel_emit_test,
+    timeout: 30,
+  )
+
   openq4_gpu_frame_timing_test = executable(
     'openq4-gpu-frame-timing-test',
     files('tools/tests/native/GpuFrameTimingTest.cpp'),

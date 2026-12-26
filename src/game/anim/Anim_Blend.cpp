@@ -3879,6 +3879,8 @@ idAnimator::idAnimator() {
 	authoritativeFrameTime	= -1;
 	lastTransformTime		= -1;
 	presentationJointsValid	= false;
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
 	lastPresentationJointModMat.Identity();
 	lastPresentationJointModValid = false;
 	stoppedAnimatingUpdate	= false;
@@ -4174,6 +4176,8 @@ void idAnimator::FreeData( void ) {
 	Mem_Free16( presentationJoints );
 	presentationJoints = NULL;
 	presentationJointsValid = false;
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
 	Mem_Free16( presentationPrevAFJoints );
 	presentationPrevAFJoints = NULL;
 	presentationPrevAFTime = -1;
@@ -5556,6 +5560,8 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	// Any authoritative evaluation or animation-state refresh invalidates the
 	// draw-only joints before the normal early-outs below.
 	presentationJointsValid = false;
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
 
 	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
 		return false;
@@ -6029,11 +6035,415 @@ bool idAnimator::CreatePresentationFrame( int currentTime, idJointMat **jointsPt
 
 /*
 =====================
+idAnimator::PrepareParallelPoseCommands
+
+Builds stateless POD pose-evaluation commands for both the authoritative tic
+pose (if stale) and the draw-only presentation pose so CORE-18 foreground
+workers can evaluate skeletons in parallel without touching mutable animator
+state, heap allocators, or non-const game globals.
+=====================
+*/
+bool idAnimator::PrepareParallelPoseCommands( int authTime, int presTime, bool showSkel, float jointModFraction,
+		idList<animPoseJointModCmd_t> &modBuffer, idList<animPoseEvalCmd_t> &authCmds,
+		idList<animPoseEvalCmd_t> &presCmds ) {
+	if ( !modelDef || !modelDef->ModelHandle() || joints == NULL || numJoints <= 0 || presTime < 0 ) {
+		return false;
+	}
+	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
+		return false;
+	}
+
+	const int modelJoints = modelDef->Joints().Num();
+	if ( modelJoints <= 0 || modelJoints != numJoints ) {
+		return false;
+	}
+
+	// Angular velocity joint modifiers integrate mutable angle state across tics;
+	// keep those rare animators on the serial main-thread path.
+	for ( int i = 0; i < jointMods.Num(); ++i ) {
+		if ( jointMods[i]->angularVelocity.GetStartTime() != 0 ) {
+			return false;
+		}
+	}
+
+	const idJointQuat *authDefaultPose = AFPoseJoints.Num() ? AFPoseJointFrame : modelDef->GetDefaultPose();
+	if ( authDefaultPose == NULL ) {
+		return false;
+	}
+
+	// Authoritative pose evaluation command (mirrors CreateFrame( authTime, false )).
+	const bool needsAuthEval = ( lastTransformTime != authTime )
+		&& ( showSkel || lastTransformTime == -1 || stoppedAnimatingUpdate || IsAnimating( authTime ) );
+	if ( needsAuthEval ) {
+		frameBoundsTransformTime = -1;
+		if ( AFPoseJoints.Num() > 0 && authoritativeFrameTime >= 0 && authoritativeFrameTime != authTime ) {
+			if ( presentationPrevAFJoints == NULL ) {
+				presentationPrevAFJoints = ( idJointMat * )Mem_Alloc16( this->numJoints * sizeof( presentationPrevAFJoints[0] ), MA_ANIM );
+			}
+			SIMDProcessor->Memcpy( presentationPrevAFJoints, joints, this->numJoints * sizeof( presentationPrevAFJoints[0] ) );
+			presentationPrevAFTime = authoritativeFrameTime;
+		} else if ( AFPoseJoints.Num() == 0 ) {
+			presentationPrevAFTime = -1;
+		}
+		authoritativeFrameTime = authTime;
+		lastTransformTime = authTime;
+		stoppedAnimatingUpdate = false;
+
+		const int modStart = modBuffer.Num();
+		const int modCount = jointMods.Num();
+		for ( int i = 0; i < modCount; ++i ) {
+			jointMod_t *jm = jointMods[i];
+			animPoseJointModCmd_t modCmd;
+			modCmd.jointnum = jm->jointnum;
+			modCmd.collapseJoint = jm->collapseJoint;
+			modCmd.transform_pos = jm->transform_pos;
+			modCmd.transform_axis = jm->transform_axis;
+			modCmd.pos = jm->pos;
+			modCmd.mat = jm->mat;
+			jm->lastTime = authTime;
+			modBuffer.Append( modCmd );
+		}
+
+		animPoseEvalCmd_t cmd;
+		cmd.animator = this;
+		cmd.outJoints = joints;
+		cmd.afPrevJoints = NULL;
+		cmd.afCurrJoints = NULL;
+		cmd.defaultPose = authDefaultPose;
+		cmd.currentTime = authTime;
+		cmd.numJoints = modelJoints;
+		cmd.modStart = modStart;
+		cmd.modCount = modCount;
+		cmd.afLerp = 0.0f;
+		cmd.useAFBlend = false;
+		cmd.copyAuthOnly = false;
+		cmd.copyAuthBeforeEval = false;
+		cmd.updated = false;
+		authCmds.Append( cmd );
+	}
+
+	// Presentation pose evaluation command (mirrors CreatePresentationFrame).
+	if ( presentationJoints == NULL ) {
+		presentationJoints = ( idJointMat * )Mem_Alloc16( numJoints * sizeof( presentationJoints[0] ), MA_ANIM );
+	}
+	presentationJointsValid = false;
+
+	animPoseEvalCmd_t presCmd;
+	presCmd.animator = this;
+	presCmd.outJoints = presentationJoints;
+	presCmd.afPrevJoints = NULL;
+	presCmd.afCurrJoints = joints;
+	presCmd.defaultPose = authDefaultPose;
+	presCmd.currentTime = presTime;
+	presCmd.numJoints = modelJoints;
+	presCmd.modStart = 0;
+	presCmd.modCount = 0;
+	presCmd.afLerp = 0.0f;
+	presCmd.useAFBlend = false;
+	presCmd.copyAuthOnly = false;
+	presCmd.copyAuthBeforeEval = false;
+	presCmd.updated = false;
+
+	if ( AFPoseJoints.Num() > 0 ) {
+		presentationAFFrameCount++;
+		const int afInterval = authoritativeFrameTime - presentationPrevAFTime;
+		if ( presentationPrevAFJoints != NULL && presentationPrevAFTime >= 0
+				&& afInterval > 0 && presTime >= presentationPrevAFTime && presTime < authoritativeFrameTime ) {
+			presCmd.useAFBlend = true;
+			presCmd.afPrevJoints = presentationPrevAFJoints;
+			presCmd.afCurrJoints = joints;
+			presCmd.afLerp = static_cast<float>( presTime - presentationPrevAFTime ) / static_cast<float>( afInterval );
+			presentationAFBlendCount++;
+		} else {
+			presCmd.copyAuthOnly = true;
+		}
+	} else {
+		const int modStart = modBuffer.Num();
+		const int modCount = jointMods.Num();
+		for ( int i = 0; i < modCount; ++i ) {
+			const jointMod_t *jm = jointMods[i];
+			animPoseJointModCmd_t modCmd;
+			modCmd.jointnum = jm->jointnum;
+			modCmd.collapseJoint = jm->collapseJoint;
+			modCmd.transform_pos = jm->transform_pos;
+			modCmd.transform_axis = jm->transform_axis;
+			modCmd.pos = jm->pos;
+			modCmd.mat = jm->mat;
+
+			const jointModPrev_t *prev = FindJointModPrev( jm->jointnum, false );
+			if ( prev != NULL ) {
+				if ( prev->hasMat && jm->transform_axis != JOINTMOD_NONE ) {
+					modCmd.mat = gameLocal.InterpolatePresentationAxis( prev->mat, jm->mat, jointModFraction );
+					if ( i == 0 ) {
+						lastPresentationJointModMat = modCmd.mat;
+						lastPresentationJointModValid = true;
+					}
+				}
+				if ( prev->hasPos && jm->transform_pos != JOINTMOD_NONE ) {
+					modCmd.pos.Lerp( prev->pos, jm->pos, jointModFraction );
+				}
+			}
+			modBuffer.Append( modCmd );
+		}
+		presCmd.modStart = modStart;
+		presCmd.modCount = modCount;
+		presCmd.copyAuthBeforeEval = true;
+	}
+
+	presCmds.Append( presCmd );
+	precomputedPresentationAuthTime = authTime;
+	precomputedPresentationTime = presTime;
+	return true;
+}
+
+/*
+=====================
+idAnimator::ConsumePrecomputedPresentationFrame
+=====================
+*/
+bool idAnimator::ConsumePrecomputedPresentationFrame( int authTime, int presTime, idJointMat **jointsPtr ) {
+	if ( jointsPtr == NULL || presentationJoints == NULL ) {
+		return false;
+	}
+	if ( precomputedPresentationAuthTime != authTime || precomputedPresentationTime != presTime ) {
+		return false;
+	}
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
+	presentationJointsValid = true;
+	*jointsPtr = presentationJoints;
+	return true;
+}
+
+/*
+=====================
+idAnimator::ExecutePoseEvalCommand
+
+Stateless worker-safe skeletal pose evaluation matching CreateFrame and
+CreatePresentationFrame bit-for-bit using per-worker CORE-18 scratch memory.
+=====================
+*/
+bool idAnimator::ExecutePoseEvalCommand( animPoseEvalCmd_t &cmd, const animPoseJointModCmd_t *modTable ) {
+	const idAnimator *anim = cmd.animator;
+	const int numJoints = cmd.numJoints;
+	idJointMat *outJoints = cmd.outJoints;
+	if ( anim == NULL || outJoints == NULL || numJoints <= 0 ) {
+		cmd.updated = false;
+		return false;
+	}
+
+	if ( cmd.copyAuthOnly ) {
+		SIMDProcessor->Memcpy( outJoints, cmd.afCurrJoints, static_cast<int>( static_cast<size_t>( numJoints ) * sizeof( outJoints[0] ) ) );
+		cmd.updated = true;
+		return true;
+	}
+
+	const auto allocScratch = []( size_t bytes ) -> void * {
+		if ( common != NULL ) {
+			void *p = common->AllocJobFrameScratch( bytes, 16 );
+			if ( p != NULL ) {
+				return p;
+			}
+		}
+		return NULL;
+	};
+
+	if ( cmd.useAFBlend ) {
+		const size_t poseBytes = static_cast<size_t>( numJoints ) * sizeof( idJointQuat );
+		const size_t idxBytes = static_cast<size_t>( numJoints ) * sizeof( int );
+		idJointQuat *previousPose = static_cast<idJointQuat *>( allocScratch( poseBytes ) );
+		idJointQuat *currentPose = static_cast<idJointQuat *>( allocScratch( poseBytes ) );
+		int *blendIndex = static_cast<int *>( allocScratch( idxBytes ) );
+		if ( previousPose == NULL ) {
+			previousPose = ( idJointQuat * )_alloca16( poseBytes );
+		}
+		if ( currentPose == NULL ) {
+			currentPose = ( idJointQuat * )_alloca16( poseBytes );
+		}
+		if ( blendIndex == NULL ) {
+			blendIndex = ( int * )_alloca16( idxBytes );
+		}
+		for ( int i = 0; i < numJoints; ++i ) {
+			blendIndex[i] = i;
+		}
+		SIMDProcessor->ConvertJointMatsToJointQuats( previousPose, cmd.afPrevJoints, numJoints );
+		SIMDProcessor->ConvertJointMatsToJointQuats( currentPose, cmd.afCurrJoints, numJoints );
+		SIMDProcessor->BlendJoints( previousPose, currentPose, cmd.afLerp, blendIndex, numJoints );
+		SIMDProcessor->ConvertJointQuatsToJointMats( outJoints, previousPose, numJoints );
+		cmd.updated = true;
+		return true;
+	}
+
+	if ( cmd.copyAuthBeforeEval && cmd.afCurrJoints != NULL ) {
+		SIMDProcessor->Memcpy( outJoints, cmd.afCurrJoints, static_cast<int>( static_cast<size_t>( numJoints ) * sizeof( outJoints[0] ) ) );
+	}
+
+	const idDeclModelDef *modelDef = anim->modelDef;
+	const size_t frameBytes = static_cast<size_t>( numJoints ) * sizeof( idJointQuat );
+	idJointQuat *jointFrame = static_cast<idJointQuat *>( allocScratch( frameBytes ) );
+	if ( jointFrame == NULL ) {
+		jointFrame = ( idJointQuat * )_alloca16( frameBytes );
+	}
+
+	bool hasAnim = false;
+	float baseBlend = 0.0f;
+	const idAnimBlend *blend = anim->channels[ ANIMCHANNEL_ALL ];
+	for ( int j = 0; j < ANIM_MaxAnimsPerChannel; ++j, ++blend ) {
+		if ( blend->BlendAnim( cmd.currentTime, ANIMCHANNEL_ALL, numJoints, jointFrame, baseBlend, anim->removeOriginOffset, false, false ) ) {
+			hasAnim = true;
+			if ( baseBlend >= 1.0f ) {
+				break;
+			}
+		}
+	}
+
+	if ( !hasAnim ) {
+		SIMDProcessor->Memcpy( jointFrame, cmd.defaultPose, static_cast<int>( frameBytes ) );
+	}
+
+	if ( baseBlend < 1.0f ) {
+		for ( int i = ANIMCHANNEL_ALL + 1; i < ANIM_NumAnimChannels; ++i ) {
+			if ( !modelDef->NumJointsOnChannel( i ) || i == ANIMCHANNEL_EYELIDS ) {
+				continue;
+			}
+			float blendWeight = baseBlend;
+			blend = anim->channels[ i ];
+			for ( int j = 0; j < ANIM_MaxAnimsPerChannel; ++j, ++blend ) {
+				if ( blend->BlendAnim( cmd.currentTime, i, numJoints, jointFrame, blendWeight, anim->removeOriginOffset, false, false ) ) {
+					hasAnim = true;
+					if ( blendWeight >= 1.0f ) {
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if ( modelDef->NumJointsOnChannel( ANIMCHANNEL_EYELIDS ) ) {
+		blend = anim->channels[ ANIMCHANNEL_EYELIDS ];
+		float blendWeight = baseBlend;
+		for ( int j = 0; j < ANIM_MaxAnimsPerChannel; ++j, ++blend ) {
+			if ( blend->BlendAnim( cmd.currentTime, ANIMCHANNEL_EYELIDS, numJoints, jointFrame, blendWeight, anim->removeOriginOffset, true, false ) ) {
+				hasAnim = true;
+				if ( blendWeight >= 1.0f ) {
+					break;
+				}
+			}
+		}
+	}
+
+	if ( anim->BlendAFPose( jointFrame ) ) {
+		hasAnim = true;
+	}
+
+	if ( !hasAnim && cmd.modCount == 0 ) {
+		cmd.updated = false;
+		return false;
+	}
+
+	SIMDProcessor->ConvertJointQuatsToJointMats( outJoints, jointFrame, numJoints );
+
+	const animPoseJointModCmd_t *mods = cmd.modCount > 0 ? ( modTable + cmd.modStart ) : NULL;
+	int j = 0;
+	if ( cmd.modCount > 0 && mods[0].jointnum == 0 ) {
+		const animPoseJointModCmd_t &jm = mods[0];
+		switch ( jm.transform_axis ) {
+			case JOINTMOD_NONE:
+				break;
+			case JOINTMOD_LOCAL:
+				outJoints[0].SetRotation( jm.mat * outJoints[0].ToMat3() );
+				break;
+			case JOINTMOD_WORLD:
+				outJoints[0].SetRotation( outJoints[0].ToMat3() * jm.mat );
+				break;
+			case JOINTMOD_LOCAL_OVERRIDE:
+			case JOINTMOD_WORLD_OVERRIDE:
+				outJoints[0].SetRotation( jm.mat );
+				break;
+		}
+		switch ( jm.transform_pos ) {
+			case JOINTMOD_NONE:
+				break;
+			case JOINTMOD_LOCAL:
+				outJoints[0].SetTranslation( outJoints[0].ToVec3() + jm.pos );
+				break;
+			case JOINTMOD_LOCAL_OVERRIDE:
+			case JOINTMOD_WORLD:
+			case JOINTMOD_WORLD_OVERRIDE:
+				outJoints[0].SetTranslation( jm.pos );
+				break;
+			default:
+				break;
+		}
+		j = 1;
+	}
+
+	outJoints[0].SetTranslation( outJoints[0].ToVec3() + modelDef->GetVisualOffset() );
+
+	const int *jointParent = modelDef->JointParents();
+	int i = 1;
+	for ( ; j < cmd.modCount; ++j, ++i ) {
+		const animPoseJointModCmd_t &jm = mods[j];
+		SIMDProcessor->TransformJoints( outJoints, jointParent, i, jm.jointnum - 1 );
+		i = jm.jointnum;
+		const int parentNum = jointParent[i];
+
+		switch ( jm.transform_axis ) {
+			case JOINTMOD_NONE:
+				outJoints[i].SetRotation( outJoints[i].ToMat3() * outJoints[parentNum].ToMat3() );
+				break;
+			case JOINTMOD_LOCAL:
+				outJoints[i].SetRotation( jm.mat * ( outJoints[i].ToMat3() * outJoints[parentNum].ToMat3() ) );
+				break;
+			case JOINTMOD_LOCAL_OVERRIDE:
+				outJoints[i].SetRotation( jm.mat * outJoints[parentNum].ToMat3() );
+				break;
+			case JOINTMOD_WORLD:
+				outJoints[i].SetRotation( ( outJoints[i].ToMat3() * outJoints[parentNum].ToMat3() ) * jm.mat );
+				break;
+			case JOINTMOD_WORLD_OVERRIDE:
+				outJoints[i].SetRotation( jm.mat );
+				break;
+		}
+
+		switch ( jm.transform_pos ) {
+			case JOINTMOD_NONE:
+				outJoints[i].SetTranslation( outJoints[parentNum].ToVec3() + outJoints[i].ToVec3() * outJoints[parentNum].ToMat3() );
+				break;
+			case JOINTMOD_LOCAL:
+				outJoints[i].SetTranslation( outJoints[parentNum].ToVec3() + ( outJoints[i].ToVec3() + jm.pos ) * outJoints[parentNum].ToMat3() );
+				break;
+			case JOINTMOD_LOCAL_OVERRIDE:
+				outJoints[i].SetTranslation( outJoints[parentNum].ToVec3() + jm.pos * outJoints[parentNum].ToMat3() );
+				break;
+			case JOINTMOD_WORLD:
+				outJoints[i].SetTranslation( outJoints[parentNum].ToVec3() + outJoints[i].ToVec3() * outJoints[parentNum].ToMat3() + jm.pos );
+				break;
+			case JOINTMOD_WORLD_OVERRIDE:
+				outJoints[i].SetTranslation( jm.pos );
+				break;
+			case JOINTMOD_COLLAPSE:
+				if ( jm.collapseJoint >= 0 && jm.collapseJoint < numJoints ) {
+					outJoints[i].SetTranslation( outJoints[jm.collapseJoint].ToVec3() );
+				}
+				break;
+		}
+	}
+
+	SIMDProcessor->TransformJoints( outJoints, jointParent, i, numJoints - 1 );
+	cmd.updated = true;
+	return true;
+}
+
+/*
+=====================
 idAnimator::ClearPresentationFrame
 =====================
 */
 void idAnimator::ClearPresentationFrame( void ) {
 	presentationJointsValid = false;
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
 }
 
 /*
@@ -6045,6 +6455,8 @@ void idAnimator::ForceUpdate( void ) {
 	lastTransformTime = -1;
 	frameBoundsTransformTime = -1;
 	presentationJointsValid = false;
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
 	forceUpdate = true;
 }
 

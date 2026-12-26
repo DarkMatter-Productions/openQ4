@@ -618,6 +618,32 @@ ID_INLINE idAFPoseJointMod::idAFPoseJointMod( void ) {
 ==============================================================================================
 */
 
+struct animPoseJointModCmd_t {
+	jointHandle_t			jointnum;
+	jointHandle_t			collapseJoint;
+	jointModTransform_t		transform_pos;
+	jointModTransform_t		transform_axis;
+	idVec3					pos;
+	idMat3					mat;
+};
+
+struct animPoseEvalCmd_t {
+	const class idAnimator *	animator;
+	idJointMat *				outJoints;
+	const idJointMat *			afPrevJoints;
+	const idJointMat *			afCurrJoints;
+	const idJointQuat *			defaultPose;
+	int							currentTime;
+	int							numJoints;
+	int							modStart;
+	int							modCount;
+	float						afLerp;
+	bool						useAFBlend;
+	bool						copyAuthOnly;
+	bool						copyAuthBeforeEval;
+	bool						updated;
+};
+
 class idAnimator{
 	public:
 								idAnimator();
@@ -665,6 +691,11 @@ class idAnimator{
 	void						ClearForceUpdate( void );
 	bool						CreateFrame( int animtime, bool force );
 	bool						CreatePresentationFrame( int animtime, idJointMat **jointsPtr );
+	bool						PrepareParallelPoseCommands( int authTime, int presTime, bool showSkel, float jointModFraction,
+									idList<animPoseJointModCmd_t> &modBuffer, idList<animPoseEvalCmd_t> &authCmds,
+									idList<animPoseEvalCmd_t> &presCmds );
+	bool						ConsumePrecomputedPresentationFrame( int authTime, int presTime, idJointMat **jointsPtr );
+	static bool					ExecutePoseEvalCommand( animPoseEvalCmd_t &cmd, const animPoseJointModCmd_t *modTable );
 	int						NumJointMods( void ) const { return jointMods.Num(); }
 	// Previous authoritative value of each joint modifier, kept OUTSIDE jointMod_t
 	// because that struct is savegame-serialized as a raw sizeof() blob.
@@ -794,6 +825,8 @@ private:
 
 	mutable int					lastTransformTime;		// mutable because the value is updated in CreateFrame
 	bool						presentationJointsValid;		// transient draw-only state; never serialized
+	int							precomputedPresentationAuthTime;	// transient parallel batch token; never serialized
+	int							precomputedPresentationTime;		// transient parallel batch token; never serialized
 	mutable bool				stoppedAnimatingUpdate;
 	bool						removeOriginOffset;
 	bool						forceUpdate;

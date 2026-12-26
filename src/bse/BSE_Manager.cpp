@@ -41,6 +41,7 @@ idCVar bse_particleListEarlyOut("bse_particleListEarlyOut", "1", CVAR_BOOL, "ret
 // C library calls. Results are within 2 units in the last place of the library's.
 idCVar bse_fastTrig("bse_fastTrig", "1", CVAR_BOOL, "rotate sprites and oriented particles with a combined sine and cosine; 0 calls the C library for each");
 idCVar bse_particlePrefetch("bse_particlePrefetch", "1", CVAR_BOOL, "fetch the next particle into the cache while one is updated or drawn");
+idCVar bse_parallelEmit("bse_parallelEmit", "1", CVAR_BOOL, "emit large BSE particle segments with two-phase gather/prefix-sum jobs on foreground workers");
 
 int bse_frameSpawned = 0;
 int bse_frameServiced = 0;

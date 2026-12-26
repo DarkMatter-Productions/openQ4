@@ -508,6 +508,7 @@ public:
 	virtual		void			GetSpawnInfo( idVec4 &tint, idVec3 &size, idVec3 &rotate );
 	virtual		bool			Render( const rvBSE *effect, rvParticleTemplate *pt, const idMat3 &view, srfTriangles_t* tri, float time, float override = 1.0f, const idVec3 *preEvaluatedPos = NULL );
 	virtual		void			SetModel( const idRenderModel *model ) { mModel = model; }
+				const idRenderModel *GetModel( void ) const { return mModel; }
 
 	virtual		void			AttenuateSize( float atten, rvParticleParms &parms ) { Attenuate( atten, parms, mSizeEnv ); }
 

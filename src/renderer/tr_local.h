@@ -765,6 +765,10 @@ typedef struct frameMemoryBlock_s {
 } frameMemoryBlock_t;
 static_assert( offsetof( frameMemoryBlock_t, base ) % 16 == 0, "frame allocator payload must remain 16-byte aligned" );
 
+namespace openq4 {
+class FrameMemoryArenaPool;
+}
+
 // all of the information needed by the back end must be
 // contained in a frameData_t.  This entire structure is
 // duplicated so the front and back end can run in parallel
@@ -776,6 +780,9 @@ typedef struct {
 
 	// alloc will point somewhere into the memory chain
 	frameMemoryBlock_t	*alloc;
+
+	// lock-free per-worker frame memory arenas (REN-31)
+	openq4::FrameMemoryArenaPool *workerArenas;
 
 	srfTriangles_t *	firstDeferredFreeTriSurf;
 	srfTriangles_t *	lastDeferredFreeTriSurf;
@@ -1949,6 +1956,7 @@ extern idCVar r_useDeferredTangents;	// 1 = don't always calc tangents after def
 extern idCVar r_useCachedDynamicModels;	// 1 = cache snapshots of dynamic models
 extern idCVar r_useRepeatedStateReuse;	// 1 = keep model-space dynamic snapshots across transform-only entity updates
 extern idCVar r_useNewSkinning;		// 1 = use retail Quake 4's SIMD-ready MD5 skinning path
+extern idCVar r_parallelFrontEnd;	// 1 = parallelize front-end visibility, culling, and dynamic model prep on foreground jobs (REN-31)
 extern idCVar r_useFastSkinning;	// 1 = approximate MD5 skinning with single-joint tangent transforms
 extern idCVar r_deriveBiTangents;	// 1 = derive bitangents from normal/tangent after skinning
 extern idCVar r_forceConvertMD5R;	// 1 = force source-model / source-proc loading instead of prebuilt MD5R companions
@@ -2491,6 +2499,7 @@ void R_RenderView( viewDef_t *parms );
 
 // performs radius cull first, then corner cull
 bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
+bool R_CullLocalBoxNoStats( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes, int cullMode, int &boxCullIn, int &boxCullOut );
 bool R_RadiusCullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
 bool R_CornerCullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
 
@@ -3014,6 +3023,24 @@ void *R_FrameAlloc( int bytes );
 void *R_ClearedFrameAlloc( int bytes );
 bool R_FrameMemoryContains( const void *data );
 void R_FrameFree( void *data );
+int R_FrameAlloc_EnterWorker( int workerSlot );
+void R_FrameAlloc_LeaveWorker( int previousSlot );
+bool R_FrameAlloc_OnWorkerThread( void );
+bool R_ParallelFrontEndEnabled( void );
+void R_FlushParallelTangentIndexCount( void );
+
+class idScopedFrameAllocWorker {
+public:
+	explicit idScopedFrameAllocWorker( unsigned int workerSlot )
+		: previousSlot( R_FrameAlloc_EnterWorker( static_cast<int>( workerSlot ) ) ) {}
+	~idScopedFrameAllocWorker() {
+		R_FrameAlloc_LeaveWorker( previousSlot );
+	}
+	idScopedFrameAllocWorker( const idScopedFrameAllocWorker & ) = delete;
+	idScopedFrameAllocWorker &operator=( const idScopedFrameAllocWorker & ) = delete;
+private:
+	int previousSlot;
+};
 
 // R_StaticAlloc/R_ClearedStaticAlloc/R_StaticFree live in the shared
 // imagetools library (declared by ../imagetools/ImageTools.h, included above);

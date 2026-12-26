@@ -4,6 +4,7 @@
 
 #include "Simd_generic.h"
 #include "Simd_SSE2.h"
+#include "Simd_NEON.h"
 
 #include <stdint.h>
 
@@ -58,6 +59,9 @@ void idSIMD::InitProcessor( const char *module, bool forceGeneric ) {
 			} else {
 				processor = generic;
 			}
+#elif defined( ID_SIMD_NEON_AVAILABLE )
+			// NEON / Advanced SIMD is architecturally guaranteed on ARM64
+			processor = new idSIMD_NEON;
 #else
 			processor = generic;
 #endif

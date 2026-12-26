@@ -1,5 +1,6 @@
 
 #include "Simd_SSE2.h"
+#include "Simd_BlendJoints.h"
 
 #ifdef ID_SIMD_SSE2_AVAILABLE
 
@@ -400,6 +401,20 @@ void VPCALL idSIMD_SSE2::CmpLE( byte *dst, const byte bitNum, const float *src0,
 
 #undef SSE2_CMP_CONSTANT_PLAIN
 #undef SSE2_CMP_CONSTANT_BITNUM
+
+/*
+============
+idSIMD_SSE2::BlendJoints
+
+	Quadratic counter-warped NLERP matching idQuat::Slerp within < 0.0037
+	radians/component across [0, pi/2] (well inside TestBlendJoints 1e-2f
+	tolerance) with exact endpoints, shortest-path sign flip, and zero
+	trigonometric branches.
+============
+*/
+void VPCALL idSIMD_SSE2::BlendJoints( idJointQuat * RESTRICT joints, const idJointQuat * RESTRICT blendJoints, const float lerp, const int * RESTRICT index, const int numJoints ) {
+	OpenQ4_BlendJoints_SSE2( joints, blendJoints, lerp, index, numJoints );
+}
 
 /*
 ============
