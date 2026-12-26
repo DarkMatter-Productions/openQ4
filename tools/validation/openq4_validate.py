@@ -729,6 +729,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "macos_intel_ci.py",
         root / "tools" / "tests" / "macos_local_validation_track.py",
         root / "tools" / "tests" / "macos_matrix_policy.py",
+        root / "tools" / "tests" / "macos_runner_retry.py",
         root / "tools" / "tests" / "macos_native_backend_guard.py",
         root / "tools" / "tests" / "macos_native_backend_containment.py",
         root / "tools" / "tests" / "macos_openal_provider_policy.py",

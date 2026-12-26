@@ -1,0 +1,61 @@
+name: Retry macOS Runners
+
+# GitHub often fails to supply a macOS runner (ARM64 or Intel) and cancels the
+# job after 15 minutes or more, which fails the run without testing anything.
+# This reruns only those jobs; tools/ci/retry_unacquired_macos.py holds the rules.
+#
+# The schedule finds runs whose retry also got no runner, in case a rerun made
+# with GITHUB_TOKEN does not trigger workflow_run again.
+on:
+  workflow_run:
+    workflows:
+      - Push Verification
+      - Commit Validation
+    types:
+      - completed
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report decisions without rerunning anything
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: openq4-retry-macos-runners
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Retry unacquired macOS jobs
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # This job can write to Actions, so it runs only default-branch code and
+      # never the commit that triggered it.
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: tools/ci
+
+      - name: Rerun jobs that never got a runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          retry_args=(--repo "${GITHUB_REPOSITORY}")
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            retry_args+=(--dry-run)
+          fi
+          python3 tools/ci/retry_unacquired_macos.py "${retry_args[@]}"
