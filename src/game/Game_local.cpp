@@ -11127,7 +11127,7 @@ void idGameLocal::UpdatePresentationEntityPoses( void ) {
 			}
 		}
 
-		if ( candidateCount >= 6 ) {
+		if ( candidateCount >= 8 ) {
 			const bool showSkel = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "r_showSkel" ) != 0 );
 			const float jointModFraction = GetPresentationInterpolationFraction();
 			idList<animPoseJointModCmd_t> modBuffer;
@@ -11147,8 +11147,8 @@ void idGameLocal::UpdatePresentationEntityPoses( void ) {
 
 			if ( authCmds.Num() > 0 ) {
 				gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
-				if ( authCmds.Num() >= 6 ) {
-					common->RunFrameParallelFor( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 2, JOB_LANE_FOREGROUND );
+				if ( authCmds.Num() >= 8 ) {
+					common->RunFrameParallelFor( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND );
 				} else {
 					idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
 					Game_ParallelEvalPoseJob( inlineCtx );
@@ -11157,8 +11157,8 @@ void idGameLocal::UpdatePresentationEntityPoses( void ) {
 
 			if ( presCmds.Num() > 0 ) {
 				gameParallelPoseBatch_t presBatch = { presCmds.Ptr(), modBuffer.Ptr() };
-				if ( presCmds.Num() >= 6 ) {
-					common->RunFrameParallelFor( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 2, JOB_LANE_FOREGROUND );
+				if ( presCmds.Num() >= 8 ) {
+					common->RunFrameParallelFor( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 4, JOB_LANE_FOREGROUND );
 				} else {
 					idFrameJobContext inlineCtx = { &presBatch, 0, presCmds.Num(), 0, 0 };
 					Game_ParallelEvalPoseJob( inlineCtx );

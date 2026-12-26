@@ -940,7 +940,7 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 	const bool useParallelEmit =
 		parallelTypeEligible &&
 		!hasBurnTrail &&
-		mUsedCount >= 128 &&
+		mUsedCount >= 256 &&
 		bse_parallelEmit.GetBool() &&
 		common != NULL &&
 		common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
@@ -1102,6 +1102,7 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 			auto emitJob = []( const idFrameJobContext &ctx ) {
 				const ParallelEmitBatch* b = static_cast<const ParallelEmitBatch*>( ctx.data );
 				srfTriangles_t localTri;
+				memset( &localTri, 0, sizeof( localTri ) );
 				localTri.verts = b->verts;
 				localTri.indexes = b->indexes;
 				localTri.numAllocedVerts = b->maxVerts;
@@ -1143,8 +1144,8 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 				}
 			};
 
-			if ( totals.emittedCount >= 128 ) {
-				common->RunFrameParallelFor( totals.emittedCount, emitJob, &batch, 64, JOB_LANE_FOREGROUND );
+			if ( totals.emittedCount >= 256 ) {
+				common->RunFrameParallelFor( totals.emittedCount, emitJob, &batch, 128, JOB_LANE_FOREGROUND );
 			} else {
 				idFrameJobContext inlineCtx = { &batch, 0, totals.emittedCount, 0, 0 };
 				emitJob( inlineCtx );

@@ -2207,12 +2207,12 @@ void R_DeriveTangents( srfTriangles_t *tri, bool allocFacePlanes ) {
 
 #if 1
 
-	OPENQ4_ALLOC16_SCRATCH( idPlane, scratchPlanes, !planes ? ( tri->numIndexes / 3 ) : 0 );
-	if ( !planes ) {
-		planes = scratchPlanes;
+	if ( planes != NULL ) {
+		SIMDProcessor->DeriveTangents( planes, tri->verts, tri->numVerts, tri->indexes, tri->numIndexes );
+	} else {
+		OPENQ4_ALLOC16_SCRATCH( idPlane, scratchPlanes, tri->numIndexes / 3 );
+		SIMDProcessor->DeriveTangents( scratchPlanes, tri->verts, tri->numVerts, tri->indexes, tri->numIndexes );
 	}
-
-	SIMDProcessor->DeriveTangents( planes, tri->verts, tri->numVerts, tri->indexes, tri->numIndexes );
 
 #else
 

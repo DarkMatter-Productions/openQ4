@@ -1492,6 +1492,14 @@ Special transform to make the mesh seem fat or skinny.  May be used for zombie d
 ====================
 */
 void idMD5Mesh::TransformScaledVerts( idDrawVert *verts, const idJointMat *entJoints, float scale ) const {
+	if ( R_FrameAlloc_OnWorkerThread() ) {
+		// Worker threads must never call non-thread-safe Mem_Alloc16 via
+		// OPENQ4_ALLOC16_SCRATCH; allocate from lock-free per-worker frame arenas.
+		idVec4 *scaledWeights = static_cast<idVec4 *>( R_FrameAlloc( numWeights * static_cast<int>( sizeof( idVec4 ) ) ) );
+		SIMDProcessor->Mul( scaledWeights[0].ToFloatPtr(), scale, this->scaledWeights[0].ToFloatPtr(), numWeights * 4 );
+		SIMDProcessor->TransformVerts( verts, texCoords.Num(), entJoints, scaledWeights, weightIndex, numWeights );
+		return;
+	}
 	OPENQ4_ALLOC16_SCRATCH( idVec4, scaledWeights, numWeights );
 	SIMDProcessor->Mul( scaledWeights[0].ToFloatPtr(), scale, this->scaledWeights[0].ToFloatPtr(), numWeights * 4 );
 	SIMDProcessor->TransformVerts( verts, texCoords.Num(), entJoints, scaledWeights, weightIndex, numWeights );
@@ -3006,7 +3014,7 @@ bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent
 				&& mesh->scaledBaseVectors != NULL && mesh->weights != NULL
 				&& useNewSkinning && mesh->baseVectors != NULL;
 			if ( !willComputeTangentsInSkin && !useDeferredTangents && !gpuContractAttached
-					&& tri->dominantTris == NULL && tri->facePlanes == NULL ) {
+					&& tri->dominantTris == NULL && tri->facePlanes == NULL && tri->numIndexes > 0 ) {
 				R_AllocStaticTriSurfPlanes( tri, tri->numIndexes );
 			}
 

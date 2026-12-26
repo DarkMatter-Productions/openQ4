@@ -24,29 +24,37 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
     blocks avoiding non-thread-safe `Mem_Alloc16`, plus mutex-guarded overflow
     fallback) and wired worker-slab scoping (`idScopedFrameAllocWorker`) into
     `R_FrameAlloc` (`tr_main.cpp`, `RenderSystem_init.cpp`).
-  - Parallelized portal entity box culling (`>= 128`, `grain=64`) and light
-    portal culling (`>= 32`, `grain=16`) in `RenderWorld_portals.cpp` using
-    two-phase capture and deterministic main-thread commit (`R_CullLocalBoxNoStats`
-    preserving exact `viewEntitys`/`viewLights`/scissor ordering and cull stats);
-    parallelized non-sound light shader register/scissor/depth-bounds prep
-    (`R_AddLightSurfaces`, `>= 32`, `grain=16`), entity scissor/coverage LOD
-    (`>= 64`, `grain=32`), two-wave MD5 `MultiplyJoints` (`>= 8`, `grain=4`) and
-    CPU skinning (`>= 4` meshes & `>= 2,048` verts, `grain=2`), and ambient
-    shader register pre-eval (`>= 32`, `grain=16`) in `tr_light.cpp` and
-    `Model_md5.cpp`, removing shared mutable static `refRegs` and converting
-    hot-path diagnostic counters to atomics.
+  - Parallelized portal entity box culling (`>= 512`, `grain=128`) and light
+    portal culling (`>= 48`, `grain=16`) in `RenderWorld_portals.cpp` using
+    RAII-guarded two-phase capture with reusable scratch vectors and
+    deterministic main-thread commit (`R_CullLocalBoxNoStats` preserving exact
+    `viewEntitys`/`viewLights`/scissor ordering and cull stats); parallelized
+    non-sound light shader register/scissor/depth-bounds prep
+    (`R_AddLightSurfaces`, `>= 32`, `grain=16`, fast count skip below threshold),
+    entity scissor/coverage LOD (`>= 256`, `grain=64`), two-wave MD5
+    `MultiplyJoints` (`>= 16`, `grain=4`) and worker-safe CPU skinning
+    (`>= 4` meshes & `>= 4,096` verts, `grain=2`, routing `TransformScaledVerts`
+    through lock-free worker `R_FrameAlloc`, avoiding `Mem_Alloc16(0)` in
+    `R_DeriveTangents`, validating `cachedDynamicModel`, and preserving
+    single-callback semantics), and ambient shader register pre-eval (`>= 64`,
+    `grain=16`) in `tr_light.cpp`, `Model_md5.cpp`, and `RenderGeometryTriSurf.cpp`.
 - **SIMD warped-NLERP `BlendJoints`, parallel skeletal poses, and two-phase BSE particle emission (`CORE-15`, `g_parallelAnimPose` default `1`, `bse_parallelEmit` default `1`):**
   - Implemented shared quadratic counter-warped SIMD NLERP `BlendJoints`
     (`src/idlib/math/Simd_BlendJoints.h`), wired into `idSIMD_SSE2` (`Simd_SSE2.*`)
     and a new ARM64 NEON SIMD backend (`Simd_NEON.*`, `Simd.cpp`); built-in
-    `testSIMD` measures `289 -> 43` clocks (`85%` reduction / `6.72×`, `ok`).
+    `testSIMD` measures `289 -> 43` clocks (`85%` reduction / `6.72×`, `ok`), and
+    all 9 `idSIMD_NEON` overrides cross-compile warning-free under
+    `aarch64-linux-gnu-g++ -Wall -Wextra` and match `idSIMD_Generic` on
+    `qemu-aarch64` (`fails=0`).
   - Added flat POD command-buffer two-wave skeletal pose evaluation (`Anim.h`,
-    `Anim_Blend.cpp`, `Entity.cpp`, `Game_local.cpp`, `>= 6`, `grain=2`) using
+    `Anim_Blend.cpp`, `Entity.cpp`, `Game_local.cpp`, `>= 8`, `grain=4`) using
     `CORE-18` per-worker frame scratch slabs while preserving virtual
-    `UpdatePresentationPose()` dispatch and exact `jobs_enable 0` fallback.
+    `UpdatePresentationPose()` dispatch, preserving precomputed tokens across
+    no-op parent `CreateFrame` queries, keeping AF blend counters exact, and
+    preserving exact `jobs_enable 0` fallback.
   - Added two-phase gather/count → exclusive prefix-sum → parallel-write BSE
     particle vertex emission (`src/bse/BSE_ParallelEmit.h`, `BSE_Segment.cpp`,
-    `>= 128` particles, `grain=64`) across sprite, line, oriented, linked,
+    `>= 256` particles, `grain=128`) across sprite, line, oriented, linked,
     oriented-linked, and model segments without burn trails.
 - **Vulkan `r_vkRenderThread` Stage 2 concurrency hardening (`REN-07`, `src/renderer/Vulkan/vk_Image.cpp`):**
   - Added `vkSamplerMutex` around `VK_Image_GetSampler` / `VK_Image_Shutdown`,
@@ -56,33 +64,38 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
     `VK_Image_TrySwapOrParkSplitResize` in `idImage::Resize` /
     `RespecifyColorCopyTarget`.
 - **Verification (Windows x64 + Linux TSan/ASan/ARM64 native; all three tasks remain `Partial` pending broader workloads & cross-platform builds):**
-  - Native + sanitizer + ARM64: `openq4-simd-blend-joints`,
+  - Native + sanitizer + ARM64: `openq4-render-frame-ownership` (updated to
+    exercise concurrent 4-worker `FrameMemoryArenaPool` isolation & reset alongside
+    backend consumer ownership), `openq4-simd-blend-joints`,
     `openq4-frame-memory-arena`, `openq4-bse-parallel-emit`, `openq4-job-system`,
     `openq4-anim-frame`, `openq4-bse-particle-order`, and
-    `openq4-bse-particle-math` pass under MSVC (7/7); Linux Clang 18 TSan passes
+    `openq4-bse-particle-math` pass under MSVC (8/8); Linux Clang 18 TSan passes
     with `0` races (`FrameMemoryArenaTest`, `BSEParallelEmitTest`); Linux Clang 18
     ASan+UBSan passes with `0` errors (`SimdBlendJointsTest` `maxQuatErr=0.003660`,
     `FrameMemoryArenaTest`, `BSEParallelEmitTest`); ARM64 `aarch64-linux-gnu-g++`
-    + `qemu-aarch64` passes `SimdBlendJointsTest`. Contract tests
+    + `qemu-aarch64` passes `SimdBlendJointsTest` and full 9-method `idSIMD_NEON`
+    vs `idSIMD_Generic` verification (`0` warnings, `fails=0`). Contract tests
     (`performance_cvar_defaults.py` `1022` cvars, `roadmap_index_contract.py`,
     `parallel_job_system.py`, `renderer_render_thread_runtime.py`,
     `linux_arm64_source_portability.py`, `repository_path_portability.py`,
     `source_charset_integrity.py`, `interaction_cull_bits_test.py`) pass.
   - Live staged `.install/` Windows x64 (RTX 4060, `1280×720`, retail assets):
     SP Vulkan `game/airdefense1` (`r_vkValidation 1`, `r_vkRenderThread 2`,
-    `jobs_enable 1`: `0` errors, `17,541` frame jobs, `186` overlapped RT2
-    front-ends, `5,215` BSE particles, both ownership self-tests PASS), SP OpenGL
-    `game/hub2` (`r_ignoreGLErrors 0`: `0` errors), MP Vulkan `mp/q4dm1` + 4 bots
-    (`r_vkValidation 1`, `r_vkRenderThread 2`: `0` errors, real 3D lit parity vs
-    `jobs_enable 0 + jobs_deterministic 1 + r_vkRenderThread 0` at `93.88%` exact
-    / `96.23%` `<= 2`, `mean_abs_diff=0.47`), and dedicated `openQ4-ded_x64.exe`
-    (`jobs_enable 1` and `0`: `jobsSelfTest PASS`, `jobsShutdown PASS`).
-  - Threshold tuning (`OPENQ4_FRAME_TIMING_V1`, 180 samples, `r_vkValidation 0`):
-    cut `airdefense1` `j1_rt0` CPU p50 `-58%` (`7,861 -> 3,306 us`), p99 `-48%`
-    (`18,425 -> 9,537 us`), wakes `-77%` (`35,609 -> 8,274`), and `j1_rt2` p99 to
-    `8,005 us` (below `j0_rt0` `8,161 us`); `hub2` `j1_rt0` beats serial (`1,827`
-    vs `1,879 us`, `-2.8%`), while `airdefense1` `j1_rt0` p50 still sits `+240 us`
-    above `j0_rt0` (`3,066 us`) due to ~94 small unbatched BSE emitters.
+    `r_gpuSkinning 1`, `r_md5Subdivision 1`, mid-level `vid_restart`,
+    `jobs_enable 1`: `0` errors, `11` GPU-skinned surfaces / `16,505` verts,
+    `4,662` frame jobs, `249` overlapped RT2 front-ends, both ownership self-tests
+    PASS, `jobsSelfTest PASS`, `jobsShutdown PASS`), SP Vulkan `game/airdefense1`
+    legacy skinning (`r_useNewSkinning 0`, `r_useDeferredTangents 0`,
+    `r_checkBounds 1`: `0` validation errors), SP OpenGL `game/hub2`
+    (`r_ignoreGLErrors 0`: `0` errors, `1,339` frame jobs), MP Vulkan `mp/q4dm1`
+    lit parity (`jobs_enable 1 + r_vkRenderThread 2` vs `jobs_enable 0 +
+    jobs_deterministic 1 + r_vkRenderThread 0`), and dedicated
+    `openQ4-ded_x64.exe` (`jobs_enable 1`, `0`, `jobs_deterministic 1`: all
+    `jobsSelfTest PASS`, `jobsShutdown PASS`).
+  - Hardened timing (`OPENQ4_FRAME_TIMING_V1`, 256 samples, `r_vkValidation 0`,
+    1280×720 Vulkan): `game/airdefense1` `j1_rt0` beats serial (`cpuP50Us=3,829`
+    vs `4,213`, `-9.1%`; `cpuP95Us=8,014` vs `11,317`, `-29.2%`; wakes cut to
+    `4,343`), while `hub2` intro stays near parity (`1,628` vs `1,511 us` p50).
 
 ## Phase 0 work-stealing job system foundation (CORE-18) & multi-threading roadmap, 26 December 2026
 

@@ -35,19 +35,6 @@ ID_INLINE static void NEON_StoreVec3( float *dst, float32x4_t v ) {
 
 /*
 ============
-NEON_Dot4Broadcast
-
-	returns ( a . b ) replicated across all four lanes
-============
-*/
-ID_INLINE static float32x4_t NEON_Dot4Broadcast( float32x4_t a, float32x4_t b ) {
-	const float32x4_t p = vmulq_f32( a, b );
-	const float32x4_t s1 = vpaddq_f32( p, p );
-	return vpaddq_f32( s1, s1 );
-}
-
-/*
-============
 NEON_JointMatMulVec4
 
 	returns ( row0 . v, row1 . v, row2 . v, 0 ) for a row-major 3x4 joint matrix
@@ -237,6 +224,7 @@ idSIMD_NEON::TransformVertsNew
 ============
 */
 void VPCALL idSIMD_NEON::TransformVertsNew( idDrawVert * RESTRICT verts, const int numVerts, idBounds &bounds, const idJointMat * RESTRICT joints, const idVec4 * RESTRICT base, const jointWeight_t * RESTRICT weights, const int numWeights ) {
+	(void)numWeights;
 	const byte * RESTRICT jointsPtr = (const byte * RESTRICT)joints;
 
 	float32x4_t minAcc = vdupq_n_f32( 0.0f );
@@ -266,6 +254,7 @@ idSIMD_NEON::TransformVertsAndTangents
 ============
 */
 void VPCALL idSIMD_NEON::TransformVertsAndTangents( idDrawVert * RESTRICT verts, const int numVerts, idBounds &bounds, const idJointMat * RESTRICT joints, const idVec4 * RESTRICT base, const jointWeight_t * RESTRICT weights, const int numWeights ) {
+	(void)numWeights;
 	const byte * RESTRICT jointsPtr = (const byte * RESTRICT)joints;
 
 	float32x4_t minAcc = vdupq_n_f32( 0.0f );
@@ -311,6 +300,7 @@ idSIMD_NEON::TransformVertsAndTangentsFast
 ============
 */
 void VPCALL idSIMD_NEON::TransformVertsAndTangentsFast( idDrawVert * RESTRICT verts, const int numVerts, idBounds &bounds, const idJointMat * RESTRICT joints, const idVec4 * RESTRICT base, const jointWeight_t * RESTRICT weights, const int numWeights ) {
+	(void)numWeights;
 	const byte * RESTRICT jointsPtr = (const byte * RESTRICT)joints;
 	const byte * RESTRICT weightsPtr = (const byte * RESTRICT)weights;
 

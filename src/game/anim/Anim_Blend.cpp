@@ -3881,6 +3881,8 @@ idAnimator::idAnimator() {
 	presentationJointsValid	= false;
 	precomputedPresentationAuthTime = -1;
 	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 	lastPresentationJointModMat.Identity();
 	lastPresentationJointModValid = false;
 	stoppedAnimatingUpdate	= false;
@@ -4178,6 +4180,8 @@ void idAnimator::FreeData( void ) {
 	presentationJointsValid = false;
 	precomputedPresentationAuthTime = -1;
 	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 	Mem_Free16( presentationPrevAFJoints );
 	presentationPrevAFJoints = NULL;
 	presentationPrevAFTime = -1;
@@ -5558,10 +5562,11 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	static idCVar		r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "draw the skeleton when model animates, 1 = draw model with skeleton, 2 = draw skeleton only, 3 = draw joints only", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 
 	// Any authoritative evaluation or animation-state refresh invalidates the
-	// draw-only joints before the normal early-outs below.
+	// draw-only joints before the normal early-outs below. Preserve a freshly
+	// precomputed parallel presentation token across pure no-op early-outs
+	// (e.g. a bound child entity querying its parent's authoritative joints
+	// during UpdatePresentationEntityPoses before the parent consumes its pose).
 	presentationJointsValid = false;
-	precomputedPresentationAuthTime = -1;
-	precomputedPresentationTime = -1;
 
 	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
 		return false;
@@ -5584,6 +5589,11 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 			return false;
 		}
 	}
+
+	precomputedPresentationAuthTime = -1;
+	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 
 #if 0
 	if ( !gameLocal.isLastPredictFrame ) {
@@ -6144,8 +6154,10 @@ bool idAnimator::PrepareParallelPoseCommands( int authTime, int presTime, bool s
 	presCmd.copyAuthBeforeEval = false;
 	presCmd.updated = false;
 
+	bool presIsAF = false;
+	bool presIsAFBlend = false;
 	if ( AFPoseJoints.Num() > 0 ) {
-		presentationAFFrameCount++;
+		presIsAF = true;
 		const int afInterval = authoritativeFrameTime - presentationPrevAFTime;
 		if ( presentationPrevAFJoints != NULL && presentationPrevAFTime >= 0
 				&& afInterval > 0 && presTime >= presentationPrevAFTime && presTime < authoritativeFrameTime ) {
@@ -6153,7 +6165,7 @@ bool idAnimator::PrepareParallelPoseCommands( int authTime, int presTime, bool s
 			presCmd.afPrevJoints = presentationPrevAFJoints;
 			presCmd.afCurrJoints = joints;
 			presCmd.afLerp = static_cast<float>( presTime - presentationPrevAFTime ) / static_cast<float>( afInterval );
-			presentationAFBlendCount++;
+			presIsAFBlend = true;
 		} else {
 			presCmd.copyAuthOnly = true;
 		}
@@ -6193,6 +6205,8 @@ bool idAnimator::PrepareParallelPoseCommands( int authTime, int presTime, bool s
 	presCmds.Append( presCmd );
 	precomputedPresentationAuthTime = authTime;
 	precomputedPresentationTime = presTime;
+	precomputedPresentationIsAF = presIsAF;
+	precomputedPresentationIsAFBlend = presIsAFBlend;
 	return true;
 }
 
@@ -6208,8 +6222,16 @@ bool idAnimator::ConsumePrecomputedPresentationFrame( int authTime, int presTime
 	if ( precomputedPresentationAuthTime != authTime || precomputedPresentationTime != presTime ) {
 		return false;
 	}
+	if ( precomputedPresentationIsAF ) {
+		presentationAFFrameCount++;
+	}
+	if ( precomputedPresentationIsAFBlend ) {
+		presentationAFBlendCount++;
+	}
 	precomputedPresentationAuthTime = -1;
 	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 	presentationJointsValid = true;
 	*jointsPtr = presentationJoints;
 	return true;
@@ -6444,6 +6466,8 @@ void idAnimator::ClearPresentationFrame( void ) {
 	presentationJointsValid = false;
 	precomputedPresentationAuthTime = -1;
 	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 }
 
 /*
@@ -6457,6 +6481,8 @@ void idAnimator::ForceUpdate( void ) {
 	presentationJointsValid = false;
 	precomputedPresentationAuthTime = -1;
 	precomputedPresentationTime = -1;
+	precomputedPresentationIsAF = false;
+	precomputedPresentationIsAFBlend = false;
 	forceUpdate = true;
 }
 

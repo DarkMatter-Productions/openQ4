@@ -827,6 +827,8 @@ private:
 	bool						presentationJointsValid;		// transient draw-only state; never serialized
 	int							precomputedPresentationAuthTime;	// transient parallel batch token; never serialized
 	int							precomputedPresentationTime;		// transient parallel batch token; never serialized
+	bool						precomputedPresentationIsAF;		// transient parallel batch stat flag; never serialized
+	bool						precomputedPresentationIsAFBlend;	// transient parallel batch stat flag; never serialized
 	mutable bool				stoppedAnimatingUpdate;
 	bool						removeOriginOffset;
 	bool						forceUpdate;

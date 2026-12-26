@@ -1317,12 +1317,49 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 		// be a different point than initialViewAreaOrigin for subviews that
 		// may have the viewOrigin in a solid/invalid area
 		if ( R_ParallelFrontEndEnabled() ) {
-			std::vector<portalAreaVisit_t> visits;
-			visits.reserve( 32 );
-			std::vector<portalAreaVisit_t> *prevVisits = r_activePortalAreaVisits;
-			r_activePortalAreaVisits = &visits;
-			FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
-			r_activePortalAreaVisits = prevVisits;
+			static thread_local std::vector<portalAreaVisit_t> scratchVisits;
+			static thread_local std::vector<portalEntityCullItem_t> scratchEntityJobs;
+			static thread_local std::vector<portalLightCullItem_t> scratchLightJobs;
+			static thread_local bool scratchInUse = false;
+
+			std::vector<portalAreaVisit_t> fallbackVisits;
+			std::vector<portalEntityCullItem_t> fallbackEntityJobs;
+			std::vector<portalLightCullItem_t> fallbackLightJobs;
+
+			const bool useScratch = !scratchInUse;
+			struct ScratchGuard {
+				bool *flag;
+				bool acquired;
+				~ScratchGuard() {
+					if ( acquired ) {
+						*flag = false;
+					}
+				}
+			} scratchGuard = { &scratchInUse, useScratch };
+			if ( useScratch ) {
+				scratchInUse = true;
+			}
+
+			std::vector<portalAreaVisit_t> &visits = useScratch ? scratchVisits : fallbackVisits;
+			std::vector<portalEntityCullItem_t> &entityJobs = useScratch ? scratchEntityJobs : fallbackEntityJobs;
+			std::vector<portalLightCullItem_t> &lightJobs = useScratch ? scratchLightJobs : fallbackLightJobs;
+			visits.clear();
+			entityJobs.clear();
+			lightJobs.clear();
+
+			{
+				struct ActivePortalVisitsGuard {
+					std::vector<portalAreaVisit_t> *prev;
+					explicit ActivePortalVisitsGuard( std::vector<portalAreaVisit_t> *cur )
+						: prev( r_activePortalAreaVisits ) {
+						r_activePortalAreaVisits = cur;
+					}
+					~ActivePortalVisitsGuard() {
+						r_activePortalAreaVisits = prev;
+					}
+				} activeVisitsGuard( &visits );
+				FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
+			}
 
 			const int singleEntity = r_singleEntity.GetInteger();
 			const bool hasSkipEntityList = ( r_skipEntity.GetString()[0] != '\0' );
@@ -1334,11 +1371,6 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 			const int singleLight = r_singleLight.GetInteger();
 			const float lightDetailLevel = r_lightDetailLevel.GetFloat();
 			const bool cullClosedDoorLights = ( r_useLightCulling.GetInteger() >= 3 );
-
-			std::vector<portalEntityCullItem_t> entityJobs;
-			std::vector<portalLightCullItem_t> lightJobs;
-			entityJobs.reserve( visits.size() * 16 );
-			lightJobs.reserve( visits.size() * 8 );
 
 			for ( int vi = 0; vi < static_cast<int>( visits.size() ); ++vi ) {
 				const portalArea_t *area = &portalAreas[ visits[vi].areaNum ];
@@ -1394,8 +1426,8 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.items = entityJobs.data();
 				batch.cullMode = r_useCulling.GetInteger();
 				batch.disableCulling = R_ShouldDisableEntityCullingForLevelshot() || !r_useEntityCulling.GetBool();
-				if ( numEntityJobs >= 128 && !batch.disableCulling ) {
-					common->RunFrameParallelFor( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 64, JOB_LANE_FOREGROUND );
+				if ( numEntityJobs >= 512 && !batch.disableCulling ) {
+					common->RunFrameParallelFor( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 128, JOB_LANE_FOREGROUND );
 				} else {
 					idFrameJobContext inlineCtx = { &batch, 0, numEntityJobs, 0, 0 };
 					R_ParallelCullEntitiesJob( inlineCtx );
@@ -1409,7 +1441,7 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.items = lightJobs.data();
 				batch.viewOrigin = tr.viewDef->renderView.vieworg;
 				batch.lightCullMode = r_useLightCulling.GetInteger();
-				if ( numLightJobs >= 32 && batch.lightCullMode > 0 ) {
+				if ( numLightJobs >= 48 && batch.lightCullMode > 0 ) {
 					common->RunFrameParallelFor( numLightJobs, R_ParallelCullLightsJob, &batch, 16, JOB_LANE_FOREGROUND );
 				} else {
 					idFrameJobContext inlineCtx = { &batch, 0, numLightJobs, 0, 0 };

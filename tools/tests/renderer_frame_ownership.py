@@ -19,6 +19,7 @@ SUPPORT = r'''
 #include <stdexcept>
 #include <thread>
 #include <cstdint>
+#include "FrameMemoryArena.h"
 #undef INT_MAX
 struct idMath { static constexpr int INT_MAX=2147483647; };
 using byte=unsigned char;
@@ -34,6 +35,7 @@ struct srfTriangles_t {srfTriangles_t* nextDeferredFree=nullptr;int marker=0;};
 struct frameMemoryBlock_t {frameMemoryBlock_t* next;int size,used;alignas(16) byte base[4];};
 struct frameData_t {
  frameMemoryBlock_t *memory,*alloc;
+ openq4::FrameMemoryArenaPool *workerArenas;
  srfTriangles_t *firstDeferredFreeTriSurf,*lastDeferredFreeTriSurf;
  int memoryHighwater;
  void *cmdHead,*cmdTail;
@@ -41,8 +43,10 @@ struct frameData_t {
 };
 static frameData_t *frameData=nullptr,*smpFrames[2];
 static thread_local frameData_t *backEndFrameData=nullptr;
+static thread_local int r_frameAllocWorkerSlot=-1;
 static std::atomic<bool> inFlight{false};
 bool R_RenderThread_InFlight(){return inFlight;}
+bool R_RenderThread_OnRenderThread(){return backEndFrameData!=nullptr;}
 void R_RenderThread_Sync(const char*){assert(!inFlight);}
 void R_RenderThread_SyncFrontEnd(const char*){}
 struct Cvar {bool GetBool(){return false;}} r_lockSurfaces;
@@ -109,6 +113,26 @@ int main(){
  auto* large=static_cast<byte*>(R_FrameAlloc(3*MEMORY_BLOCK_SIZE));
  std::memset(large,0x69,3*MEMORY_BLOCK_SIZE);
  assert(Contains(frameData,large) && !Contains(old,large));
+ // Concurrent front-end worker arena allocations stay isolated in frameData
+ // while the backend consumer holds `old`.
+ std::thread frontWorkers[4];
+ byte* workerPtrs[4]={};
+ for(int w=0;w<4;++w){
+  frontWorkers[w]=std::thread([w,&workerPtrs]{
+   r_frameAllocWorkerSlot=w;
+   byte* p=static_cast<byte*>(R_FrameAlloc(256));
+   assert(reinterpret_cast<uintptr_t>(p)%16==0);
+   std::memset(p,0x30+w,256);
+   workerPtrs[w]=p;
+   r_frameAllocWorkerSlot=-1;
+  });
+ }
+ for(auto& t:frontWorkers)t.join();
+ for(int w=0;w<4;++w){
+  assert(frameData->workerArenas->Contains(workerPtrs[w]));
+  assert(!old->workerArenas->Contains(workerPtrs[w]));
+  for(int i=0;i<256;++i)assert(workerPtrs[w][i]==static_cast<byte>(0x30+w));
+ }
  {std::lock_guard<std::mutex> lock(mutex);release=true;wake.notify_all();}
  worker.join();inFlight=false;
  for(int i=0;i<1000;++i)assert(first[i]==0x5a);
@@ -121,6 +145,8 @@ int main(){
  }
  R_AdvanceFrameData();assert(frameData==old && retiredSurfaces==2);
  assert(R_FrameAlloc(1000)==first); // reuse begins only after the consumer retires
+ assert(!frameData->workerArenas->Contains(workerPtrs[0]));
+ R_AdvanceFrameData();assert(frameData==smpFrames[1] && !frameData->workerArenas->Contains(workerPtrs[0]));
  R_ShutdownFrameData();assert(frameData==nullptr && smpFrames[0]==nullptr && smpFrames[1]==nullptr && liveBlocks==0);
  R_InitFrameData();R_ShutdownFrameData();assert(liveBlocks==0);
  idVertexCache cache;Head(cache.freeDynamicHeaders);
@@ -159,7 +185,7 @@ def main():
             cpp = temp / f"{name}.cpp"
             exe = temp / (f"{name}.exe" if os.name == "nt" else name)
             cpp.write_text(SUPPORT + source + CASES, encoding="utf-8")
-            subprocess.run([compiler, "-std=c++20", "-pthread", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([compiler, "-std=c++20", "-pthread", f"-I{ROOT / 'src' / 'renderer'}", str(cpp), "-o", str(exe)], check=True)
             result = subprocess.run([str(exe)], capture_output=True, timeout=20)
             if (result.returncode == 0) != expected:
                 raise AssertionError(f"{name}: unexpected exit {result.returncode}: {result.stderr.decode(errors='replace')}")
