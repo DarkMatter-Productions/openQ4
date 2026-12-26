@@ -1,5 +1,6 @@
 // Copyright (C) 2026 DarkMatter Productions
 #include "VulkanDeviceSelection.h"
+#include "VulkanAsyncCompute.h"
 #include "../RendererDeviceCatalog.h"
 #include <vulkan/vulkan_beta.h>
 #include <algorithm>
@@ -181,6 +182,9 @@ VkResult CheckCandidate( const vkDeviceSelectionApi_t &api, VkSurfaceKHR surface
 			break;
 		}
 	}
+	candidate.hasDedicatedComputeQueue = VK_AsyncCompute_SelectQueueFamily(
+			queues.data(), count, candidate.queueFamily,
+			candidate.computeQueueFamily, candidate.computeTimestampValidBits );
 
 	VkSurfaceCapabilitiesKHR caps = {};
 	reason = "surface-capability query failed";
@@ -211,6 +215,7 @@ VkResult QueryProbeDevice( const vkDeviceSelectionApi_t &api, vkDeviceProbeInfo_
 	DeviceIdentity(api,device,info.props,info.id);
 	info.graphicsQueueFamily = VK_QUEUE_FAMILY_IGNORED;
 	info.transferQueueFamily = VK_QUEUE_FAMILY_IGNORED;
+	info.computeQueueFamily = VK_QUEUE_FAMILY_IGNORED;
 	uint32_t count = 0;
 	api.getQueueFamilies( device, &count, nullptr );
 	std::vector<VkQueueFamilyProperties> queues( count );
@@ -229,6 +234,15 @@ VkResult QueryProbeDevice( const vkDeviceSelectionApi_t &api, vkDeviceProbeInfo_
 		}
 	}
 	if ( !info.hasDedicatedTransferQueue ) { info.transferQueueFamily = info.graphicsQueueFamily; }
+	{
+		uint32_t computeTimestampBits = 0u;
+		info.hasDedicatedComputeQueue = info.hasGraphicsQueue
+				&& VK_AsyncCompute_SelectQueueFamily( queues.data(), count,
+					info.graphicsQueueFamily, info.computeQueueFamily, computeTimestampBits );
+		if ( !info.hasDedicatedComputeQueue ) {
+			info.computeQueueFamily = info.graphicsQueueFamily;
+		}
+	}
 
 	VkPhysicalDeviceVulkan13Features features13 = {};
 	features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;

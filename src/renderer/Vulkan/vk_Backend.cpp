@@ -2122,6 +2122,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	VK_Device_PrintSwapchainInfo();
 	VK_LowLatency_PrintInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Device_PrintParallelAndAsyncComputeInfo( false );
 	VK_Diagnostics_PrintSummary();
 }
 
@@ -2133,7 +2134,9 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
 	VK_Diagnostics_PrintSummary();
-	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
+	const bool resetProfile = args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0;
+	VK_Device_PrintParallelAndAsyncComputeInfo( resetProfile );
+	VK_Exec_PrintResourceInfo( resetProfile );
 }
 
 void R_RendererVulkanCheckpoints_f( const idCmdArgs &args ) {

@@ -22,6 +22,7 @@
 #pragma hdrstop
 
 #include "../tr_local.h"
+#include "../GpuSkinning.h"
 #include "../RayTracingScene.h"
 #include "../BlueNoiseCore.h"
 
@@ -486,6 +487,8 @@ static bool VK_RT_CreateBuffer( vkRTBuffer_t &out, VkDeviceSize size, VkBufferUs
 	bci.size = size;
 	bci.usage = usage | ( needBDA ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u );
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	uint32_t queueFamilies[ 2 ] = { 0u, 0u };
+	VK_Device_ApplyAsyncComputeBufferSharing( bci, queueFamilies );
 
 	VmaAllocationCreateInfo aci = {};
 	aci.usage = VMA_MEMORY_USAGE_AUTO;
@@ -2884,7 +2887,28 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	}
 	vkRT.activeSlot = slot;
 	vkRT.activeEye = eye;
-	VkCommandBuffer cmd = VK_Exec_SuspendRendering();
+	// VK-09: When dedicated async compute is active, record BLAS compactions/builds/refits,
+	// GPU skinning -> RTVertex pack, TLAS build, and optional early light-grid build onto
+	// computeQueue so acceleration-structure prep overlaps with graphics passes.
+	// Stay on graphicsQueue for one-shot blue-noise upload, single-buffered irradiance-cache
+	// clear, or when r_gpuSkinning is active without async compute skinning (otherwise
+	// rt_skin_pack would read vertexRings[slot] before the unsubmitted graphics skinning runs).
+	const bool wantAsyncComputeRT = !reuseSharedScene
+		&& vkRT.blueNoiseUploaded
+		&& !vkRT.irradCacheNeedsClear
+		&& VK_Device_AsyncComputeRTEnabled()
+		&& ( !r_gpuSkinning.GetBool() || VK_Device_AsyncComputeSkinningEnabled() );
+	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	bool asyncActive = false;
+	if ( wantAsyncComputeRT ) {
+		cmd = VK_Device_BeginAsyncComputeCmd( slot );
+		if ( cmd != VK_NULL_HANDLE ) {
+			asyncActive = true;
+		}
+	}
+	if ( !asyncActive ) {
+		cmd = VK_Exec_SuspendRendering();
+	}
 	if ( cmd == VK_NULL_HANDLE ) {
 		return false;
 	}
@@ -2892,10 +2916,15 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	vkRT.preparedEyesInSlot[ slot ] |= ( 1u << eye );
 	vkRT.eyeReusedSharedScene = reuseSharedScene;
 	struct vkRTPrepareSlotGuard_t {
-		int  slot;
-		int  eye;
-		bool armed;
+		int             slot;
+		int             eye;
+		VkCommandBuffer unsubmittedAsyncCmd;
+		bool            armed;
 		~vkRTPrepareSlotGuard_t() {
+			if ( unsubmittedAsyncCmd != VK_NULL_HANDLE ) {
+				(void)vkEndCommandBuffer( unsubmittedAsyncCmd );
+				unsubmittedAsyncCmd = VK_NULL_HANDLE;
+			}
 			if ( armed ) {
 				vkRT.preparedEyesInSlot[ slot ] &= ~( 1u << eye );
 				if ( eye == 0 ) {
@@ -2903,8 +2932,8 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 				}
 			}
 		}
-	} prepareGuard = { slot, eye, true };
-	vkGpuPhaseScope prepPhase( cmd, VK_GPU_PHASE_RT_PREPARE );
+	} prepareGuard = { slot, eye, asyncActive ? cmd : VK_NULL_HANDLE, true };
+	vkGpuPhaseScope prepPhase( cmd, VK_GPU_PHASE_RT_PREPARE, !asyncActive );
 
 	uint32_t numDirectLights = vkRT.sharedNumDirectLights;
 	uint32_t numTotalLights = vkRT.sharedNumTotalLights;
@@ -2913,6 +2942,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	float ambRatio = vkRT.sharedAmbRatio;
 	bool hasSkyCube = vkRT.sharedHasSkyCube;
 	float skyColor[ 3 ] = { vkRT.sharedSkyColor[ 0 ], vkRT.sharedSkyColor[ 1 ], vkRT.sharedSkyColor[ 2 ] };
+	bool hadGpuPackJobs = false;
 
 	if ( reuseSharedScene ) {
 		// RT-13: Eye 1 reuses Eye 0's shared TLAS, BLAS, materials, lights, and emissives with
@@ -3660,7 +3690,8 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		postPack.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 		postPack.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 		postPack.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
-			| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+			| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+			| ( asyncActive ? 0u : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
 		postPack.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
 		VkDependencyInfo depPost = {};
 		depPost.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -3676,6 +3707,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	vkRT.lastDynRefitCount = dynRefitCount;
 	vkRT.lastDynRebuildCount = dynRebuildCount;
 	vkRT.lastDynGpuPackCount = static_cast<uint32_t>( gpuPackJobs.size() );
+	hadGpuPackJobs = !gpuPackJobs.empty();
 
 	// 3. Copy newly staged static vertices & indices to device-local static pools and build their BLASes
 	if ( !vertCopies.empty() || !indexCopies.empty() ) {
@@ -3692,7 +3724,9 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		copyBar.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
 		copyBar.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 		copyBar.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		copyBar.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+		copyBar.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
+			| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+			| ( asyncActive ? 0u : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
 		copyBar.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
 		VkDependencyInfo dep = {};
 		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -4084,12 +4118,15 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	vkRT.lastDynamicBlasCount = dynBlasCount;
 
 	// Barrier: TLAS + SSBOs ready for fragment & compute ray queries
+	// On dedicated async compute, cross-queue visibility to graphics fragment/compute stages
+	// is established by the timeline semaphore submit/wait; keep compute-queue stages valid.
 	{
 		VkMemoryBarrier2 mb = {};
 		mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
 		mb.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_HOST_BIT;
 		mb.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_HOST_WRITE_BIT;
-		mb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+			| ( asyncActive ? 0u : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
 		mb.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
 		VkDependencyInfo dep = {};
 		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -4276,10 +4313,30 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		uboDep.memoryBarrierCount = 1;
 		uboDep.pMemoryBarriers = &uboBar;
 		vkCmdPipelineBarrier2( cmd, &uboDep );
-		VK_RT_RunLightGridBuild( cmd, slot, !needGBuffer );
+		VK_RT_RunLightGridBuild( cmd, slot, !needGBuffer && !asyncActive );
 		vkRT.lightGridBuiltInPrepare = true;
 	}
 	prepPhase.End();
+	if ( asyncActive ) {
+		const VkPipelineStageFlags2 gfxConsumeStage = ( mode == 2 && !frameSnap.litParticles )
+			? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+			: ( VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+		const uint64_t rtComputeVal = VK_Device_SubmitAsyncComputeCmd(
+			slot,
+			cmd,
+			0u,
+			0u,
+			VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			gfxConsumeStage,
+			"async.rtPrepare",
+			hadGpuPackJobs,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+		prepareGuard.unsubmittedAsyncCmd = VK_NULL_HANDLE;
+		if ( rtComputeVal == 0u ) {
+			return false;
+		}
+		VK_Device_NoteAsyncComputeStat( 3 );
+	}
 	if ( needGBuffer ) {
 		if ( !VK_RT_RenderGBuffer( viewDef ) ) {
 			return false;

@@ -1411,6 +1411,10 @@ void idImage::AllocImage( void ) {
 	ici.usage = imageUsage;
 	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	ici.flags = imageFlags;
+	uint32_t asyncComputeFamilies[ 2 ] = { 0u, 0u };
+	if ( isDepth && samples == VK_SAMPLE_COUNT_1_BIT && !isCube && !isVolume ) {
+		VK_Device_ApplyAsyncComputeImageSharing( ici, asyncComputeFamilies );
+	}
 
 	VmaAllocationCreateInfo vaci;
 	memset( &vaci, 0, sizeof( vaci ) );
@@ -1602,6 +1606,10 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
 	ici.usage = requiredUsage;
 	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	uint32_t asyncComputeFamilies[ 2 ] = { 0u, 0u };
+	if ( !isCube ) {
+		VK_Device_ApplyAsyncComputeImageSharing( ici, asyncComputeFamilies );
+	}
 
 	VmaAllocationCreateInfo vaci;
 	memset( &vaci, 0, sizeof( vaci ) );

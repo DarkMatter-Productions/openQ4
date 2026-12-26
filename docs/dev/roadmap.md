@@ -92,7 +92,7 @@ Stable on Windows x64, experimental on Linux and macOS. Authored material parity
 - **VK-01** Extend the supported driver/platform matrix. *P1, partial.*
 - **VK-02** Visible presentation pacing. *P1, partial.*
 - **VK-08** HDR display output. *P2, partial.*
-- **VK-09** Multi-threaded Vulkan secondary command buffer recording and async compute queue overlap (Phase 2). *P2, not started.*
+- **VK-09** Multi-threaded Vulkan secondary command buffer recording and async compute queue overlap (Phase 2). *P2, partial.*
 
 Closed: VK-03, VK-04, VK-05, VK-06, VK-07.
 

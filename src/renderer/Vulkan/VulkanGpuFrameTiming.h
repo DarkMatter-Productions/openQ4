@@ -74,6 +74,8 @@ private:
 	bool active;
 };
 
+extern VkCommandBuffer VK_Exec_ActiveCmd( void );
+
 class vkGpuPhaseScope {
 public:
 	vkGpuPhaseScope( VkCommandBuffer buffer, vkGpuPhase_t phase, bool enabled = true )
@@ -83,16 +85,20 @@ public:
 		  checkpointActive( enabled && vkCtx.diagnosticCheckpointsEnabled && VK_GpuPhaseCheckpoint_Set( buffer, phase, false ) ) {}
 	~vkGpuPhaseScope() { End(); }
 	void End() {
+		VkCommandBuffer active = VK_Exec_ActiveCmd();
+		VkCommandBuffer endBuf = ( active != VK_NULL_HANDLE ) ? active : buffer;
 		if ( checkpointActive ) {
-			VK_GpuPhaseCheckpoint_Set( buffer, phase, true );
+			VK_GpuPhaseCheckpoint_Set( endBuf, phase, true );
 			checkpointActive = false;
 		}
 		if ( labelActive ) {
-			VK_Debug_EndLabel( buffer );
+			if ( endBuf == buffer ) {
+				VK_Debug_EndLabel( buffer );
+			}
 			labelActive = false;
 		}
 		if ( timingActive ) {
-			VK_GpuPhaseTiming_End( buffer, phase );
+			VK_GpuPhaseTiming_End( endBuf, phase );
 			timingActive = false;
 		}
 	}

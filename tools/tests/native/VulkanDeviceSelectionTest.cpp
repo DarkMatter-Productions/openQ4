@@ -364,6 +364,26 @@ int main() {
 	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT;
 	const auto selComputeTransfer = Select( 0 );
 	Require( !selComputeTransfer.hasDedicatedTransferQueue && selComputeTransfer.transferQueueFamily == 0, "compute+transfer misclassified as dedicated transfer" );
+	Require( selComputeTransfer.hasDedicatedComputeQueue && selComputeTransfer.computeQueueFamily == 1, "compute+transfer not selected as dedicated async compute" );
+	Reset( "selection dedicated async compute queue distinct from graphics and transfer" );
+	devices[0].queues.push_back( Queue() );
+	devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT;
+	devices[0].queues[2].properties.queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+	devices[0].queues[2].properties.timestampValidBits = 36;
+	const auto selAsyncCompute = Select( 0 );
+	Require( selAsyncCompute.hasDedicatedTransferQueue && selAsyncCompute.transferQueueFamily == 1
+		&& selAsyncCompute.hasDedicatedComputeQueue && selAsyncCompute.computeQueueFamily == 2
+		&& selAsyncCompute.computeTimestampValidBits == 36, "dedicated async compute queue selection mismatch" );
+	Reset( "selection single-queue fallback when no dedicated async compute family exists" );
+	devices[0].queues[0].properties.queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+	const auto selSingleQueue = Select( 0 );
+	Require( !selSingleQueue.hasDedicatedComputeQueue && selSingleQueue.computeQueueFamily == 0, "single-queue fallback misclassified as dedicated async compute" );
+	Reset( "selection ignores zero-count compute family" ); devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_COMPUTE_BIT;
+	devices[0].queues[1].properties.queueCount = 0;
+	const auto selEmptyCompute = Select( 0 );
+	Require( !selEmptyCompute.hasDedicatedComputeQueue && selEmptyCompute.computeQueueFamily == 0, "zero-count compute family selected" );
 	Reset( "surface capability query failure" ); devices[0].capsResult = VK_ERROR_SURFACE_LOST_KHR; SkipFirst( VK_ERROR_SURFACE_LOST_KHR );
 	Reset( "no color attachment surface" ); devices[0].surfaceUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT; SkipFirst( VK_ERROR_FORMAT_NOT_SUPPORTED );
 	Reset( "sRGB-only surface" ); devices[0].formats[0].format = VK_FORMAT_B8G8R8A8_SRGB; SkipFirst( VK_ERROR_FORMAT_NOT_SUPPORTED );
@@ -493,6 +513,14 @@ int main() {
 	Reset( "probe empty transfer queue is ignored" ); devices[0].queues.push_back( Queue() );
 	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT; devices[0].queues[1].properties.queueCount = 0;
 	const auto shared = Probe( 0 ); Require( !shared.hasDedicatedTransferQueue && shared.transferQueueFamily == 0, "empty transfer selected" );
+	Reset( "probe dedicated async compute queue" ); devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+	const auto probeAsyncCompute = Probe( 0 );
+	Require( probeAsyncCompute.hasDedicatedComputeQueue && probeAsyncCompute.computeQueueFamily == 1, "probe dedicated async compute lost" );
+	Reset( "probe single-queue compute fallback" );
+	devices[0].queues[0].properties.queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+	const auto probeSingleCompute = Probe( 0 );
+	Require( !probeSingleCompute.hasDedicatedComputeQueue && probeSingleCompute.computeQueueFamily == 0, "probe single-queue compute fallback mismatch" );
 	Reset( "probe forced choice, quiet" ); Probe( 1, false, 1 );
 	Require( devices[0].propertiesCalls == 0, "forced quiet probe queried other GPU" );
 	Reset( "probe forced choice, verbose" ); Probe( 1, true, 1 );

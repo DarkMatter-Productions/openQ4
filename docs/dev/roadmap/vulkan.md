@@ -697,3 +697,56 @@ and untested drivers remain open, with no tolerance or support-tier change.
   memory across multi-map soaks; and measurable CPU recording and GPU overlap
   frame-time improvements on `airdefense1`, `hub2` and `combat_airdefense1`
   (`FPS-01`/`FPS-08`).
+  Progress, 26 December 2026: implemented both Phase 2 pillars in the Vulkan
+  renderer module on top of `CORE-18` frame jobs and `REN-31`:
+  (1) per-worker `VkCommandPool`s (`16` workers × `VK_FRAMES_IN_FLIGHT`, hard
+  cap `64` secondary buffers/worker/slot allocated lazily in 4-buffer chunks)
+  and `VK_COMMAND_BUFFER_LEVEL_SECONDARY` parallel recording via
+  `common->RunFrameParallelFor` (`VulkanParallelRecord.h`, `VulkanDevice.*`,
+  `vk_GuiExecutor.cpp`, `vk_ShadowMap.cpp`, `vk_Interactions.cpp`) covering
+  projected shadow-atlas caster passes, 6-face layered point-light shadow cubes,
+  main-view depth prepass, and non-stencil/RT-shadowed direct lighting
+  interactions with Vulkan 1.3 dynamic-rendering inheritance, deterministic
+  `vkCmdExecuteCommands` primary order, MSAA-aware high-draw thresholds
+  (`r_vkParallelRecord 1`, `r_vkParallelRecordMinDraws 384`,
+  `r_vkParallelRecordMaxWorkers 4`), and instant runtime rollback; and
+  (2) dedicated Vulkan async compute queue family activation (`VulkanAsyncCompute.h`,
+  `VulkanDeviceSelection.*`, `VulkanDevice.*`, `vk_Image.cpp`, `vk_PostProcess.cpp`,
+  `vk_RayTracing.cpp`, `shaders/post_ssao_async.comp`, automatic single-queue
+  fallback when no dedicated compute family or timeline semaphore is exposed)
+  synchronized via Vulkan 1.2 timeline semaphores (`asyncComputeTimeline` /
+  `graphicsTimeline`) for true two-split hardware-overlapped compute GTAO/HBAO/SSAO
+  (with `currentDepthClean` precision fixes yielding `0` false dirty
+  invalidations), dedicated async GPU skinning, and async RT prepare (BLAS
+  compactions/builds/refits, `rt_skin_pack`, TLAS build, and cascaded
+  `rt_light_grid`, with runtime rollback CVars `r_vkAsyncCompute`,
+  `r_vkAsyncComputeSSAO`, `r_vkAsyncComputeSkinning`, `r_vkAsyncComputeRT`, and
+  telemetry in `rendererVulkanMemoryInfo` / `gfxInfo`).
+  Verified on Windows x64 (`openq4-vulkan-parallel-record`,
+  `openq4-vulkan-device-selection` `74+47+25` cases, Clang 18 ASan+UBSan and
+  TSan with `0` errors/races, `vk_shader_header_pin.py`,
+  `performance_cvar_defaults.py` `1029` cvars, `renderer_vulkan_state_cache.py`,
+  and live staged `.install/` `r_vkValidation 1` with `0` validation errors or
+  warnings across 7+ scenarios on NVIDIA RTX 4060 Laptop family `2 <-> 0` and
+  Intel Iris Xe single-queue fallback family `0`, including `1280x720 -> 1600x900
+  -> 1024x576 -> 1280x720` swapchain resizes, repeated `vid_restart`,
+  `r_rayTracing 1/2`, `r_vkRenderThread 0/2`, and a 3-map soak
+  `airdefense1 -> hub2 -> airdefense1` with bounded `peakPerWorker=11..26/64`).
+  Frozen-scene parity (`g_stopTime 1`, `r_vkParallelRecord 1 + r_vkAsyncCompute 1`
+  vs `0 + 0`) achieved bit-exact `100.0%` pixel identity (`max_delta=0`,
+  `MAE=0.0`, `PSNR=INF`) on both `airdefense1` (SSAO + shadow maps + GPU
+  skinning) and `hub2` (55 shadowing point lights) and SVGF-control-equivalent
+  parity (`70.86 dB` vs `70.94 dB` control) on `airdefense1` Hybrid RT.
+  RTX 4060 1920×1080 Ultra paired toggle benchmarks (`performance_suite.py`,
+  `outdoor_airdefense1`, `indoor_hub2`, `combat_airdefense1`) confirmed async
+  compute overlap gains across all three scenarios (cool run: `indoor_hub2`
+  `241.1` vs `230.0` FPS / `-0.20 ms` / worst frame `8.1` vs `12.1 ms`;
+  `combat_airdefense1` `187.3` vs `185.0` FPS / `1%` low `112.3` vs `106.2`;
+  `outdoor_airdefense1` `256.2` vs `253.8` FPS / worst `8.2` vs `10.2 ms`;
+  2-round warm median: `indoor_hub2` `222` vs `204` FPS, `combat_airdefense1`
+  `164` vs `129` FPS, `outdoor_airdefense1` `260` vs `249` FPS) and exposed
+  4× MSAA render-pass split overhead at low draw thresholds (`minDraws=24`),
+  motivating the MSAA-aware high-draw threshold (`384`). **Still open:**
+  Linux/Lavapipe Vulkan qualification, shadowed volumetrics async compute
+  overlap, and further CPU-bound ultra-high-draw secondary-recording scaling
+  benchmarks.

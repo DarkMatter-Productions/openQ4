@@ -321,11 +321,13 @@ struct vkBringupProbeReport_t {
 static void VK_Bringup_ReportDevice( const vkDeviceProbeInfo_t &info, VkResult queryResult, void *user ) {
 	const vkBringupProbeReport_t &report = *static_cast<vkBringupProbeReport_t *>( user );
 	if ( report.verbose ) {
-		VK_Printf( "Vulkan device %u: %s (%s) api=%u.%u.%u vram=%llu MB queues: gfx=%d xfer=%s\n",
+		VK_Printf( "Vulkan device %u: %s (%s) api=%u.%u.%u vram=%llu MB queues: gfx=%d compute=%s(%d) xfer=%s\n",
 				info.index, info.props.deviceName, VK_DeviceTypeName( info.props.deviceType ),
 				VK_API_VERSION_MAJOR( info.props.apiVersion ), VK_API_VERSION_MINOR( info.props.apiVersion ), VK_API_VERSION_PATCH( info.props.apiVersion ),
 				( unsigned long long )( info.deviceLocalBytes / ( 1024ull * 1024ull ) ),
 				info.hasGraphicsQueue ? ( int )info.graphicsQueueFamily : -1,
+				info.hasDedicatedComputeQueue ? "async" : "shared",
+				info.hasGraphicsQueue ? ( int )info.computeQueueFamily : -1,
 				info.hasDedicatedTransferQueue ? "dedicated" : "shared" );
 		VK_Printf( "  features: swapchain=%d dynamicRendering=%d sync2=%d timelineSemaphore=%d descriptorIndexing=%d bufferDeviceAddress=%d anisotropy=%d bc=%d depthBounds=%d -> %s\n",
 				info.hasSwapchain ? 1 : 0,

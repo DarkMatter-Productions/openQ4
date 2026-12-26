@@ -21,6 +21,8 @@
 #include "volk.h"
 #include "VulkanDeviceSelection.h"
 #include "VulkanRecreateAccounting.h"
+#include "VulkanParallelRecord.h"
+#include "VulkanAsyncCompute.h"
 #include "../DisplayPresentation.h"
 
 // VMA handles as opaque forward declarations; TUs that call VMA include
@@ -106,6 +108,14 @@ typedef struct vkUploadSlot_s {
 	VkBuffer			overflowBuffers[ VK_MAX_UPLOAD_BATCH_STAGING ];
 	VmaAllocation		overflowAllocations[ VK_MAX_UPLOAD_BATCH_STAGING ];
 } vkUploadSlot_t;
+
+// Per-worker, per-frame-slot bounded secondary command pool (VK-09).
+typedef struct vkWorkerCommandPool_s {
+	VkCommandPool		pool;
+	VkCommandBuffer		cmds[ VK_MAX_SECONDARY_CMDS_PER_WORKER ];
+	uint32_t			allocatedCount;
+	uint32_t			usedCount;
+} vkWorkerCommandPool_t;
 
 // Per-image objects are indexed by the acquired image index. A swapchain the
 // driver creates with more images than this fails closed instead.
@@ -213,6 +223,19 @@ typedef struct vkDeviceContext_s {
 	VkQueue				transferQueue;
 	VkCommandPool		transferCommandPool;
 	bool				dedicatedTransferQueueActive;
+	// --- Dedicated async compute queue + timeline semaphores (VK-09) ---
+	uint32_t			computeQueueFamily;
+	uint32_t			computeTimestampValidBits;
+	VkQueue				computeQueue;
+	VkCommandPool		computeCommandPools[ VK_FRAMES_IN_FLIGHT ];
+	VkCommandBuffer		computeCommandBuffers[ VK_FRAMES_IN_FLIGHT ][ VK_MAX_ASYNC_COMPUTE_BATCHES ];
+	VkSemaphore			asyncComputeTimeline;
+	VkSemaphore			graphicsTimeline;
+	uint64_t			asyncComputeTimelineValue;
+	uint64_t			graphicsTimelineValue;
+	vkAsyncComputeSlotState_t asyncComputeSlots[ VK_FRAMES_IN_FLIGHT ];
+	bool				timelineSemaphoreEnabled;
+	bool				dedicatedComputeQueueActive;
 
 	VkSwapchainKHR		swapchain;
 	// The format every frame is composed in: display-referred SDR, whatever is
@@ -305,6 +328,9 @@ typedef struct vkDeviceContext_s {
 
 	VkCommandPool		commandPool;
 	VkCommandBuffer		commandBuffers[ VK_FRAMES_IN_FLIGHT ];
+	VkCommandBuffer		splitCommandBuffers[ VK_FRAMES_IN_FLIGHT ][ VK_MAX_GFX_SPLIT_SEGMENTS ];
+	uint32_t			workerCommandPoolCount;
+	vkWorkerCommandPool_t workerCommandPools[ VK_FRAMES_IN_FLIGHT ][ VK_MAX_PARALLEL_RECORD_WORKERS ];
 	VkSemaphore			acquireSemaphores[ VK_FRAMES_IN_FLIGHT ];
 	// one render-finished semaphore per swapchain image: present may still
 	// read the semaphore of an image the acquire slot has already recycled
@@ -553,6 +579,41 @@ void	VK_Device_DeferDestroy( VkImage image, VkImageView view, VkBuffer buffer, V
 
 // drains the destroy queue for a slot whose fence has just been waited on
 void	VK_Device_FlushDeferredDestroys( int slot );
+
+// --- Multi-threaded secondary command buffer recording (VK-09) ---
+bool	VK_Device_ParallelRecordActive( void );
+int		VK_Device_ParallelRecordMinDraws( void );
+int		VK_Device_ParallelRecordMaxWorkers( void );
+bool	VK_Device_AcquireWorkerSecondaryCmds( int slot, int bucketCount, VkCommandBuffer *outCmds );
+void	VK_Device_ResetWorkerCommandPools( int slot );
+void	VK_Device_RecordParallelPassStats( vkParallelPassKind_t kind, int secondaryCount, int drawCount );
+void	VK_Device_NoteParallelFallback( bool capacity );
+void	VK_Device_SeedSecondaryDynamicState( VkCommandBuffer cmd, VkFrontFace frontFace,
+			VkCullModeFlags cullMode, VkBool32 depthTest, VkBool32 depthWrite, VkCompareOp depthCompare );
+
+// --- Dedicated async compute queue + timeline semaphores (VK-09) ---
+bool	VK_Device_AsyncComputeActive( void );
+bool	VK_Device_AsyncComputeSSAOEnabled( void );
+bool	VK_Device_AsyncComputeSkinningEnabled( void );
+bool	VK_Device_AsyncComputeRTEnabled( void );
+void	VK_Device_ApplyAsyncComputeBufferSharing( VkBufferCreateInfo &bci, uint32_t queueFamilies[ 2 ] );
+void	VK_Device_ApplyAsyncComputeImageSharing( VkImageCreateInfo &ici, uint32_t queueFamilies[ 2 ] );
+VkCommandBuffer VK_Device_BeginAsyncComputeCmd( int slot );
+uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
+			uint64_t waitGfxTimelineValue, VkPipelineStageFlags2 waitGfxStage,
+			VkPipelineStageFlags2 signalComputeStage, VkPipelineStageFlags2 gfxConsumeStage,
+			const char *workloadTag = NULL, bool waitPriorSlotCompute = false,
+			VkPipelineStageFlags2 waitPriorComputeStage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT );
+void	VK_Device_QueueGfxAsyncComputeWait( int slot, uint64_t computeValue,
+			VkPipelineStageFlags2 gfxStage );
+bool	VK_Device_WaitSlotAsyncComputeIdle( int slot );
+void	VK_Device_ResetAsyncComputeSlot( int slot );
+void	VK_Device_NoteAsyncComputeStat( int kind );
+void	VK_Device_ArmPriorFrameSSAOWait( void );
+bool	VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue );
+uint64_t VK_Device_LastSSAOComputeValue( void );
+void	VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value );
+void	VK_Device_PrintParallelAndAsyncComputeInfo( bool reset = false );
 
 // VK_EXT_debug_utils object naming and command-buffer region labels (VK-07).
 // Safe no-ops whenever the extension is unavailable.

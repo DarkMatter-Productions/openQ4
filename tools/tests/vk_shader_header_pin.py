@@ -113,6 +113,7 @@ POST_SHADERS = [
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_fullscreen.vert",
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_crt.frag",
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_ssao.frag",
+    REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_ssao_async.comp",
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_bloom_extract.frag",
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_bloom_downsample.frag",
     REPO_ROOT / "src" / "renderer" / "Vulkan" / "shaders" / "post_bloom_blur.frag",

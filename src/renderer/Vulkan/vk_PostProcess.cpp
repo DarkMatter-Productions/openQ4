@@ -61,9 +61,20 @@
 
 #undef snprintf
 #undef vsnprintf
+#ifndef INT_MAX
+#define INT_MAX		2147483647
+#endif
+#ifndef INT_MIN
+#define INT_MIN		( -2147483647 - 1 )
+#endif
+#ifndef UINT_MAX
+#define UINT_MAX	0xffffffffu
+#endif
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include "volk.h"
+#include "vk_mem_alloc.h"
 
 #include "VulkanDevice.h"
 #include "vk_ExecutorHooks.h"
@@ -775,9 +786,11 @@ image manager, which frees them on its own; the render textures are ours.
 */
 static void VK_Post_ShutdownVolumetrics( void );
 static void VK_Post_ShutdownDepthOfField( void );
+static void VK_Post_ShutdownAsyncSSAO( void );
 
 void VK_PostProcess_Shutdown( void ) {
 	memset( &vkLinearCapture, 0, sizeof( vkLinearCapture ) );
+	VK_Post_ShutdownAsyncSSAO();
 	VK_Post_ShutdownVolumetrics();
 	VK_SceneEffects_Shutdown();
 	VK_DebugTools_Shutdown();
@@ -2242,6 +2255,715 @@ static bool VK_Post_DrawSSAOOcclusion( const viewDef_t *viewDef, VkShaderModule 
 	return true;
 }
 
+/*
+====================
+Async Compute GTAO/HBAO/SSAO (VK-09)
+
+Runs DepthQtrPack (Mode 6), Occlusion (Mode 3), and separable bilateral Filter
+(Mode 5 H+V) on the dedicated async compute queue right after Depth Fill so it
+overlaps on hardware with shadow maps, direct lighting, volumetrics, ambient,
+and fog rasterization. Synchronized via Vulkan 1.2 timeline semaphores with
+zero-copy reuse of clean _currentDepth and bit-exact fallback if any ambient
+stage writes depth.
+====================
+*/
+static const int VK_POST_ASYNC_SSAO_MAX_PIPELINES = 32;
+
+typedef struct vkPostAsyncSSAOPipeline_s {
+	int				specMode;
+	int				specMethod;
+	int				specScale;
+	int				specFlags;
+	VkPipeline		pipeline;
+} vkPostAsyncSSAOPipeline_t;
+
+typedef struct vkPostAsyncSSAOImage_s {
+	VkImage			image;
+	VkImageView		view;
+	VmaAllocation	allocation;
+	int				width;
+	int				height;
+} vkPostAsyncSSAOImage_t;
+
+static struct {
+	bool						initialized;
+	bool						failed;
+	VkShaderModule				compModule;
+	VkDescriptorSetLayout		computeSetLayout;
+	VkPipelineLayout			computePipelineLayout;
+	VkDescriptorPool			descriptorPool;
+	VkSampler					nearestSampler;
+	VkDescriptorSet				computeSets[ VK_FRAMES_IN_FLIGHT ][ 4 ];
+	VkDescriptorSet				resolveSets[ VK_FRAMES_IN_FLIGHT ];
+	vkPostAsyncSSAOImage_t		qtrPack[ VK_FRAMES_IN_FLIGHT ];
+	vkPostAsyncSSAOImage_t		occlusion[ VK_FRAMES_IN_FLIGHT ];
+	vkPostAsyncSSAOImage_t		filter[ VK_FRAMES_IN_FLIGHT ];
+	vkPostAsyncSSAOPipeline_t	pipelines[ VK_POST_ASYNC_SSAO_MAX_PIPELINES ];
+	int							numPipelines;
+
+	// Per-view active async SSAO state (valid only for the kicked main view).
+	bool						valid;
+	int							frame;
+	const viewDef_t *			view;
+	int							slot;
+	int							width;
+	int							height;
+	idImage *					worldDepth;
+	idImage *					finalDepth;
+	uint64_t					computeValue;
+	vkPostSSAOBlock_t			block;
+} vkPostAsyncSSAO;
+
+static void VK_Post_DestroyAsyncSSAOImageImmediate( vkPostAsyncSSAOImage_t &img ) {
+	if ( img.view != VK_NULL_HANDLE && vkCtx.device != VK_NULL_HANDLE ) {
+		vkDestroyImageView( vkCtx.device, img.view, NULL );
+	}
+	if ( img.image != VK_NULL_HANDLE && vkCtx.allocator != NULL ) {
+		vmaDestroyImage( vkCtx.allocator, img.image, img.allocation );
+	}
+	memset( &img, 0, sizeof( img ) );
+}
+
+static void VK_Post_ShutdownAsyncSSAO( void ) {
+	if ( vkCtx.device != VK_NULL_HANDLE ) {
+		for ( int i = 0; i < vkPostAsyncSSAO.numPipelines; ++i ) {
+			if ( vkPostAsyncSSAO.pipelines[ i ].pipeline != VK_NULL_HANDLE ) {
+				vkDestroyPipeline( vkCtx.device, vkPostAsyncSSAO.pipelines[ i ].pipeline, NULL );
+			}
+		}
+		if ( vkPostAsyncSSAO.computePipelineLayout != VK_NULL_HANDLE ) {
+			vkDestroyPipelineLayout( vkCtx.device, vkPostAsyncSSAO.computePipelineLayout, NULL );
+		}
+		if ( vkPostAsyncSSAO.computeSetLayout != VK_NULL_HANDLE ) {
+			vkDestroyDescriptorSetLayout( vkCtx.device, vkPostAsyncSSAO.computeSetLayout, NULL );
+		}
+		if ( vkPostAsyncSSAO.descriptorPool != VK_NULL_HANDLE ) {
+			vkDestroyDescriptorPool( vkCtx.device, vkPostAsyncSSAO.descriptorPool, NULL );
+		}
+		if ( vkPostAsyncSSAO.nearestSampler != VK_NULL_HANDLE ) {
+			vkDestroySampler( vkCtx.device, vkPostAsyncSSAO.nearestSampler, NULL );
+		}
+		VK_Post_DestroyModule( vkPostAsyncSSAO.compModule );
+		for ( int s = 0; s < VK_FRAMES_IN_FLIGHT; ++s ) {
+			VK_Post_DestroyAsyncSSAOImageImmediate( vkPostAsyncSSAO.qtrPack[ s ] );
+			VK_Post_DestroyAsyncSSAOImageImmediate( vkPostAsyncSSAO.occlusion[ s ] );
+			VK_Post_DestroyAsyncSSAOImageImmediate( vkPostAsyncSSAO.filter[ s ] );
+		}
+	}
+	memset( &vkPostAsyncSSAO, 0, sizeof( vkPostAsyncSSAO ) );
+	vkPostAsyncSSAO.frame = -1;
+}
+
+static bool VK_Post_AsyncSSAOEnsureInit( void ) {
+	if ( vkPostAsyncSSAO.initialized ) {
+		return true;
+	}
+	if ( vkPostAsyncSSAO.failed || vkCtx.device == VK_NULL_HANDLE || vkCtx.allocator == NULL ) {
+		return false;
+	}
+	const VkDescriptorSetLayout singleImageLayout = VK_Exec_SingleImageSetLayout();
+	if ( singleImageLayout == VK_NULL_HANDLE ) {
+		return false;
+	}
+
+	vkPostAsyncSSAO.compModule = VK_Post_CreateModule(
+			vk_post_ssao_async_comp_spv, vk_post_ssao_async_comp_spv_size, "post async SSAO compute" );
+	if ( vkPostAsyncSSAO.compModule == VK_NULL_HANDLE ) {
+		vkPostAsyncSSAO.failed = true;
+		return false;
+	}
+
+	VkDescriptorSetLayoutBinding bindings[ 6 ];
+	memset( bindings, 0, sizeof( bindings ) );
+	for ( uint32_t b = 0u; b < 4u; ++b ) {
+		bindings[ b ].binding = b;
+		bindings[ b ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		bindings[ b ].descriptorCount = 1u;
+		bindings[ b ].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	}
+	bindings[ 4 ].binding = 4u;
+	bindings[ 4 ].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	bindings[ 4 ].descriptorCount = 1u;
+	bindings[ 4 ].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	bindings[ 5 ].binding = 5u;
+	bindings[ 5 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	bindings[ 5 ].descriptorCount = 1u;
+	bindings[ 5 ].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	VkDescriptorSetLayoutCreateInfo dslci;
+	memset( &dslci, 0, sizeof( dslci ) );
+	dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	dslci.bindingCount = 6u;
+	dslci.pBindings = bindings;
+	if ( vkCreateDescriptorSetLayout( vkCtx.device, &dslci, NULL, &vkPostAsyncSSAO.computeSetLayout ) != VK_SUCCESS ) {
+		VK_Post_ShutdownAsyncSSAO();
+		vkPostAsyncSSAO.failed = true;
+		return false;
+	}
+
+	VkPipelineLayoutCreateInfo plci;
+	memset( &plci, 0, sizeof( plci ) );
+	plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	plci.setLayoutCount = 1u;
+	plci.pSetLayouts = &vkPostAsyncSSAO.computeSetLayout;
+	if ( vkCreatePipelineLayout( vkCtx.device, &plci, NULL, &vkPostAsyncSSAO.computePipelineLayout ) != VK_SUCCESS ) {
+		VK_Post_ShutdownAsyncSSAO();
+		vkPostAsyncSSAO.failed = true;
+		return false;
+	}
+
+	VkSamplerCreateInfo sci;
+	memset( &sci, 0, sizeof( sci ) );
+	sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	sci.magFilter = VK_FILTER_NEAREST;
+	sci.minFilter = VK_FILTER_NEAREST;
+	sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.maxLod = 0.0f;
+	if ( vkCreateSampler( vkCtx.device, &sci, NULL, &vkPostAsyncSSAO.nearestSampler ) != VK_SUCCESS ) {
+		VK_Post_ShutdownAsyncSSAO();
+		vkPostAsyncSSAO.failed = true;
+		return false;
+	}
+
+	VkDescriptorPoolSize poolSizes[ 3 ];
+	memset( poolSizes, 0, sizeof( poolSizes ) );
+	poolSizes[ 0 ].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	poolSizes[ 0 ].descriptorCount = static_cast<uint32_t>( VK_FRAMES_IN_FLIGHT * ( 4 * 4 + 1 ) );
+	poolSizes[ 1 ].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	poolSizes[ 1 ].descriptorCount = static_cast<uint32_t>( VK_FRAMES_IN_FLIGHT * 4 );
+	poolSizes[ 2 ].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	poolSizes[ 2 ].descriptorCount = static_cast<uint32_t>( VK_FRAMES_IN_FLIGHT * 4 );
+
+	VkDescriptorPoolCreateInfo dpci;
+	memset( &dpci, 0, sizeof( dpci ) );
+	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	dpci.maxSets = static_cast<uint32_t>( VK_FRAMES_IN_FLIGHT * 5 );
+	dpci.poolSizeCount = 3u;
+	dpci.pPoolSizes = poolSizes;
+	if ( vkCreateDescriptorPool( vkCtx.device, &dpci, NULL, &vkPostAsyncSSAO.descriptorPool ) != VK_SUCCESS ) {
+		VK_Post_ShutdownAsyncSSAO();
+		vkPostAsyncSSAO.failed = true;
+		return false;
+	}
+
+	for ( int s = 0; s < VK_FRAMES_IN_FLIGHT; ++s ) {
+		VkDescriptorSetLayout compLayouts[ 4 ] = {
+			vkPostAsyncSSAO.computeSetLayout, vkPostAsyncSSAO.computeSetLayout,
+			vkPostAsyncSSAO.computeSetLayout, vkPostAsyncSSAO.computeSetLayout
+		};
+		VkDescriptorSetAllocateInfo dsai;
+		memset( &dsai, 0, sizeof( dsai ) );
+		dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		dsai.descriptorPool = vkPostAsyncSSAO.descriptorPool;
+		dsai.descriptorSetCount = 4u;
+		dsai.pSetLayouts = compLayouts;
+		if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, vkPostAsyncSSAO.computeSets[ s ] ) != VK_SUCCESS ) {
+			VK_Post_ShutdownAsyncSSAO();
+			vkPostAsyncSSAO.failed = true;
+			return false;
+		}
+		dsai.descriptorSetCount = 1u;
+		dsai.pSetLayouts = &singleImageLayout;
+		if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, &vkPostAsyncSSAO.resolveSets[ s ] ) != VK_SUCCESS ) {
+			VK_Post_ShutdownAsyncSSAO();
+			vkPostAsyncSSAO.failed = true;
+			return false;
+		}
+	}
+
+	vkPostAsyncSSAO.initialized = true;
+	vkPostAsyncSSAO.frame = -1;
+	return true;
+}
+
+static bool VK_Post_AsyncSSAOEnsureImage( vkPostAsyncSSAOImage_t &img, int width, int height,
+		VkDescriptorSet resolveSetToUpdate = VK_NULL_HANDLE ) {
+	if ( width <= 0 || height <= 0 ) {
+		return false;
+	}
+	if ( img.image != VK_NULL_HANDLE && img.view != VK_NULL_HANDLE
+			&& img.width == width && img.height == height ) {
+		return true;
+	}
+	if ( img.image != VK_NULL_HANDLE || img.view != VK_NULL_HANDLE ) {
+		VK_Device_DeferDestroy( img.image, img.view, VK_NULL_HANDLE, img.allocation );
+		memset( &img, 0, sizeof( img ) );
+	}
+
+	VkImageCreateInfo ici;
+	memset( &ici, 0, sizeof( ici ) );
+	ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	ici.imageType = VK_IMAGE_TYPE_2D;
+	ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	ici.extent.width = static_cast<uint32_t>( width );
+	ici.extent.height = static_cast<uint32_t>( height );
+	ici.extent.depth = 1u;
+	ici.mipLevels = 1u;
+	ici.arrayLayers = 1u;
+	ici.samples = VK_SAMPLE_COUNT_1_BIT;
+	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	uint32_t queueFamilies[ 2 ] = { 0u, 0u };
+	VK_Device_ApplyAsyncComputeImageSharing( ici, queueFamilies );
+
+	VmaAllocationCreateInfo vaci;
+	memset( &vaci, 0, sizeof( vaci ) );
+	vaci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	if ( vmaCreateImage( vkCtx.allocator, &ici, &vaci, &img.image, &img.allocation, NULL ) != VK_SUCCESS ) {
+		memset( &img, 0, sizeof( img ) );
+		return false;
+	}
+
+	VkImageViewCreateInfo ivci;
+	memset( &ivci, 0, sizeof( ivci ) );
+	ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	ivci.image = img.image;
+	ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	ivci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	ivci.subresourceRange.levelCount = 1u;
+	ivci.subresourceRange.layerCount = 1u;
+	if ( vkCreateImageView( vkCtx.device, &ivci, NULL, &img.view ) != VK_SUCCESS ) {
+		vmaDestroyImage( vkCtx.allocator, img.image, img.allocation );
+		memset( &img, 0, sizeof( img ) );
+		return false;
+	}
+	img.width = width;
+	img.height = height;
+
+	if ( resolveSetToUpdate != VK_NULL_HANDLE ) {
+		VkDescriptorImageInfo dii;
+		memset( &dii, 0, sizeof( dii ) );
+		dii.sampler = vkPostAsyncSSAO.nearestSampler;
+		dii.imageView = img.view;
+		dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet wds;
+		memset( &wds, 0, sizeof( wds ) );
+		wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		wds.dstSet = resolveSetToUpdate;
+		wds.dstBinding = 0u;
+		wds.descriptorCount = 1u;
+		wds.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		wds.pImageInfo = &dii;
+		vkUpdateDescriptorSets( vkCtx.device, 1u, &wds, 0u, NULL );
+	}
+	return true;
+}
+
+static VkPipeline VK_Post_AsyncSSAOPipeline( int specMode, int specMethod, int specScale, int specFlags ) {
+	for ( int i = 0; i < vkPostAsyncSSAO.numPipelines; ++i ) {
+		const vkPostAsyncSSAOPipeline_t &p = vkPostAsyncSSAO.pipelines[ i ];
+		if ( p.specMode == specMode && p.specMethod == specMethod
+				&& p.specScale == specScale && p.specFlags == specFlags ) {
+			return p.pipeline;
+		}
+	}
+	if ( vkPostAsyncSSAO.numPipelines >= VK_POST_ASYNC_SSAO_MAX_PIPELINES
+			|| vkPostAsyncSSAO.compModule == VK_NULL_HANDLE
+			|| vkPostAsyncSSAO.computePipelineLayout == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+
+	const int specVals[ 4 ] = { specMode, specMethod, specScale, specFlags };
+	VkSpecializationMapEntry entries[ 4 ];
+	for ( int i = 0; i < 4; ++i ) {
+		entries[ i ].constantID = static_cast<uint32_t>( i );
+		entries[ i ].offset = static_cast<uint32_t>( i * sizeof( int ) );
+		entries[ i ].size = sizeof( int );
+	}
+	VkSpecializationInfo specInfo;
+	memset( &specInfo, 0, sizeof( specInfo ) );
+	specInfo.mapEntryCount = 4u;
+	specInfo.pMapEntries = entries;
+	specInfo.dataSize = sizeof( specVals );
+	specInfo.pData = specVals;
+
+	VkComputePipelineCreateInfo cpci;
+	memset( &cpci, 0, sizeof( cpci ) );
+	cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+	cpci.flags = VK_PipelineExec_CreateFlags();
+	cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+	cpci.stage.module = vkPostAsyncSSAO.compModule;
+	cpci.stage.pName = "main";
+	cpci.stage.pSpecializationInfo = &specInfo;
+	cpci.layout = vkPostAsyncSSAO.computePipelineLayout;
+
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	const auto t0 = std::chrono::steady_clock::now();
+	const VkResult res = vkCreateComputePipelines( vkCtx.device, vkCtx.pipelineCache, 1u, &cpci, NULL, &pipeline );
+	const uint64 elapsed = static_cast<uint64>(
+			std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - t0 ).count() );
+	if ( res != VK_SUCCESS || pipeline == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+	VK_Device_RecordPipelineCreation( elapsed );
+	VK_PipelineExec_Capture( pipeline, "post_ssao_async.comp", true, elapsed, cpci.flags );
+
+	vkPostAsyncSSAOPipeline_t &slotEntry = vkPostAsyncSSAO.pipelines[ vkPostAsyncSSAO.numPipelines++ ];
+	slotEntry.specMode = specMode;
+	slotEntry.specMethod = specMethod;
+	slotEntry.specScale = specScale;
+	slotEntry.specFlags = specFlags;
+	slotEntry.pipeline = pipeline;
+	return pipeline;
+}
+
+static void VK_Post_AsyncSSAOBarrierImage( VkCommandBuffer cmd, VkImage image,
+		VkImageLayout oldLayout, VkImageLayout newLayout,
+		VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+		VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess ) {
+	VkImageMemoryBarrier2 barrier;
+	memset( &barrier, 0, sizeof( barrier ) );
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	barrier.srcStageMask = srcStage;
+	barrier.srcAccessMask = srcAccess;
+	barrier.dstStageMask = dstStage;
+	barrier.dstAccessMask = dstAccess;
+	barrier.oldLayout = oldLayout;
+	barrier.newLayout = newLayout;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1u;
+	barrier.subresourceRange.layerCount = 1u;
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1u;
+	dep.pImageMemoryBarriers = &barrier;
+	vkCmdPipelineBarrier2( cmd, &dep );
+}
+
+static void VK_Post_AsyncSSAOUpdateSet( VkDescriptorSet set,
+		VkImageView qtrView, VkSampler qtrSampler,
+		VkImageView worldDepthView, VkSampler worldDepthSampler,
+		VkImageView finalDepthView, VkSampler finalDepthSampler,
+		VkImageView aoFieldView, VkSampler aoFieldSampler,
+		VkImageView outStorageView,
+		VkBuffer uboBuffer, VkDeviceSize uboOffset ) {
+	VkDescriptorImageInfo imgInfos[ 5 ];
+	memset( imgInfos, 0, sizeof( imgInfos ) );
+	imgInfos[ 0 ].sampler = qtrSampler;
+	imgInfos[ 0 ].imageView = qtrView;
+	imgInfos[ 0 ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	imgInfos[ 1 ].sampler = worldDepthSampler;
+	imgInfos[ 1 ].imageView = worldDepthView;
+	imgInfos[ 1 ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	imgInfos[ 2 ].sampler = finalDepthSampler;
+	imgInfos[ 2 ].imageView = finalDepthView;
+	imgInfos[ 2 ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	imgInfos[ 3 ].sampler = aoFieldSampler;
+	imgInfos[ 3 ].imageView = aoFieldView;
+	imgInfos[ 3 ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	imgInfos[ 4 ].imageView = outStorageView;
+	imgInfos[ 4 ].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+	VkDescriptorBufferInfo bufInfo;
+	bufInfo.buffer = uboBuffer;
+	bufInfo.offset = uboOffset;
+	bufInfo.range = sizeof( vkPostSSAOBlock_t );
+
+	VkWriteDescriptorSet writes[ 6 ];
+	memset( writes, 0, sizeof( writes ) );
+	for ( uint32_t b = 0u; b < 4u; ++b ) {
+		writes[ b ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[ b ].dstSet = set;
+		writes[ b ].dstBinding = b;
+		writes[ b ].descriptorCount = 1u;
+		writes[ b ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[ b ].pImageInfo = &imgInfos[ b ];
+	}
+	writes[ 4 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[ 4 ].dstSet = set;
+	writes[ 4 ].dstBinding = 4u;
+	writes[ 4 ].descriptorCount = 1u;
+	writes[ 4 ].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	writes[ 4 ].pImageInfo = &imgInfos[ 4 ];
+	writes[ 5 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[ 5 ].dstSet = set;
+	writes[ 5 ].dstBinding = 5u;
+	writes[ 5 ].descriptorCount = 1u;
+	writes[ 5 ].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	writes[ 5 ].pBufferInfo = &bufInfo;
+
+	vkUpdateDescriptorSets( vkCtx.device, 6u, writes, 0u, NULL );
+}
+
+bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef ) {
+	vkPostAsyncSSAO.valid = false;
+	if ( viewDef == NULL || !VK_Device_AsyncComputeSSAOEnabled()
+			|| !VK_GuiExecutor_FrameIsOpen()
+			|| !VK_Post_SSAORequested( viewDef )
+			|| VK_Post_SSAOFieldValid( viewDef )
+			|| !VK_Post_ProjectionUsable( viewDef )
+			|| globalImages == NULL || globalImages->currentDepthImage == NULL ) {
+		return false;
+	}
+	const int slot = VK_Exec_ActiveFrameSlot();
+	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return false;
+	}
+	const int width = VK_Post_ViewWidth( viewDef );
+	const int height = VK_Post_ViewHeight( viewDef );
+	if ( width <= 0 || height <= 0 ) {
+		return false;
+	}
+	if ( !VK_Post_AsyncSSAOEnsureInit() ) {
+		return false;
+	}
+
+	// Capture final depth now into _currentDepth (reused by soft particles,
+	// contact shadows, and VK_Post_FinalDepth with zero redundant copies).
+	if ( !VK_Exec_CaptureViewDepth( viewDef ) ) {
+		return false;
+	}
+	idImage *finalDepth = globalImages->currentDepthImage;
+	const int bank = VK_Post_ScratchBank( viewDef );
+	idImage *worldDepth = finalDepth;
+	idImage *capturedWorldDepth = vkPostScene.ssaoWorldDepthActive != NULL
+			? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth[ bank ];
+	if ( vkPostScene.ssaoWorldDepthFrame == backEnd.frameCount
+			&& vkPostScene.ssaoWorldDepthView == viewDef
+			&& capturedWorldDepth != NULL
+			&& vkPostScene.ssaoWorldDepthWidth == width && vkPostScene.ssaoWorldDepthHeight == height ) {
+		worldDepth = capturedWorldDepth;
+	}
+
+	VK_Exec_TransitionImageForSampling( worldDepth );
+	if ( finalDepth != worldDepth ) {
+		VK_Exec_TransitionImageForSampling( finalDepth );
+	}
+	const vkImageEntry_t *worldEntry = VK_Image_GetEntry( worldDepth->GetDeviceHandle() );
+	const vkImageEntry_t *finalEntry = VK_Image_GetEntry( finalDepth->GetDeviceHandle() );
+	if ( worldEntry == NULL || finalEntry == NULL
+			|| worldEntry->view == VK_NULL_HANDLE || worldEntry->sampler == VK_NULL_HANDLE
+			|| finalEntry->view == VK_NULL_HANDLE || finalEntry->sampler == VK_NULL_HANDLE
+			|| worldEntry->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+			|| finalEntry->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ) {
+		return false;
+	}
+
+	const bool half = R_SSAOHalfResolution();
+	const bool filtered = R_SSAOFiltered();
+	const int targetWidth = half ? ( width + 1 ) / 2 : width;
+	const int targetHeight = half ? ( height + 1 ) / 2 : height;
+	const int specScale = half ? 2 : 1;
+	const int specMethod = R_SSAOMethod();
+	const bool highSamples = idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) >= 24;
+	const int pWidth = ( width + 7 ) / 8;
+	const int pHeight = ( height + 7 ) / 8;
+	const bool usePyramid = r_ssaoDepthPyramid.GetBool() && specMethod != SSAO_METHOD_REFERENCE
+			&& width >= 64 && height >= 64;
+
+	if ( !VK_Post_AsyncSSAOEnsureImage( vkPostAsyncSSAO.occlusion[ slot ], targetWidth, targetHeight,
+			vkPostAsyncSSAO.resolveSets[ slot ] ) ) {
+		return false;
+	}
+	if ( filtered && !VK_Post_AsyncSSAOEnsureImage( vkPostAsyncSSAO.filter[ slot ], targetWidth, targetHeight ) ) {
+		return false;
+	}
+	if ( usePyramid && !VK_Post_AsyncSSAOEnsureImage( vkPostAsyncSSAO.qtrPack[ slot ], pWidth, pHeight ) ) {
+		return false;
+	}
+
+	const int sampleTierFlags = ( specMethod == SSAO_METHOD_HBAO || specMethod == SSAO_METHOD_GTAO )
+			? ( 128 | ( highSamples ? 256 : 0 ) ) : 0;
+	const int occlusionSpecFlags = ( r_vkSSAODeferredNormal.GetBool() ? 32 : 0 )
+			| ( usePyramid ? 64 : 0 ) | sampleTierFlags;
+
+	VkPipeline pipeQtr = usePyramid ? VK_Post_AsyncSSAOPipeline( 6, -1, 0, 0 ) : VK_NULL_HANDLE;
+	VkPipeline pipeOcc = VK_Post_AsyncSSAOPipeline( 3, specMethod, specScale, occlusionSpecFlags );
+	VkPipeline pipeFilterH = filtered ? VK_Post_AsyncSSAOPipeline( 5, -1, specScale, 1 ) : VK_NULL_HANDLE;
+	VkPipeline pipeFilterV = filtered ? VK_Post_AsyncSSAOPipeline( 5, -1, specScale, 3 ) : VK_NULL_HANDLE;
+	if ( pipeOcc == VK_NULL_HANDLE || ( usePyramid && pipeQtr == VK_NULL_HANDLE )
+			|| ( filtered && ( pipeFilterH == VK_NULL_HANDLE || pipeFilterV == VK_NULL_HANDLE ) ) ) {
+		return false;
+	}
+
+	vkPostSSAOBlock_t baseBlock;
+	VK_Post_FillSSAOBlock( baseBlock, viewDef, width, height, 3.0f, false );
+	baseBlock.methodInfo[ 3 ] = ( worldDepth == finalDepth ) ? 1.0f : 0.0f;
+	baseBlock.halfInfo[ 0 ] = (float)targetWidth;
+	baseBlock.halfInfo[ 1 ] = (float)targetHeight;
+	baseBlock.halfInfo[ 2 ] = (float)width;
+	baseBlock.halfInfo[ 3 ] = (float)height;
+
+	const int sliceAlign = VK_Exec_UniformSliceAlign( 256 );
+	if ( sliceAlign <= 0 ) {
+		return false;
+	}
+	unsigned char *uboMapped = NULL;
+	int uboBaseOffset = -1;
+	VkBuffer uboBuffer = VK_NULL_HANDLE;
+	const size_t totalUboBytes = static_cast<size_t>( sliceAlign ) * 4u;
+	if ( !VK_Exec_ReserveUniformSlice( slot, totalUboBytes, sliceAlign, uboMapped, uboBaseOffset, &uboBuffer ) ) {
+		return false;
+	}
+
+	vkPostSSAOBlock_t packBlock = baseBlock;
+	packBlock.modeInfo[ 0 ] = 6.0f;
+	packBlock.halfInfo[ 0 ] = (float)pWidth;
+	packBlock.halfInfo[ 1 ] = (float)pHeight;
+	memcpy( uboMapped + 0 * sliceAlign, &packBlock, sizeof( packBlock ) );
+	memcpy( uboMapped + 1 * sliceAlign, &baseBlock, sizeof( baseBlock ) );
+
+	vkPostSSAOBlock_t filterHBlock = baseBlock;
+	filterHBlock.modeInfo[ 0 ] = 5.0f;
+	filterHBlock.params2[ 2 ] = 1.0f;
+	filterHBlock.params2[ 3 ] = 0.0f;
+	memcpy( uboMapped + 2 * sliceAlign, &filterHBlock, sizeof( filterHBlock ) );
+
+	vkPostSSAOBlock_t filterVBlock = baseBlock;
+	filterVBlock.modeInfo[ 0 ] = 5.0f;
+	filterVBlock.params2[ 2 ] = 0.0f;
+	filterVBlock.params2[ 3 ] = 1.0f;
+	memcpy( uboMapped + 3 * sliceAlign, &filterVBlock, sizeof( filterVBlock ) );
+	(void)VK_Exec_FlushUniformSlice( slot, uboBaseOffset, totalUboBytes );
+
+	const VkSampler nearest = vkPostAsyncSSAO.nearestSampler;
+	if ( usePyramid ) {
+		VK_Post_AsyncSSAOUpdateSet( vkPostAsyncSSAO.computeSets[ slot ][ 0 ],
+				worldEntry->view, worldEntry->sampler,
+				worldEntry->view, worldEntry->sampler,
+				finalEntry->view, finalEntry->sampler,
+				worldEntry->view, worldEntry->sampler,
+				vkPostAsyncSSAO.qtrPack[ slot ].view,
+				uboBuffer, static_cast<VkDeviceSize>( uboBaseOffset + 0 * sliceAlign ) );
+	}
+	VK_Post_AsyncSSAOUpdateSet( vkPostAsyncSSAO.computeSets[ slot ][ 1 ],
+			usePyramid ? vkPostAsyncSSAO.qtrPack[ slot ].view : worldEntry->view,
+			usePyramid ? nearest : worldEntry->sampler,
+			worldEntry->view, worldEntry->sampler,
+			finalEntry->view, finalEntry->sampler,
+			worldEntry->view, worldEntry->sampler,
+			vkPostAsyncSSAO.occlusion[ slot ].view,
+			uboBuffer, static_cast<VkDeviceSize>( uboBaseOffset + 1 * sliceAlign ) );
+	if ( filtered ) {
+		VK_Post_AsyncSSAOUpdateSet( vkPostAsyncSSAO.computeSets[ slot ][ 2 ],
+				worldEntry->view, worldEntry->sampler,
+				worldEntry->view, worldEntry->sampler,
+				finalEntry->view, finalEntry->sampler,
+				vkPostAsyncSSAO.occlusion[ slot ].view, nearest,
+				vkPostAsyncSSAO.filter[ slot ].view,
+				uboBuffer, static_cast<VkDeviceSize>( uboBaseOffset + 2 * sliceAlign ) );
+		VK_Post_AsyncSSAOUpdateSet( vkPostAsyncSSAO.computeSets[ slot ][ 3 ],
+				worldEntry->view, worldEntry->sampler,
+				worldEntry->view, worldEntry->sampler,
+				finalEntry->view, finalEntry->sampler,
+				vkPostAsyncSSAO.filter[ slot ].view, nearest,
+				vkPostAsyncSSAO.occlusion[ slot ].view,
+				uboBuffer, static_cast<VkDeviceSize>( uboBaseOffset + 3 * sliceAlign ) );
+	}
+
+	// Acquire the compute command buffer BEFORE flushing graphics Segment 0 so
+	// we never emit a wasted graphics split if the compute budget is exhausted.
+	VkCommandBuffer asyncCmd = VK_Device_BeginAsyncComputeCmd( slot );
+	if ( asyncCmd == VK_NULL_HANDLE ) {
+		return false;
+	}
+
+	// Flush graphics Segment 0 (Depth Fill + depth copies) signaling graphicsTimeline.
+	uint64_t gfxDepthTimelineVal = 0u;
+	if ( !VK_Exec_FlushGraphicsSegmentForAsyncCompute( true, gfxDepthTimelineVal, 0u, 0u ) ) {
+		(void)vkEndCommandBuffer( asyncCmd );
+		return false;
+	}
+
+	const uint32_t occGroupsX = static_cast<uint32_t>( ( targetWidth + 7 ) / 8 );
+	const uint32_t occGroupsY = static_cast<uint32_t>( ( targetHeight + 7 ) / 8 );
+
+	if ( usePyramid ) {
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.qtrPack[ slot ].image,
+				VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+				VK_PIPELINE_STAGE_2_NONE, 0,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+		vkCmdBindPipeline( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeQtr );
+		vkCmdBindDescriptorSets( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+				vkPostAsyncSSAO.computePipelineLayout, 0u, 1u, &vkPostAsyncSSAO.computeSets[ slot ][ 0 ], 0u, NULL );
+		vkCmdDispatch( asyncCmd, static_cast<uint32_t>( ( pWidth + 7 ) / 8 ),
+				static_cast<uint32_t>( ( pHeight + 7 ) / 8 ), 1u );
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.qtrPack[ slot ].image,
+				VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
+	}
+
+	VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.occlusion[ slot ].image,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+			VK_PIPELINE_STAGE_2_NONE, 0,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+	vkCmdBindPipeline( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeOcc );
+	vkCmdBindDescriptorSets( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+			vkPostAsyncSSAO.computePipelineLayout, 0u, 1u, &vkPostAsyncSSAO.computeSets[ slot ][ 1 ], 0u, NULL );
+	vkCmdDispatch( asyncCmd, occGroupsX, occGroupsY, 1u );
+
+	if ( filtered ) {
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.occlusion[ slot ].image,
+				VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.filter[ slot ].image,
+				VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+				VK_PIPELINE_STAGE_2_NONE, 0,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+		vkCmdBindPipeline( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFilterH );
+		vkCmdBindDescriptorSets( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+				vkPostAsyncSSAO.computePipelineLayout, 0u, 1u, &vkPostAsyncSSAO.computeSets[ slot ][ 2 ], 0u, NULL );
+		vkCmdDispatch( asyncCmd, occGroupsX, occGroupsY, 1u );
+
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.filter[ slot ].image,
+				VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
+		VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.occlusion[ slot ].image,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+		vkCmdBindPipeline( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFilterV );
+		vkCmdBindDescriptorSets( asyncCmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+				vkPostAsyncSSAO.computePipelineLayout, 0u, 1u, &vkPostAsyncSSAO.computeSets[ slot ][ 3 ], 0u, NULL );
+		vkCmdDispatch( asyncCmd, occGroupsX, occGroupsY, 1u );
+	}
+
+	VK_Post_AsyncSSAOBarrierImage( asyncCmd, vkPostAsyncSSAO.occlusion[ slot ].image,
+			VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0 );
+
+	// Submit with gfxConsumeStage = 0 so graphics Segment 1 (Shadow Maps + Direct
+	// Interactions + Volumetrics + Ambient + Fog) runs WITHOUT stalling on SSAO!
+	// VK_Post_DrawSSAO flushes Segment 1 and chains this wait onto Segment 2 right
+	// before sampling occlusion[slot].
+	const uint64_t ssaoComputeVal = VK_Device_SubmitAsyncComputeCmd( slot, asyncCmd,
+			gfxDepthTimelineVal, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0u,
+			"async.ssao" );
+	if ( ssaoComputeVal == 0u ) {
+		return false;
+	}
+	VK_Device_SetLastSSAOComputeValue( slot, ssaoComputeVal );
+	VK_Device_NoteAsyncComputeStat( 0 );
+
+	vkPostAsyncSSAO.valid = true;
+	vkPostAsyncSSAO.frame = backEnd.frameCount;
+	vkPostAsyncSSAO.view = viewDef;
+	vkPostAsyncSSAO.slot = slot;
+	vkPostAsyncSSAO.width = width;
+	vkPostAsyncSSAO.height = height;
+	vkPostAsyncSSAO.worldDepth = worldDepth;
+	vkPostAsyncSSAO.finalDepth = finalDepth;
+	vkPostAsyncSSAO.computeValue = ssaoComputeVal;
+	vkPostAsyncSSAO.block = baseBlock;
+	return true;
+}
+
 static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	const VkShaderModule fragModule = VK_Post_SceneModule( VK_POST_MODULE_SSAO );
 	if ( fragModule == VK_NULL_HANDLE || !VK_Post_ProjectionUsable( viewDef ) ) {
@@ -2296,11 +3018,61 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 		vkPostFailReason = "the scene copy failed";
 		return false;
 	}
+	const int activeSlot = VK_Exec_ActiveFrameSlot();
+	const bool asyncMatchedView = !field && vkPostAsyncSSAO.valid
+			&& vkPostAsyncSSAO.frame == backEnd.frameCount
+			&& vkPostAsyncSSAO.view == viewDef
+			&& vkPostAsyncSSAO.slot == activeSlot
+			&& vkPostAsyncSSAO.width == width
+			&& vkPostAsyncSSAO.height == height
+			&& vkPostAsyncSSAO.worldDepth == worldDepth
+			&& vkPostAsyncSSAO.resolveSets[ activeSlot ] != VK_NULL_HANDLE;
+	bool useAsyncSSAO = false;
+	uint64_t asyncSSAOValue = 0u;
+	vkPostSSAOBlock_t asyncBlock;
+	if ( asyncMatchedView ) {
+		vkPostAsyncSSAO.valid = false;
+		if ( VK_Exec_CurrentDepthClean() ) {
+			useAsyncSSAO = true;
+			asyncSSAOValue = vkPostAsyncSSAO.computeValue;
+			asyncBlock = vkPostAsyncSSAO.block;
+		} else {
+			VK_Device_NoteAsyncComputeStat( 1 );
+		}
+	}
+	if ( useAsyncSSAO ) {
+		// Split graphics Segment 1 (Shadows + Lighting + Ambient + Fog) from
+		// Segment 2 (SSAO Resolve + Post + HUD) so Segment 1 overlaps on hardware
+		// with async compute SSAO and only Segment 2 waits on asyncSSAOValue.
+		uint64_t unusedGfxVal = 0u;
+		if ( !VK_Exec_FlushGraphicsSegmentForAsyncCompute( false, unusedGfxVal,
+				asyncSSAOValue, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT ) ) {
+			VK_Device_QueueGfxAsyncComputeWait( activeSlot, asyncSSAOValue,
+					VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT );
+		}
+	}
 	vkGpuPhaseScope drawTiming(VK_Exec_ActiveCmd(),VK_GPU_PHASE_SSAO_DRAW);
 	const int blend = ( multiply ? GLS_SRCBLEND_DST_COLOR : GLS_SRCBLEND_ONE ) | GLS_DSTBLEND_ZERO;
 	const int composeSpecFlags = 4 | ( multiply ? 8 : 0 ) | ( debug ? 0 : 16 );
 	vkPostSSAOBlock_t block;
 	if ( !field ) {
+		if ( useAsyncSSAO ) {
+			block = asyncBlock;
+			block.modeInfo[ 0 ] = 4.0f;
+			block.modeInfo[ 2 ] = multiply ? 1.0f : 0.0f;
+			const int specScale = R_SSAOHalfResolution() ? 2 : 1;
+			const VkDescriptorSet whiteDesc = VK_Post_Descriptor( globalImages->whiteImage );
+			const VkDescriptorSet sets[ 5 ] = {
+				VK_Post_Descriptor( scene ),
+				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( worldDepth ),
+				specScale <= 1 ? whiteDesc : VK_Post_Descriptor( finalDepth ),
+				whiteDesc,
+				vkPostAsyncSSAO.resolveSets[ activeSlot ]
+			};
+			const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
+			const VkPipeline pipeline = VK_Post_SSAOSpecializedPipeline( fragModule, blend, 4, -1, specScale, composeSpecFlags );
+			return VK_Post_DrawSceneRect( viewDef, pipeline, sets, 5, uniformOffset );
+		}
 		// Classic views resolve the filtered occlusion target.
 		bool sceneRestored = true;
 		if ( VK_Post_DrawSSAOOcclusion( viewDef, fragModule, worldDepth, finalDepth, width, height, block, &sceneRestored ) ) {
