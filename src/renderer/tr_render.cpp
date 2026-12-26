@@ -1097,6 +1097,14 @@ void RB_DrawView( const void *data ) {
 		return;
 	}
 
+	// The standalone executor submits via scene packets. Core profiles have
+	// no ARB2 fallback: issuing legacy matrix and client-array commands here
+	// leaves GL errors that invalidate the next frame's upload stream.
+	if ( tr.backEndRenderer == BE_MODERN && glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE ) {
+		backEnd.pc.c_surfaces += backEnd.viewDef->numDrawSurfs;
+		return;
+	}
+
 	// skip render context sets the wgl context to NULL,
 	// which should factor out the API cost, under the assumption
 	// that all gl calls just return if the context isn't valid

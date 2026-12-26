@@ -54,6 +54,9 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( __linux__ )
 #include <sys/sysinfo.h>
 #include <sys/random.h>
+#elif defined( __FreeBSD__ )
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #endif
 
 #if defined( __GLIBC__ )
@@ -73,6 +76,9 @@ If you have questions concerning this license or the applicable additional terms
 // engine thread that takes the main-thread identity (Posix_AdoptMainThread)
 #define OPENQ4_POSIX_UIKIT_HOST 1
 #include <dispatch/dispatch.h>
+// Optional async-signal-safe blackbox exit announcement in mobile/apple/shell/.
+extern "C" __attribute__((weak)) void OpenQ4_Apple_AnnounceExit( int exitCode, const char *reason );
+static std::atomic<bool> appleExitAnnounced{ false };
 #endif
 
 #ifndef PATH_MAX
@@ -179,6 +185,11 @@ void Posix_Exit(int ret) {
 		// stack overflows, and the SDL console teardown below is
 		// main-thread-only; exit immediately instead.
 		Sys_Printf( "Posix_Exit: called off the main thread; skipping shutdown teardown\n" );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+		if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+			OpenQ4_Apple_AnnounceExit( set_exit ? set_exit : ret, "Posix_Exit (off-main-thread)" );
+		}
+#endif
 		_exit( set_exit ? set_exit : ret );
 	}
 	if ( tty_enabled ) {
@@ -214,6 +225,11 @@ void Posix_Exit(int ret) {
 	// destructors while UIKit and its display link keep calling in from the
 	// process main thread.
 	fflush( NULL );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+	if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+		OpenQ4_Apple_AnnounceExit( set_exit ? set_exit : ret, "Posix_Exit" );
+	}
+#endif
 	_exit( set_exit ? set_exit : ret );
 #else
 	// in case of signal, handler tries a common->Quit
@@ -364,7 +380,7 @@ bool Sys_GetSecureRandomBytes( void *buffer, int bytes ) {
 		return false;
 	}
 	return true;
-#elif defined( MACOS_X )
+#elif defined( MACOS_X ) || defined( __FreeBSD__ )
 	arc4random_buf( buffer, static_cast<size_t>( bytes ) );
 	return true;
 #else
@@ -471,7 +487,7 @@ int Sys_ListFiles( const char *directory, const char *extension, idStrList &list
 
 		bool isDir = false;
 		bool needStat = true;
-#if defined( _DIRENT_HAVE_D_TYPE ) || defined( __APPLE__ ) || defined( __linux__ ) || defined( __ANDROID__ )
+#if defined( _DIRENT_HAVE_D_TYPE ) || defined( __APPLE__ ) || defined( __linux__ ) || defined( __FreeBSD__ ) || defined( __ANDROID__ )
 		if ( d->d_type == DT_DIR ) {
 			isDir = true;
 			needStat = false;
@@ -778,6 +794,44 @@ void Sys_GetCurrentMemoryStatus( sysMemoryStats_t &stats ) {
 	const unsigned long long availVirtual = availPhysical + availSwap;
 
 	Sys_SetMemoryStatsFromBytes( stats, totalPhysical, availPhysical, totalVirtual, availVirtual );
+#elif defined( __FreeBSD__ )
+	unsigned long physmem = 0;
+	size_t physmemLen = sizeof( physmem );
+	if ( sysctlbyname( "hw.physmem", &physmem, &physmemLen, NULL, 0 ) != 0 || physmem == 0 ) {
+		common->DPrintf( "Sys_GetCurrentMemoryStatus: hw.physmem failed: %s\n", strerror( errno ) );
+		return;
+	}
+
+	const unsigned long long totalPhysical = static_cast<unsigned long long>( physmem );
+	unsigned int pageSize = 0;
+	size_t pageSizeLen = sizeof( pageSize );
+	if ( sysctlbyname( "vm.stats.vm.v_page_size", &pageSize, &pageSizeLen, NULL, 0 ) != 0 || pageSize == 0 ) {
+		const long scPage = sysconf( _SC_PAGE_SIZE );
+		pageSize = scPage > 0 ? static_cast<unsigned int>( scPage ) : 4096U;
+	}
+
+	unsigned int freeCount = 0;
+	unsigned int inactiveCount = 0;
+	unsigned int laundryCount = 0;
+	size_t countLen = sizeof( freeCount );
+	(void)sysctlbyname( "vm.stats.vm.v_free_count", &freeCount, &countLen, NULL, 0 );
+	countLen = sizeof( inactiveCount );
+	(void)sysctlbyname( "vm.stats.vm.v_inactive_count", &inactiveCount, &countLen, NULL, 0 );
+	countLen = sizeof( laundryCount );
+	(void)sysctlbyname( "vm.stats.vm.v_laundry_count", &laundryCount, &countLen, NULL, 0 );
+
+	const unsigned long long availPhysical =
+		( static_cast<unsigned long long>( freeCount ) +
+		  static_cast<unsigned long long>( inactiveCount ) +
+		  static_cast<unsigned long long>( laundryCount ) ) *
+		static_cast<unsigned long long>( pageSize );
+
+	unsigned long long totalSwap = 0;
+	size_t swapLen = sizeof( totalSwap );
+	if ( sysctlbyname( "vm.swap_total", &totalSwap, &swapLen, NULL, 0 ) != 0 ) {
+		totalSwap = 0;
+	}
+	Sys_SetMemoryStatsFromBytes( stats, totalPhysical, availPhysical, totalPhysical + totalSwap, availPhysical + totalSwap );
 #elif defined( MACOS_X )
 	unsigned long long totalPhysical = 0;
 	size_t totalPhysicalSize = sizeof( totalPhysical );
@@ -835,6 +889,20 @@ bool Sys_GetProcessMemoryUsage( unsigned long long &privateBytes, unsigned long 
 	privateBytes = ( anonymousKiB + swapKiB ) * 1024ULL;
 	residentBytes = residentKiB * 1024ULL;
 	return found;
+#elif defined( __FreeBSD__ )
+	int mib[ 4 ] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+	struct kinfo_proc kp;
+	size_t kpLen = sizeof( kp );
+	if ( sysctl( mib, 4, &kp, &kpLen, NULL, 0 ) != 0 || kpLen < sizeof( kp ) ) {
+		return false;
+	}
+	const long pageSize = sysconf( _SC_PAGE_SIZE );
+	if ( pageSize <= 0 || kp.ki_rssize < 0 ) {
+		return false;
+	}
+	residentBytes = static_cast<unsigned long long>( kp.ki_rssize ) * static_cast<unsigned long long>( pageSize );
+	privateBytes = residentBytes;
+	return true;
 #elif defined( MACOS_X )
 	// The physical footprint is the figure the system's memory pressure tools use.
 	task_vm_info_data_t info;
@@ -1432,7 +1500,7 @@ void Posix_LateInit( void ) {
 	Posix_InitFatalBreadcrumbPath();
 	com_pid.SetInteger( getpid() );
 	common->Printf( "pid: %d\n", com_pid.GetInteger() );
-#ifdef __linux__
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 	common->Printf( "CPU: %s\n", Sys_GetProcessorString() );
 #endif
 	common->Printf( "System memory: %s\n", Sys_FormatMemoryMB( Sys_GetSystemRam() ).c_str() );
@@ -2203,6 +2271,11 @@ void Sys_Error(const char *error, ...) {
 
 	Sys_SetFatalError( text );
 	Posix_AppendFatalBreadcrumb( text );
+#if defined( OPENQ4_POSIX_UIKIT_HOST )
+	if ( OpenQ4_Apple_AnnounceExit != NULL && !appleExitAnnounced.exchange( true, std::memory_order_acq_rel ) ) {
+		OpenQ4_Apple_AnnounceExit( EXIT_FAILURE, text );
+	}
+#endif
 #if defined( __ANDROID__ )
 	// whatever was mid-line when this happened is the context for the error,
 	// so get it out before the error itself rather than after

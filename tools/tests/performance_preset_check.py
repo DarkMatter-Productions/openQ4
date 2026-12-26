@@ -26,6 +26,7 @@ STRINGS = ROOT / "content/baseoq4/pak0/strings"
 LANGUAGES = ("english", "french", "german", "italian", "spanish", "polish", "russian", "brazilian", "czech",
              "hungarian", "turkish", "ukrainian")
 KEYS = [f"#str_{key}" for key in range(232000, 232028)]
+MOBILE_BODY_KEYS = ("#str_235004", "#str_235005", "#str_235006")
 VERBS = ("presetCheckApply", "presetCheckKeep", "presetCheckLater")
 
 checks = 0
@@ -42,9 +43,9 @@ def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def table(language: str) -> dict:
+def table(language: str, suffix: str = "openq4") -> dict:
     found = {}
-    for line in (STRINGS / f"{language}_openq4.lang").read_text(encoding="utf-8").splitlines():
+    for line in (STRINGS / f"{language}_{suffix}.lang").read_text(encoding="utf-8").splitlines():
         match = re.match(r'\s*"(#str_\d+)"\s+"(.*)"\s*$', line)
         if match:
             found[match.group(1)] = match.group(2)
@@ -57,11 +58,17 @@ def formats(text: str) -> list:
 
 def strings() -> None:
     english = table("english")
+    english_mobile = table("english", "mobile")
     for language in LANGUAGES:
         found = table(language)
         for key in KEYS:
             check(key in found and found[key].strip() != "", f"{language} has {key}")
             check(formats(found[key]) == formats(english[key]), f"{language} {key} takes English's format arguments")
+        found_mobile = table(language, "mobile")
+        for key in MOBILE_BODY_KEYS:
+            check(key in found_mobile and found_mobile[key].strip() != "", f"{language}_mobile has {key}")
+            check(formats(found_mobile[key]) == formats(english_mobile[key]),
+                  f"{language}_mobile {key} takes English's format arguments")
 
 
 def gui_keys(text: str) -> set:

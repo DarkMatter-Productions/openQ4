@@ -198,6 +198,24 @@ static void CheckPortraitDeck( float width, float height, float density, int pre
 	Check( mirror( b[BUTTON_PAUSE].x ) < w * 0.25f && mirror( b[BUTTON_SCORES].x ) > w * 0.75f
 		&& mirror( b[BUTTON_CHAT].x ) > w * 0.5f + 24 * density, "pause top leading; scoreboard and chat top trailing" );
 
+	// Portrait HUD bottom clearance must clear the thumb deck AND every visible
+	// lower-half button (including raised BUTTON_WEAPON on S25/9:16 phones) without
+	// encroaching on the crosshair clearance band.
+	const float hudEdge = HudBottomEdge( layout, kAllButtons );
+	Check( hudEdge >= h * 0.5f + 24.0f * density - 0.01f && hudEdge <= deckTop + 0.01f,
+		"portrait HudBottomEdge stays between crosshair clearance and deckTop" );
+	for ( int button : cluster ) {
+		const float clear = b[button].y - HitRadius( layout, button ) - 8.0f * density;
+		if ( clear >= h * 0.5f + 24.0f * density ) {
+			Check( hudEdge <= clear + 0.01f, "portrait HudBottomEdge clears raised cluster control (e.g. weapon over armour)" );
+		}
+	}
+	if ( wholeDeck ) {
+		Check( Near( hudEdge, deckTop ), "tablet portrait cluster fits in deck so HudBottomEdge equals deckTop" );
+	}
+	// Pause-only (cinematic) ignores hidden gameplay cluster controls.
+	Check( Near( HudBottomEdge( layout, 1u << BUTTON_PAUSE ), deckTop ), "pause-only mode does not raise HudBottomEdge above deckTop" );
+
 	Controls controls;
 	controls.SetLayout( layout );
 	controls.SetVisibleButtons( kAllButtons );

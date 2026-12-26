@@ -209,6 +209,18 @@ public:
 	// temporally filtered (m_smooth/m_filter), replaying commands, in VR, or
 	// while a radial selector owns the look input.
 	virtual bool		GetPresentationViewAngles( float &yaw, float &pitch ) = 0;
+
+	// openQ4 (MP-25, GAME_API_VERSION 69): per-seat command generation, late look,
+	// inhibition, aim-assist, and zoom scaling for up to 4 local splitscreen seats.
+	// Seat 0 always maps to the primary generator above.
+	virtual usercmd_t	GetDirectUsercmdForSeat( int seat ) = 0;
+	virtual void		InhibitUsercmdForSeat( int seat, inhibit_t subsystem, bool inhibit ) = 0;
+	virtual void		ClearForSeat( int seat ) = 0;
+	virtual void		ClearAnglesForSeat( int seat ) = 0;
+	virtual void		TriggerImpulseForSeat( int seat, int impulseNum ) = 0;
+	virtual bool		GetPresentationViewAnglesForSeat( int seat, float &yaw, float &pitch ) = 0;
+	virtual void		SetSeatAimAssist( int seat, float slow, float yawRate, float pitchRate ) = 0;
+	virtual void		SetSeatZoomed( int seat, bool zoomed ) = 0;
 };
 
 extern idUsercmdGen	*usercmdGen;

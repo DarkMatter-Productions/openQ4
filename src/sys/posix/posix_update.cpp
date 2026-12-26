@@ -26,6 +26,8 @@ version.
 #if defined( __APPLE__ )
 #include <TargetConditionals.h>
 #include <mach-o/dyld.h>
+#elif defined( __FreeBSD__ )
+#include <sys/sysctl.h>
 #endif
 
 #if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE )
@@ -303,6 +305,19 @@ std::filesystem::path Sys_UpdateExecutablePath( void ) {
 	path.resize( std::strlen( path.c_str() ) );
 	std::error_code ec;
 	return std::filesystem::weakly_canonical( path, ec );
+#elif defined( __FreeBSD__ )
+	int mib[ 4 ] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t size = 0;
+	if ( sysctl( mib, 4, nullptr, &size, nullptr, 0 ) != 0 || size == 0 ) {
+		return std::filesystem::path();
+	}
+	std::string path( size, '\0' );
+	if ( sysctl( mib, 4, path.data(), &size, nullptr, 0 ) != 0 ) {
+		return std::filesystem::path();
+	}
+	path.resize( std::strlen( path.c_str() ) );
+	std::error_code ec;
+	return std::filesystem::weakly_canonical( path, ec );
 #else
 	std::error_code ec;
 	return std::filesystem::read_symlink( "/proc/self/exe", ec );
@@ -317,7 +332,29 @@ std::filesystem::path Sys_UpdateWorkingDirectory( void ) {
 void Sys_UpdateLaunchArguments( std::vector<std::string> &arguments, std::string &commandTail ) {
 	arguments.clear();
 	commandTail.clear();
-#if !defined( __APPLE__ )
+#if defined( __FreeBSD__ )
+	int mib[ 4 ] = { CTL_KERN, KERN_PROC, KERN_PROC_ARGS, getpid() };
+	size_t size = 0;
+	if ( sysctl( mib, 4, nullptr, &size, nullptr, 0 ) == 0 && size > 0 ) {
+		std::string all( size, '\0' );
+		if ( sysctl( mib, 4, all.data(), &size, nullptr, 0 ) == 0 ) {
+			all.resize( size );
+			size_t start = 0;
+			bool first = true;
+			while ( start < all.size() ) {
+				size_t end = all.find( '\0', start );
+				if ( end == std::string::npos ) {
+					end = all.size();
+				}
+				if ( !first ) {
+					arguments.push_back( all.substr( start, end - start ) );
+				}
+				first = false;
+				start = end + 1;
+			}
+		}
+	}
+#elif !defined( __APPLE__ )
 	std::ifstream stream( "/proc/self/cmdline", std::ios::binary );
 	const std::string all( ( std::istreambuf_iterator<char>( stream ) ), std::istreambuf_iterator<char>() );
 	size_t start = 0;
@@ -397,7 +434,7 @@ bool Sys_UpdateStartDetached( const std::filesystem::path &executable,
 // STDOUT_FILENO: the child's dup2 onto stdout and the close after it would
 // otherwise leave tar with no stdout.
 static bool OpenTarListingPipe( int fds[ 2 ] ) {
-#if defined( __linux__ )
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 	if ( pipe2( fds, O_CLOEXEC ) != 0 ) {
 		return false;
 	}

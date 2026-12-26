@@ -934,7 +934,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 				c_renderTargetOps++;
 				const emptyCommand_t *nextCmd = (const emptyCommand_t *)cmds->next;
 				const bool nextIsCopy = nextCmd != NULL && nextCmd->commandId == RC_COPY_RENDER;
-				const renderClearBufferCommand_t *nextClear = ( nextCmd != NULL && nextCmd->commandId == RC_CLEAR_RENDERTARGET )
+				const renderClearBufferCommand_t *nextClear = ( nextCmd != NULL && nextCmd->commandId == RC_CLEAR_RENDERTARGET
+						&& !((const renderClearBufferCommand_t *)nextCmd)->hasPresentViewport )
 					? (const renderClearBufferCommand_t *)nextCmd : NULL;
 				bool consumedClear = false;
 				bool bound = false;
@@ -979,7 +980,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 				const renderClearBufferCommand_t *cmd = (const renderClearBufferCommand_t *)cmds;
 				c_renderTargetOps++;
 				VK_Exec_ClearRenderTarget( cmd->clearColor, cmd->clearDepth,
-						cmd->clearDepthValue, cmd->clearColorValue.ToFloatPtr() );
+						cmd->clearDepthValue, cmd->clearColorValue.ToFloatPtr(),
+						cmd->hasPresentViewport ? cmd->presentViewport : NULL );
 				break;
 			}
 			case RC_RESOLVE_MSAA: {

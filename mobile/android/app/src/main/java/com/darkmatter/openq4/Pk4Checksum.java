@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -14,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.zip.CRC32;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -90,6 +95,218 @@ final class Pk4Checksum {
             return count;
         }
         throw new Invalid(Problem.INVALID_ARCHIVE, file.getName());
+    }
+
+    private static void readFully(FileChannel channel, long position, byte[] dest, int offset, int length, String name) throws IOException {
+        int done = 0;
+        while (done < length) {
+            int n = channel.read(ByteBuffer.wrap(dest, offset + done, length - done), position + done);
+            if (n < 0) throw new Invalid(Problem.INVALID_ARCHIVE, name);
+            if (n == 0) throw new Invalid(Problem.CORRUPT_ENTRY, name);
+            done += n;
+        }
+    }
+
+    private static final class ChannelEntry {
+        final String name;
+        final int method;
+        final long crc;
+        final long compressedSize;
+        final long uncompressedSize;
+        final long localHeaderOffset;
+
+        ChannelEntry(String name, int method, long crc, long compressedSize, long uncompressedSize, long localHeaderOffset) {
+            this.name = name;
+            this.method = method;
+            this.crc = crc;
+            this.compressedSize = compressedSize;
+            this.uncompressedSize = uncompressedSize;
+            this.localHeaderOffset = localHeaderOffset;
+        }
+    }
+
+    /**
+     * Read and verify a retail PK4 directly from a seekable FileChannel slice
+     * [startOffset, startOffset + length), matching read(File, ...) limits and
+     * MD4 checksum calculation without requiring a filesystem path.
+     */
+    static Result read(FileChannel channel, String displayName, long startOffset, long length,
+                       boolean verifyPayload, Progress progress) throws IOException {
+        progress(progress, 0, 0);
+        String archiveName = displayName == null ? "" : displayName;
+        if (channel == null || startOffset < 0 || length < 22) {
+            throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+        }
+        if (length > Integer.MAX_VALUE) {
+            throw new Invalid(Problem.LIMIT, archiveName);
+        }
+        long channelSize = channel.size();
+        if (startOffset > channelSize || length > channelSize - startOffset) {
+            throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+        }
+
+        int tailLen = (int)Math.min(length, 65535 + 22 + 20);
+        byte[] tail = new byte[tailLen];
+        readFully(channel, startOffset + length - tailLen, tail, 0, tailLen, archiveName);
+        int entryCount = -1;
+        long cdSize = 0;
+        long cdOffset = 0;
+        for (int at = tail.length - 22; at >= 0; --at) {
+            if (little32(tail, at) != 0x06054b50L || at + 22 + little16(tail, at + 20) != tail.length) continue;
+            int count = little16(tail, at + 10);
+            long size = little32(tail, at + 12), offset = little32(tail, at + 16);
+            if (count == 65535 || size > MAX_DIRECTORY_BYTES || offset == 0xffffffffL ||
+                    (at >= 20 && little32(tail, at - 20) == 0x07064b50L)) {
+                throw new Invalid(Problem.LIMIT, archiveName);
+            }
+            if (little16(tail, at + 4) != 0 || little16(tail, at + 6) != 0 ||
+                    little16(tail, at + 8) != count || size < (long)count * 46 ||
+                    offset + size > length - tail.length + at) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+            }
+            entryCount = count;
+            cdSize = size;
+            cdOffset = offset;
+            break;
+        }
+        if (entryCount < 0) {
+            throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+        }
+
+        byte[] cd = new byte[(int)cdSize];
+        readFully(channel, startOffset + cdOffset, cd, 0, cd.length, archiveName);
+        ByteArrayOutputStream crcs = new ByteArrayOutputStream();
+        List<ChannelEntry> entries = new ArrayList<>(entryCount);
+        Set<String> names = new HashSet<>();
+        long total = 0;
+        int cursor = 0;
+        for (int index = 0; index < entryCount; ++index) {
+            progress(progress, 0, 0);
+            if (entries.size() >= MAX_ENTRIES) throw new Invalid(Problem.LIMIT, archiveName);
+            if (cursor + 46 > cd.length || little32(cd, cursor) != 0x02014b50L) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+            }
+            int flags = little16(cd, cursor + 8);
+            int method = little16(cd, cursor + 10);
+            long crc = little32(cd, cursor + 16);
+            long compSize = little32(cd, cursor + 20);
+            long uncompSize = little32(cd, cursor + 24);
+            int nameLen = little16(cd, cursor + 28);
+            int extraLen = little16(cd, cursor + 30);
+            int commentLen = little16(cd, cursor + 32);
+            int diskStart = little16(cd, cursor + 34);
+            long localOffset = little32(cd, cursor + 42);
+            int recordSize = 46 + nameLen + extraLen + commentLen;
+            if (cursor + recordSize > cd.length || diskStart != 0 || (flags & 1) != 0) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+            }
+            if (nameLen > 4096) throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+            String name = new String(cd, cursor + 46, nameLen, StandardCharsets.UTF_8);
+            if (!names.add(name.replace('\\', '/').toLowerCase(Locale.ROOT))) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, name);
+            }
+            if (uncompSize > Integer.MAX_VALUE || uncompSize > MAX_EXPANDED_BYTES - total ||
+                    compSize > length || localOffset >= length) {
+                throw new Invalid(Problem.LIMIT, name);
+            }
+            if (method != ZipEntry.STORED && method != ZipEntry.DEFLATED) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, name);
+            }
+            if (method == ZipEntry.STORED && compSize != uncompSize) {
+                throw new Invalid(Problem.INVALID_ARCHIVE, name);
+            }
+            total += uncompSize;
+            entries.add(new ChannelEntry(name, method, crc, compSize, uncompSize, localOffset));
+            if (uncompSize > 0) {
+                for (int shift = 0; shift < 32; shift += 8) crcs.write((int)(crc >>> shift) & 255);
+            }
+            cursor += recordSize;
+        }
+        if (cursor != cd.length) {
+            throw new Invalid(Problem.INVALID_ARCHIVE, archiveName);
+        }
+
+        if (verifyPayload) {
+            byte[] header = new byte[30];
+            byte[] inBuf = new byte[64 * 1024];
+            byte[] outBuf = new byte[64 * 1024];
+            long verified = 0;
+            progress(progress, 0, total);
+            for (ChannelEntry entry : entries) {
+                if (entry.localHeaderOffset + 30 > length) {
+                    throw new Invalid(Problem.INVALID_ARCHIVE, entry.name);
+                }
+                readFully(channel, startOffset + entry.localHeaderOffset, header, 0, 30, entry.name);
+                if (little32(header, 0) != 0x04034b50L) {
+                    throw new Invalid(Problem.INVALID_ARCHIVE, entry.name);
+                }
+                int localMethod = little16(header, 8);
+                int localNameLen = little16(header, 26);
+                int localExtraLen = little16(header, 28);
+                long dataOffset = entry.localHeaderOffset + 30L + localNameLen + localExtraLen;
+                if (localMethod != entry.method || dataOffset > length || entry.compressedSize > length - dataOffset) {
+                    throw new Invalid(Problem.INVALID_ARCHIVE, entry.name);
+                }
+
+                CRC32 actual = new CRC32();
+                long produced = 0;
+                long remaining = entry.compressedSize;
+                long pos = startOffset + dataOffset;
+                if (entry.method == ZipEntry.STORED) {
+                    while (remaining > 0) {
+                        int want = (int)Math.min(inBuf.length, remaining);
+                        readFully(channel, pos, inBuf, 0, want, entry.name);
+                        pos += want;
+                        remaining -= want;
+                        actual.update(inBuf, 0, want);
+                        produced += want;
+                        verified += want;
+                        progress(progress, verified, total);
+                    }
+                } else {
+                    Inflater inflater = new Inflater(true);
+                    try {
+                        while (!inflater.finished()) {
+                            if (inflater.needsInput()) {
+                                if (remaining <= 0) throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                                int want = (int)Math.min(inBuf.length, remaining);
+                                readFully(channel, pos, inBuf, 0, want, entry.name);
+                                pos += want;
+                                remaining -= want;
+                                inflater.setInput(inBuf, 0, want);
+                            }
+                            int outCount = inflater.inflate(outBuf);
+                            if (outCount > 0) {
+                                if (outCount > entry.uncompressedSize - produced) {
+                                    throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                                }
+                                actual.update(outBuf, 0, outCount);
+                                produced += outCount;
+                                verified += outCount;
+                                progress(progress, verified, total);
+                            } else if (inflater.needsDictionary()) {
+                                throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                            } else if (!inflater.finished() && !inflater.needsInput()) {
+                                throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                            }
+                        }
+                    } catch (DataFormatException error) {
+                        throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                    } finally {
+                        inflater.end();
+                    }
+                }
+                if (produced != entry.uncompressedSize || actual.getValue() != entry.crc) {
+                    throw new Invalid(Problem.CORRUPT_ENTRY, entry.name);
+                }
+            }
+            progress(progress, verified, total);
+        }
+
+        if (channel.size() != channelSize) {
+            throw new Invalid(Problem.CHANGED_FILE, archiveName);
+        }
+        return new Result(blockChecksum(crcs.toByteArray()), total, verifyPayload);
     }
 
     /**

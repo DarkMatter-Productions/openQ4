@@ -46,6 +46,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../renderer/Vulkan/VulkanStereoPanel.h"
 #include "../renderer/RendererModule.h"
 #include "../ui/RetainedUI.h"
+#include "../ui/retained/InterfaceVariant.h"
 #include "../ui/SettingsService.h"
 #include "ArenaCampaign.h"
 #include "CVarCompletionSnapshot.h"
@@ -56,6 +57,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Updater.h"
 #include "VRConfigProfile.h"
 #include "VRSystemLocal.h"
+#include "SplitscreenSystem.h"
 #include "openq4_build_id_generated.h"
 #include "DurableFile.h"
 #include "SettingsPersistence.h"
@@ -85,7 +87,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <SDL3/SDL_locale.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_cpuinfo.h>
-#if defined( __ANDROID__ )
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
 #include <SDL3/SDL_system.h>	// SDL_IsTablet
 #endif
 // The refresh of the display the game window is on, 0 when unknown (sdl3_backend.cpp).
@@ -169,7 +171,7 @@ idCVar jobs_queueCapacity( "jobs_queueCapacity", "64", CVAR_INTEGER | CVAR_ARCHI
 #define ASYNCSOUND_INFO "0: mix sound inline, 1: memory mapped async mix, 2: callback mixing, 3: write async mix"
 #if defined( MACOS_X )
 idCVar com_asyncSound( "com_asyncSound", "2", CVAR_INTEGER|CVAR_SYSTEM|CVAR_ROM, ASYNCSOUND_INFO );
-#elif defined( __linux__ )
+#elif defined( __linux__ ) || defined( __FreeBSD__ )
 idCVar com_asyncSound( "com_asyncSound", "3", CVAR_INTEGER|CVAR_SYSTEM|CVAR_ROM, ASYNCSOUND_INFO );
 #else
 idCVar com_asyncSound( "com_asyncSound", "1", CVAR_INTEGER|CVAR_SYSTEM, ASYNCSOUND_INFO, 0, 1 );
@@ -2700,6 +2702,11 @@ doom set test blah + map test
 #define		MAX_CONSOLE_LINES	64
 int			com_numConsoleLines;
 idCmdArgs	com_consoleLines[MAX_CONSOLE_LINES];
+
+// Keep native program selection separate from the mutable CVar registry.
+// Only the original process arguments can supply an override.
+static idStr com_launchFFmpeg;
+const char *Com_LaunchFFmpeg() { return com_launchFFmpeg.c_str(); }
 static bool	com_droppedStartupCommands = false;
 
 int Com_GetNumStartupCommandLines( void ) {
@@ -4231,10 +4238,13 @@ bool Common_CapturePerformancePresetSignals(openq4::PerformancePresetSignals& ou
  signals.gpuClass=config.gpuClass;
  signals.drawableWidth=config.vidWidth;signals.drawableHeight=config.vidHeight;
  // The retired GetCardCaps reports false unconditionally; observe the actual
- // live backend instead. Vulkan does not populate GL-specific capability bits.
+ // live backend instead. Vulkan does not populate GL-specific capability bits,
+ // and OpenGL ES (gles_d3) is a classic-path backend without SMAA or desktop
+ // post-process/shadow-map/temporal effects.
  const bool vulkan=config.version_string && RendererNameContains(config.version_string,"Vulkan");
- signals.postAAAvailable=vulkan || (config.GLSLProgramAvailable && config.GLSL130Available && config.backendCaps.hasFBO);
- signals.modernEffects=signals.postAAAvailable && (vulkan || config.maxTextureSize>=4096);
+ const bool gles=config.version_string && RendererNameContains(config.version_string,"OpenGL ES");
+ signals.postAAAvailable=!gles && (vulkan || (config.GLSLProgramAvailable && config.GLSL130Available && config.backendCaps.hasFBO));
+ signals.modernEffects=!gles && signals.postAAAvailable && (vulkan || config.maxTextureSize>=4096);
  // Apple GL 2.1 has GLSL 1.20 and runs the classic material path well. Missing
  // SMAA/HDR/post support says nothing about its texture or MSAA performance.
  // Only a limited classic material pipeline/texture size warrants Minimum.
@@ -4831,6 +4841,12 @@ static bool Common_ValidatePerformancePresetIntent( const openQ4PerformancePrese
 		: Common_PerformancePresetIsNamed( preset, "ultra" ) ? openq4::ShadowQualityHigh
 		: openq4::ShadowQualityUltra;
 	passed &= Common_PerformancePresetCheckExpectedInt( preset, "shadow level", preset.shadowQuality, expectedShadowQuality );
+	const int expectedVolumetricQuality = !shadowMapTier ? openq4::VolumetricQualityOff
+		: Common_PerformancePresetIsNamed( preset, "enhanced" ) ? openq4::VolumetricQualityLow
+		: Common_PerformancePresetIsNamed( preset, "quality" ) ? openq4::VolumetricQualityMedium
+		: Common_PerformancePresetIsNamed( preset, "ultra" ) ? openq4::VolumetricQualityHigh
+		: openq4::VolumetricQualityUltra;
+	passed &= Common_PerformancePresetCheckExpectedInt( preset, "volumetric level", preset.volumetricQuality, expectedVolumetricQuality );
 	// A shadow-map budget makes moving shadows stale: the tiers that draw
 	// shadow maps leave it unlimited.
 	if ( shadowMapTier ) {
@@ -4983,6 +4999,50 @@ static bool Common_ValidateShadowQualityLadder( void ) {
 	return passed;
 }
 
+// The volumetric ladder: off disables scattering, every active level enables
+// it, no active level asks for less than the one before, and each level reads
+// back as itself (the menu's Volumetric Lighting choice shows a level by that
+// match).
+static bool Common_ValidateVolumetricQualityLadder( void ) {
+	bool passed = true;
+	const auto &levels = openq4::VolumetricQualities();
+	for ( int i = 0; i < openq4::VolumetricQualityCount; ++i ) {
+		const openq4::VolumetricQuality &level = levels[i];
+		const bool valid = level.name != NULL && level.name[0] != '\0'
+			&& level.enabled == ( i == openq4::VolumetricQualityOff ? 0 : 1 )
+			&& ( level.resolution == 1 || level.resolution == 2 )
+			&& level.slices >= 4 && level.slices <= 16
+			&& level.maxLights >= 0 && level.maxLights <= 256
+			&& ( level.fogVolumes == 0 || level.fogVolumes == 1 )
+			&& ( level.subviews == 0 || level.subviews == 1 );
+		if ( !valid ) {
+			common->Printf( "PerformancePreset self-test failed: volumetric level %d has out-of-range values\n", i );
+			passed = false;
+		}
+		if ( openq4::VolumetricQualityFor( level ) != i ) {
+			common->Printf( "PerformancePreset self-test failed: volumetric level %d reads back as %d\n", i, openq4::VolumetricQualityFor( level ) );
+			passed = false;
+		}
+		if ( i >= openq4::VolumetricQualityMedium ) {
+			const openq4::VolumetricQuality &previous = levels[i - 1];
+			if ( level.resolution > previous.resolution || level.slices < previous.slices
+					|| Common_PerformancePresetBudgetRank( level.maxLights ) < Common_PerformancePresetBudgetRank( previous.maxLights )
+					|| level.fogVolumes < previous.fogVolumes || level.subviews < previous.subviews ) {
+				common->Printf( "PerformancePreset self-test failed: volumetric level %s asks for less than %s\n", level.name, previous.name );
+				passed = false;
+			}
+		}
+	}
+	// A mix no level names is custom, never the nearest level.
+	openq4::VolumetricQuality mixed = levels[openq4::VolumetricQualityMedium];
+	mixed.slices = 10;
+	if ( openq4::VolumetricQualityFor( mixed ) != -1 ) {
+		common->Printf( "PerformancePreset self-test failed: a custom volumetric mix reads back as a level\n" );
+		passed = false;
+	}
+	return passed;
+}
+
 static bool Common_PerformancePresetCheckNonDecreasingInt( const openQ4PerformancePreset_t &previousPreset, const openQ4PerformancePreset_t &preset, const char *fieldName, int previousValue, int value ) {
 	if ( value >= previousValue ) {
 		return true;
@@ -5026,6 +5086,7 @@ static bool Common_ValidatePerformancePresetProgression( void ) {
 		passed &= Common_PerformancePresetCheckNonDecreasingBudget( previousPreset, preset, "image_downSizeLimit", previousPreset.downSizeLimit, preset.downSizeLimit );
 		passed &= Common_PerformancePresetCheckNonDecreasingBudget( previousPreset, preset, "s_maxSoundsPerShader", previousPreset.maxSoundsPerShader, preset.maxSoundsPerShader );
 		passed &= Common_PerformancePresetCheckNonDecreasingInt( previousPreset, preset, "shadow level", previousPreset.shadowQuality, preset.shadowQuality );
+		passed &= Common_PerformancePresetCheckNonDecreasingInt( previousPreset, preset, "volumetric level", previousPreset.volumetricQuality, preset.volumetricQuality );
 		passed &= Common_PerformancePresetCheckNonDecreasingInt( previousPreset, preset, "r_useLightGrid", previousPreset.useLightGrid, preset.useLightGrid );
 		passed &= Common_PerformancePresetCheckNonDecreasingInt( previousPreset, preset, "r_ssaoSamples", previousPreset.ssaoSamples, preset.ssaoSamples );
 		passed &= Common_PerformancePresetCheckNonDecreasingInt( previousPreset, preset, "r_bloomMipCount", previousPreset.bloomMipCount, preset.bloomMipCount );
@@ -5065,6 +5126,7 @@ static bool Common_ValidatePerformancePresetDefinition( const openQ4PerformanceP
 		 preset.usePrecompressedTextures < 0 || preset.usePrecompressedTextures > 2 ||
 		 preset.maxSoundsPerShader < 0 ||
 		 preset.shadowQuality < 0 || preset.shadowQuality >= openq4::ShadowQualityCount ||
+		 preset.volumetricQuality < 0 || preset.volumetricQuality >= openq4::VolumetricQualityCount ||
 		 preset.ssaoSamples < 4 || preset.ssaoSamples > 32 ||
 		 preset.bloomMipCount < 1 || preset.bloomMipCount > 5 ||
 		 preset.motionBlurSamples < 1 || preset.motionBlurSamples > 16 ||
@@ -5153,6 +5215,7 @@ static bool Common_ValidatePerformancePresetDefinitions( void ) {
 		}
 	}
 	passed &= Common_ValidateShadowQualityLadder();
+	passed &= Common_ValidateVolumetricQualityLadder();
 	passed &= Common_ValidatePerformancePresetProgression();
 	return passed;
 }
@@ -5160,6 +5223,7 @@ static bool Common_ValidatePerformancePresetDefinitions( void ) {
 static bool Common_ValidatePerformancePresetApplied( const openQ4PerformancePreset_t &preset ) {
 	bool passed = true;
 	const openq4::ShadowQuality &shadow = openq4::ShadowQualities()[idMath::ClampInt( 0, openq4::ShadowQualityCount - 1, preset.shadowQuality )];
+	const openq4::VolumetricQuality &volumetric = openq4::VolumetricQualities()[idMath::ClampInt( 0, openq4::VolumetricQualityCount - 1, preset.volumetricQuality )];
 	passed &= Common_CheckPerformancePresetString( preset.name, "com_performancePreset", preset.name );
 	passed &= Common_CheckPerformancePresetInt( preset.name, "com_machineSpec", preset.machineSpec );
 	passed &= Common_CheckPerformancePresetString( preset.name, "r_rendererBenchmarkPreset", preset.rendererBenchmarkPreset );
@@ -5215,6 +5279,13 @@ static bool Common_ValidatePerformancePresetApplied( const openQ4PerformancePres
 	passed &= Common_CheckPerformancePresetInt( preset.name, "r_shadowMapHashedAlpha", 1 );
 	passed &= Common_CheckPerformancePresetInt( preset.name, "r_shadowMapTranslucentReceivers", 1 );
 	passed &= Common_CheckPerformancePresetInt( preset.name, "r_depthOfField", preset.depthOfField );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_rendererFroxelVolumetrics", volumetric.enabled );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_volumetricResolution", volumetric.resolution );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_froxelVolumetricSlices", volumetric.slices );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_volumetricMaxLights", volumetric.maxLights );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_volumetricFogVolumes", volumetric.fogVolumes );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_volumetricSubviews", volumetric.subviews );
+	passed &= Common_CheckPerformancePresetInt( preset.name, "r_volumetricStencilLights", 0 );
 	passed &= Common_CheckPerformancePresetTargetsArchived( preset.name );
 	return passed;
 }
@@ -9172,6 +9243,14 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 			argv = args.GetArgs( &argc );
 		}
 		ParseCommandLine( argc, argv );
+		com_launchFFmpeg.Clear();
+		for ( int i = 0; i < com_numConsoleLines; ++i ) {
+			const idCmdArgs &line = com_consoleLines[i];
+			if ( line.Argc() == 3 && !idStr::Icmp( line.Argv(0), "set" ) &&
+				 !idStr::Icmp( line.Argv(1), "com_videoFFmpeg" ) ) {
+				com_launchFFmpeg = line.Argv(2);
+			}
+		}
 
 		// init console command system
 		cmdSystem->Init();
@@ -9518,18 +9597,48 @@ void idCommonLocal::InitGame( void ) {
 	if ( platformProfileConfig.Length() > 0 && fileSystem->ReadFile( platformProfileConfig, NULL ) >= 0 ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "exec %s\n", platformProfileConfig.c_str() ) );
 	}
-#if ( defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE ) ) && defined( USE_SDL3 )
-	// openQ4: the device class's text size (docs/dev/ui/interface-variants.md).
-	// The retained menus' 720 dp canvas spans the view rather than following
-	// the platform's density, so a phone starts at 150 % and a tablet/headset at 125 %.
-	// A default only, as a platform profile's: the saved config executed below
-	// keeps the player's choice.
+	// Flush platform profile defaults before applying the device-class text
+	// scale default, and before openQ4Config.cfg restores any saved choice.
+	cmdSystem->ExecuteCommandBuffer();
+	StartupVariable( "ui_interfaceTestDevices", false );
+	{
+		// openQ4 (AND-04.5): initial text size follows the device class
+		// (phone 150%, tablet/handheld 125%, desk 100%) once on a fresh profile,
+		// before openQ4Config.cfg executes, so a saved preference always wins.
+		openq4::ui::InterfaceSignals deviceSignals;
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+		deviceSignals.mobileBuild = true;
 #if defined( __APPLE__ ) && TARGET_OS_VISION
-	cvarSystem->SetCVarFloat( "ui_retainedTextScale", 1.25f );
-#else
-	cvarSystem->SetCVarFloat( "ui_retainedTextScale", SDL_IsTablet() ? 1.25f : 1.5f );
+		deviceSignals.vrActive = true;
+#endif
+#if defined( USE_SDL3 )
+		deviceSignals.sdlTablet = SDL_IsTablet();
+		deviceSignals.sdlTV = SDL_IsTV();
 #endif
 #endif
+		const char *activeProfile = com_platformProfile.GetString();
+		deviceSignals.steamDeck = ( idStr::Icmp( activeProfile, "steamdeck" ) == 0 ) || Common_HasSteamDeckHostSignal();
+		deviceSignals.couch = ( idStr::Icmp( activeProfile, "couch" ) == 0 );
+		const char *testDevices = cvarSystem->GetCVarString( "ui_interfaceTestDevices" );
+		if ( testDevices != NULL && testDevices[0] != '\0' ) {
+			const idStr testStr( testDevices );
+			if ( testStr.Find( "handheld", false ) >= 0 ) {
+				deviceSignals.steamDeck = true;
+			}
+			if ( testStr.Find( "phone", false ) >= 0 || testStr.Find( "tablet", false ) >= 0 ) {
+				deviceSignals.mobileBuild = true;
+				deviceSignals.sdlTablet = ( testStr.Find( "tablet", false ) >= 0 );
+				deviceSignals.smallestWidthDp = deviceSignals.sdlTablet ? 800.0f : 400.0f;
+			}
+		}
+		const openq4::ui::InterfaceDeviceClass startupDeviceClass = openq4::ui::ResolveInterfaceDeviceClass( deviceSignals );
+		if ( startupDeviceClass == openq4::ui::InterfaceDeviceClass::Phone ||
+			 startupDeviceClass == openq4::ui::InterfaceDeviceClass::Tablet ||
+			 startupDeviceClass == openq4::ui::InterfaceDeviceClass::Handheld ||
+			 startupDeviceClass == openq4::ui::InterfaceDeviceClass::Headset ) {
+			cvarSystem->SetCVarFloat( "ui_retainedTextScale", openq4::ui::DefaultTextScaleForDeviceClass( startupDeviceClass ) );
+		}
+	}
 
 	// skip the config file if "safe" is on the command line
 	bool migratedRenderScale = false;
@@ -9652,6 +9761,7 @@ void idCommonLocal::InitGame( void ) {
 
 	// init the user command input code
 	usercmdGen->Init();
+	splitscreen->Init();
 
 	PrintLoadingMessage( common->GetLanguageDict()->GetString( "#str_104346" ) );
 
@@ -9822,7 +9932,8 @@ void idCommonLocal::ShutdownGame( bool reloading ) {
 	// shut down async networking
 	idAsyncNetwork::Shutdown();
 
-	// shut down the user command input code
+	// shut down splitscreen & user command input code
+	splitscreen->Shutdown();
 	usercmdGen->Shutdown();
 
 	// shut down the event loop

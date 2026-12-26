@@ -38,7 +38,9 @@ static constexpr int BUDGET_BYTES = 1232;
 // field the server has never read. Servers that do not know it ignore it.
 static constexpr int CAPABILITY_TAG = 0x4f513443;		// "OQ4C"
 static constexpr int CAPABILITY_DEFERRED_SERVERINFO = 1;
-static constexpr int CAPABILITIES = CAPABILITY_DEFERRED_SERVERINFO;
+static constexpr int CAPABILITY_SPLITSCREEN = 1 << 1;	// MP-25: multiplexed splitscreen seats on one channel
+static constexpr int CAPABILITIES = CAPABILITY_DEFERRED_SERVERINFO | CAPABILITY_SPLITSCREEN;
+static constexpr int SPLITSCREEN_CONNECT_TAG = 0x4f513453;	// "OQ4S" trailing seat-slot map in connectResponse
 
 // The keys the server browser, its filters and its details card read, most
 // important first. An info reply always carries those the server has.

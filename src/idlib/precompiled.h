@@ -133,7 +133,7 @@ public:
 
 #endif // _WINDOWS
 
-#ifdef __linux__
+#if defined( __linux__ ) || defined( __FreeBSD__ )
 
 // for offsetof
 #include <stddef.h>

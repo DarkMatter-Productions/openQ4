@@ -141,6 +141,7 @@ VkPipelineLayout VK_Exec_ShadowOverlayPipelineLayout( void );
 int VK_Exec_ActiveFramebufferWidth( void );
 int VK_Exec_ActiveFramebufferHeight( void );
 bool VK_Exec_MainRenderingScopeOpen( void );
+void VK_Exec_PassTraceNoteDraw( void );
 void VK_Exec_SetViewScissor( VkCommandBuffer cmd, const viewDef_t *viewDef, int fbHeight );
 void VK_Exec_FreeShadowCubeSets( VkDescriptorSet sets[ VK_FRAMES_IN_FLIGHT ] );
 void VK_FixupClipSpaceZ( float dst[ 16 ], const float src[ 16 ] );
@@ -9767,6 +9768,7 @@ static void VK_ShadowMap_OverlayQuad( vkShadowOverlayDraw_t &draw,
 	// deliberately unaccounted: the GL overlay's immediate-mode quads never
 	// reach backEnd.pc either, and a diagnostic must not move the counters
 	// the diagnostic is there to read
+	VK_Exec_PassTraceNoteDraw();
 	vkCmdDraw( draw.cmd, 6, 1, 0, 0 );
 }
 

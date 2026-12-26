@@ -40,6 +40,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../renderer/RendererModule.h"
 #endif
 
+#include "ConfigSafety.h"
+
 idCVar * idCVar::staticVars = NULL;
 
 /*
@@ -71,6 +73,10 @@ private:
 	idStr					nameString;				// name
 	idStr					resetString;			// resetting will change to this value
 	idStr					valueString;			// value
+	// A server override changes the live value, never the player's saved preference.
+	idStr					localValue;
+	bool					remoteOverride = false;
+	const char *			ArchiveValue() const { return remoteOverride ? localValue.c_str() : GetString(); }
 	idStr					descriptionString;		// description
 
 	virtual void			InternalSetString( const char *newValue );
@@ -504,6 +510,8 @@ idInternalCVar::Set
 ============
 */
 void idInternalCVar::Set( const char *newValue, bool force, bool fromServer ) {
+	const bool remote = fromServer && newValue != NULL;
+	if ( remote && !oq4config::ValidValue( newValue ) ) return;
 	if ( session && session->IsMultiplayer() && !fromServer ) {
 #ifndef ID_TYPEINFO
 		if ( ( flags & CVAR_NETWORKSYNC ) && idAsyncNetwork::client.IsActive() ) {
@@ -548,6 +556,14 @@ void idInternalCVar::Set( const char *newValue, bool force, bool fromServer ) {
 		return;
 	}
 
+	if ( remote && ( flags & CVAR_ARCHIVE ) && !remoteOverride ) {
+		localValue = valueString;
+		remoteOverride = true;
+	} else if ( !remote ) {
+		remoteOverride = false;
+		localValue.Clear();
+	}
+
 	if (nameString.Icmp("com_asyncInput") == 0) openq4::NativeInputBeforeInputBlockerChange();
 #ifndef ID_DEDICATED
 	if ( flags & CVAR_RENDERER ) R_RendererModule_SyncConfiguration();
@@ -557,7 +573,11 @@ void idInternalCVar::Set( const char *newValue, bool force, bool fromServer ) {
 	UpdateValue();
 
 	SetModified();
-	cvarSystem->SetModifiedFlags( flags );
+	if ( remoteOverride && localValue.Cmp( valueString ) == 0 ) {
+		remoteOverride = false;
+		localValue.Clear();
+	}
+	cvarSystem->SetModifiedFlags( remote ? flags & ~CVAR_ARCHIVE : flags );
 }
 
 /*
@@ -566,6 +586,8 @@ idInternalCVar::Reset
 ============
 */
 void idInternalCVar::Reset( void ) {
+	remoteOverride = false;
+	localValue.Clear();
 #ifndef ID_DEDICATED
 	if ( ( flags & CVAR_RENDERER ) && valueString.Cmp( resetString.c_str() ) != 0 ) R_RendererModule_SyncConfiguration();
 #endif
@@ -1272,7 +1294,7 @@ void idCVarSystemLocal::WriteFlaggedVariables( int flags, const char *setCmd, id
 	for( int i = 0; i < cvars.Num(); i++ ) {
 		idInternalCVar *cvar = cvars[i];
 		if ( ( cvar->GetFlags() & flags ) && !( cvar->GetFlags() & CVAR_PRIVATE ) ) {
-			f->Printf( "%s %s \"%s\"\n", setCmd, cvar->GetName(), cvar->GetString() );
+			oq4config::WriteSetting( f, setCmd, cvar->GetName(), cvar->ArchiveValue() );
 		}
 	}
 }
@@ -1291,8 +1313,8 @@ void idCVarSystemLocal::WriteFlaggedVariablesFiltered( int flags, const char *se
 		idInternalCVar *cvar = cvars[i];
 		if ( ( cvar->GetFlags() & flags ) && !( cvar->GetFlags() & CVAR_PRIVATE ) ) {
 			idStr valueToWrite;
-			if ( overrideFn( cvar->GetName(), cvar->GetString(), valueToWrite, userData ) ) {
-				f->Printf( "%s %s \"%s\"\n", setCmd, cvar->GetName(), valueToWrite.c_str() );
+			if ( overrideFn( cvar->GetName(), cvar->ArchiveValue(), valueToWrite, userData ) ) {
+				oq4config::WriteSetting( f, setCmd, cvar->GetName(), valueToWrite.c_str() );
 			}
 		}
 	}
@@ -1359,6 +1381,11 @@ bool idCVarSystemLocal::SetCVarsFromDictByFlags( const idDict &dict, int require
 		return false;
 	}
 
+	// Validate before committing any entry. An invalid update cannot partly
+	// replace local preferences even when its keys have the right authority.
+	for ( int i = 0; i < dict.GetNumKeyVals(); ++i ) {
+		if ( !oq4config::ValidValue( dict.GetKeyVal( i )->GetValue() ) ) return false;
+	}
 	for ( int i = 0; i < dict.GetNumKeyVals(); ++i ) {
 		const idKeyValue *kv = dict.GetKeyVal( i );
 		idInternalCVar *internal = FindInternal( kv->GetKey() );

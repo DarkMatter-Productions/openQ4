@@ -23,6 +23,7 @@ SUPPORT = r'''
 #include "src/framework/SettingsPersistence.h"
 #include <cassert>
 #include <cctype>
+#include "src/framework/ConfigSafety.h"
 #include <cstdarg>
 #include <cstring>
 #include <ctime>
@@ -117,6 +118,7 @@ struct idInternalCVar {
     std::string name,value;int flags=CVAR_ARCHIVE;
     int GetFlags()const{return flags;}
     const char* GetName()const{return name.c_str();}
+    const char* ArchiveValue()const{return GetString();}
     const char* GetString()const{
         if(serializeHook){auto hook=std::move(serializeHook);serializeHook={};hook();}
         return value.c_str();

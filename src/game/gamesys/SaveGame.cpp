@@ -112,6 +112,9 @@ const char *OpenQ4SaveGameWireABI( void ) {
 #elif defined( __APPLE__ )
 	#define OPENQ4_SAVEGAME_ABI_OS "macos"
 	#define OPENQ4_SAVEGAME_ABI_COMPILER "itaniumabi"
+#elif defined( __FreeBSD__ )
+	#define OPENQ4_SAVEGAME_ABI_OS "freebsd"
+	#define OPENQ4_SAVEGAME_ABI_COMPILER "itaniumabi"
 #elif defined( __linux__ )
 	#define OPENQ4_SAVEGAME_ABI_OS "linux"
 	#define OPENQ4_SAVEGAME_ABI_COMPILER "itaniumabi"

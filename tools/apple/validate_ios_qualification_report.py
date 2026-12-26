@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import re
@@ -144,6 +145,97 @@ def validate_report(data: object) -> list[str]:
     return errors
 
 
+def build_template(device_class: str, manifest: dict[str, object] | None = None) -> dict[str, object]:
+    if device_class not in VALID_DEVICE_CLASSES:
+        raise ValueError(f"Unsupported device class {device_class!r}; expected one of {sorted(VALID_DEVICE_CLASSES)}")
+    expected_lane = DEVICE_CLASS_LANES[device_class]
+    is_vision = device_class == "vision-pro"
+    keys = list(REQUIRED_COMMON_CHECKS) + list(
+        REQUIRED_VISIONOS_CHECKS if is_vision else REQUIRED_IOS_CHECKS
+    )
+    commit = "<40-char-lowercase-git-sha>"
+    version = "<marketing-version>"
+    ipa_sha = "<64-char-lowercase-ipa-sha256>"
+    game_sha = "<64-char-lowercase-game_arm64-dylib-sha256>"
+    if manifest is not None:
+        manifest_lane = str(manifest.get("lane", ""))
+        if manifest_lane and manifest_lane != expected_lane:
+            raise ValueError(
+                f"Manifest lane {manifest_lane!r} does not match {device_class} (requires {expected_lane!r})"
+            )
+        if manifest.get("retailAssetsBundled") is not False:
+            raise ValueError("Manifest must declare retailAssetsBundled=false")
+        commit = str(manifest.get("commit") or commit)
+        version = str(manifest.get("version") or version)
+        ipa_sha = str(manifest.get("ipaSha256") or ipa_sha)
+        game_sha = str(manifest.get("gameModuleSha256") or game_sha)
+
+    model_hint = {
+        "iphone": "<e.g. iPhone 16 Pro>",
+        "ipad-60hz": "<e.g. iPad Air (M2)>",
+        "ipad-promotion": "<e.g. iPad Pro 13-inch (M4)>",
+        "vision-pro": "<e.g. Apple Vision Pro (M2)>",
+    }[device_class]
+    os_hint = "<e.g. 2.5>" if is_vision else "<e.g. 18.2>"
+    return {
+        "schemaVersion": 1,
+        "contributor": "<github-handle>",
+        "dateUtc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+        "build": {
+            "commit": commit,
+            "version": version,
+            "lane": expected_lane,
+            "ipaSha256": ipa_sha,
+            "gameModuleSha256": game_sha,
+            "retailAssetsBundled": False,
+        },
+        "device": {
+            "class": device_class,
+            "model": model_hint,
+            "osVersion": os_hint,
+            "isSimulator": False,
+        },
+        "checks": {
+            k: {"status": "todo", "notes": ""}
+            for k in keys
+        },
+    }
+
+
+def validate_matrix_dir(matrix_dir: Path, require_same_commit: bool = False) -> tuple[list[str], dict[str, list[str]]]:
+    if not matrix_dir.is_dir():
+        return [f"matrix directory does not exist: {matrix_dir}"], {}
+    report_files = sorted(p for p in matrix_dir.glob("*.json") if p.is_file())
+    if not report_files:
+        return [f"no *.json qualification reports found in {matrix_dir}"], {}
+
+    errors: list[str] = []
+    covered: dict[str, list[str]] = {}
+    commits: set[str] = set()
+    for path in report_files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{path.name}: invalid JSON: {exc}")
+            continue
+        errs = validate_report(data)
+        if errs:
+            for e in errs:
+                errors.append(f"{path.name}: {e}")
+            continue
+        cls = str(data["device"]["class"])
+        commit = str(data["build"]["commit"])
+        covered.setdefault(cls, []).append(path.name)
+        commits.add(commit)
+
+    missing_classes = sorted(VALID_DEVICE_CLASSES - set(covered))
+    for cls in missing_classes:
+        errors.append(f"matrix missing qualifying physical-device report for class {cls!r}")
+    if require_same_commit and len(commits) > 1:
+        errors.append(f"matrix reports span multiple commits ({sorted(commits)}); --require-same-commit requires one commit")
+    return errors, covered
+
+
 def _make_sample_report(device_class: str) -> dict[str, object]:
     is_vision = device_class == "vision-pro"
     keys = list(REQUIRED_COMMON_CHECKS) + list(
@@ -228,12 +320,13 @@ def self_test() -> int:
     # File CLI round-trip: a complete report passes; a top-level array and
     # malformed JSON each end in a FAIL line, not a traceback.
     with tempfile.TemporaryDirectory(prefix="openq4-ios-qual-") as td:
+        td_path = Path(td)
         for name, text, want in (
             ("report.json", json.dumps(_make_sample_report("iphone")), 0),
             ("array.json", "[]", 1),
             ("broken.json", "{", 1),
         ):
-            p = Path(td) / name
+            p = td_path / name
             p.write_text(text, encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -241,6 +334,58 @@ def self_test() -> int:
             expect(got == want, f"CLI on {name} returned {got}, expected {want}")
             if want:
                 expect("IOS-05 report FAIL" in err.getvalue(), f"CLI on {name} printed no FAIL line: {err.getvalue()!r}")
+
+        # Template generation bound to an IPA manifest + lane mismatch rejection.
+        manifest_path = td_path / "openQ4-ios.manifest.json"
+        manifest_path.write_text(json.dumps({
+            "lane": "iphoneos-arm64",
+            "version": "0.16.0",
+            "commit": "1" * 40,
+            "ipaSha256": "2" * 64,
+            "gameModuleSha256": "3" * 64,
+            "retailAssetsBundled": False,
+        }), encoding="utf-8")
+        tpl_out = td_path / "iphone-template.json"
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = main(["--init-template", "iphone", "--manifest", str(manifest_path), "--output", str(tpl_out)])
+        expect(got == 0 and tpl_out.is_file(), f"--init-template iphone failed: rc={got} err={err.getvalue()!r}")
+        tpl_data = json.loads(tpl_out.read_text(encoding="utf-8"))
+        expect(tpl_data["build"]["commit"] == "1" * 40 and tpl_data["build"]["ipaSha256"] == "2" * 64,
+               "template inherited commit and ipaSha256 from manifest")
+        expect("touch_controls" in tpl_data["checks"] and "vision_foveation" not in tpl_data["checks"],
+               "iphone template includes iOS checks only")
+        # Manifest lane mismatch must fail loudly.
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = main(["--init-template", "vision-pro", "--manifest", str(manifest_path)])
+        expect(got == 1 and "does not match vision-pro" in err.getvalue(),
+               "mismatched manifest lane rejected by --init-template")
+
+        # Matrix directory validation: partial fails, full 4-class passes, mixed commit fails when enforced.
+        matrix_dir = td_path / "matrix"
+        matrix_dir.mkdir()
+        for cls in ("iphone", "ipad-60hz", "ipad-promotion"):
+            (matrix_dir / f"{cls}.json").write_text(json.dumps(_make_sample_report(cls)), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = main(["--matrix-dir", str(matrix_dir)])
+        expect(got == 1 and "vision-pro" in err.getvalue(), "incomplete matrix reports missing vision-pro")
+
+        (matrix_dir / "vision-pro.json").write_text(json.dumps(_make_sample_report("vision-pro")), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = main(["--matrix-dir", str(matrix_dir), "--require-same-commit"])
+        expect(got == 0 and "IOS-05 matrix PASS" in out.getvalue(), f"complete 4-class matrix failed: {err.getvalue()!r}")
+
+        diff_commit = _make_sample_report("vision-pro")
+        diff_commit["build"]["commit"] = "f" * 40  # type: ignore[index]
+        (matrix_dir / "vision-pro.json").write_text(json.dumps(diff_commit), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = main(["--matrix-dir", str(matrix_dir), "--require-same-commit"])
+        expect(got == 1 and "multiple commits" in err.getvalue(),
+               "--require-same-commit rejects mixed commits")
 
     if failures:
         for failure in failures:
@@ -251,15 +396,74 @@ def self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Validate an IOS-05 physical device qualification report.")
+    parser = argparse.ArgumentParser(description="Validate or initialize IOS-05 physical device qualification reports.")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument(
+        "--init-template",
+        choices=sorted(VALID_DEVICE_CLASSES),
+        help="Generate a pre-structured qualification report template for a device class.",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        help="Optional package_apple_ipa.py .manifest.json to bind commit/version/lane/hashes into --init-template.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Output path for --init-template (defaults to stdout).",
+    )
+    parser.add_argument(
+        "--matrix-dir",
+        type=Path,
+        help="Validate a directory of *.json qualification reports against the full 4-device-class IOS-05 matrix.",
+    )
+    parser.add_argument(
+        "--require-same-commit",
+        action="store_true",
+        help="With --matrix-dir, require all reports to reference the same 40-char git commit.",
+    )
     parser.add_argument("report", nargs="?", type=Path)
     args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()
+    if args.init_template:
+        manifest_data: dict[str, object] | None = None
+        if args.manifest is not None:
+            try:
+                raw_manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print(f"IOS-05 template FAIL: cannot read manifest {args.manifest}: {exc}", file=sys.stderr)
+                return 1
+            if not isinstance(raw_manifest, dict):
+                print(f"IOS-05 template FAIL: manifest must be a JSON object", file=sys.stderr)
+                return 1
+            manifest_data = raw_manifest
+        try:
+            template = build_template(args.init_template, manifest_data)
+        except ValueError as exc:
+            print(f"IOS-05 template FAIL: {exc}", file=sys.stderr)
+            return 1
+        rendered = json.dumps(template, indent=2) + "\n"
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8", newline="\n")
+            print(f"IOS-05 template wrote {args.output}")
+        else:
+            sys.stdout.write(rendered)
+        return 0
+    if args.matrix_dir is not None:
+        errs, covered = validate_matrix_dir(args.matrix_dir, require_same_commit=args.require_same_commit)
+        if errs:
+            for e in errs:
+                print(f"IOS-05 matrix FAIL: {e}", file=sys.stderr)
+            return 1
+        summary = ", ".join(f"{cls}={len(files)}" for cls, files in sorted(covered.items()))
+        print(f"IOS-05 matrix PASS: {args.matrix_dir} ({summary})")
+        return 0
     if not args.report:
-        parser.error("Provide a JSON report path or --self-test")
+        parser.error("Provide a JSON report path, --matrix-dir, --init-template, or --self-test")
     try:
         data = json.loads(args.report.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

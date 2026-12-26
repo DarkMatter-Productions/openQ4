@@ -1891,14 +1891,15 @@ void rvCTFGameState::GameStateChanged( void ) {
 					player->GUIMainNotice( common->GetLocalizedString( "#str_107722" ) );
 				}
 			} else {
-				if ( flagStatus[ i ].clientNum == gameLocal.localClientNum ) {
+				if ( gameLocal.IsLocalSeatClient( flagStatus[ i ].clientNum ) ) {
 					if ( !noSounds ) {
 						gameLocal.mpGame.ScheduleAnnouncerSound ( AS_CTF_YOU_HAVE_FLAG, gameLocal.time, -1, true );
-					}					
+					}
 
-					if ( !player->spectating && ( currentState == GAMEON || currentState == SUDDENDEATH ) ) {
+					idPlayer *carrier = gameLocal.GetClientByNum( flagStatus[ i ].clientNum );
+					if ( carrier != NULL && !carrier->spectating && ( currentState == GAMEON || currentState == SUDDENDEATH ) ) {
 						// shouchard:  inform the GUI that you've taken the flag
-						player->GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
+						carrier->GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
 					}
 				} else if ( !noSounds ) {
 					if ( !player->spectating ) {
@@ -1963,7 +1964,7 @@ void rvCTFGameState::AnnounceNeutralFlag( idPlayer *player, flagState_t previous
 	if ( holder >= 0 ) {
 		if ( player->spectating ) {
 			gameLocal.mpGame.ScheduleAnnouncerSound( holder == TEAM_MARINE ? AS_CTF_MARINES_HAVE_FLAG : AS_CTF_STROGG_HAVE_FLAG, gameLocal.time, -1, true );
-		} else if ( flag.clientNum == gameLocal.localClientNum ) {
+		} else if ( gameLocal.IsLocalSeatClient( flag.clientNum ) ) {
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_CTF_YOU_HAVE_FLAG, gameLocal.time, -1, true );
 		} else if ( holder == player->team ) {
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_CTF_YOUR_TEAM_HAS_FLAG, gameLocal.time, -1, true );

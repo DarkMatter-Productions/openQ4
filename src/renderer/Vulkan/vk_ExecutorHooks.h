@@ -86,6 +86,8 @@ bool				VK_GuiExecutor_FrameIsOpen( void );
 bool				VK_GuiExecutor_BeginFrame( void );
 bool				VK_GuiExecutor_EndFrameAndPresent( void );
 bool				VK_Exec_MainRenderingScopeOpen( void );
+void				VK_Exec_PassTraceNoteDraw( void );
+void				VK_Exec_PassTraceNoteClear( void );
 bool				VK_Exec_ActiveTargetHasDepth( void );
 bool				VK_Exec_ActiveTargetHasStencil( void );
 bool				VK_Exec_ActiveTargetMultisampled( void );
@@ -99,11 +101,14 @@ VkFrontFace VK_Exec_CanonicalFrontFace();
 int					VK_Exec_ActiveCubeFace( void );
 // samplePreviousDepth=false is for color-only intermediate passes which do not
 // sample the previous depth attachment; captures still manage their own layouts.
+// discardColor=true uses VK_ATTACHMENT_LOAD_OP_DONT_CARE when clearColor is false
+// so full-target overwrite passes avoid loading stale VRAM contents and extra barriers.
 bool				VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace = 0, bool samplePreviousDepth = true,
 							bool deferBeginScope = false, bool clearColor = false, bool clearDepth = false,
-							float depthValue = 1.0f, const float *colorValue = NULL, bool *outConsumedClear = NULL );
+							float depthValue = 1.0f, const float *colorValue = NULL, bool *outConsumedClear = NULL,
+							bool discardColor = false );
 void				VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthValue,
-							const float colorValue[ 4 ] );
+							const float colorValue[ 4 ], const int *presentViewport = NULL );
 bool				VK_Exec_CopyRender( idImage *image, int x, int y, int width, int height,
 							int cubeFace, bool copyDepth, bool resumeScope = true );
 bool				VK_Exec_ResolveRenderTargets( idRenderTexture *sourceRenderTexture,
@@ -155,8 +160,15 @@ VkPipeline VK_Exec_AuthoredMaterialPipeline( int identity, VkShaderModule vertex
 // guarantees no frame in flight still references them.
 void VK_Exec_ReleaseAuthoredMaterialPipelines( int identity );
 bool VK_Exec_ProgramPipelineCapacityExhausted();
+typedef struct vkPostSpecInfo_s {
+	int					count;				// 0..4 int32 specialization constants mapped to constant_id 0..(count-1)
+	int					values[ 4 ];
+} vkPostSpecInfo_t;
+
 VkPipeline			VK_Exec_PostPipeline( int kind, VkShaderModule vertModule,
 							VkShaderModule fragModule, int stateBits );
+VkPipeline			VK_Exec_PostPipelineSpecialized( int kind, VkShaderModule vertModule,
+							VkShaderModule fragModule, int stateBits, const vkPostSpecInfo_t &spec );
 VkPipeline			VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
 							VkShaderModule fragModule, int stateBits, int vertexLayout, int flags );
 void				VK_Exec_TransitionImageForSampling( idImage *image );

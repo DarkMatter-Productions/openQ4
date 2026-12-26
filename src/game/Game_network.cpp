@@ -143,7 +143,22 @@ void idGameLocal::InitLocalClient( int clientNum ) {
 	isServer = false;
 	isClient = true;
 	idModeCVar::NoteClientSession();
-	localClientNum = clientNum;
+	if ( numLocalSeats > 1 && IsLocalSeatClient( clientNum ) ) {
+		localClientNum = localSeatClients[ 0 ];
+	} else {
+		localClientNum = clientNum;
+		if ( numLocalSeats <= 1 ) {
+			if ( clientNum >= 0 && clientNum < MAX_CLIENTS ) {
+				localSeatClients[ 0 ] = clientNum;
+				numLocalSeats = 1;
+				localSeatMask = ( 1u << clientNum );
+			} else {
+				localSeatClients[ 0 ] = -1;
+				numLocalSeats = 0;
+				localSeatMask = 0;
+			}
+		}
+	}
 
 	if ( clientNum == MAX_CLIENTS && !entities[ ENTITYNUM_NONE ] ) {
 		const int restoreFollowClient = GetDemoFollowClient();
@@ -956,7 +971,7 @@ bool idGameLocal::SnapshotExemptFromPVS( const idEntity *ent, bool exemptAllPlay
 	return PlayersShareSide() && exemptTeam != TEAM_NONE && other->team == exemptTeam;
 }
 
-void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *entityStates[MAX_GENTITIES], int PVS[ENTITY_PVS_SIZE], idMsgQueue &unreliable, int sequence, idBitMsg &msg, int transmitEntity, int transmitEntity2, int instance, bool doPVS, const idBounds &pvs_bounds, int lastSnapshotFrame, bool pvsExemptAllPlayers, int pvsExemptTeam, bool writeEntityInstances ) {
+void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *entityStates[MAX_GENTITIES], int PVS[ENTITY_PVS_SIZE], idMsgQueue &unreliable, int sequence, idBitMsg &msg, int transmitEntity, int transmitEntity2, int instance, bool doPVS, const idBounds &pvs_bounds, int lastSnapshotFrame, bool pvsExemptAllPlayers, int pvsExemptTeam, bool writeEntityInstances, uint32_t transmitPlayerStateMask, const idBounds *extraPvsBounds, int numExtraPvsBounds ) {
 	int i, msgSize, msgWriteBit;
 	idEntity *ent;
 	pvsHandle_t pvsHandle = { 0, 0 };	// shut warning
@@ -999,6 +1014,21 @@ void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *ent
 		// don't use PVSAreas for networking - PVSAreas depends on animations (and md5 bounds), which are not synchronized
 		numSourceAreas = gameRenderWorld->BoundsInAreas( pvs_bounds, sourceAreas, idEntity::MAX_PVS_AREAS );
 		pvsHandle = gameLocal.pvs.SetupCurrentPVS( sourceAreas, numSourceAreas, PVS_NORMAL );
+		// openQ4 (MP-25): union PVS across secondary local splitscreen seats so one
+		// multiplexed snapshot covers all local viewports without dropping entities.
+		if ( extraPvsBounds != NULL && numExtraPvsBounds > 0 ) {
+			for ( int seatIdx = 0; seatIdx < numExtraPvsBounds; ++seatIdx ) {
+				int extraAreas[ idEntity::MAX_PVS_AREAS ];
+				const int numExtraAreas = gameRenderWorld->BoundsInAreas( extraPvsBounds[ seatIdx ], extraAreas, idEntity::MAX_PVS_AREAS );
+				if ( numExtraAreas > 0 ) {
+					pvsHandle_t extraHandle = gameLocal.pvs.SetupCurrentPVS( extraAreas, numExtraAreas, PVS_NORMAL );
+					pvsHandle_t mergedHandle = gameLocal.pvs.MergeCurrentPVS( pvsHandle, extraHandle );
+					gameLocal.pvs.FreeCurrentPVS( pvsHandle );
+					gameLocal.pvs.FreeCurrentPVS( extraHandle );
+					pvsHandle = mergedHandle;
+				}
+			}
+		}
 	}
 
 #if ASYNC_WRITE_TAGS
@@ -1033,8 +1063,12 @@ void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *ent
 			continue;
 		}
 
+		const bool isTransmitTarget = ( ent->entityNumber == transmitEntity || ent->entityNumber == transmitEntity2 ) ||
+			( transmitPlayerStateMask != 0 && ent->entityNumber >= 0 && ent->entityNumber < MAX_CLIENTS &&
+			  ( transmitPlayerStateMask & ( 1u << ent->entityNumber ) ) != 0 );
+
 		// if the entity is not in the player PVS
-		if ( doPVS && !ent->PhysicsTeamInPVS( pvsHandle ) && ent->entityNumber != transmitEntity && ent->entityNumber != transmitEntity2 ) {
+		if ( doPVS && !ent->PhysicsTeamInPVS( pvsHandle ) && !isTransmitTarget ) {
 			// A player this recipient may see wherever they are still has to reach
 			// them, or no renderer change could draw an outline for someone the
 			// client was never told about. Everything that survives this is marked
@@ -1109,7 +1143,9 @@ void idGameLocal::WriteSnapshot( snapshot_t *&clientSnapshot, entityState_t *ent
 
 		// if this is a player and a transmit of the player state has been requested, write the player state
 		if ( ent->entityNumber < MAX_CLIENTS ) {
-			if ( transmitEntity < 0 || transmitEntity == ent->entityNumber || transmitEntity2 == ent->entityNumber ) {
+			const bool sendPlayerState = ( transmitEntity < 0 || ent->entityNumber == transmitEntity || ent->entityNumber == transmitEntity2 ) ||
+				( transmitPlayerStateMask != 0 && ( transmitPlayerStateMask & ( 1u << ent->entityNumber ) ) != 0 );
+			if ( sendPlayerState ) {
 				assert( ent->IsType( idPlayer::GetClassType() ) );
 				deltaMsg.WriteBits( 1, 1 );
 				static_cast< idPlayer * >( ent )->WritePlayerStateToSnapshot( lastSnapshotFrame, deltaMsg );
@@ -1239,6 +1275,175 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 		clientInPVS[i] = clientSnapshots[ clientNum ]->pvs[i];
 	}
 // RAVEN END
+}
+
+/*
+================
+idGameLocal::ServerWriteMultiSeatSnapshot
+
+openQ4 (MP-25 D1): writes a single union-PVS snapshot carrying every local
+splitscreen seat's player state and deduplicated/routed unreliable batches
+over the primary connection's UDP channel.
+================
+*/
+void idGameLocal::ServerWriteMultiSeatSnapshot( int primaryClientNum, const int *seatClients, int numSeats, int sequence, idBitMsg &msg, dword *clientInPVS, int numPVSClients, int lastSnapshotFrame ) {
+	if ( seatClients == NULL || numSeats <= 1 ) {
+		ServerWriteSnapshot( primaryClientNum, sequence, msg, clientInPVS, numPVSClients, lastSnapshotFrame );
+		return;
+	}
+
+	if ( primaryClientNum < 0 || primaryClientNum >= MAX_CLIENTS || entities[ primaryClientNum ] == NULL ||
+		 !entities[ primaryClientNum ]->IsType( idPlayer::GetClassType() ) ) {
+		return;
+	}
+
+	idPlayer *primaryPlayer = static_cast< idPlayer * >( entities[ primaryClientNum ] );
+	idPlayer *primarySpectated = primaryPlayer;
+	if ( primaryPlayer->spectating && primaryPlayer->spectator != primaryClientNum &&
+		 primaryPlayer->spectator >= 0 && primaryPlayer->spectator < MAX_CLIENTS &&
+		 entities[ primaryPlayer->spectator ] != NULL &&
+		 entities[ primaryPlayer->spectator ]->IsType( idPlayer::GetClassType() ) ) {
+		primarySpectated = static_cast< idPlayer * >( entities[ primaryPlayer->spectator ] );
+	}
+
+	uint32_t transmitMask = 0;
+	idBounds extraBounds[ MAX_LOCAL_SEATS ];
+	int numExtraBounds = 0;
+	bool pvsExemptAllPlayers = false;
+	int pvsExemptTeam = TEAM_NONE;
+
+	const int clampedSeats = idMath::ClampInt( 1, MAX_LOCAL_SEATS, numSeats );
+	for ( int s = 0; s < clampedSeats; ++s ) {
+		const int seatClient = seatClients[ s ];
+		if ( seatClient < 0 || seatClient >= MAX_CLIENTS || entities[ seatClient ] == NULL ||
+			 !entities[ seatClient ]->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		idPlayer *seatPlayer = static_cast< idPlayer * >( entities[ seatClient ] );
+		idPlayer *seatSpectated = seatPlayer;
+		if ( seatPlayer->spectating && seatPlayer->spectator != seatClient &&
+			 seatPlayer->spectator >= 0 && seatPlayer->spectator < MAX_CLIENTS &&
+			 entities[ seatPlayer->spectator ] != NULL &&
+			 entities[ seatPlayer->spectator ]->IsType( idPlayer::GetClassType() ) ) {
+			seatSpectated = static_cast< idPlayer * >( entities[ seatPlayer->spectator ] );
+		}
+
+		transmitMask |= ( 1u << seatClient );
+		transmitMask |= ( 1u << seatSpectated->entityNumber );
+
+		if ( seatClient != primaryClientNum && numExtraBounds < MAX_LOCAL_SEATS ) {
+			extraBounds[ numExtraBounds++ ] = seatSpectated->GetPlayerPhysics()->GetAbsBounds();
+		}
+
+		if ( seatPlayer->spectating && seatPlayer->wantSpectate ) {
+			pvsExemptAllPlayers = true;
+		} else if ( !pvsExemptAllPlayers && PlayersShareSide() && seatSpectated->team != TEAM_NONE ) {
+			if ( pvsExemptTeam == TEAM_NONE ) {
+				pvsExemptTeam = seatSpectated->team;
+			} else if ( pvsExemptTeam != seatSpectated->team ) {
+				// Mixed-team couch seats both see their teammates; spectators or
+				// mixed-team hosts rely on union PVS + own-team exemption.
+				pvsExemptAllPlayers = true;
+			}
+		}
+	}
+	if ( pvsExemptAllPlayers ) {
+		pvsExemptTeam = TEAM_NONE;
+	}
+
+	// Merge unreliable queues across all seats: deduplicate world-scoped
+	// events/effects/hitscans/voice so nothing fires 2x-4x on the remote
+	// client, while routing per-seat feedback (hit markers, score plums,
+	// team info, item timers) with a 2-byte seat wrapper.
+	idMsgQueue mergedUnreliable;
+	mergedUnreliable.Init( 0 );
+
+	static const int MAX_DEDUP_WORLD_MSGS = 64;
+	byte seenPayload[ 4096 ];
+	int seenOffset[ MAX_DEDUP_WORLD_MSGS ];
+	int seenLen[ MAX_DEDUP_WORLD_MSGS ];
+	uint32_t seenHash[ MAX_DEDUP_WORLD_MSGS ];
+	int seenCount = 0;
+	int seenBytesUsed = 0;
+
+	byte scratchMsg[ MAX_MESSAGE_SIZE ];
+	for ( int s = 0; s < clampedSeats; ++s ) {
+		const int seatClient = seatClients[ s ];
+		if ( seatClient < 0 || seatClient >= MAX_CLIENTS ) {
+			continue;
+		}
+		int msgSize = 0;
+		while ( unreliableMessages[ seatClient ].Get( scratchMsg, sizeof( scratchMsg ), msgSize, false ) ) {
+			if ( msgSize <= 0 ) {
+				continue;
+			}
+			const int msgType = scratchMsg[ 0 ];
+			const bool isSeatTargeted =
+				msgType == GAME_UNRELIABLE_MESSAGE_HITINFO ||
+				msgType == GAME_UNRELIABLE_MESSAGE_TEAMINFO ||
+				msgType == GAME_UNRELIABLE_MESSAGE_ITEMTIMERS ||
+				msgType == GAME_UNRELIABLE_MESSAGE_SCOREPLUM;
+
+			if ( isSeatTargeted ) {
+				byte routeHeader[ 2 ];
+				routeHeader[ 0 ] = static_cast< byte >( GAME_UNRELIABLE_MESSAGE_SEAT_TARGET );
+				routeHeader[ 1 ] = static_cast< byte >( seatClient );
+				mergedUnreliable.AddConcat( routeHeader, sizeof( routeHeader ), scratchMsg, msgSize, false );
+			} else {
+				uint32_t h = 2166136261u;
+				for ( int b = 0; b < msgSize; ++b ) {
+					h ^= scratchMsg[ b ];
+					h *= 16777619u;
+				}
+				bool duplicate = false;
+				for ( int k = 0; k < seenCount; ++k ) {
+					if ( seenHash[ k ] == h && seenLen[ k ] == msgSize &&
+						 memcmp( seenPayload + seenOffset[ k ], scratchMsg, msgSize ) == 0 ) {
+						duplicate = true;
+						break;
+					}
+				}
+				if ( !duplicate ) {
+					if ( seenCount < MAX_DEDUP_WORLD_MSGS && seenBytesUsed + msgSize <= static_cast< int >( sizeof( seenPayload ) ) ) {
+						seenOffset[ seenCount ] = seenBytesUsed;
+						seenLen[ seenCount ] = msgSize;
+						seenHash[ seenCount ] = h;
+						memcpy( seenPayload + seenBytesUsed, scratchMsg, msgSize );
+						seenBytesUsed += msgSize;
+						seenCount++;
+					}
+					mergedUnreliable.Add( scratchMsg, msgSize, false );
+				}
+			}
+		}
+		unreliableMessages[ seatClient ].Init( 0 );
+	}
+
+	WriteSnapshot(
+		clientSnapshots[ primaryClientNum ],
+		clientEntityStates[ primaryClientNum ],
+		clientPVS[ primaryClientNum ],
+		mergedUnreliable,
+		sequence,
+		msg,
+		primarySpectated->entityNumber,
+		primaryClientNum,
+		primaryPlayer->GetInstance(),
+		true,
+		primarySpectated->GetPlayerPhysics()->GetAbsBounds(),
+		lastSnapshotFrame,
+		pvsExemptAllPlayers,
+		pvsExemptTeam,
+		false,
+		transmitMask,
+		extraBounds,
+		numExtraBounds
+	);
+
+	const int numDwords = ( numPVSClients + 31 ) >> 5;
+	for ( int i = 0; i < numDwords; i++ ) {
+		clientInPVS[ i ] = clientSnapshots[ primaryClientNum ]->pvs[ i ];
+	}
 }
 
 /*
@@ -2044,6 +2249,20 @@ void idGameLocal::ClientShowSnapshot( int clientNum ) const {
 }
 
 
+// Validate the class before recycling an occupant or running a spawn
+// callback. The player-state bit only describes additional snapshot data.
+static bool SnapshotClassMatchesSlot( int slot, int defNumber, const idEntity *occupant, int spawnId ) {
+	const bool playerSlot = slot < MAX_CLIENTS;
+	if ( occupant && occupant->entityDefNumber == defNumber && gameLocal.spawnIds[ slot ] == spawnId ) {
+		return occupant->IsType( idPlayer::GetClassType() ) == playerSlot;
+	}
+	const idDeclEntityDef *def = static_cast<const idDeclEntityDef *>(
+		declManager->DeclByIndex( DECL_ENTITYDEF, defNumber, false ) );
+	if ( !def || def->GetType() != DECL_ENTITYDEF ) return false;
+	const idTypeInfo *type = idClass::GetClass( def->dict.GetString( "spawnclass" ) );
+	return type && type->IsType( idPlayer::GetClassType() ) == playerSlot;
+}
+
 /*
 ================
 idGameLocal::ReadSnapshot
@@ -2157,6 +2376,11 @@ bool idGameLocal::ClientReadSnapshot( int clientNum, int snapshotSequence, const
 			 entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ||
 			 ( readEntityInstances && ( entityInstance < 0 || entityInstance >= MAX_INSTANCES ) ) ) {
 			common->Warning( "ClientReadSnapshot: invalid entity header %d/%d/%d", spawnId, entityDefNumber, entityInstance );
+			freePendingSnapshot();
+			return false;
+		}
+		if ( deltaMsg.IsReadOverflowed() || !SnapshotClassMatchesSlot( i, entityDefNumber, entities[i], spawnId ) ) {
+			common->Warning( "Invalid snapshot entity class for slot %d", i );
 			freePendingSnapshot();
 			return false;
 		}
@@ -2302,6 +2526,33 @@ bool idGameLocal::ClientReadSnapshot( int clientNum, int snapshotSequence, const
 		// don't use PVSAreas for networking - PVSAreas depends on animations (and md5 bounds), which are not synchronized
 		numSourceAreas = gameRenderWorld->BoundsInAreas( spectated->GetPlayerPhysics()->GetAbsBounds(), sourceAreas, idEntity::MAX_PVS_AREAS );
 		pvsHandle = gameLocal.pvs.SetupCurrentPVS( sourceAreas, numSourceAreas, PVS_NORMAL );
+		// openQ4 (MP-25): union client PVS across all local splitscreen seats.
+		if ( numLocalSeats > 1 ) {
+			for ( int s = 0; s < numLocalSeats && s < MAX_LOCAL_SEATS; ++s ) {
+				const int seatClient = localSeatClients[ s ];
+				if ( seatClient == clientNum || seatClient < 0 || seatClient >= MAX_CLIENTS ||
+					 entities[ seatClient ] == NULL || !entities[ seatClient ]->IsType( idPlayer::GetClassType() ) ) {
+					continue;
+				}
+				idPlayer *seatPlayer = static_cast< idPlayer * >( entities[ seatClient ] );
+				idPlayer *seatView = seatPlayer;
+				if ( seatPlayer->spectating && seatPlayer->spectator != seatClient &&
+					 seatPlayer->spectator >= 0 && seatPlayer->spectator < MAX_CLIENTS &&
+					 entities[ seatPlayer->spectator ] != NULL &&
+					 entities[ seatPlayer->spectator ]->IsType( idPlayer::GetClassType() ) ) {
+					seatView = static_cast< idPlayer * >( entities[ seatPlayer->spectator ] );
+				}
+				int seatAreas[ idEntity::MAX_PVS_AREAS ];
+				const int numSeatAreas = gameRenderWorld->BoundsInAreas( seatView->GetPlayerPhysics()->GetAbsBounds(), seatAreas, idEntity::MAX_PVS_AREAS );
+				if ( numSeatAreas > 0 ) {
+					pvsHandle_t seatPvs = gameLocal.pvs.SetupCurrentPVS( seatAreas, numSeatAreas, PVS_NORMAL );
+					pvsHandle_t merged = gameLocal.pvs.MergeCurrentPVS( pvsHandle, seatPvs );
+					gameLocal.pvs.FreeCurrentPVS( pvsHandle );
+					gameLocal.pvs.FreeCurrentPVS( seatPvs );
+					pvsHandle = merged;
+				}
+			}
+		}
 	} else {
 		gameLocal.Printf( "Client hasn't spawned self yet.\n" );
 		numSourceAreas = gameRenderWorld->BoundsInAreas( idBounds( vec3_origin ), sourceAreas, idEntity::MAX_PVS_AREAS );
@@ -2723,6 +2974,10 @@ bool idGameLocal::ClientReadServerDemoBaseline( int sequence, idFile *file ) {
 			 entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ||
 			 ( readEntityInstances && ( entityInstance < 0 || entityInstance >= MAX_INSTANCES ) ) ) {
 			common->Warning( "ClientReadServerDemoBaseline: invalid entity header %d/%d/%d", spawnId, entityDefNumber, entityInstance );
+			return false;
+		}
+		if ( deltaMsg.IsReadOverflowed() || !SnapshotClassMatchesSlot( i, entityDefNumber, entities[i], spawnId ) ) {
+			common->Warning( "Invalid snapshot entity class for slot %d", i );
 			return false;
 		}
 
@@ -3237,7 +3492,8 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			}
 			int spawnId = msg.ReadBits( 32 );
 			idEntityPtr< idEntity > entPtr;
-			if( !entPtr.SetSpawnId( spawnId ) ) {
+			if ( msg.IsReadOverflowed() || !entPtr.SetSpawnId( spawnId ) ||
+				 entPtr.GetEntityNum() >= ENTITYNUM_WORLD || entPtr.GetEntity() == world ) {
 				break;
 			}
 			if( entPtr.GetEntity() && entPtr.GetEntity()->entityNumber < MAX_CLIENTS ) {
@@ -3780,12 +4036,17 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 		player = static_cast<idPlayer *>( entities[clientNum] );
 	}
 
-	// check for local client lag
+	// check for local client lag across all local seats
+	const bool clientLagged = networkSystem->ClientGetTimeSinceLastPacket() >= net_clientMaxPrediction.GetInteger();
 	if ( player ) {
-		if ( networkSystem->ClientGetTimeSinceLastPacket() >= net_clientMaxPrediction.GetInteger() ) {
-			player->isLagged = true;
-		} else {
-			player->isLagged = false;
+		player->isLagged = clientLagged;
+	}
+	if ( numLocalSeats > 1 ) {
+		for ( int s = 0; s < numLocalSeats && s < MAX_LOCAL_SEATS; ++s ) {
+			idPlayer *seatPlayer = GetClientByNum( localSeatClients[ s ] );
+			if ( seatPlayer != NULL ) {
+				seatPlayer->isLagged = clientLagged;
+			}
 		}
 	}
 
@@ -3842,6 +4103,14 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 		}
 		if ( pauseViewPlayer != NULL ) {
 			pauseViewPlayer->ThinkMatchPaused( 0 );
+		}
+		if ( numLocalSeats > 1 ) {
+			for ( int s = 0; s < numLocalSeats && s < MAX_LOCAL_SEATS; ++s ) {
+				idPlayer *seatPlayer = GetClientByNum( localSeatClients[ s ] );
+				if ( seatPlayer != NULL && seatPlayer != pauseViewPlayer ) {
+					seatPlayer->ThinkMatchPaused( 0 );
+				}
+			}
 		}
 
 		// Preserve the free-view routing state without invoking the normal
@@ -5867,6 +6136,7 @@ void idGameLocal::ServerSendInstanceReliableMessageExcluding( const idEntity* ow
 		return;
 	}
 
+	uint32_t sentTransportMask = 0;
 	for ( i = 0; i < numClients; i++ ) {
 		if ( i == excludeClient ) {
 			continue;
@@ -5878,6 +6148,14 @@ void idGameLocal::ServerSendInstanceReliableMessageExcluding( const idEntity* ow
 
 		if ( entities[ i ]->GetInstance() != owner->GetInstance() ) {
 			continue;
+		}
+
+		const int transportSlot = networkSystem->ServerGetClientTransportOwner( i );
+		if ( transportSlot >= 0 && transportSlot < MAX_CLIENTS ) {
+			if ( ( sentTransportMask & ( 1u << transportSlot ) ) != 0 ) {
+				continue;
+			}
+			sentTransportMask |= ( 1u << transportSlot );
 		}
 
 		networkSystem->ServerSendReliableMessageNoDemo( i, msg );
@@ -5908,6 +6186,7 @@ void idGameLocal::ServerSendInstanceReliableMessage( const idEntity* owner, int 
 	}
 
 	if ( clientNum == -1 ) {
+		uint32_t sentTransportMask = 0;
 		for ( i = 0; i < numClients; i++ ) {
 			if ( entities[ i ] == NULL ) {
 				continue;
@@ -5915,6 +6194,14 @@ void idGameLocal::ServerSendInstanceReliableMessage( const idEntity* owner, int 
 
 			if ( entities[ i ]->GetInstance() != owner->GetInstance() ) {
 				continue;
+			}
+
+			const int transportSlot = networkSystem->ServerGetClientTransportOwner( i );
+			if ( transportSlot >= 0 && transportSlot < MAX_CLIENTS ) {
+				if ( ( sentTransportMask & ( 1u << transportSlot ) ) != 0 ) {
+					continue;
+				}
+				sentTransportMask |= ( 1u << transportSlot );
 			}
 
 			networkSystem->ServerSendReliableMessageNoDemo( i, msg );
@@ -6095,8 +6382,8 @@ void idGameLocal::SendUnreliableMessage( const idBitMsg &msg, const int clientNu
 	idPlayer *player;
 	
 	for ( icl = 0; icl < numClients; icl++ ) {
-		if ( icl == localClientNum || botManager.IsBot( icl ) ) {
-			// not to local client
+		if ( IsLocalSeatClient( icl ) || botManager.IsBot( icl ) ) {
+			// not to local client(s)
 			// note that if local is spectated he will still get it
 			continue;
 		}
@@ -6227,8 +6514,8 @@ void idGameLocal::SendUnreliableMessagePVS( const idBitMsg &msg, const idEntity 
 	}
 
 	for ( icl = 0; icl < numClients; icl++ ) {
-		if ( icl == localClientNum || botManager.IsBot( icl ) ) {
-			// local client is always excluded
+		if ( IsLocalSeatClient( icl ) || botManager.IsBot( icl ) ) {
+			// local client(s) are always excluded
 			continue;
 		}
 		if ( !entities[ icl ] ) {
@@ -6510,6 +6797,26 @@ void idGameLocal::ProcessUnreliableMessage( const idBitMsg &msg ) {
 			mpGame.scorePlums.ClientReceive( msg );
 			break;
 		}
+		// openQ4 (MP-25): unwrap seat-targeted unreliable message in multi-seat snapshots.
+		case GAME_UNRELIABLE_MESSAGE_SEAT_TARGET: {
+			if ( msg.GetRemainingReadBits() < 16 ) {
+				common->Warning( "Ignoring truncated splitscreen unreliable route" );
+				break;
+			}
+			const int targetClient = msg.ReadByte();
+			const int seatIdx = SeatIndexForClient( targetClient );
+			if ( seatIdx < 0 || seatIdx >= MAX_LOCAL_SEATS ) {
+				break;
+			}
+			const int prevClient = activeSplitClientNum;
+			const int prevSeat = activeSplitSeat;
+			activeSplitClientNum = targetClient;
+			activeSplitSeat = seatIdx;
+			ProcessUnreliableMessage( msg );
+			activeSplitClientNum = prevClient;
+			activeSplitSeat = prevSeat;
+			break;
+		}
 #ifdef _USE_VOICECHAT
 		case GAME_UNRELIABLE_MESSAGE_VOICEDATA_SERVER: {
 			mpGame.ReceiveAndPlayVoiceData( msg );
@@ -6785,7 +7092,8 @@ void idGameLocal::ReadNetworkInfo( int gameTime, idFile* file, int clientNum ) {
 
 			spawnId = deltaMsg.ReadBits( 32 - GENTITYNUM_BITS );
 			entityDefNumber = NetworkDeclIndex( DECL_ENTITYDEF, deltaMsg.ReadBits( entityDefBits ) );
-			if ( deltaMsg.IsReadOverflowed() || entityDefNumber < 0 || entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ) {
+			if ( deltaMsg.IsReadOverflowed() || entityDefNumber < 0 || entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ||
+				 !SnapshotClassMatchesSlot( i, entityDefNumber, ent, spawnId ) ) {
 				common->Warning( "ReadNetworkInfo: invalid entity definition for entity %d", i );
 				continue;
 			}
@@ -6974,15 +7282,17 @@ idGameLocal::IsDemoProtocolCompatible
 ===============
 */
 bool idGameLocal::IsDemoProtocolCompatible( int minor_ref, int minor ) const {
-	// openQ4: protocol 2.43 (0.16.0) adds Horde Mode, identity/moderation, Score Plums,
-	// extended votes and expanded announcer cues on the live wire while keeping 2.42's
-	// core snapshot layout, so 2.42 (0.15.0) recordings play without translation.
+	// openQ4: protocol 2.44 (MP-25) adds multiplexed splitscreen on the live wire while
+	// keeping 2.43/2.42's single-seat snapshot layout, so 2.43 and 2.42 recordings play
+	// without translation. Protocol 2.43 (0.16.0) adds Horde Mode, identity/moderation,
+	// Score Plums, extended votes and expanded announcer cues.
 	// Protocol 2.42 changed what a snapshot holds for players, projectiles and
 	// entity tags; a demo recorded with 2.41 is read in its own layout
 	// (LegacySnapshotFormat), so recordings made before the change still play.
 	// openQ4 MP-22: and a retail Quake 4 1.4.2 network demo (2.85) reads in 1.4.2's layout
 	// (RetailSnapshotFormat), decoded and replayed by the engine's multi-view demo player.
 	return ( minor_ref == minor ||
+		( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_243 ) ||
 		( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_242 ) ||
 		( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_LEGACY ) ||
 		( minor_ref == GAME_SNAPSHOT_PROTOCOL && minor == GAME_SNAPSHOT_PROTOCOL_RETAIL ) );

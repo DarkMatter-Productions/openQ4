@@ -856,12 +856,9 @@ bool GLimp_Init( glimpParms_t parms ) {
 	// this will load the dll and set all our qgl* function pointers,
 	// but doesn't create a window
 
-	// r_glDriver is only intended for using instrumented OpenGL
-	// dlls.  Normal users should never have to use it, and it is
-	// not archived.
-	driverName = r_glDriver.GetString()[0] ? r_glDriver.GetString() : "opengl32";
+	driverName = "opengl32";
 	if ( !QGL_Init( driverName ) ) {
-		common->Printf( "^3GLimp_Init() could not load r_glDriver \"%s\"^0\n", driverName );
+		common->Printf( "^3GLimp_Init() could not load system OpenGL \"%s\"^0\n", driverName );
 		return false;
 	}
 

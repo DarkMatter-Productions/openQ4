@@ -130,8 +130,17 @@ typedef struct hitMarkerPulse_s {
 	float	carry;			// expansion the pulse restarts from when re-armed
 } hitMarkerPulse_t;
 
-static hitMarkerPulse_t		hitMarkerPulse = { 0, 0, HITMARKER_TIER_NORMAL, 0, false, 0.0f };
+static hitMarkerPulse_t		hitMarkerPulses[ idGameLocal::MAX_LOCAL_SEATS ] = {
+	{ 0, 0, HITMARKER_TIER_NORMAL, 0, false, 0.0f },
+	{ 0, 0, HITMARKER_TIER_NORMAL, 0, false, 0.0f },
+	{ 0, 0, HITMARKER_TIER_NORMAL, 0, false, 0.0f },
+	{ 0, 0, HITMARKER_TIER_NORMAL, 0, false, 0.0f }
+};
 static const idMaterial *	hitMarkerMaterial = NULL;
+
+static ID_INLINE hitMarkerPulse_t &ActiveHitMarkerPulse( void ) {
+	return hitMarkerPulses[ idMath::ClampInt( 0, idGameLocal::MAX_LOCAL_SEATS - 1, gameLocal.ActiveViewSeatIndex() ) ];
+}
 
 // openQ4: while the animated crosshair is drawing the weapon's design it owns
 // this pulse and docks it into that design; see gamesys/AnimatedCrosshair.inl,
@@ -169,12 +178,13 @@ nothing to draw.
 ================
 */
 static float HitMarkerLifeFraction( int now ) {
-	if ( hitMarkerPulse.startTime == 0 ) {
+	const hitMarkerPulse_t &pulse = ActiveHitMarkerPulse();
+	if ( pulse.startTime == 0 ) {
 		return -1.0f;
 	}
 
-	const hitMarkerTierStyle_t &style = hitMarkerTierStyles[ hitMarkerPulse.tier ];
-	const int elapsed = now - hitMarkerPulse.startTime;
+	const hitMarkerTierStyle_t &style = hitMarkerTierStyles[ pulse.tier ];
+	const int elapsed = now - pulse.startTime;
 
 	// a negative elapsed means the clock went backwards under us: a map load,
 	// a demo scrub, a rewound client time
@@ -254,10 +264,14 @@ static void HitMarkerAspect( float &xScale, float &yScale ) {
 		return;
 	}
 
-	// The device context prefers the ui viewport where the two differ; the game
-	// only sees the video size, which is the same value in every stock setup.
-	const float windowWidth = (float)renderSystem->GetScreenWidth();
-	const float windowHeight = (float)renderSystem->GetScreenHeight();
+	// The device context prefers the ui viewport where the two differ; in
+	// splitscreen each seat's viewport has its own aspect ratio.
+	const float windowWidth = gameLocal.activeSplitViewValid
+		? static_cast<float>( Max( 1, gameLocal.activeSplitView.pw ) )
+		: static_cast<float>( renderSystem->GetScreenWidth() );
+	const float windowHeight = gameLocal.activeSplitViewValid
+		? static_cast<float>( Max( 1, gameLocal.activeSplitView.ph ) )
+		: static_cast<float>( renderSystem->GetScreenHeight() );
 	if ( windowWidth <= 0.0f || windowHeight <= 0.0f ) {
 		return;
 	}
@@ -336,8 +350,10 @@ rvHitMarker::Clear
 ================
 */
 void rvHitMarker::Clear( void ) {
-	memset( &hitMarkerPulse, 0, sizeof( hitMarkerPulse ) );
-	hitMarkerPulse.tier = HITMARKER_TIER_NORMAL;
+	memset( hitMarkerPulses, 0, sizeof( hitMarkerPulses ) );
+	for ( int i = 0; i < idGameLocal::MAX_LOCAL_SEATS; ++i ) {
+		hitMarkerPulses[ i ].tier = HITMARKER_TIER_NORMAL;
+	}
 	hitMarkerMaterial = NULL;
 	rvAnimatedCrosshair::Clear();
 }
@@ -375,55 +391,56 @@ void rvHitMarker::Trigger( int damage, int flags, hitMarkerSource_t source ) {
 		return;
 	}
 
+	hitMarkerPulse_t &pulse = ActiveHitMarkerPulse();
 	// a zero start time is the free marker for the pulse, so never store one
 	now = Max( 1, gameLocal.time );
 
 	if ( source == HITMARKER_COARSE ) {
-		if ( hitMarkerPulse.preciseTime != 0 &&
-			 now - hitMarkerPulse.preciseTime < HITMARKER_PRECISE_WINDOW ) {
+		if ( pulse.preciseTime != 0 &&
+			 now - pulse.preciseTime < HITMARKER_PRECISE_WINDOW ) {
 			// the hit-info pipeline is already covering this hit and knows more
 			// about it than this trigger does
 			return;
 		}
 	} else {
-		hitMarkerPulse.preciseTime = now;
+		pulse.preciseTime = now;
 	}
 
 	tier = HitMarkerTierForHit( damage, flags );
 	fraction = HitMarkerLifeFraction( now );
 
 	if ( fraction >= 0.0f ) {
-		const float expansion = HitMarkerExpansion( fraction, hitMarkerPulse.carry );
+		const float expansion = HitMarkerExpansion( fraction, pulse.carry );
 		// A precise trigger describing a hit a fallback has already put on screen
 		// - the listen server host gets both, in that order - is an upgrade of
 		// that pulse rather than a second hit, so it replaces the guess outright.
 		// Between two known hits the stronger one wins: a splash landing behind a
 		// rail confirm must not dull the confirm.
-		const bool replace = ( source == HITMARKER_PRECISE && !hitMarkerPulse.precise ) ||
-							 tier >= hitMarkerPulse.tier;
+		const bool replace = ( source == HITMARKER_PRECISE && !pulse.precise ) ||
+							 tier >= pulse.tier;
 		const int mistake = flags & ( HITMARKER_SELF | HITMARKER_TEAM );
 
 		if ( replace ) {
-			hitMarkerPulse.tier = tier;
-			hitMarkerPulse.flags = flags;
-			hitMarkerPulse.precise = ( source == HITMARKER_PRECISE );
+			pulse.tier = tier;
+			pulse.flags = flags;
+			pulse.precise = ( source == HITMARKER_PRECISE );
 		} else if ( mistake ) {
 			// The colour lane is a category, not a severity.  Catching a team
 			// mate or yourself while an opponent's pulse is still up has to stop
 			// reading as a confirm, even when the confirm was the bigger hit, so
 			// the lane changes while the timing keeps the stronger shape.
-			hitMarkerPulse.flags = ( hitMarkerPulse.flags &
+			pulse.flags = ( pulse.flags &
 									 ~( HITMARKER_SELF | HITMARKER_TEAM ) ) | mistake;
 		}
-		hitMarkerPulse.carry = expansion * HITMARKER_REARM_CARRY;
+		pulse.carry = expansion * HITMARKER_REARM_CARRY;
 	} else {
-		hitMarkerPulse.tier = tier;
-		hitMarkerPulse.flags = flags;
-		hitMarkerPulse.precise = ( source == HITMARKER_PRECISE );
-		hitMarkerPulse.carry = 0.0f;
+		pulse.tier = tier;
+		pulse.flags = flags;
+		pulse.precise = ( source == HITMARKER_PRECISE );
+		pulse.carry = 0.0f;
 	}
 
-	hitMarkerPulse.startTime = now;
+	pulse.startTime = now;
 }
 
 /*
@@ -451,21 +468,22 @@ void rvHitMarker::Draw( void ) {
 		return;
 	}
 
+	hitMarkerPulse_t &pulse = ActiveHitMarkerPulse();
 	if ( !hud_hitMarker.GetBool() ) {
-		hitMarkerPulse.startTime = 0;
+		pulse.startTime = 0;
 		return;
 	}
 
 	fraction = HitMarkerLifeFraction( gameLocal.time );
 	if ( fraction < 0.0f ) {
-		hitMarkerPulse.startTime = 0;
+		pulse.startTime = 0;
 		return;
 	}
 
-	const hitMarkerTierStyle_t &style = hitMarkerTierStyles[ hitMarkerPulse.tier ];
+	const hitMarkerTierStyle_t &style = hitMarkerTierStyles[ pulse.tier ];
 
 	alpha = style.alpha * HitMarkerAlpha( fraction, style.hold );
-	if ( hitMarkerPulse.flags & ( HITMARKER_SELF | HITMARKER_TEAM ) ) {
+	if ( pulse.flags & ( HITMARKER_SELF | HITMARKER_TEAM ) ) {
 		alpha *= HITMARKER_MISTAKE_ALPHA;
 	}
 	if ( alpha <= 0.0f ) {
@@ -476,7 +494,7 @@ void rvHitMarker::Draw( void ) {
 		hitMarkerMaterial = declManager->FindMaterial( "_white" );
 	}
 
-	expansion = HitMarkerExpansion( fraction, hitMarkerPulse.carry );
+	expansion = HitMarkerExpansion( fraction, pulse.carry );
 	scale = HitMarkerScale();
 	radius = ( HITMARKER_BASE_GAP * style.gapScale +
 			   HITMARKER_BASE_SPREAD * style.spreadScale * expansion ) * scale;
@@ -486,7 +504,7 @@ void rvHitMarker::Draw( void ) {
 							HITMARKER_BASE_WIDTH * style.widthScale *
 							( 1.0f - HITMARKER_WIDTH_TAPER * expansion ) * scale );
 
-	HitMarkerColorForFlags( hitMarkerPulse.flags, color );
+	HitMarkerColorForFlags( pulse.flags, color );
 	color.w = alpha;
 	outline = colorHitMarkerOutline;
 	outline.w = alpha * HITMARKER_OUTLINE_ALPHA;

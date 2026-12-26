@@ -74,9 +74,13 @@ On Windows, MP4 needs nothing else: it is written by Windows' own encoder
 (Media Foundation), on your graphics card's video encoder when the driver
 offers one. Windows N editions need Microsoft's Media Feature Pack for it.
 
-The other formats use **FFmpeg**, which openQ4 does not include. Install it
-and either put `ffmpeg` on your `PATH`, copy it next to the game, or point
-`com_videoFFmpeg` at it. FFmpeg uses your graphics card's encoder (NVIDIA
+The other formats use **FFmpeg**, which you install separately. Put it next
+to the game or in a folder on your `PATH`. To choose a specific copy, use
+a full local path in your launch options, for example
+`+set com_videoFFmpeg "C:\Tools\ffmpeg\bin"`. The game ignores encoder paths
+in config files and console commands.
+
+FFmpeg uses your graphics card's encoder (NVIDIA
 NVENC, AMD AMF, Intel Quick Sync, Apple VideoToolbox) when a test encode
 shows it works, and its software encoders otherwise.
 
@@ -115,7 +119,7 @@ Changes apply to the next recording. Everything else is a console setting:
 | `com_videoHardware` | `1` | Allow the graphics card's video encoder |
 | `com_videoEncoder` | `auto` | Force `mediafoundation`, `ffmpeg` or `builtin` |
 | `com_videoPreset` | `auto` | Speed of FFmpeg's software H.264/HEVC encoders (x264 names such as `veryfast` or `slow`) |
-| `com_videoFFmpeg` | empty | The `ffmpeg` program or its folder |
+| `com_videoFFmpeg` | empty | Full local path to `ffmpeg` or its folder, set at launch only |
 | `fs_videoPath` | `system` | Destination root (**after 0.15.0**): `system` (OS Videos/Movies `openQ4` folder, or `user/videos` in portable mode), `savepath`, or an absolute folder path |
 | `com_videoFolder` | `videos` | Legacy subfolder name under your save folder (honoured automatically when customized away from `videos` or when `fs_videoPath` is `savepath`) |
 

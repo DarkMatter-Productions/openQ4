@@ -7,14 +7,14 @@
 **The modern way to play QUAKE 4.**<br>
 An open-source engine and game-code replacement that runs the original retail game on today's PCs, handhelds and Macs.
 
-[![Latest release](https://img.shields.io/github/v/release/themuffinator/openQ4?label=release&color=2d8f4e)](https://github.com/themuffinator/openQ4/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/themuffinator/openQ4/total?color=2d8f4e)](https://github.com/themuffinator/openQ4/releases)
+[![Latest release](https://img.shields.io/github/v/release/openQ4/openQ4?label=release&color=2d8f4e)](https://github.com/openQ4/openQ4/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/openQ4/openQ4/total?color=2d8f4e)](https://github.com/openQ4/openQ4/releases)
 [![Status](https://img.shields.io/badge/status-beta-d97a1f.svg)](docs/user/release-status.md)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20macOS%20preview-lightgrey.svg)](#platforms-and-requirements)
 [![Licensing](https://img.shields.io/badge/licence-GPL%20engine%20%7C%20SDK%20game%20code-blue.svg)](LICENSING.md)
 [![Proudly vibecoded](assets/docs/img/badge-proudly-vibecoded.svg)](AGENTS.md)
 
-<a href="https://github.com/themuffinator/openQ4/releases/latest"><img src="https://img.shields.io/badge/Download-openQ4%200.15.0-2d8f4e?style=for-the-badge&logo=github" alt="Download openQ4 0.15.0"></a>
+<a href="https://github.com/openQ4/openQ4/releases/latest"><img src="https://img.shields.io/badge/Download-openQ4-2d8f4e?style=for-the-badge&logo=github" alt="Download openQ4"></a>
 <a href="https://discord.gg/T32mFejwR4"><img src="https://img.shields.io/badge/Join%20the-Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the DarkMatter Discord"></a>
 
 [Quick start](#quick-start) · [Features](#features) · [Screenshots](#screenshots) · [Platforms](#platforms-and-requirements) · [Guides](#player-guides) · [Help](#getting-help) · [Build from source](BUILDING.md)
@@ -35,7 +35,7 @@ openQ4 replaces Quake 4's engine and game code with its own: an open-source engi
 ## Quick start
 
 1. Install **Quake 4** from your CDs or a digital store, or keep your existing installation.
-2. Download [openQ4 0.15.0](https://github.com/themuffinator/openQ4/releases/tag/v0.15.0) for your system and extract it into its own folder.
+2. Download [the latest openQ4 release](https://github.com/openQ4/openQ4/releases/latest) for your system and extract it into its own folder.
 3. Launch it:
    - **Windows:** run the installer, or `openQ4-client_x64.exe` from the ZIP.
    - **Linux:** download the AppImage (`x86_64` for most PCs, `aarch64` for ARM64), make it executable and run it.
@@ -47,12 +47,13 @@ openQ4 replaces Quake 4's engine and game code with its own: an open-source engi
 > [!TIP]
 > On first launch openQ4 picks a performance preset to suit your hardware, and after an update that changes the presets it offers a [system check](docs/user/display-settings.md#system-check). To change it, open **Settings → Display** and choose another preset, or press **Auto-Detect** to pick again.
 
-Upgrading? Install the whole package into a fresh folder rather than replacing individual files, and read [upgrading to 0.15.0](docs/user/release-status.md#installing-or-upgrading-to-0150) first: it covers your saves.
+Upgrading? Read the [upgrade guide](docs/user/release-status.md#installing-or-upgrading-to-0160) first. For multiplayer, update both the client and the server to 0.16.0.
 
 ## Features
 
-What you get in **0.15.0**, the Multiplayer Edition and the latest release:
+**0.16.0 brings the Horde Edition to openQ4.**
 
+- ☣️ **[Horde](docs/user/horde.md).** Fight off 12 waves of Strogg or see how long you can last in an endless siege. Play solo, with bots or with friends.
 - 🪐 **Two campaigns.** Play Quake 4 or [The Awakening](docs/user/awakening.md), the recovered expansion, from **Single Player → Campaign**, each with its own saves. You supply the expansion files.
 - 🖥️ **A new interface.** Rebuilt menus and settings, the Remastered HUD, weapon wheels, scopes and animated crosshairs, ready for controllers, touch, tall screens and larger text. The classic look is one setting away.
 - 🌗 **Modern lighting, each switchable**: stable [shadow maps](docs/user/shadow-mapping.md) on the higher presets, bloom, HDR, [temporal AA](docs/user/temporal-presentation.md), motion blur, [baked light grids](docs/user/light-grids.md), [cel shading](docs/user/cel-shading.md) and a CRT filter.
@@ -66,10 +67,10 @@ What you get in **0.15.0**, the Multiplayer Edition and the latest release:
 - 🌍 **Twelve languages**, including German, Brazilian Portuguese, Czech, Hungarian, Turkish and Ukrainian. See [Languages](docs/user/languages.md).
 - 🌊 **Real liquids.** Swim, wade and drown in water, and take damage in slime and lava, in maps built for them. See [Liquids](docs/user/liquids.md).
 - 🕶️ **Stereoscopic 3D without a headset** on 3D TVs and monitors, side-by-side video glasses, passive 3D displays or red/cyan glasses, switched on in the menu. See [Stereoscopic 3D](docs/user/stereoscopic-3d.md).
-- 🥽 **VR through OpenXR** (experimental), with your own body in the headset. [Try it](docs/user/vr.md#quick-start) and [tell us how it runs](https://github.com/themuffinator/openQ4/issues/new?template=vr-headset-report.yml).
+- 🥽 **VR through OpenXR** (experimental), with your own body in the headset. [Try it](docs/user/vr.md#quick-start) and [tell us how it runs](https://github.com/openQ4/openQ4/issues/new?template=vr-headset-report.yml).
 - 🧪 **Experimental extras**: an [Android app](docs/user/android-setup.md), a [level editor](docs/user/level-editor.md), [PBR materials](docs/user/pbr-materials.md) for mods and [enhanced physics](docs/user/gameplay-settings.md#enhanced-physics) for ragdolls and debris.
 
-Read the full [0.15.0 release notes](docs/dev/releases/v0.15.0.md). Development continues toward 1.0; see the [roadmap](docs/dev/roadmap.md).
+Read the full [0.16.0 release notes](docs/dev/releases/v0.16.0.md). Development continues toward 1.0; see the [roadmap](docs/dev/roadmap.md).
 
 ## Screenshots
 
@@ -114,7 +115,7 @@ Details for each platform are in [Getting Started](docs/user/getting-started.md#
 
 ## Player guides
 
-These guides describe 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**; [release status](docs/user/release-status.md) explains what each download includes.
+See [release status](docs/user/release-status.md) for downloads and guides matched to your version.
 
 **Set up**
 - [Getting Started](docs/user/getting-started.md): install, first launch and common questions
@@ -129,6 +130,7 @@ These guides describe 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**
 - [Multiplayer Networking](docs/user/multiplayer-networking.md) (experimental) · [Multiplayer Chat](docs/user/multiplayer-chat.md) · [Buying](docs/user/buying.md) · [Competitive Matches](docs/user/competitive-matches.md) (experimental)
 - [Classic Multiplayer Ruleset](docs/user/classic-ruleset.md) (**New in 0.15.0**): Quake 2-style weapons, tiered armour, double jumps, Threewave CTF scoring and a grappling hook
 - [Multiplayer Client Options](docs/user/multiplayer-client-options.md) (**New in 0.15.0**): chat tokens, hit sounds by damage, a weapon order, item timers and team locations
+- [Multiplayer Splitscreen](docs/user/splitscreen.md) (**Development builds**): up to four local players on one screen in listen-server, dedicated-server, and Horde mode matches
 - [Demo Library and Multi-View Demos](docs/user/multiview-demos.md): browse, play back and record full matches
 
 **Look and feel**
@@ -151,9 +153,9 @@ These guides describe 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**
 
 ## Getting help
 
-- **Something broken?** Open an [issue](https://github.com/themuffinator/openQ4/issues) with your setup details and a log file; [Getting Started](docs/user/getting-started.md#reporting-a-problem) shows how to make one.
+- **Something broken?** Open an [issue](https://github.com/openQ4/openQ4/issues) with your setup details and a log file; [Getting Started](docs/user/getting-started.md#reporting-a-problem) shows how to make one.
 - **On a Mac?** Collect support data with the [macOS support-data guide](docs/user/macos-support-data.md) first.
-- **On ARM64?** Tell us how it runs with the Windows or Linux ARM64 [issue template](https://github.com/themuffinator/openQ4/issues/new/choose). "It just worked" is a useful report too.
+- **On ARM64?** Tell us how it runs with the Windows or Linux ARM64 [issue template](https://github.com/openQ4/openQ4/issues/new/choose). "It just worked" is a useful report too.
 - **Want to chat?** Find us in **#openq4** on the [DarkMatter Discord](https://discord.gg/T32mFejwR4).
 
 ## For developers
@@ -211,5 +213,5 @@ openQ4 is an independent project and is not affiliated with, endorsed by or spon
 ---
 
 <p align="center">
-  <a href="https://www.darkmatter-quake.com">Website</a> · <a href="https://github.com/themuffinator/openQ4/releases">Releases</a> · <a href="https://github.com/themuffinator/openQ4/issues">Issues</a> · <a href="https://discord.gg/T32mFejwR4">Discord</a> · <a href="#top">Back to top</a>
+  <a href="https://www.darkmatter-quake.com">Website</a> · <a href="https://github.com/openQ4/openQ4/releases">Releases</a> · <a href="https://github.com/openQ4/openQ4/issues">Issues</a> · <a href="https://discord.gg/T32mFejwR4">Discord</a> · <a href="#top">Back to top</a>
 </p>

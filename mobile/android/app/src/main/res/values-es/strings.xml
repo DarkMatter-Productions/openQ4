@@ -165,4 +165,11 @@
         <item>Teléfono</item>
         <item>Tableta</item>
     </string-array>
+    <string name="setup_storage_location">Ubicación de almacenamiento</string>
+    <string name="setup_storage_location_help">Elige dónde guardar los archivos grandes del juego y la caché. Las partidas guardadas, ajustes y registros permanecen siempre en el almacenamiento interno de la aplicación.</string>
+    <string name="setup_storage_internal">Almacenamiento interno (%1$s libres)</string>
+    <string name="setup_storage_removable">Tarjeta SD (%1$s libres)</string>
+    <string name="setup_storage_removable_missing">La tarjeta SD seleccionada no está disponible. Vuelve a insertarla o cambia arriba al almacenamiento interno; tus partidas guardadas siguen seguras en el almacenamiento interno.</string>
+    <string name="setup_saf_direct_notice">Los archivos verificados se leen directamente desde la carpeta seleccionada sin copiarlos.</string>
+    <string name="setup_saf_fallback_notice">Este proveedor de carpetas no permite acceso aleatorio directo. Los archivos se verificaron y copiaron al almacenamiento de la aplicación.</string>
 </resources>

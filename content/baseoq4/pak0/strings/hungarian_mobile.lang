@@ -6,4 +6,7 @@
 	"#str_235001"	"Az openQ4 iPhone, iPad és Apple Vision Pro eszközön a SideStore, az AltStore vagy a telepítés forrásán keresztül frissül, nem a játékon belül."
 	"#str_235002"	"Újraindítás szükséges"
 	"#str_235003"	"Ehhez a módosításhoz újra kell indítani az openQ4 alkalmazást, amit ezen az eszközön nem tud önállóan megtenni. A modokat a Beállítások Modok oldalán válaszd ki; más módosításokhoz zárd be és nyisd meg újra az openQ4-et."
+	"#str_235004"	"Az openQ4 teljesítményprofiljai megváltoztak az eszköz legutóbbi ellenőrzése óta. Alkalmazod játék előtt a javasolt beállításokat?"
+	"#str_235005"	"Az openQ4 az eszközhöz tudja igazítani a grafikai beállításokat. Alkalmazod játék előtt a javasolt beállításokat?"
+	"#str_235006"	"A beállításaid már megfelelnek az eszközre javasolt értékeknek."
 }

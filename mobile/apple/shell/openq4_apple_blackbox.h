@@ -7,6 +7,8 @@ extern "C" {
 
 void OpenQ4_Apple_BlackBoxInit(void);
 void OpenQ4_Apple_BlackBoxLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// Async-signal-safe final exit/fault breadcrumb writer (no heap, locks, or Obj-C).
+void OpenQ4_Apple_BlackBoxLogExitRaw(int exitCode, const char *reason);
 const char *OpenQ4_Apple_BlackBoxPath(void);
 
 #ifdef __cplusplus

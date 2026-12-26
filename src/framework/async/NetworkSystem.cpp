@@ -321,10 +321,32 @@ void idNetworkSystem::ClientSendReliableMessage( const idBitMsg &msg ) {
 	}
 }
 
+void idNetworkSystem::ClientSendReliableMessageForClient( int clientNum, const idBitMsg &msg ) {
+	if ( idAsyncNetwork::multiViewDemo.IsPlaying() ) {
+		return;
+	}
+	if ( idAsyncNetwork::client.IsActive() ) {
+		if ( clientNum < 0 || clientNum == idAsyncNetwork::client.GetLocalClientNum() ) {
+			idAsyncNetwork::client.SendReliableGameMessage( msg );
+		} else {
+			idAsyncNetwork::client.SendReliableGameMessageForClient( clientNum, msg );
+		}
+	} else if ( idAsyncNetwork::server.IsActive() ) {
+		idAsyncNetwork::server.LocalClientSendReliableMessageForClient( clientNum, msg );
+	}
+}
+
 bool idNetworkSystem::ClientSendVoice( const idBitMsg &msg ) {
 	if ( idAsyncNetwork::multiViewDemo.IsPlaying() ) return false;
 	if ( idAsyncNetwork::client.IsActive() ) return idAsyncNetwork::client.SendVoiceMessage( msg );
 	if ( idAsyncNetwork::server.IsActive() ) return idAsyncNetwork::server.LocalClientSendVoiceMessage( msg );
+	return false;
+}
+
+bool idNetworkSystem::ClientSendVoiceForClient( int clientNum, const idBitMsg &msg ) {
+	if ( idAsyncNetwork::multiViewDemo.IsPlaying() ) return false;
+	if ( idAsyncNetwork::client.IsActive() ) return idAsyncNetwork::client.SendVoiceMessage( msg );
+	if ( idAsyncNetwork::server.IsActive() ) return idAsyncNetwork::server.LocalClientSendVoiceMessageForClient( clientNum, msg );
 	return false;
 }
 
@@ -548,4 +570,16 @@ void idNetworkSystem::AddLoadingIcon( const char *icon ) {
 	// The retained loading screen draws it in the arsenal as an image and tint.
 	sessLocal.PublishRetainedLoadingIcon( numIcons, icon );
 #endif
+}
+
+/*
+==================
+idNetworkSystem::ServerGetClientTransportOwner
+==================
+*/
+int idNetworkSystem::ServerGetClientTransportOwner( int clientNum ) const {
+	if ( idAsyncNetwork::server.IsActive() ) {
+		return idAsyncNetwork::server.GetClientTransportOwner( clientNum );
+	}
+	return clientNum;
 }

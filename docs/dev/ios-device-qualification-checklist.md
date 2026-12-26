@@ -42,10 +42,27 @@ Every report must record pass status and concrete observations for:
 | `vision_spatial_audio_front` | Vision Pro | Confirm game audio anchors to the 3D panel front stage rather than the parked 2D card, and returns to automatic on exit. |
 | `vision_3d_to_arena_swap` | Vision Pro | Start an Arena match while in 3D mode; confirm `Com_DeferTeardownWhile3D` exits 3D cleanly before Vulkan teardown with no freeze or crash. |
 
-## Validation Command
+## Validation and Template Commands
+
+Generate a pre-filled report bound to the exact commit, lane, and SHA-256 hashes from a packaged `.manifest.json`:
+
+```bash
+python3 tools/apple/validate_ios_qualification_report.py \
+  --init-template iphone \
+  --manifest path/to/openq4-X.Y.Z-iphoneos-arm64-unsigned.manifest.json \
+  --output path/to/iphone-report.json
+```
+
+Validate a single hardware report:
 
 ```bash
 python3 tools/apple/validate_ios_qualification_report.py path/to/report.json
 ```
 
-Use the `.manifest.json` emitted by `tools/build/package_apple_ipa.py` to copy exact `commit`, `ipaSha256`, and `gameModuleSha256` fields into the report.
+Validate a complete 4-device-class IOS-05 sign-off directory (`iphone`, `ipad-60hz`, `ipad-promotion`, `vision-pro`):
+
+```bash
+python3 tools/apple/validate_ios_qualification_report.py \
+  --matrix-dir path/to/reports \
+  --require-same-commit
+```

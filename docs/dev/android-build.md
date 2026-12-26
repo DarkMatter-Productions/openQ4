@@ -109,6 +109,33 @@ that allow the engine to read those assets and write its save/configuration data
 Automated MP launches must explicitly pass `+set ui_autoJoin 1`; interactive
 launches use `+set ui_autoJoin 0`.
 
+### Removable storage and in-place SAF PK4 mounting
+
+Android setup (`StorageVolumes.java`) discovers zero-permission app-specific
+removable volumes via `Context.getExternalFilesDirs(null)` and
+`Context.getExternalCacheDirs()` without requesting `EXTERNAL_STORAGE` or
+`MANAGE_EXTERNAL_STORAGE`. When the player chooses a mounted SD card in setup,
+copied retail packs, extracted `PackageStorage` overlays (`baseoq4/`), and
+generated caches (`OPENQ4_ANDROID_CACHE_ROOT` / `fs_cachepath`) live on the SD
+card while small private saves, configs, and logs remain on internal
+`getFilesDir()/saves`.
+
+When the player grants a seekable local or SD `q4base` folder through Android's
+system folder picker (`ACTION_OPEN_DOCUMENT_TREE`), `SafPk4Mount.java` verifies
+every `.pk4` in place over `FileChannel` (`Pk4Checksum.java`) and exports
+read-only file descriptors to the native engine through
+`OPENQ4_ANDROID_SAF_PK4_FDS` (`name=fd:offset:length;...`, parsed and validated
+by `src/framework/FdBackedPk4.h`). `idFileSystemLocal` mounts these archives via
+`unzOpenFd` (`src/framework/Unzip.cpp`), which uses offset-sliced stateless
+`pread()` reads on POSIX (and mutex-locked `_lseeki64`/`_read` on Windows) so
+concurrent `unzReOpen` handles share zero file-offset state and require no extra
+descriptors. `fs_mmapSafPacks` defaults to `0` so surprise SD card ejection
+returns clean `UNZ_ERRNO` I/O errors rather than `SIGBUS`. Non-seekable or cloud
+providers automatically fall back to the verified copy flow, and SD removal or
+grant revocation surfaces a clean recovery state in setup without touching saves.
+Host verification: `tools/tests/android_removable_saf_storage.py`,
+`openq4-fd-backed-pk4`, and `tools/tests/android_device_class_defaults.py`.
+
 ## Diagnostic emulator build
 
 The recovered `x86_64` target uses the same API 24 floor, SDL and GLES3 code,
@@ -233,6 +260,13 @@ carry none of these and no marker. No stage and no distributable APK may carry
 the headset-free OpenXR test runtime (`libopenq4-xr-test-runtime.so`). The
 application ID and API floor are the flavor's until AND-05's distribution
 decision.
+
+For scripted or CI release builds, pass `OPENQ4_ANDROID_VARIANT=quest` to
+`tools/build/build_android_release.sh` or select `variant: quest` when running
+`.github/workflows/android-build.yml` (the default remains `phone`). That path
+configures Meson with `-Dandroid_headset=true` in `builddir/android-quest`,
+packages with `-Popenq4Quest=true` into `builddir/android-apk-quest`, and runs
+`verify_android_apk.py --variant quest`.
 
 Phones carry no OpenXR: only the Quest flavor and the diagnostic x86_64
 emulator build it. The emulator checks the headset path without a headset:

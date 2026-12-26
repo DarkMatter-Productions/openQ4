@@ -324,6 +324,9 @@ int main() {
 	CHECK(!mpMapDatabase::NormalizeToken("mp//q4dm1", token));
 	CHECK(!mpMapDatabase::NormalizeToken("mp/q4 dm1", token));
 	CHECK(!mpMapDatabase::NormalizeToken("mp/q4dm1;quit", token));
+	CHECK(!mpMapDatabase::NormalizeToken("mp/q4dm1.map\n", token));
+	CHECK(!mpMapDatabase::NormalizeToken("mp/q4dm1.\r", token));
+	CHECK(!mpMapDatabase::NormalizeToken("mp/q4dm1.\"map", token));
 	CHECK(!mpMapDatabase::NormalizeToken("", token));
 	CHECK(!mpMapDatabase::NormalizeToken(NULL, token));
 	char longPath[MP_MAPDB_TOKEN_BYTES + 8];

@@ -14,6 +14,7 @@ their layout, and corrupt/truncated streams fail at a bounded record.
 #include "AsyncNetwork.h"
 
 #include "../Session_local.h"
+#include "../SplitscreenSystem.h"
 #include "../../idlib/NumericString.h"
 #include "MvdStorageBudget.h"
 #include "MvdNavigation.h"
@@ -85,7 +86,9 @@ enum mvdFeature_t {
 	MVD_FEATURE_INSTANCE_ROUTING		= 1u << 5,
 	// openQ4 MP-22: recorded by a client of the server. Its snapshots are the ones
 	// that client received, so it shows that player's view and nothing else.
-	MVD_FEATURE_CLIENT_VIEW			= 1u << 6
+	MVD_FEATURE_CLIENT_VIEW			= 1u << 6,
+	// openQ4 MP-25: multi-seat splitscreen view metadata attached to this recording.
+	MVD_FEATURE_MULTI_SEAT_VIEW		= openq4::SPLITSCREEN_MVD_FEATURE_MULTI_SEAT
 };
 
 // What a server's full-world recording requires.
@@ -106,7 +109,7 @@ static const unsigned int MVD_CLIENT_VIEW_REQUIRED_FEATURES =
 	MVD_FEATURE_CLIENT_VIEW;
 
 static const unsigned int MVD_SUPPORTED_REQUIRED_FEATURES =
-	MVD_SERVER_VIEW_REQUIRED_FEATURES | MVD_FEATURE_CLIENT_VIEW;
+	MVD_SERVER_VIEW_REQUIRED_FEATURES | MVD_FEATURE_CLIENT_VIEW | MVD_FEATURE_MULTI_SEAT_VIEW;
 
 static const unsigned int MVD_FORMAT_1_2_REQUIRED_FEATURES =
 	MVD_FEATURE_FULL_WORLD_INSTANCES |
@@ -117,7 +120,8 @@ enum mvdOptionalFeature_t {
 	MVD_OPTIONAL_TIMELINE_INDEX		= 1u << 1,
 	MVD_OPTIONAL_USERINFO			= 1u << 2,
 	MVD_OPTIONAL_MARKERS				= 1u << 3,
-	MVD_OPTIONAL_KEYFRAMES			= 1u << 4
+	MVD_OPTIONAL_KEYFRAMES			= 1u << 4,
+	MVD_OPTIONAL_MULTI_SEAT			= 1u << 5
 };
 
 // Format 1.3 adds only optional records. Earlier readers skip them and play
@@ -142,6 +146,7 @@ enum mvdRecordType_t {
 	MVD_RECORD_CLIENT_RELIABLE		= 32,	// a game reliable, as the game reads it
 	MVD_RECORD_CLIENT_USERCMD		= 33,	// the recorder's own command for one frame
 	MVD_RECORD_CLIENT_KEYFRAME		= 34,	// optional: a keyframe's three blocks, the client's network state in the second
+	MVD_RECORD_SPLIT_META			= 35,	// openQ4 MP-25, optional: multi-seat splitscreen layout & client slots
 	MVD_RECORD_END					= 250
 };
 
@@ -247,6 +252,11 @@ idCVar mvd_markerLeadMS(
 	CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
 	"milliseconds of lead-in before a marker when seeking to it",
 	0, 30000 );
+
+idCVar mvd_splitPlayback(
+	"mvd_splitPlayback", "1",
+	CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NOCHEAT,
+	"replay multi-seat splitscreen MVD recordings in splitscreen layout (0 = single viewport follow)" );
 
 const char *MVD_MarkerKindName( int kind ) {
 	static const char * const names[ SERVER_MVD_MARKER_KIND_COUNT ] = {
@@ -474,6 +484,7 @@ static bool MVD_RecordSchemaSupported( unsigned short type, unsigned short versi
 		case MVD_RECORD_CLIENT_RELIABLE:
 		case MVD_RECORD_CLIENT_USERCMD:
 		case MVD_RECORD_CLIENT_KEYFRAME:
+		case MVD_RECORD_SPLIT_META:
 		case MVD_RECORD_SUMMARY:
 			return version == 1;
 		default:
@@ -920,6 +931,8 @@ void idMultiViewDemo::ClearState() {
 	recordingIndex.Clear();
 	clientView = false;
 	viewClient = MAX_ASYNC_CLIENTS;
+	hasSplitMeta = false;
+	splitMeta = openq4::MultiSeatDemoMeta();
 	latestSnapshotClientFrame = 0;
 	latestSnapshotStampTime = 0;
 	clientStartSequence = 0;
@@ -1752,6 +1765,9 @@ bool idMultiViewDemo::WriteMetadataRecord() {
 		metadata.SetInt( "viewClient", viewClient );
 		metadata.Set( "viewName", sessLocal.mapSpawnData.userInfo[ viewClient ].GetString( "ui_name" ) );
 	}
+	if ( hasSplitMeta && splitMeta.seatCount > 1 ) {
+		metadata.SetInt( "splitSeats", splitMeta.seatCount );
+	}
 
 	idFile_Memory payload( "MVD metadata" );
 	metadata.WriteToFileHandle( &payload );
@@ -2403,6 +2419,28 @@ bool idMultiViewDemo::StartRecording( const idCmdArgs &args ) {
 		// openQ4 MP-22: a client-view recording has no index, markers or keyframes
 		header.optionalFeatures = MVD_OPTIONAL_CLEAN_END | MVD_OPTIONAL_USERINFO | MVD_OPTIONAL_KEYFRAMES | MVD_OPTIONAL_MARKERS;
 	}
+	hasSplitMeta = false;
+	splitMeta = openq4::MultiSeatDemoMeta();
+	if ( splitscreen != NULL && splitscreen->IsActive() && splitscreen->ActiveSeatCount() > 1 ) {
+		const int seatCount = idMath::ClampInt( 2, openq4::MAX_SPLITSCREEN_SEATS, splitscreen->ActiveSeatCount() );
+		openq4::MultiSeatDemoMeta meta;
+		meta.seatCount = static_cast<std::uint8_t>( seatCount );
+		meta.primarySeat = 0;
+		bool validSlots = true;
+		for ( int s = 0; s < seatCount; ++s ) {
+			const int slot = splitscreen->ClientNumForSeat( s );
+			if ( slot < 0 || slot >= MAX_ASYNC_CLIENTS ) {
+				validSlots = false;
+				break;
+			}
+			meta.clientSlots[s] = static_cast<std::uint8_t>( slot );
+		}
+		if ( validSlots ) {
+			splitMeta = meta;
+			hasSplitMeta = true;
+			header.optionalFeatures |= MVD_OPTIONAL_MULTI_SEAT;
+		}
+	}
 	header.protocolMajor = ASYNC_PROTOCOL_MAJOR;
 	header.protocolMinor = ASYNC_PROTOCOL_MINOR;
 	int schemaMajor = 0;
@@ -2435,7 +2473,23 @@ bool idMultiViewDemo::StartRecording( const idCmdArgs &args ) {
 	if ( !asClient ) {
 		game->SetDemoState( DEMO_RECORDING, true, false );
 	}
-	if ( !WriteHeader() || !WriteMetadataRecord() || !WriteMapStateRecord() ||
+	if ( !WriteHeader() || !WriteMetadataRecord() ) {
+		common->Warning( "Could not start MVD recording: %s", lastError.c_str() );
+		StopRecording( "initialization failed", false,
+			SERVER_MVD_REASON_INITIALIZATION_FAILED );
+		return false;
+	}
+	if ( hasSplitMeta && splitMeta.seatCount > 1 ) {
+		std::uint8_t metaBuf[16];
+		const int metaLen = openq4::EncodeMultiSeatDemoMeta( splitMeta, metaBuf, static_cast<int>( sizeof( metaBuf ) ) );
+		if ( metaLen > 0 && !WriteRecord( MVD_RECORD_SPLIT_META, 1, 0, metaBuf, metaLen ) ) {
+			common->Warning( "Could not start MVD recording: %s", lastError.c_str() );
+			StopRecording( "initialization failed", false,
+				SERVER_MVD_REASON_INITIALIZATION_FAILED );
+			return false;
+		}
+	}
+	if ( !WriteMapStateRecord() ||
 		 !( asClient ? WriteClientNetworkStateRecord() : WriteNetworkStateRecord() ) ) {
 		common->Warning( "Could not start MVD recording: %s", lastError.c_str() );
 		StopRecording( "initialization failed", false,
@@ -3489,6 +3543,16 @@ bool idMultiViewDemo::StartPlayback( const idCmdArgs &args ) {
 		if ( MVD_RecordShouldSkip( record.type, record.version, record.flags ) ) {
 			continue;
 		}
+		if ( record.type == MVD_RECORD_SPLIT_META ) {
+			openq4::MultiSeatDemoMeta parsed;
+			if ( openq4::DecodeMultiSeatDemoMeta( record.payload.Ptr(), record.payload.Num(), parsed ) ) {
+				splitMeta = parsed;
+				hasSplitMeta = ( parsed.seatCount > 1 );
+			} else {
+				common->Warning( "Ignoring malformed MVD splitscreen metadata record (%d bytes)", record.payload.Num() );
+			}
+			continue;
+		}
 		if ( record.type == MVD_RECORD_MAP_STATE ) {
 			if ( haveMapState ) {
 				lastError = "duplicate MVD map-state record";
@@ -3656,6 +3720,21 @@ bool idMultiViewDemo::ApplyPlaybackNetworkState( const record_t &networkState, c
 		lastError = va( "MVD %s network state left %d unread bytes", context,
 			initialState.Length() - initialState.Tell() );
 		return false;
+	}
+	// openQ4 (MP-25 Stage 7): if the demo was recorded in splitscreen and mvd_splitPlayback 1,
+	// activate the recorded multi-seat layout (still honoring D3 Retained UI requirement).
+	if ( splitscreen != NULL ) {
+		if ( hasSplitMeta && splitMeta.seatCount > 1 && mvd_splitPlayback.GetBool() && splitscreen->CanActivateSplitscreen() ) {
+			int seatSlots[openq4::MAX_SPLITSCREEN_SEATS];
+			splitscreen->BeginMatch( splitMeta.seatCount );
+			for ( int s = 0; s < splitMeta.seatCount; ++s ) {
+				seatSlots[s] = splitMeta.clientSlots[s];
+				splitscreen->SetSeatClientNum( s, seatSlots[s] );
+			}
+			game->SetLocalClients( seatSlots, splitMeta.seatCount, seatSlots[splitMeta.primarySeat] );
+		} else if ( !idAsyncNetwork::server.IsActive() && !idAsyncNetwork::client.IsActive() ) {
+			splitscreen->EndMatch();
+		}
 	}
 	return true;
 }
@@ -4531,6 +4610,9 @@ void idMultiViewDemo::StopPlayback( const char *reason ) {
 		fileSystem->CloseFile( file );
 		file = NULL;
 	}
+	if ( splitscreen != NULL && !idAsyncNetwork::server.IsActive() && !idAsyncNetwork::client.IsActive() ) {
+		splitscreen->EndMatch();
+	}
 	Clear();
 	common->Printf( "Stopped MVD playback of '%s' (%s)\n", stoppedFile.c_str(), stoppedReason.c_str() );
 }
@@ -5015,6 +5097,7 @@ bool idMultiViewDemo::ReadMetadataRecord( const record_t &record, mvdFileInfo_t 
 	info.serverName = metadata.GetString( "serverName" );
 	info.recordedAt = metadata.GetString( "recordedAt" );
 	info.viewName = metadata.GetString( "viewName" );
+	info.splitSeats = idMath::ClampInt( 1, openq4::MAX_SPLITSCREEN_SEATS, metadata.GetInt( "splitSeats", "1" ) );
 	info.packs = metadata.GetString( "packs" );
 	for ( int chunkIndex = 1; chunkIndex < 16; chunkIndex++ ) {
 		const char *more = metadata.GetString( va( "packs_%d", chunkIndex ), "" );
@@ -5049,6 +5132,16 @@ bool idMultiViewDemo::ReadRecordedServerInfo( idFile *source, idDict &serverInfo
 		record_t record;
 		if ( ReadRecord( source, record ) != MVD_READ_OK ) {
 			return false;
+		}
+		if ( record.type == MVD_RECORD_SPLIT_META ) {
+			openq4::MultiSeatDemoMeta parsed;
+			if ( openq4::DecodeMultiSeatDemoMeta( record.payload.Ptr(), record.payload.Num(), parsed ) ) {
+				splitMeta = parsed;
+				hasSplitMeta = ( parsed.seatCount > 1 );
+			} else {
+				common->Warning( "Ignoring malformed MVD splitscreen metadata record (%d bytes)", record.payload.Num() );
+			}
+			continue;
 		}
 		if ( record.type == MVD_RECORD_MAP_STATE ) {
 			if ( record.version != 1 ) {

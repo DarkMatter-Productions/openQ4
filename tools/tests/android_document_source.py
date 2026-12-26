@@ -17,6 +17,13 @@ public final class Uri {
     public final String scheme,tree,id,kind;
     public Uri(String scheme,String tree,String id,String kind){this.scheme=scheme;this.tree=tree;this.id=id;this.kind=kind;}
     public String getScheme(){return scheme;}
+    public String toString(){return scheme+"://"+tree+"/"+kind+"/"+id;}
+    public static Uri parse(String value){
+        if(value==null||!value.startsWith("content://"))return new Uri("","","","");
+        String rest=value.substring("content://".length());
+        String[] parts=rest.split("/",3);
+        return new Uri("content",parts[0],parts.length>2?parts[2]:parts[0],parts.length>1?parts[1]:"tree");
+    }
 }
 ''',
 'android/provider/DocumentsContract.java': r'''
@@ -54,18 +61,46 @@ public interface Cursor extends AutoCloseable {
     void close();
 }
 ''',
+'android/os/ParcelFileDescriptor.java': r'''
+package android.os;
+import java.io.*;
+public class ParcelFileDescriptor implements Closeable {
+    private final FileDescriptor fd;
+    private final int nativeFd;
+    private final Closeable owner;
+    public boolean closed, detached;
+    public ParcelFileDescriptor(FileDescriptor fd, int nativeFd, Closeable owner){this.fd=fd;this.nativeFd=nativeFd;this.owner=owner;}
+    public FileDescriptor getFileDescriptor(){return fd;}
+    public int detachFd(){detached=true;return nativeFd;}
+    public static ParcelFileDescriptor adoptFd(int fd){return new ParcelFileDescriptor(null,fd,null);}
+    public void close()throws IOException {if(!closed){closed=true;if(owner!=null&&!detached)owner.close();}}
+}
+''',
 'android/content/res/AssetFileDescriptor.java': r'''
 package android.content.res;
+import android.os.ParcelFileDescriptor;
 import java.io.*;
 public final class AssetFileDescriptor implements Closeable {
+    public static final long UNKNOWN_LENGTH = -1;
     public final InputStream input;
+    public final ParcelFileDescriptor pfd;
+    public final long startOffset, declaredLength;
     public boolean failCreate,closed;
     public int created;
-    public AssetFileDescriptor(InputStream input){this.input=input;}
+    public AssetFileDescriptor(InputStream input){this(input,null,0,UNKNOWN_LENGTH);}
+    public AssetFileDescriptor(ParcelFileDescriptor pfd,long startOffset,long declaredLength){this(null,pfd,startOffset,declaredLength);}
+    private AssetFileDescriptor(InputStream input,ParcelFileDescriptor pfd,long startOffset,long declaredLength){
+        this.input=input;this.pfd=pfd;this.startOffset=startOffset;this.declaredLength=declaredLength;
+    }
+    public ParcelFileDescriptor getParcelFileDescriptor(){return pfd;}
+    public long getStartOffset(){return startOffset;}
+    public long getDeclaredLength(){return declaredLength;}
     public InputStream createInputStream()throws IOException {
         ++created;if(failCreate)throw new IOException("provider stream failed");return input;
     }
-    public void close()throws IOException {if(!closed){closed=true;input.close();}}
+    public void close()throws IOException {
+        if(!closed){closed=true;if(input!=null)input.close();if(pfd!=null)pfd.close();}
+    }
 }
 ''',
 'android/content/ContentResolver.java': r'''
@@ -84,13 +119,41 @@ public abstract class ContentResolver {
 package android.system;
 public class ErrnoException extends Exception {public ErrnoException(Throwable cause){super(cause);}}
 ''',
+'android/system/OsConstants.java': r'''
+package android.system;
+public final class OsConstants {
+    public static final int SEEK_CUR = 1;
+    public static final int S_IFREG = 0100000;
+    public static boolean S_ISREG(int mode){return (mode & S_IFREG) != 0;}
+}
+''',
+'android/system/StructStat.java': r'''
+package android.system;
+public final class StructStat {
+    public final int st_mode;
+    public final long st_size;
+    public StructStat(int mode,long size){this.st_mode=mode;this.st_size=size;}
+}
+''',
 'android/system/Os.java': r'''
 package android.system;
+import java.io.FileDescriptor;
 import java.nio.file.*;
 public final class Os {
+    public static java.util.Map<FileDescriptor, StructStat> stats = new java.util.IdentityHashMap<>();
+    public static java.util.Set<FileDescriptor> nonSeekable = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     public static void rename(String from,String to)throws ErrnoException {
         try{Files.move(Path.of(from),Path.of(to),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
         catch(java.io.IOException error){throw new ErrnoException(error);}
+    }
+    public static StructStat fstat(FileDescriptor fd)throws ErrnoException {
+        StructStat st=stats.get(fd);
+        if(st==null)throw new ErrnoException(new java.io.IOException("unregistered fd"));
+        return st;
+    }
+    public static long lseek(FileDescriptor fd,long offset,int whence)throws ErrnoException {
+        if(nonSeekable.contains(fd))throw new ErrnoException(new java.io.IOException("ESPIPE"));
+        return 0;
     }
 }
 ''',
@@ -322,7 +385,7 @@ def main() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(str(path))
-        for name in ('Pk4Checksum.java', 'RetailData.java', 'RetailImport.java', 'DocumentSource.java'):
+        for name in ('Pk4Checksum.java', 'RetailData.java', 'RetailImport.java', 'DocumentSource.java', 'SafPk4Mount.java'):
             paths.append(str(ROOT/'mobile/android/app/src/main/java/com/darkmatter/openq4'/name))
         classes = scratch/'classes'
         classes.mkdir()

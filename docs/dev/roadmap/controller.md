@@ -42,13 +42,15 @@ controllers. Every item honors five rules:
 
 ## PAD completion checkpoints
 
-**Estimate: 75%; 0/10 tasks closed.** The 22 November 2026 increment built
+**Estimate: 82%; 0/10 tasks closed.** The 22 November 2026 increment built
 PAD-01 through PAD-08 and qualified each with a native test and a
 virtual-controller run in the client
 ([technical contract](../controller-experience.md),
 [release record](../release-completion.md#controllers-the-one-in-your-hands-aim-in-degrees-gyro-layouts-and-haptics-22-november-2026)).
-No task is closed: each still owes evidence only a person or a multiplayer
-session can give, and PAD-10 is a decision.
+On 25 December 2026 PAD-10's decision was recorded and Flick Stick, Co-Pilot
+Play, and DualSense/Switch HD Haptics were implemented and qualified with
+native tests and virtual-controller runs. No task is closed: each still owes
+evidence only a person or a multiplayer session can give.
 
 | Task / state | Completed points and evidence | Remaining completion subpoints |
 | --- | --- | --- |
@@ -61,7 +63,7 @@ session can give, and PAD-10 is a decision.
 | PAD-07 — Partial | Settings > Controls > Controller > Test Controller opens CONTROLLER TEST: both sticks with their dead zones and outer limits drawn, trigger travel against Trigger Press, the buttons lit in the active family's glyphs, the gyro's trace and calibration state, name, power and battery, a rumble test that runs each motor present in turn, and a Steam Input line. A family's first connection raises two notices naming Prompt Style and Swap Confirm and Back. Evidence: `openq4-ui-retained-controls`; `controller_runtime.py --scenario testpanel` (a virtual DualSense's stick, trigger and button reaching the panel, the four motors in order). | Captures of each family's glyph set and of each language; the Steam Input line with Steam running; UI register rows beyond the interface record; a physical controller. Back closes the panel, so it cannot be shown held. |
 | PAD-08 — Partial | Trigger motors on the firing trigger, DualSense trigger feel by weapon, the light for team or health, player lights, side-biased hits, a switch for each and capability gating; the `feedback` run passes on virtual DualSense and Xbox pads. | The #244 reporter's retest; physical DualSense and Xbox review under PAD-09; stock-menu rows. |
 | PAD-09 — Partial | The [controller qualification checklist](../controller-qualification.md) is written; no physical controller run is recorded. | One checklist run per family and platform through menus, SP and MP play. |
-| PAD-10 — Not started (optional) | A [recommendation](../controller-experience.md#pad-10-recommendation-not-yet-decided) is recorded; nothing is decided or built. | Decide flick stick, co-pilot and HD haptics before any implementation. |
+| PAD-10 — Partial (optional) | [Decision recorded](../controller-experience.md#pad-10-advanced-and-assistive-input) (25 December 2026) and all three opt-in features built: Flick Stick (`in_joystickResponse 4`, shared usercmd + HF-03 late-look path), Co-Pilot Play (`in_joystickCopilot 1` / Active Controller = Co-Pilot, primary-anchored prompts, logical-OR button/trigger release, merged sticks/gyro, dual lights/feedback, seamless disconnect promotion), and HD Haptics (`in_joystickRumble 2`, asset-free dual-band synthesis + stereo sound-world rumble -> Switch 10-byte `0x10` LRA packets, DualSense 4-ch 48 kHz USB audio VCM / 47-byte HID VCM, clean Xbox/generic fallback); localized in all 12 language tables; `openq4-controller-look`, `openq4-controller-roster`, `openq4-controller-haptics`, and `controller_runtime.py` scenarios `flickstick`, `copilot` and `hdhaptics` pass. | Physical DualSense (USB audio + Bluetooth HID), Switch Pro / Joy-Con, and two-pad Co-Pilot hardware feel review under PAD-09; stock-menu rows (`game.gui`). |
 
 ## PAD task evidence and acceptance
 
@@ -251,9 +253,20 @@ session can give, and PAD-10 is a decision.
   Close when each first-class platform has a recorded pass for the Xbox,
   PlayStation and Nintendo or Deck families and every failure links to an
   issue or task.
-- [ ] **PAD-10 — P3, decision: advanced and assistive input.** Decide whether to
-  offer flick stick (the right stick points the view's direction, then turns
-  with rotation), co-pilot play (two controllers driving one player, for
-  assisted play) and HD haptics on DualSense and Switch controllers, each with
-  its dependencies on PAD-02, PAD-04 and PAD-08. No implementation is credited
-  before the decision.
+- [ ] **PAD-10 — P3, decision and implementation: advanced and assistive input.**
+  Decision recorded 25 December 2026
+  ([technical contract](../controller-experience.md#pad-10-advanced-and-assistive-input)):
+  ship all three opt-in features without altering defaults — **Flick Stick**
+  (`in_joystickResponse 4`, direct heading snap + 1:1 rim sweep on the shared
+  usercmd and HF-03 late-look path, paired with gyro for vertical aim),
+  **Co-Pilot Play** (`in_joystickCopilot 1` / Active Controller = Co-Pilot, two
+  connected controllers driving the single local player with primary-anchored
+  prompts, logical-OR button release, merged axes/gyro, dual feedback, twin
+  exclusion, and seamless disconnect handling), and **HD Haptics** on DualSense
+  (4-channel 48 kHz USB VCM audio stream or 47-byte enhanced HID VCM report)
+  and Nintendo Switch (10-byte `0x10` dual-band LRA packets) via
+  `in_joystickRumble 2` with automatic standard-rumble fallback on other pads.
+  Gates: native tests (`openq4-controller-look`, `openq4-controller-roster`,
+  `openq4-controller-haptics`) and virtual-controller gameplay runs
+  (`flickstick`, `copilot`, `hdhaptics`) pass; physical DualSense, Switch and
+  two-pad Co-Pilot hardware runs remain open under PAD-09.

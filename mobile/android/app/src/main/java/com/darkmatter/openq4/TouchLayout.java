@@ -217,6 +217,27 @@ final class TouchLayout {
         return height > width ? height * 0.5f + width * 0.375f : 0.0f;
     }
 
+    static boolean topControl(Result layout, int button) {
+        if ((layout.moved & (1 << button)) != 0) return layout.y[button] < layout.height * 0.25f;
+        return ANCHOR[button] != TRAILING_BOTTOM;
+    }
+
+    /** Matches openq4::touch::HudBottomEdge: portrait HUD clearance above thumb deck and raised controls. */
+    static float hudBottomEdge(Result layout, int visible) {
+        if (!layout.available || layout.stickTop <= 0.0f) return 0.0f;
+        float edge = layout.stickTop;
+        final float clearance = 8.0f * layout.nativeDp;
+        final float minEdge = layout.height * 0.5f + 24.0f * layout.nativeDp;
+        for (int i = 0; i < COUNT; ++i) {
+            if ((visible & (1 << i)) == 0 || (layout.hidden & (1 << i)) != 0 || topControl(layout, i)) continue;
+            final float buttonTop = layout.y[i] - hitRadius(layout, i) - clearance;
+            if (buttonTop < edge) {
+                edge = Math.max(buttonTop, minEdge);
+            }
+        }
+        return edge;
+    }
+
     private static float deckRise(float separation, float across) {
         return across >= separation ? 0.0f : (float) Math.ceil((float) Math.sqrt(separation * separation - across * across));
     }

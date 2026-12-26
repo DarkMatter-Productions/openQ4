@@ -46,8 +46,8 @@ static constexpr int SDL3_LIFECYCLE_PENDING_BACKGROUND=1,SDL3_LIFECYCLE_PENDING_
 static constexpr int SDL_SENSOR_GYRO=1,SDL_SENSOR_ACCEL=2,SDL_WINDOW_MOUSE_FOCUS=1,CVAR_ARCHIVE=1,MAX_KEYS=8;
 static constexpr const char* CONFIG_FILE="test.cfg";
 static bool engineThread=true,s_sdlAppInBackground=false,s_sdlAppSuspendedSinceQuery=false;
-static bool s_menuMouseInsideWindow=true,s_gamepadGyroEnabled=true,s_gamepadAccelEnabled=true,s_sdlFocusInputReleased=false;
-static int pad=1,window=1;static int* s_sdlGamepad=&pad;static int* s_sdlJoystick=nullptr;static int* s_sdlWindow=&window;
+static bool s_menuMouseInsideWindow=true,s_gamepadGyroEnabled=true,s_gamepadAccelEnabled=true,s_copilotGyroEnabled=false,s_copilotAccelEnabled=false,s_sdlFocusInputReleased=false;
+static int pad=1,window=1;static int* s_sdlGamepad=&pad;static int* s_sdlCopilotGamepad=nullptr;static int* s_sdlJoystick=nullptr;static int* s_sdlWindow=&window;
 static int s_retainedKeyOwners[4]={};
 static int writes=0,inputReleases=0,usercmdClears=0,rumbleStops=0,menus=0,resumes=0;
 static int touchReleases=0;
@@ -86,6 +86,7 @@ static void Sys_GrabMouseCursor(bool){}
 static void SDL3_UpdateKeyboardGrab(){}
 static void SDL3_StopControllerRumble(){++rumbleStops;}
 static void SDL3_ReleaseGamepadState(int){}
+static void SDL3_ReleaseCopilotState(int){}
 static void SDL3_ReleaseJoystickState(int){}
 static void SDL3_ClearJoystickState(){}
 static void SDL3_InvalidateMenuMouseRouting(){}
@@ -95,6 +96,7 @@ static bool Sys_SDL_IsGameWindowFocused(){return !s_sdlAppInBackground && s_sdlW
 static int SDL_GetWindowFlags(int*){return SDL_WINDOW_MOUSE_FOCUS;}
 static void SDL3_OpenAllControllers(){}
 static void SDL3_UpdateGamepadSensorState(bool){}
+static void SDL3_UpdateCopilotSensorState(){}
 static void SDL3_UpdateGamepadAxes(int){}
 static void SDL3_UpdateJoystickAxes(){}
 struct Common {bool IsInitialized(){return true;}void Printf(const char*,...){}void Warning(const char*,...){++setupWarnings;}void WriteConfigToFile(const char*){++writes;}} commonValue,*common=&commonValue;

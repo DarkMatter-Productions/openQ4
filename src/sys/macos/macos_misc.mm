@@ -29,7 +29,17 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../idlib/precompiled.h"
 #import <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+// idlib's Math.h undefines INFINITY (using idMath::INFINITY); restore it only
+// across Apple's UIKit headers which may transitively reference C INFINITY.
+#ifndef INFINITY
+#define INFINITY __builtin_inff()
+#define OPENQ4_APPLE_RESTORED_INFINITY 1
+#endif
 #import <UIKit/UIKit.h>
+#ifdef OPENQ4_APPLE_RESTORED_INFINITY
+#undef INFINITY
+#undef OPENQ4_APPLE_RESTORED_INFINITY
+#endif
 #else
 #define GL_GLEXT_LEGACY // AppKit.h include pulls in gl.h already
 #import <AppKit/AppKit.h>

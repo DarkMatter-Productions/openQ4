@@ -1,4 +1,5 @@
 #include "../../Game_local.h"
+#include "../../ai/AI_Util.h"
 #include "../ScriptEvents.h"
 
 /*
@@ -54,6 +55,8 @@ public:
 protected:
 	virtual bool			CanTurn( void ) const;
 	virtual bool			CheckActions( void );
+	virtual aiCTResult_t	CheckTactical( aiTactical_t tactical );
+	virtual bool			MoveToEnemy( void );
 	virtual void			OnTacticalChange( aiTactical_t oldTactical );
 
 private:
@@ -63,6 +66,7 @@ private:
 	void					DetachDude( char side );
 	void					UpdateShieldBar( void );
 	void					RestoreShadowedDamageZones( void );
+	bool					FindClosestReachablePoint( const idVec3 &targetPos, int &outAreaNum, idVec3 &outOrigin );
 
 	bool					stunned;
 	bool					enraged;
@@ -76,6 +80,8 @@ private:
 	int						lastHudDudeHealth;		// transient, not saved
 	int						stunStartTime;			// transient, not saved
 	int						stunThresholdsTriggered; // transient bitmask, not saved
+	bool					pursuingRim;			// transient, not saved
+	idVec3					rimEnemyOrigin;			// transient, not saved
 
 	rvScriptFuncUtility		moveToProcessingStationFunc;
 	rvScriptFuncUtility		stunnedFunc;
@@ -127,6 +133,8 @@ riMonsterPainLord::riMonsterPainLord( void ) {
 	lastHudDudeHealth = -1;
 	stunStartTime = 0;
 	stunThresholdsTriggered = 0;
+	pursuingRim = false;
+	rimEnemyOrigin.Zero();
 }
 
 /*
@@ -240,6 +248,8 @@ void riMonsterPainLord::Restore( idRestoreGame *savefile ) {
 	lastHudDudeHealth = -1;
 	stunStartTime = 0;
 	stunThresholdsTriggered = 0;
+	pursuingRim = false;
+	rimEnemyOrigin.Zero();
 	if ( maxHealth > 0 ) {
 		if ( health < maxHealth * 2.0f / 3.0f ) {
 			stunThresholdsTriggered |= 1;
@@ -283,6 +293,12 @@ riMonsterPainLord::Think
 */
 void riMonsterPainLord::Think( void ) {
 	UpdateShieldBar();
+	if ( aifl.dead || stunned || atProcessingStation || aifl.scripted ) {
+		pursuingRim = false;
+	} else if ( combat.tacticalCurrent == AITACTICAL_TURRET && enemy.ent && IsEnemyVisible() && CanTurn() ) {
+		// Keep squarely facing an elevated/outer-ring enemy (fov is 180, melee requires 60).
+		TurnToward( enemy.lastKnownPosition );
+	}
 	idAI::Think();
 }
 
@@ -438,6 +454,190 @@ He does not announce where he is going.
 ================
 */
 void riMonsterPainLord::OnTacticalChange( aiTactical_t oldTactical ) {
+	if ( combat.tacticalCurrent != AITACTICAL_MELEE ) {
+		pursuingRim = false;
+	}
+}
+
+/*
+================
+riMonsterPainLord::FindClosestReachablePoint
+
+Finds the closest point in the Pain Lord's connected walkable AAS island to an
+otherwise unreachable target (for example, a player on m05_bio's outer ring).
+================
+*/
+bool riMonsterPainLord::FindClosestReachablePoint( const idVec3 &targetPos, int &outAreaNum, idVec3 &outOrigin ) {
+	if ( !aas ) {
+		return false;
+	}
+	const idAASFile *file = aas->GetFile();
+	if ( !file ) {
+		return false;
+	}
+
+	const idVec3 myOrigin = physicsObj.GetOrigin();
+	const int myArea = PointReachableAreaNum( myOrigin );
+	const int numAreas = file->GetNumAreas();
+	if ( myArea <= 0 || myArea >= numAreas ) {
+		return false;
+	}
+
+	static const int MAX_SEARCH_AREAS = 64;
+	static const float MAX_SEARCH_DIST_SQR = 1024.0f * 1024.0f;
+	const int badTravelFlags = ~move.travelFlags;
+
+	int visited[ MAX_SEARCH_AREAS ];
+	int visitedCount = 0;
+	visited[ visitedCount++ ] = myArea;
+
+	int bestArea = 0;
+	idVec3 bestOrigin( vec3_origin );
+	float bestDistSqr = idMath::INFINITY;
+
+	for ( int head = 0; head < visitedCount; ++head ) {
+		const int areaNum = visited[ head ];
+		const aasArea_t &area = file->GetArea( areaNum );
+
+		if ( ( area.flags & AREA_REACHABLE_WALK ) && ( area.travelFlags & badTravelFlags ) == 0 ) {
+			const idBounds &ab = aas->AreaBounds( areaNum );
+			idVec3 cand(
+				idMath::ClampFloat( ab[ 0 ].x, ab[ 1 ].x, targetPos.x ),
+				idMath::ClampFloat( ab[ 0 ].y, ab[ 1 ].y, targetPos.y ),
+				aas->AreaCenter( areaNum ).z );
+			aas->PushPointIntoAreaNum( areaNum, cand );
+
+			if ( !IsTethered() || tether->ValidateDestination( this, cand ) ) {
+				const float distSqr = ( cand - targetPos ).ToVec2().LengthSqr();
+				if ( distSqr < bestDistSqr ) {
+					bestDistSqr = distSqr;
+					bestArea = areaNum;
+					bestOrigin = cand;
+				}
+			}
+		}
+
+		for ( const idReachability *reach = area.reach; reach != NULL; reach = reach->next ) {
+			if ( reach->travelType & badTravelFlags ) {
+				continue;
+			}
+			const int nextAreaNum = reach->toAreaNum;
+			if ( nextAreaNum <= 0 || nextAreaNum >= numAreas ) {
+				continue;
+			}
+			const aasArea_t &nextArea = file->GetArea( nextAreaNum );
+			if ( !( nextArea.flags & AREA_REACHABLE_WALK ) || ( nextArea.travelFlags & badTravelFlags ) != 0 ) {
+				continue;
+			}
+			if ( ( aas->AreaCenter( nextAreaNum ) - myOrigin ).LengthSqr() > MAX_SEARCH_DIST_SQR ) {
+				continue;
+			}
+			bool seen = false;
+			for ( int i = 0; i < visitedCount; ++i ) {
+				if ( visited[ i ] == nextAreaNum ) {
+					seen = true;
+					break;
+				}
+			}
+			if ( !seen && visitedCount < MAX_SEARCH_AREAS ) {
+				visited[ visitedCount++ ] = nextAreaNum;
+			}
+		}
+	}
+
+	if ( bestArea <= 0 ) {
+		return false;
+	}
+	outAreaNum = bestArea;
+	outOrigin = bestOrigin;
+	return true;
+}
+
+/*
+================
+riMonsterPainLord::CheckTactical
+================
+*/
+aiCTResult_t riMonsterPainLord::CheckTactical( aiTactical_t tactical ) {
+	if ( tactical == AITACTICAL_MELEE && pursuingRim && move.fl.moving &&
+		move.moveCommand == MOVE_TO_POSITION && enemy.ent ) {
+		const idVec3 enemyPos = enemy.ent->GetPhysics()->GetOrigin();
+		bool nowReachable = false;
+		if ( aas ) {
+			const int myArea = PointReachableAreaNum( physicsObj.GetOrigin() );
+			const int enemyArea = PointReachableAreaNum( enemyPos );
+			aasPath_t directPath;
+			nowReachable = ( myArea > 0 && enemyArea > 0 &&
+				PathToGoal( directPath, myArea, physicsObj.GetOrigin(), enemyArea, enemyPos ) );
+		}
+		if ( !nowReachable && ( enemyPos - rimEnemyOrigin ).ToVec2().LengthSqr() < Square( 48.0f ) ) {
+			return AICTRESULT_NOMOVE;
+		}
+	}
+	return idAI::CheckTactical( tactical );
+}
+
+/*
+================
+riMonsterPainLord::MoveToEnemy
+================
+*/
+bool riMonsterPainLord::MoveToEnemy( void ) {
+	if ( idAI::MoveToEnemy() ) {
+		pursuingRim = false;
+		return true;
+	}
+	if ( !enemy.ent || !aas || stunned || atProcessingStation || aifl.dead || aifl.scripted ) {
+		pursuingRim = false;
+		return false;
+	}
+
+	idVec3 targetPos = enemy.ent->GetPhysics()->GetOrigin();
+	if ( hordeTargeting && enemy.ent->IsType( idPlayer::GetClassType() ) &&
+		static_cast<idPlayer *>( enemy.ent.GetEntity() )->HiddenFromMonsters( GetEyePosition() ) ) {
+		targetPos = enemy.lastKnownPosition;
+	}
+
+	int bestArea = 0;
+	idVec3 bestPos;
+	if ( !FindClosestReachablePoint( targetPos, bestArea, bestPos ) ) {
+		pursuingRim = false;
+		return false;
+	}
+
+	const idVec3 myOrigin = physicsObj.GetOrigin();
+	const float curDist = ( targetPos - myOrigin ).ToVec2().Length();
+	const float bestDist = ( targetPos - bestPos ).ToVec2().Length();
+	const float stepDistSqr = ( bestPos - myOrigin ).ToVec2().LengthSqr();
+
+	// Already at the closest reachable edge toward the enemy; hold and face in turret state.
+	if ( stepDistSqr <= Square( 36.0f ) || ( curDist - bestDist ) < 16.0f ) {
+		pursuingRim = false;
+		return false;
+	}
+
+	aasPath_t path;
+	const int myArea = PointReachableAreaNum( myOrigin );
+	if ( myArea <= 0 || !PathToGoal( path, myArea, myOrigin, bestArea, bestPos ) ) {
+		pursuingRim = false;
+		return false;
+	}
+
+	if ( move.fl.moving && move.moveCommand == MOVE_TO_POSITION &&
+		( move.moveDest - bestPos ).ToVec2().LengthSqr() < Square( 28.0f ) ) {
+		pursuingRim = true;
+		rimEnemyOrigin = targetPos;
+		return true;
+	}
+
+	if ( StartMove( MOVE_TO_POSITION, bestPos, bestArea, NULL, NULL, 28.0f ) ) {
+		pursuingRim = true;
+		rimEnemyOrigin = targetPos;
+		return true;
+	}
+
+	pursuingRim = false;
+	return false;
 }
 
 /*
@@ -447,14 +647,17 @@ riMonsterPainLord::CheckActions
 */
 bool riMonsterPainLord::CheckActions( void ) {
 	if ( atProcessingStation ) {
+		pursuingRim = false;
 		PerformAction( "Torso_ProcessingStation", 2, true );
 		return true;
 	}
 	if ( stunned ) {
+		pursuingRim = false;
 		PerformAction( "Torso_Stun", 2, true );
 		return true;
 	}
 	if ( processingRequested ) {
+		pursuingRim = false;
 		processingRequested = false;
 		moveToProcessingStationFunc.CallFunc( NULL );
 		return true;

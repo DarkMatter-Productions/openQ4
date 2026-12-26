@@ -420,6 +420,24 @@ Since 2.42 every packet of a connection carries a tag made from a secret both
 ends got at the join, so nobody can end a player's connection by forging
 packets in their name or a "disconnect" in the server's.
 
+## Joining and hosting in 0.16.0
+
+Update your client and dedicated server together when 0.16.0 is available.
+Server settings can change how a match plays without replacing your saved
+preferences. A join password lasts only for that connection attempt, including
+retries to the same address and port. Expect to enter it again when you reconnect.
+
+Config files can run from your local folders and verified game packs. Extra
+PK4s can supply content, but the game skips their config files and blocks
+console commands in their GUI scripts. Only install loose scripts you trust.
+On Windows the game uses the system OpenGL library.
+
+The update leaves your existing config files in place. If you suspect an older
+version saved unwanted changes, move `openQ4Config.cfg` to a backup folder
+before you start the game. If you play in VR, do the same with `openQ4_vr.cfg`
+if it's present. Let openQ4 create fresh files, then restore only the settings
+and key binds you recognise.
+
 ## Download links from servers
 
 A server can offer web links for packs a player is missing. openQ4 accepts only

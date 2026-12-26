@@ -1527,19 +1527,31 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView, int render
 
 	int startTime = Sys_Milliseconds();
 	const bool independent = (renderFlags & RF_INDEPENDENT_VIEW) != 0;
-	if ( !independent && tr.lastRenderTimeMsec > 0 ) {
-		const int elapsedMsec = startTime - tr.lastRenderTimeMsec;
-		tr.deltaTime = ( elapsedMsec > 0 ? elapsedMsec : 0 ) * 0.001f;
-	} else if ( !independent ) {
-		tr.deltaTime = 0.0f;
+	// openQ4 (MP-25): compute deltaTime once per rendered frame so splitscreen
+	// seats 1..3 receive the same real frame interval as seat 0 instead of 0.
+	if ( !independent && tr.lastDeltaTimeFrame != tr.frameCount ) {
+		if ( tr.lastRenderTimeMsec > 0 ) {
+			const int elapsedMsec = startTime - tr.lastRenderTimeMsec;
+			tr.deltaTime = ( elapsedMsec > 0 ? elapsedMsec : 0 ) * 0.001f;
+		} else {
+			tr.deltaTime = 0.0f;
+		}
+		tr.lastRenderTimeMsec = startTime;
+		tr.lastDeltaTimeFrame = tr.frameCount;
 	}
-	if (!independent) tr.lastRenderTimeMsec = startTime;
 
 	// setup view parms for the initial view
 	//
 	viewDef_t		*parms = (viewDef_t *)R_ClearedFrameAlloc( sizeof( *parms ) );
 	parms->renderView = *renderView;
 	parms->renderFlags = renderFlags;
+	parms->splitscreenActive = tr.splitscreenActive;
+	parms->hasPresentViewport = tr.scenePresentViewportActive && tr.activeRenderTexture == NULL;
+	if ( parms->hasPresentViewport ) {
+		for ( int i = 0; i < 4; ++i ) {
+			parms->presentViewport[i] = tr.scenePresentViewport[i];
+		}
+	}
 	R_DepthOfField_LatchRequest( parms );
 	parms->underwaterAmount = tr.underwaterAmount;
 	parms->underwaterTint = tr.underwaterTint;

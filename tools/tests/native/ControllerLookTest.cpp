@@ -122,7 +122,7 @@ static void ClassicUnchanged() {
 }
 
 static void Presets() {
-	for (int preset = openq4::STICK_RESPONSE_CLASSIC; preset < openq4::STICK_RESPONSE_COUNT; ++preset) {
+	for (int preset = openq4::STICK_RESPONSE_CLASSIC; preset < openq4::STICK_RESPONSE_PRESET_COUNT; ++preset) {
 		openq4::StickResponseValues values;
 		CHECK(openq4::StickResponsePresetValues(preset, values));
 		CHECK(openq4::StickResponsePresetFor(values) == preset);
@@ -139,6 +139,7 @@ static void Presets() {
 	}
 	openq4::StickResponseValues none;
 	CHECK(!openq4::StickResponsePresetValues(openq4::STICK_RESPONSE_CUSTOM, none));
+	CHECK(!openq4::StickResponsePresetValues(openq4::STICK_RESPONSE_FLICK, none));
 	CHECK(!openq4::StickResponsePresetValues(openq4::STICK_RESPONSE_COUNT, none));
 	// the ramp matters only where there is a boost
 	openq4::StickResponseValues classic;
@@ -314,6 +315,118 @@ int main() {
 	TurnBoost();
 	HalfTurn();
 	LateLookEqualsUsercmd();
+	// PAD-10: Flick Stick heading snap, cubic ease-out, 1:1 rim sweep, release hysteresis,
+	// forward dead zone, smoothing, disallowed reset, and HF-03 late-look preview parity.
+	{
+		const openq4::FlickStickSettings settings; // threshold 0.75, release 0.60, flick 0.10 s
+		const float tick = 1.0f / 60.0f;
+		openq4::FlickStickState state;
+
+		// below threshold does not engage
+		CHECK(openq4::AdvanceFlickStick(state, 0.5f, 0.0f, tick, true, settings) == 0.0f);
+		CHECK(!state.engaged);
+
+		// right flick (+1, 0) eases smoothly over 0.10 s to exact -90 degrees
+		double total = 0.0;
+		float prevStep = 999.0f;
+		for (int i = 0; i < 10; ++i) {
+			const float delta = openq4::AdvanceFlickStick(state, 1.0f, 0.0f, tick, true, settings);
+			total += delta;
+			if (i < 6) {
+				CHECK(delta <= 0.0f && std::fabs(delta) <= prevStep + 0.0001f);
+				prevStep = std::fabs(delta);
+			}
+		}
+		CHECK(state.engaged && Near(total, -90.0, 0.001));
+
+		// releasing stick drops engagement below releaseThreshold, then left flick turns +90 deg
+		CHECK(openq4::AdvanceFlickStick(state, 0.0f, 0.0f, tick, true, settings) == 0.0f);
+		CHECK(!state.engaged);
+		total = 0.0;
+		for (int i = 0; i < 10; ++i) {
+			total += openq4::AdvanceFlickStick(state, -1.0f, 0.0f, tick, true, settings);
+		}
+		CHECK(state.engaged && Near(total, 90.0, 0.001));
+
+		// backward flick (0, +1) turns 180 degrees
+		CHECK(openq4::AdvanceFlickStick(state, 0.0f, 0.0f, tick, true, settings) == 0.0f);
+		total = 0.0;
+		for (int i = 0; i < 10; ++i) {
+			total += openq4::AdvanceFlickStick(state, 0.0f, 1.0f, tick, true, settings);
+		}
+		CHECK(Near(std::fabs(total), 180.0, 0.001));
+
+		// forward push (0, -1) engages with 0 snap, then full 360-deg clockwise rim sweep turns -360 deg
+		CHECK(openq4::AdvanceFlickStick(state, 0.0f, 0.0f, tick, true, settings) == 0.0f);
+		CHECK(Near(openq4::AdvanceFlickStick(state, 0.0f, -1.0f, tick, true, settings), 0.0, 0.0001));
+		CHECK(state.engaged);
+		total = 0.0;
+		const int steps = 72;
+		for (int i = 1; i <= steps; ++i) {
+			const double angle = (2.0 * 3.14159265358979323846 * i) / steps;
+			const float sx = static_cast<float>(std::sin(angle));
+			const float sy = static_cast<float>(-std::cos(angle));
+			total += openq4::AdvanceFlickStick(state, sx, sy, tick, true, settings);
+		}
+		CHECK(Near(total, -360.0, 0.01));
+
+		// hysteresis: staying at 0.65 (between release 0.60 and threshold 0.75) keeps engaged without re-flicking
+		CHECK(Near(openq4::AdvanceFlickStick(state, 0.0f, -0.65f, tick, true, settings), 0.0, 0.0001));
+		CHECK(state.engaged);
+
+		// quick tap released mid-flick still finishes the full eased 90-deg turn
+		CHECK(openq4::AdvanceFlickStick(state, 0.0f, 0.0f, tick, true, settings) == 0.0f);
+		total = openq4::AdvanceFlickStick(state, 1.0f, 0.0f, tick, true, settings);
+		CHECK(state.engaged && total < 0.0 && total > -90.0);
+		for (int i = 0; i < 10; ++i) {
+			total += openq4::AdvanceFlickStick(state, 0.0f, 0.0f, tick, true, settings);
+		}
+		CHECK(!state.engaged && Near(total, -90.0, 0.001));
+
+		// instant flick (flickSeconds == 0) finishes in one tick
+		openq4::FlickStickSettings instant = settings;
+		instant.flickSeconds = 0.0f;
+		openq4::FlickStickState instantState;
+		CHECK(Near(openq4::AdvanceFlickStick(instantState, 1.0f, 0.0f, tick, true, instant), -90.0, 0.001));
+
+		// forward dead zone suppresses snap within cone and still sweeps smoothly
+		openq4::FlickStickSettings fwdDead = settings;
+		fwdDead.forwardDeadZone = 20.0f;
+		openq4::FlickStickState fwdState;
+		const float rad10 = 10.0f * 3.14159265358979323846f / 180.0f;
+		CHECK(Near(openq4::AdvanceFlickStick(fwdState, std::sin(rad10), -std::cos(rad10), tick, true, fwdDead), 0.0, 0.0001));
+		CHECK(fwdState.engaged);
+		CHECK(Near(openq4::AdvanceFlickStick(fwdState, 1.0f, 0.0f, tick, true, fwdDead), -80.0, 0.01));
+
+		// smoothing converges cleanly to target rim angle
+		openq4::FlickStickSettings smooth = settings;
+		smooth.smoothSeconds = 0.04f;
+		openq4::FlickStickState smoothState;
+		CHECK(Near(openq4::AdvanceFlickStick(smoothState, 0.0f, -1.0f, tick, true, smooth), 0.0, 0.0001));
+		total = 0.0;
+		for (int i = 0; i < 30; ++i) {
+			total += openq4::AdvanceFlickStick(smoothState, 1.0f, 0.0f, tick, true, smooth);
+		}
+		CHECK(Near(total, -90.0, 0.5));
+
+		// disallowed resets immediately
+		CHECK(openq4::AdvanceFlickStick(smoothState, 1.0f, 0.0f, tick, false, smooth) == 0.0f);
+		CHECK(!smoothState.engaged && smoothState.flickTotalTime == 0.0f);
+
+		// HF-03 late-look preview parity: copying FlickStickState produces identical tick yaw
+		openq4::FlickStickState live;
+		double liveYaw = 0.0;
+		for (int i = 0; i < 12; ++i) {
+			const float sx = i < 8 ? 1.0f : 0.70710678f;
+			const float sy = i < 8 ? 0.0f : 0.70710678f;
+			openq4::FlickStickState preview = live;
+			const float previewDelta = openq4::AdvanceFlickStick(preview, sx, sy, tick, true, settings);
+			const float appliedDelta = openq4::AdvanceFlickStick(live, sx, sy, tick, true, settings);
+			CHECK(Near(previewDelta, appliedDelta, 0.000001));
+			liveYaw += appliedDelta;
+		}
+		CHECK(Near(liveYaw, -135.0, 0.01));
+	}
 	std::puts("controller look: ok");
 	return 0;
 }

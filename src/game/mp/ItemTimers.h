@@ -159,10 +159,12 @@ private:
 	int						respawnTotal[ MAX_GENTITIES ];
 	int						nextSendTime;
 
+	static const int		MAX_SEATS = 4;
+
 	// client
-	itemTimerRow_t			clientRows[ MP_ITEMTIMERS_MAX_ROWS ];
-	int						clientRowCount;
-	int						clientReceived;		// realClientTime, 0 for never
+	itemTimerRow_t			clientRows[ MAX_SEATS ][ MP_ITEMTIMERS_MAX_ROWS ];
+	int						clientRowCount[ MAX_SEATS ];
+	int						clientReceived[ MAX_SEATS ];		// realClientTime, 0 for never
 };
 #endif
 

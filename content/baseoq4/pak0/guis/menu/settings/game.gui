@@ -453,7 +453,7 @@
 							font	"fonts/lowpixel"
 							choiceType	1
 							choices	"#str_223008"
-							values	"0;1;2"
+							values	"0;1;2;3"
 							
 							onAction {
 								set "cmd" "play main_menu_selection" ; 

@@ -249,6 +249,7 @@ static VkResult vkBeginCommandBuffer(VkCommandBuffer,const VkCommandBufferBeginI
 static VkResult vkEndCommandBuffer(VkCommandBuffer){calls.emplace_back("end-command");return endResult;}
 static void vkCmdPipelineBarrier2(VkCommandBuffer,const VkDependencyInfo*){}
 static VkResult vmaFlushAllocation(VmaAllocator,VmaAllocation,VkDeviceSize,VkDeviceSize){return flushResult;}
+static VkResult VK_Ring_Flush(const vkRing_t&){return flushResult;}
 static void vmaDestroyBuffer(VmaAllocator,VkBuffer,VmaAllocation){calls.emplace_back("destroy-upload");}
 static VkResult vkAcquireNextImageKHR(VkDevice,VkSwapchainKHR,uint64_t,VkSemaphore,VkFence,uint32_t* index){++acquireCalls;*index=0;return acquireResult;}
 static VkResult vkQueueSubmit(VkQueue,uint32_t,const VkSubmitInfo*,VkFence){calls.emplace_back("upload-submit");return uploadResult;}

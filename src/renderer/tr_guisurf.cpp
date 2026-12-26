@@ -385,6 +385,15 @@ void R_RenderGuiSurf( idUserInterface *gui, drawSurf_t *drawSurf, int entityGui 
 	// create the new matrix to draw on this surface
 	R_SurfaceToTextureAxis( drawSurf->geo, origin, axis );
 
+	bool reflected = R_SpaceWindsReflected( drawSurf->space );
+	if ( reflected && drawSurf->space->weaponDepthHack ) {
+		// A left-handed weapon mirrors its display panel too. Draw its GUI
+		// from the opposite edge to keep ammo counts and text readable.
+		origin += axis[0];
+		axis[0] = -axis[0];
+		reflected = false;
+	}
+
 	float	guiModelMatrix[16];
 	float	modelMatrix[16];
 
@@ -453,9 +462,7 @@ void R_RenderGuiSurf( idUserInterface *gui, drawSurf_t *drawSurf, int entityGui 
 	// explicitly so shared in-world ownership cannot claim root UI by sort.
 	{
 		ScopedCounterGuard emissionDepthGuard( tr.inWorldGuiEmissionDepth );
-		// the GUI plane's texture axes reflect it; only a mirrored host turns it
-		emitted->EmitToCurrentView( modelMatrix, drawSurf->space->weaponDepthHack,
-			R_SpaceWindsReflected( drawSurf->space ) );
+		emitted->EmitToCurrentView( modelMatrix, drawSurf->space->weaponDepthHack, reflected );
 	}
 	if ( r_emissiveFillLights.GetBool() ) {
 		R_EmissiveFill_RecordGuiSurface( drawSurf, origin, axis, emitted );

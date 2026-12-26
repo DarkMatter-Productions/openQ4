@@ -1209,6 +1209,17 @@ def validate_ci_job_scope() -> None:
     }
     for workflow, jobs in (("push", push_jobs), ("commit", commit_jobs)):
         expected = {"script-smoke", *builds[workflow], *checks[workflow]}
+        if workflow == "push":
+            # The manual retry aliases the already checked POSIX build steps.
+            expected.add("macos-metal")
+            retry = jobs.get("macos-metal", "")
+            if not re.search(r"^    if: github.event_name == 'workflow_dispatch' && inputs.only_jobs == 'macos-metal'$",
+                             retry, re.MULTILINE):
+                raise AssertionError("Metal retry must run only when explicitly selected")
+            if ("    steps: &posix-steps\n" not in jobs["posix-builds"]
+                    or "    steps: *posix-steps\n" not in retry
+                    or re.findall(r"^          - (.*)$", retry, re.MULTILINE) != ["*macos-metal"]):
+                raise AssertionError("Metal retry must reuse only the Metal row and POSIX steps")
         if set(jobs) != expected:
             raise AssertionError(f"{workflow} jobs changed: {sorted(set(jobs) ^ expected)}; update this scope check")
         for name in builds[workflow]:

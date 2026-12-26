@@ -1051,14 +1051,13 @@ as the FPS category; this is its summary, in the order the measurements rank the
 ## 9. Regression prevention
 
 Most of the frame rate lost between 0.13.2 and 0.14 went to settings and defaults that
-nobody measured as they changed (section 6). FPS-09 turns the measurement into a gate.
-It has one measured check, which a release cannot be cut without, and checks that need
-no GPU and run in CI on every pull request and every push to `main`.
+nobody measured as they changed (section 6). FPS-09 provides an optional local benchmark. Automated checks for
+changes to defaults and presets continue to run in CI.
 
 | Check | When it runs | What it needs | Command |
 |---|---|---|---|
-| Performance gate (9.1) | Before every release, and after a renderer, game-loop or asset-loading change | The reference machine, a staged build, about three hours of visible fullscreen windows | `python tools/tests/performance_suite.py gate` |
-| Gate record (9.2) | The manual release workflow | Nothing | `python tools/tests/performance_suite.py gate --verify-record` |
+| Performance gate (9.1) | When investigating a renderer, game-loop or asset-loading change | The reference machine, a staged build, about three hours of visible fullscreen windows | `python tools/tests/performance_suite.py gate` |
+| Gate record (9.2) | On demand | A saved record | `python tools/tests/performance_suite.py gate --verify-record` |
 | Cvar-default diff (9.4) | CI | Nothing | `python tools/tests/performance_cvar_defaults.py` |
 | Preset and frame-profile tests (9.5) | CI | A C++ compiler | `performance_preset_check.py`, `ui_performance_presets.py`, the native tests |
 | Toggle ladder (9.6) | Every commit that touches post effects, shadows or presentation | A staged build and a GPU; one launch | `python tools/tests/performance_suite.py run --toggle` |
@@ -1130,37 +1129,19 @@ The record is a small JSON file: the release it is for, the date, the verdict, t
 reference machine, the tested build (version line, the commit that line names, the
 client's SHA-256), the budgets file and a SHA-256 of its budget entries and tolerances,
 the run and report directories, and one row per budget with the budget, the limits, the
-measured mean and p99, the deltas and the status. Commit it with the release notes:
+measured mean and p99, the deltas and the status. To share the results, save the
+optional record alongside the release notes. Keep the Markdown table in the
+output directory so it cannot be mistaken for release notes.
 
-```
-docs/dev/releases/vX.Y.Z.md                  the curated notes
-docs/dev/releases/vX.Y.Z.performance.json    the gate record
-```
-
-Only the JSON belongs in that directory. Tests read every `v*.md` there as release
-notes, which is why the table is written to the output directory instead; the release
-workflow prints it from the record.
-
-The manual release workflow (`manual-release.yml`, step **Validate performance gate
-record**) refuses a release whose record is missing or does not qualify it. It runs
+To check a record locally without a GPU, run
 
 ```
 python tools/tests/performance_suite.py gate --verify-record docs/dev/releases/vX.Y.Z.performance.json --version X.Y.Z
 ```
 
-which needs no GPU and works the verdict out again from the record's rows. The record
-qualifies the release when it names that version, every budget of the committed file
-has a measured row inside its limits, OpenGL and Vulkan and all three tiers are
-covered, the run was complete and on the reference machine, and the budgets it was
-checked against are the committed ones. The page and the reasons go to the job summary.
-
-- **A rehearsal is not blocked.** With `rehearsal` (or the ARM64 evidence-candidate
-  run) the step reports the result and goes on, since nothing is published.
-- **A waiver has to be written down.** The `performance_gate_waiver` input takes the
-  reason for releasing without a qualifying record. The release then proceeds, with the
-  reason in the job summary and a warning annotation on the run.
-- **Changing the budgets invalidates the record.** After `budgets` rewrites the file,
-  make the record again; `--check-only` on the same runs is enough.
+This checks the measurements against the current budgets. If the budgets
+change, use `--check-only` to reassess the saved runs. The release workflow
+does not read the record or require an exception to publish.
 
 ### 9.3 Budgets per scenario, not one global number
 

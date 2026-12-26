@@ -1,6 +1,8 @@
 #include "Unzip.h"
+#include "FdBackedPk4.h"
 
 #include <atomic>
+#include <errno.h>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -159,6 +161,15 @@ static bool unzlocal_CheckedAdd64( uint64_t a, uint64_t b, uint64_t &sumOut )
 	}
 	sumOut = a + b;
 	return true;
+}
+
+static bool unzlocal_SeekSlice64( FILE *fin, uint64_t sliceOffset, uint64_t logicalOffset )
+{
+	uint64_t actualOffset = 0;
+	if ( !unzlocal_CheckedAdd64( sliceOffset, logicalOffset, actualOffset ) ) {
+		return false;
+	}
+	return unzlocal_Seek64( fin, actualOffset );
 }
 
 /* ===========================================================================
@@ -400,7 +411,7 @@ extern int unzStringFileNameCompare( const char *fileName1, const char *fileName
   ZIP/ZIP64 file. Prefers an exact match where candidatePos + 22 + commentLen
   equals fileSize, with a fallback for legacy archives with trailing padding.
 */
-static bool unzlocal_SearchCentralDir( FILE *fin, uint64_t fileSize, uint64_t &posFound )
+static bool unzlocal_SearchCentralDir( FILE *fin, uint64_t sliceOffset, uint64_t fileSize, uint64_t &posFound )
 {
 	posFound = 0;
 	if ( fileSize < SIZEEOCD32 ) {
@@ -430,7 +441,7 @@ static bool unzlocal_SearchCentralDir( FILE *fin, uint64_t fileSize, uint64_t &p
 			continue;
 		}
 
-		if ( !unzlocal_Seek64( fin, readPos ) ) {
+		if ( !unzlocal_SeekSlice64( fin, sliceOffset, readPos ) ) {
 			break;
 		}
 		if ( fread( buf, 1, static_cast<size_t>( readSize ), fin ) != static_cast<size_t>( readSize ) ) {
@@ -468,6 +479,7 @@ static bool unzlocal_SearchCentralDir( FILE *fin, uint64_t fileSize, uint64_t &p
 */
 static bool unzlocal_ReadZip64EOCD(
 	FILE *fin,
+	uint64_t sliceOffset,
 	uint64_t centralPos,
 	uint64_t &entriesOut,
 	uint64_t &sizeCDOut,
@@ -486,7 +498,7 @@ static bool unzlocal_ReadZip64EOCD(
 	}
 
 	const uint64_t locatorPos = centralPos - SIZEZIP64LOCATOR;
-	if ( !unzlocal_Seek64( fin, locatorPos ) ) {
+	if ( !unzlocal_SeekSlice64( fin, sliceOffset, locatorPos ) ) {
 		return false;
 	}
 
@@ -520,7 +532,7 @@ static bool unzlocal_ReadZip64EOCD(
 
 	if ( locZip64EocdRelOffset <= locatorPos && ( locatorPos - locZip64EocdRelOffset ) >= SIZEZIP64EOCD_MIN ) {
 		uint32_t recSig = 0;
-		if ( unzlocal_Seek64( fin, locZip64EocdRelOffset ) &&
+		if ( unzlocal_SeekSlice64( fin, sliceOffset, locZip64EocdRelOffset ) &&
 			 unzlocal_getLong( fin, &recSig ) == UNZ_OK &&
 			 recSig == ZIP_SIG_ZIP64_EOCD ) {
 			actualZip64EocdPos = locZip64EocdRelOffset;
@@ -532,7 +544,7 @@ static bool unzlocal_ReadZip64EOCD(
 	if ( !foundRecord && locatorPos >= SIZEZIP64EOCD_MIN && locZip64EocdRelOffset <= locatorPos - SIZEZIP64EOCD_MIN ) {
 		const uint64_t sfxCandidate = locatorPos - SIZEZIP64EOCD_MIN;
 		uint32_t recSig = 0;
-		if ( unzlocal_Seek64( fin, sfxCandidate ) &&
+		if ( unzlocal_SeekSlice64( fin, sliceOffset, sfxCandidate ) &&
 			 unzlocal_getLong( fin, &recSig ) == UNZ_OK &&
 			 recSig == ZIP_SIG_ZIP64_EOCD ) {
 			actualZip64EocdPos = sfxCandidate;
@@ -622,25 +634,154 @@ namespace {
 
 	struct unzMappedArchive_t {
 		std::atomic<uint32_t>	refCount;
+		const uint8_t *			mappingBase;
+		uint64_t				mappingSize;
 		const uint8_t *			base;
 		uint64_t				size;
 	};
 
-	unzMappedArchive_t *unzlocal_CreateMapping( FILE *fin, uint64_t fileSize ) {
+	struct unzFdSource_t {
+		std::atomic<uint32_t>	refCount;
+		int						masterFd;
+		uint64_t				sliceOffset;
+		uint64_t				sliceSize;
+#if defined( _WIN32 )
+		std::mutex				ioLock;
+#endif
+	};
+
+	unzFdSource_t *unzlocal_CreateFdSource( int ownedMasterFd, uint64_t sliceOffset, uint64_t sliceSize ) {
+		if ( ownedMasterFd < 0 ) {
+			return NULL;
+		}
+		unzFdSource_t *source = new ( std::nothrow ) unzFdSource_t;
+		if ( source == NULL ) {
+			openq4::fd_pk4::CloseFd( ownedMasterFd );
+			return NULL;
+		}
+		source->refCount.store( 1u, std::memory_order_relaxed );
+		source->masterFd = ownedMasterFd;
+		source->sliceOffset = sliceOffset;
+		source->sliceSize = sliceSize;
+		return source;
+	}
+
+	void unzlocal_AcquireFdSource( void *owner ) {
+		if ( owner == NULL ) {
+			return;
+		}
+		static_cast<unzFdSource_t *>( owner )->refCount.fetch_add( 1u, std::memory_order_relaxed );
+	}
+
+	void unzlocal_ReleaseFdSource( void *owner ) {
+		if ( owner == NULL ) {
+			return;
+		}
+		unzFdSource_t *source = static_cast<unzFdSource_t *>( owner );
+		if ( source->refCount.fetch_sub( 1u, std::memory_order_acq_rel ) == 1u ) {
+			openq4::fd_pk4::CloseFd( source->masterFd );
+			source->masterFd = -1;
+			delete source;
+		}
+	}
+
+	int unzlocal_PreadExact( void *owner, uint64_t logicalPos, void *dst, size_t len ) {
+		if ( owner == NULL ) {
+			return UNZ_ERRNO;
+		}
+		if ( len == 0 ) {
+			return UNZ_OK;
+		}
+		unzFdSource_t *src = static_cast<unzFdSource_t *>( owner );
+		if ( src->masterFd < 0 ) {
+			return UNZ_ERRNO;
+		}
+		if ( logicalPos > src->sliceSize || static_cast<uint64_t>( len ) > src->sliceSize - logicalPos ) {
+			return UNZ_BADZIPFILE;
+		}
+		uint64_t fileOffset = 0;
+		if ( !unzlocal_CheckedAdd64( src->sliceOffset, logicalPos, fileOffset ) ||
+			 fileOffset > static_cast<uint64_t>( INT64_MAX ) ) {
+			return UNZ_ERRNO;
+		}
+		uint8_t *out = static_cast<uint8_t *>( dst );
+		size_t done = 0;
+#if defined( _WIN32 )
+		std::lock_guard<std::mutex> lock( src->ioLock );
+		if ( _lseeki64( src->masterFd, static_cast<__int64>( fileOffset ), SEEK_SET ) < 0 ) {
+			return UNZ_ERRNO;
+		}
+		while ( done < len ) {
+			const size_t rem = len - done;
+			const unsigned chunk = static_cast<unsigned>( rem > 0x40000000u ? 0x40000000u : rem );
+			const int got = _read( src->masterFd, out + done, chunk );
+			if ( got < 0 ) {
+				return UNZ_ERRNO;
+			}
+			if ( got == 0 ) {
+				return UNZ_EOF;
+			}
+			done += static_cast<size_t>( got );
+		}
+#else
+		while ( done < len ) {
+			const ssize_t got = pread( src->masterFd, out + done, len - done,
+				static_cast<off_t>( fileOffset + done ) );
+			if ( got < 0 ) {
+				if ( errno == EINTR ) {
+					continue;
+				}
+				return UNZ_ERRNO;
+			}
+			if ( got == 0 ) {
+				return UNZ_EOF;
+			}
+			done += static_cast<size_t>( got );
+		}
+#endif
+		return UNZ_OK;
+	}
+
+	FILE *unzlocal_DupFdToFile( int masterFd ) {
+		const int dupFd = openq4::fd_pk4::DupFd( masterFd );
+		if ( dupFd < 0 ) {
+			return NULL;
+		}
+#if defined( _WIN32 )
+		FILE *f = _fdopen( dupFd, "rb" );
+#else
+		FILE *f = fdopen( dupFd, "rb" );
+#endif
+		if ( f == NULL ) {
+			openq4::fd_pk4::CloseFd( dupFd );
+			return NULL;
+		}
+		return f;
+	}
+
+	unzMappedArchive_t *unzlocal_CreateMappingRange( int fd, uint64_t offset, uint64_t fileSize ) {
 		if ( sizeof( void * ) < 8 || !unzMemoryMapping.load( std::memory_order_relaxed ) ) {
 			return NULL;
 		}
-		if ( fin == NULL || fileSize < SIZEEOCD32 ||
+		if ( fd < 0 || fileSize < SIZEEOCD32 ||
 			 fileSize > static_cast<uint64_t>( ( std::numeric_limits<size_t>::max )() ) ) {
 			return NULL;
 		}
 #if defined( _WIN32 )
-		const int fd = _fileno( fin );
-		if ( fd < 0 ) {
-			return NULL;
-		}
 		const intptr_t osHandleVal = _get_osfhandle( fd );
 		if ( osHandleVal == -1 ) {
+			return NULL;
+		}
+		SYSTEM_INFO sysInfo = {};
+		GetSystemInfo( &sysInfo );
+		const uint64_t gran = ( sysInfo.dwAllocationGranularity > 0 )
+			? static_cast<uint64_t>( sysInfo.dwAllocationGranularity )
+			: 65536ULL;
+		const uint64_t alignedOffset = ( offset / gran ) * gran;
+		const uint64_t delta = offset - alignedOffset;
+		uint64_t mapSize = 0;
+		if ( !unzlocal_CheckedAdd64( delta, fileSize, mapSize ) ||
+			 mapSize > static_cast<uint64_t>( ( std::numeric_limits<size_t>::max )() ) ) {
 			return NULL;
 		}
 		HANDLE fileHandle = reinterpret_cast<HANDLE>( osHandleVal );
@@ -648,7 +789,12 @@ namespace {
 		if ( mappingHandle == NULL ) {
 			return NULL;
 		}
-		void *view = MapViewOfFile( mappingHandle, FILE_MAP_READ, 0, 0, 0 );
+		void *view = MapViewOfFile(
+			mappingHandle,
+			FILE_MAP_READ,
+			static_cast<DWORD>( alignedOffset >> 32 ),
+			static_cast<DWORD>( alignedOffset & 0xffffffffULL ),
+			static_cast<SIZE_T>( mapSize ) );
 		CloseHandle( mappingHandle );
 		if ( view == NULL ) {
 			return NULL;
@@ -659,28 +805,50 @@ namespace {
 			return NULL;
 		}
 		archive->refCount.store( 1u, std::memory_order_relaxed );
-		archive->base = static_cast<const uint8_t *>( view );
+		archive->mappingBase = static_cast<const uint8_t *>( view );
+		archive->mappingSize = mapSize;
+		archive->base = archive->mappingBase + delta;
 		archive->size = fileSize;
 		return archive;
 #else
-		const int fd = fileno( fin );
-		if ( fd < 0 ) {
+		const long pageSizeRaw = sysconf( _SC_PAGESIZE );
+		const uint64_t gran = ( pageSizeRaw > 0 ) ? static_cast<uint64_t>( pageSizeRaw ) : 4096ULL;
+		const uint64_t alignedOffset = ( offset / gran ) * gran;
+		const uint64_t delta = offset - alignedOffset;
+		uint64_t mapSize = 0;
+		if ( !unzlocal_CheckedAdd64( delta, fileSize, mapSize ) ||
+			 mapSize > static_cast<uint64_t>( ( std::numeric_limits<size_t>::max )() ) ||
+			 alignedOffset > static_cast<uint64_t>( ( std::numeric_limits<off_t>::max )() ) ) {
 			return NULL;
 		}
-		void *view = mmap( NULL, static_cast<size_t>( fileSize ), PROT_READ, MAP_PRIVATE, fd, 0 );
+		void *view = mmap( NULL, static_cast<size_t>( mapSize ), PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>( alignedOffset ) );
 		if ( view == MAP_FAILED ) {
 			return NULL;
 		}
 		unzMappedArchive_t *archive = new ( std::nothrow ) unzMappedArchive_t;
 		if ( archive == NULL ) {
-			munmap( view, static_cast<size_t>( fileSize ) );
+			munmap( view, static_cast<size_t>( mapSize ) );
 			return NULL;
 		}
 		archive->refCount.store( 1u, std::memory_order_relaxed );
-		archive->base = static_cast<const uint8_t *>( view );
+		archive->mappingBase = static_cast<const uint8_t *>( view );
+		archive->mappingSize = mapSize;
+		archive->base = archive->mappingBase + delta;
 		archive->size = fileSize;
 		return archive;
 #endif
+	}
+
+	unzMappedArchive_t *unzlocal_CreateMapping( FILE *fin, uint64_t fileSize ) {
+		if ( fin == NULL ) {
+			return NULL;
+		}
+#if defined( _WIN32 )
+		const int fd = _fileno( fin );
+#else
+		const int fd = fileno( fin );
+#endif
+		return unzlocal_CreateMappingRange( fd, 0, fileSize );
 	}
 
 	void unzlocal_AcquireMapping( void *owner ) {
@@ -696,11 +864,11 @@ namespace {
 		}
 		unzMappedArchive_t *archive = static_cast<unzMappedArchive_t *>( owner );
 		if ( archive->refCount.fetch_sub( 1u, std::memory_order_acq_rel ) == 1u ) {
-			if ( archive->base != NULL ) {
+			if ( archive->mappingBase != NULL ) {
 #if defined( _WIN32 )
-				UnmapViewOfFile( archive->base );
+				UnmapViewOfFile( archive->mappingBase );
 #else
-				munmap( const_cast<uint8_t *>( archive->base ), static_cast<size_t>( archive->size ) );
+				munmap( const_cast<uint8_t *>( archive->mappingBase ), static_cast<size_t>( archive->mappingSize ) );
 #endif
 			}
 			delete archive;
@@ -758,7 +926,7 @@ extern unzFile unzReOpen( const char *path, unzFile file )
 	unz_s *s;
 	FILE *fin = NULL;
 
-	if ( path == NULL || file == NULL ) {
+	if ( file == NULL ) {
 		return NULL;
 	}
 
@@ -774,8 +942,31 @@ extern unzFile unzReOpen( const char *path, unzFile file )
 		}
 		memcpy( s, src, sizeof( unz_s ) );
 		s->file = NULL;
+		s->fd_owner = NULL;
 		s->pfile_in_zip_read = NULL;
 		return static_cast<unzFile>( s );
+	}
+
+	if ( src->fd_owner != NULL ) {
+		// Stateless pread-backed reopen against the shared read-only OS descriptor:
+		// zero dup() handles, zero fopen(path) calls, safe against concurrent readers
+		// and surprise removable-storage ejection (returns UNZ_ERRNO, never SIGBUS).
+		unzlocal_AcquireFdSource( src->fd_owner );
+		s = static_cast<unz_s *>( ALLOC( sizeof( unz_s ) ) );
+		if ( s == NULL ) {
+			unzlocal_ReleaseFdSource( src->fd_owner );
+			return NULL;
+		}
+		memcpy( s, src, sizeof( unz_s ) );
+		s->file = NULL;
+		s->mapped_base = NULL;
+		s->mapped_owner = NULL;
+		s->pfile_in_zip_read = NULL;
+		return static_cast<unzFile>( s );
+	}
+
+	if ( path == NULL ) {
+		return NULL;
 	}
 
 	const bool reuse = unzHandleReuse.load( std::memory_order_relaxed );
@@ -821,29 +1012,28 @@ extern unzFile unzReOpen( const char *path, unzFile file )
 	s->file = fin;
 	s->mapped_base = NULL;
 	s->mapped_owner = NULL;
+	s->fd_owner = NULL;
 	s->pfile_in_zip_read = NULL;
 
 	return static_cast<unzFile>( s );
 }
 
-/*
-  Open a ZIP or ZIP64 file.
-*/
-extern unzFile unzOpen( const char *path )
+static unzFile unzlocal_OpenStream(
+	FILE *fin,
+	uint64_t sliceOffset,
+	uint64_t fileSize,
+	int mappingFd,
+	unzFdSource_t *fdSource,
+	bool allowMemoryMapping )
 {
-	if ( path == NULL ) {
-		return NULL;
-	}
-
-	FILE *fin = fopen( path, "rb" );
-	if ( fin == NULL ) {
-		return NULL;
-	}
-
-	uint64_t fileSize = 0;
 	uint64_t centralPos = 0;
-	if ( !unzlocal_FileSize64( fin, fileSize ) || !unzlocal_SearchCentralDir( fin, fileSize, centralPos ) ) {
-		fclose( fin );
+	if ( fin == NULL || !unzlocal_SearchCentralDir( fin, sliceOffset, fileSize, centralPos ) ) {
+		if ( fin != NULL ) {
+			fclose( fin );
+		}
+		if ( fdSource != NULL ) {
+			unzlocal_ReleaseFdSource( fdSource );
+		}
 		return NULL;
 	}
 
@@ -860,7 +1050,7 @@ extern unzFile unzOpen( const char *path )
 	uint32_t offsetCentralDir32 = 0;
 	uint16_t commentSize = 0;
 
-	if ( !unzlocal_Seek64( fin, centralPos ) ) {
+	if ( !unzlocal_SeekSlice64( fin, sliceOffset, centralPos ) ) {
 		err = UNZ_ERRNO;
 	}
 	if ( err == UNZ_OK && ( unzlocal_getLong( fin, &sig ) != UNZ_OK || sig != ZIP_SIG_EOCD32 ) ) {
@@ -884,7 +1074,7 @@ extern unzFile unzOpen( const char *path )
 	uint64_t byteBefore64 = 0;
 
 	if ( err == UNZ_OK ) {
-		if ( !unzlocal_ReadZip64EOCD( fin, centralPos, entries64, sizeCD64, offsetCD64, byteBefore64, hasZip64 ) ) {
+		if ( !unzlocal_ReadZip64EOCD( fin, sliceOffset, centralPos, entries64, sizeCD64, offsetCD64, byteBefore64, hasZip64 ) ) {
 			err = UNZ_BADZIPFILE;
 		}
 	}
@@ -926,12 +1116,17 @@ extern unzFile unzOpen( const char *path )
 
 	if ( err != UNZ_OK ) {
 		fclose( fin );
+		if ( fdSource != NULL ) {
+			unzlocal_ReleaseFdSource( fdSource );
+		}
 		return NULL;
 	}
 
 	us.file = fin;
 	us.mapped_base = NULL;
 	us.mapped_owner = NULL;
+	us.fd_owner = fdSource;
+	us.slice_offset = sliceOffset;
 	us.central_pos = centralPos;
 	us.file_size = fileSize;
 	us.pos_in_central_dir = us.offset_central_dir;
@@ -939,19 +1134,41 @@ extern unzFile unzOpen( const char *path )
 	us.current_file_ok = 0;
 	us.pfile_in_zip_read = NULL;
 
-	unzMappedArchive_t *mapped = unzlocal_CreateMapping( fin, fileSize );
+	unzMappedArchive_t *mapped = NULL;
+	if ( allowMemoryMapping ) {
+		if ( mappingFd >= 0 ) {
+			mapped = unzlocal_CreateMappingRange( mappingFd, sliceOffset, fileSize );
+		} else {
+			mapped = unzlocal_CreateMapping( fin, fileSize );
+		}
+	}
 	if ( mapped != NULL ) {
 		fclose( fin );
 		fin = NULL;
 		us.file = NULL;
 		us.mapped_base = mapped->base;
 		us.mapped_owner = mapped;
+		if ( fdSource != NULL ) {
+			unzlocal_ReleaseFdSource( fdSource );
+			fdSource = NULL;
+			us.fd_owner = NULL;
+		}
+	} else if ( fdSource != NULL ) {
+		// Close the temporary open-time FILE* stream; all subsequent reads go
+		// through stateless pread on fdSource->masterFd so concurrent unzReOpen
+		// readers never contend on a shared kernel file offset or stdio buffer.
+		fclose( fin );
+		fin = NULL;
+		us.file = NULL;
 	}
 
 	unz_s *s = static_cast<unz_s *>( ALLOC( sizeof( unz_s ) ) );
 	if ( s == NULL ) {
 		if ( us.mapped_owner != NULL ) {
 			unzlocal_ReleaseMapping( us.mapped_owner );
+		}
+		if ( fdSource != NULL ) {
+			unzlocal_ReleaseFdSource( fdSource );
 		}
 		if ( fin != NULL ) {
 			fclose( fin );
@@ -963,7 +1180,65 @@ extern unzFile unzOpen( const char *path )
 }
 
 /*
-  Close a ZipFile opened with unzOpen / unzReOpen.
+  Open a ZIP or ZIP64 file.
+*/
+extern unzFile unzOpen( const char *path )
+{
+	if ( path == NULL ) {
+		return NULL;
+	}
+
+	FILE *fin = fopen( path, "rb" );
+	if ( fin == NULL ) {
+		return NULL;
+	}
+
+	uint64_t fileSize = 0;
+	if ( !unzlocal_FileSize64( fin, fileSize ) ) {
+		fclose( fin );
+		return NULL;
+	}
+
+	return unzlocal_OpenStream( fin, 0, fileSize, -1, NULL, true );
+}
+
+/*
+  Open a ZIP or ZIP64 archive directly from an already-opened seekable regular
+  OS file descriptor covering [offset, offset + length).
+*/
+extern unzFile unzOpenFd( int fd, uint64_t offset, uint64_t length, bool takeOwnership, bool allowMemoryMapping )
+{
+	if ( !openq4::fd_pk4::ProbeSeekableRegularFd( fd, offset, length ) ) {
+		if ( takeOwnership ) {
+			openq4::fd_pk4::CloseFd( fd );
+		}
+		return NULL;
+	}
+
+	int ownedMasterFd = takeOwnership ? fd : openq4::fd_pk4::DupFd( fd );
+	if ( ownedMasterFd < 0 ) {
+		if ( takeOwnership ) {
+			openq4::fd_pk4::CloseFd( fd );
+		}
+		return NULL;
+	}
+
+	unzFdSource_t *fdSource = unzlocal_CreateFdSource( ownedMasterFd, offset, length );
+	if ( fdSource == NULL ) {
+		return NULL;
+	}
+
+	FILE *fin = unzlocal_DupFdToFile( fdSource->masterFd );
+	if ( fin == NULL ) {
+		unzlocal_ReleaseFdSource( fdSource );
+		return NULL;
+	}
+
+	return unzlocal_OpenStream( fin, offset, length, fdSource->masterFd, fdSource, allowMemoryMapping );
+}
+
+/*
+  Close a ZipFile opened with unzOpen / unzOpenFd / unzReOpen.
 */
 extern int unzClose( unzFile file )
 {
@@ -980,6 +1255,15 @@ extern int unzClose( unzFile file )
 		unzlocal_ReleaseMapping( s->mapped_owner );
 		s->mapped_owner = NULL;
 		s->mapped_base = NULL;
+	}
+
+	if ( s->fd_owner != NULL ) {
+		if ( s->file != NULL ) {
+			fclose( s->file );
+			s->file = NULL;
+		}
+		unzlocal_ReleaseFdSource( s->fd_owner );
+		s->fd_owner = NULL;
 	}
 
 	if ( s->file != NULL ) {
@@ -1067,11 +1351,21 @@ static int unzlocal_GetCurrentFileInfoInternal(
 		return UNZ_ERRNO;
 	}
 
-	if ( s->mapped_base != NULL ) {
+	if ( s->mapped_base != NULL || s->fd_owner != NULL ) {
 		if ( seekOffset > s->file_size || ( s->file_size - seekOffset ) < SIZECENTRALDIRITEM ) {
 			return UNZ_BADZIPFILE;
 		}
-		const uint8_t *hdr = s->mapped_base + seekOffset;
+		uint8_t stackHdr[SIZECENTRALDIRITEM];
+		const uint8_t *hdr = NULL;
+		if ( s->mapped_base != NULL ) {
+			hdr = s->mapped_base + seekOffset;
+		} else {
+			const int readErr = unzlocal_PreadExact( s->fd_owner, seekOffset, stackHdr, SIZECENTRALDIRITEM );
+			if ( readErr != UNZ_OK ) {
+				return readErr == UNZ_EOF ? UNZ_BADZIPFILE : readErr;
+			}
+			hdr = stackHdr;
+		}
 		if ( unzlocal_DecodeLE32( hdr ) != ZIP_SIG_CENTRAL_HEADER ) {
 			return UNZ_BADZIPFILE;
 		}
@@ -1122,9 +1416,28 @@ static int unzlocal_GetCurrentFileInfoInternal(
 		file_info.external_fa = externalFa;
 		file_info_internal.offset_curfile = offset32;
 
-		const uint8_t *namePtr = hdr + SIZECENTRALDIRITEM;
-		const uint8_t *extraPtr = namePtr + sizeFilename;
-		const uint8_t *commentPtr = extraPtr + sizeExtra;
+		const size_t tailBytes = static_cast<size_t>( sizeFilename ) +
+			static_cast<size_t>( sizeExtra ) +
+			static_cast<size_t>( sizeComment );
+		uint8_t stackTail[512];
+		std::vector<uint8_t> heapTail;
+		const uint8_t *namePtr = NULL;
+		if ( s->mapped_base != NULL ) {
+			namePtr = hdr + SIZECENTRALDIRITEM;
+		} else if ( tailBytes > 0 ) {
+			uint8_t *tailDst = stackTail;
+			if ( tailBytes > sizeof( stackTail ) ) {
+				heapTail.resize( tailBytes );
+				tailDst = heapTail.data();
+			}
+			const int tailErr = unzlocal_PreadExact( s->fd_owner, seekOffset + SIZECENTRALDIRITEM, tailDst, tailBytes );
+			if ( tailErr != UNZ_OK ) {
+				return tailErr == UNZ_EOF ? UNZ_BADZIPFILE : tailErr;
+			}
+			namePtr = tailDst;
+		}
+		const uint8_t *extraPtr = namePtr != NULL ? ( namePtr + sizeFilename ) : NULL;
+		const uint8_t *commentPtr = extraPtr != NULL ? ( extraPtr + sizeExtra ) : NULL;
 
 		if ( szFileName != NULL && fileNameBufferSize > 0 ) {
 			const size_t toRead = ( static_cast<size_t>( sizeFilename ) < fileNameBufferSize )
@@ -1186,7 +1499,7 @@ static int unzlocal_GetCurrentFileInfoInternal(
 		return UNZ_OK;
 	}
 
-	if ( !unzlocal_Seek64( s->file, seekOffset ) ) {
+	if ( !unzlocal_SeekSlice64( s->file, s->slice_offset, seekOffset ) ) {
 		return UNZ_ERRNO;
 	}
 
@@ -1525,8 +1838,18 @@ static int unzlocal_CheckCurrentFileCoherencyHeader(
 	uint32_t dosDate = 0, localCrc = 0, localComp32 = 0, localUncomp32 = 0;
 	uint16_t sizeFilename = 0, sizeExtra = 0;
 
-	if ( s->mapped_base != NULL ) {
-		const uint8_t *hdr = s->mapped_base + localHeaderPos;
+	if ( s->mapped_base != NULL || s->fd_owner != NULL ) {
+		uint8_t stackHdr[SIZEZIPLOCALHEADER];
+		const uint8_t *hdr = NULL;
+		if ( s->mapped_base != NULL ) {
+			hdr = s->mapped_base + localHeaderPos;
+		} else {
+			const int readErr = unzlocal_PreadExact( s->fd_owner, localHeaderPos, stackHdr, SIZEZIPLOCALHEADER );
+			if ( readErr != UNZ_OK ) {
+				return readErr == UNZ_EOF ? UNZ_BADZIPFILE : readErr;
+			}
+			hdr = stackHdr;
+		}
 		uMagic = unzlocal_DecodeLE32( hdr );
 		if ( uMagic != ZIP_SIG_LOCAL_HEADER ) {
 			return UNZ_BADZIPFILE;
@@ -1543,7 +1866,7 @@ static int unzlocal_CheckCurrentFileCoherencyHeader(
 		(void)versionNeeded;
 		(void)dosDate;
 	} else {
-		if ( !unzlocal_Seek64( s->file, localHeaderPos ) ) {
+		if ( !unzlocal_SeekSlice64( s->file, s->slice_offset, localHeaderPos ) ) {
 			return UNZ_ERRNO;
 		}
 
@@ -1629,8 +1952,28 @@ static int unzlocal_CheckCurrentFileCoherencyHeader(
 						 localUncomp, localComp ) ) {
 					return UNZ_BADZIPFILE;
 				}
+			} else if ( s->fd_owner != NULL ) {
+				if ( localExtraFilePos > s->file_size || sizeExtra > s->file_size - localExtraFilePos ) {
+					return UNZ_BADZIPFILE;
+				}
+				uint8_t stackExtra[512];
+				std::vector<uint8_t> heapExtra;
+				uint8_t *extraBuf = stackExtra;
+				if ( sizeExtra > sizeof( stackExtra ) ) {
+					heapExtra.resize( sizeExtra );
+					extraBuf = heapExtra.data();
+				}
+				if ( unzlocal_PreadExact( s->fd_owner, localExtraFilePos, extraBuf, sizeExtra ) != UNZ_OK ) {
+					return UNZ_ERRNO;
+				}
+				if ( !unzlocal_ParseZip64LocalExtra(
+						 extraBuf, sizeExtra,
+						 needLocalUncomp64, needLocalComp64,
+						 localUncomp, localComp ) ) {
+					return UNZ_BADZIPFILE;
+				}
 			} else {
-				if ( !unzlocal_Seek64( s->file, localExtraFilePos ) ) {
+				if ( !unzlocal_SeekSlice64( s->file, s->slice_offset, localExtraFilePos ) ) {
 					return UNZ_ERRNO;
 				}
 				uint8_t stackExtra[512];
@@ -1722,7 +2065,9 @@ extern int unzOpenCurrentFile( unzFile file )
 	pfile_in_zip_read_info->crc32 = 0;
 	pfile_in_zip_read_info->compression_method = s->cur_file_info.compression_method;
 	pfile_in_zip_read_info->file = s->file;
+	pfile_in_zip_read_info->fd_owner = s->fd_owner;
 	pfile_in_zip_read_info->byte_before_the_zipfile = s->byte_before_the_zipfile;
+	pfile_in_zip_read_info->slice_offset = s->slice_offset;
 	pfile_in_zip_read_info->total_out_64 = 0;
 	pfile_in_zip_read_info->stream.total_out = 0;
 
@@ -1812,17 +2157,30 @@ extern int unzReadCurrentFile( unzFile file, void *buf, unsigned len )
 				if ( uReadThis == 0 ) {
 					return UNZ_EOF;
 				}
-				if ( pfile_in_zip_read_info->seek_needed ) {
-					uint64_t seekPos = 0;
+				if ( pfile_in_zip_read_info->fd_owner != NULL ) {
+					uint64_t readPos = 0;
 					if ( !unzlocal_CheckedAdd64( pfile_in_zip_read_info->pos_in_zipfile,
-							pfile_in_zip_read_info->byte_before_the_zipfile, seekPos ) ||
-						 !unzlocal_Seek64( pfile_in_zip_read_info->file, seekPos ) ) {
+							pfile_in_zip_read_info->byte_before_the_zipfile, readPos ) ) {
 						return UNZ_ERRNO;
 					}
-					pfile_in_zip_read_info->seek_needed = false;
-				}
-				if ( fread( pfile_in_zip_read_info->read_buffer, 1, uReadThis, pfile_in_zip_read_info->file ) != uReadThis ) {
-					return UNZ_ERRNO;
+					const int preadErr = unzlocal_PreadExact( pfile_in_zip_read_info->fd_owner, readPos,
+						pfile_in_zip_read_info->read_buffer, uReadThis );
+					if ( preadErr != UNZ_OK ) {
+						return UNZ_ERRNO;
+					}
+				} else {
+					if ( pfile_in_zip_read_info->seek_needed ) {
+						uint64_t seekPos = 0;
+						if ( !unzlocal_CheckedAdd64( pfile_in_zip_read_info->pos_in_zipfile,
+								pfile_in_zip_read_info->byte_before_the_zipfile, seekPos ) ||
+							 !unzlocal_SeekSlice64( pfile_in_zip_read_info->file, pfile_in_zip_read_info->slice_offset, seekPos ) ) {
+							return UNZ_ERRNO;
+						}
+						pfile_in_zip_read_info->seek_needed = false;
+					}
+					if ( fread( pfile_in_zip_read_info->read_buffer, 1, uReadThis, pfile_in_zip_read_info->file ) != uReadThis ) {
+						return UNZ_ERRNO;
+					}
 				}
 				pfile_in_zip_read_info->pos_in_zipfile += uReadThis;
 				pfile_in_zip_read_info->rest_read_compressed -= uReadThis;
@@ -1980,8 +2338,15 @@ extern int unzGetLocalExtrafield( unzFile file, void *buf, unsigned len )
 		pfile_in_zip_read_info->pos_local_extrafield += read_now;
 		return static_cast<int>( read_now );
 	}
+	if ( pfile_in_zip_read_info->fd_owner != NULL ) {
+		if ( unzlocal_PreadExact( pfile_in_zip_read_info->fd_owner, seekPos, buf, read_now ) != UNZ_OK ) {
+			return UNZ_ERRNO;
+		}
+		pfile_in_zip_read_info->pos_local_extrafield += read_now;
+		return static_cast<int>( read_now );
+	}
 
-	if ( !unzlocal_Seek64( pfile_in_zip_read_info->file, seekPos ) ) {
+	if ( !unzlocal_SeekSlice64( pfile_in_zip_read_info->file, pfile_in_zip_read_info->slice_offset, seekPos ) ) {
 		return UNZ_ERRNO;
 	}
 
@@ -2049,8 +2414,15 @@ extern int unzGetGlobalComment( unzFile file, char *szComment, size_t uSizeBuf )
 			}
 			memcpy( szComment, s->mapped_base + commentPos, uReadThis );
 		}
+	} else if ( s->fd_owner != NULL ) {
+		if ( uReadThis > 0 ) {
+			*szComment = '\0';
+			if ( unzlocal_PreadExact( s->fd_owner, commentPos, szComment, uReadThis ) != UNZ_OK ) {
+				return UNZ_ERRNO;
+			}
+		}
 	} else {
-		if ( !unzlocal_Seek64( s->file, commentPos ) ) {
+		if ( !unzlocal_SeekSlice64( s->file, s->slice_offset, commentPos ) ) {
 			return UNZ_ERRNO;
 		}
 

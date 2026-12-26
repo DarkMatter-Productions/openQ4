@@ -2779,6 +2779,7 @@ bool VK_RT_RenderGBuffer( const viewDef_t *viewDef ) {
 			push.d[ 3 ] = mc.ormPacked ? 1.0f : 0.0f;
 
 			vkCmdPushConstants( cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
+			VK_Exec_PassTraceNoteDraw();
 			vkCmdDrawIndexed( cmd, static_cast<uint32_t>( ds->geo->numIndexes ), 1, 0, 0, 0 );
 		};
 

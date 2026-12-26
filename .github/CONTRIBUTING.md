@@ -17,6 +17,7 @@ The withdrawn 0.14.0 release is not a supported download; see
 - [Code of Conduct](#code-of-conduct)
 - [How to Contribute](#how-to-contribute)
   - [Reporting Bugs](#reporting-bugs)
+  - [Unsafe commands in comments](#unsafe-commands-in-comments)
   - [When an Issue Waits for Your Reply](#when-an-issue-waits-for-your-reply)
   - [Reporting Compatibility Issues](#reporting-compatibility-issues)
   - [Suggesting Features or Improvements](#suggesting-features-or-improvements)
@@ -77,6 +78,28 @@ What helps most, whichever form you use:
 - **For crashes**, `fatal.log` and the files in the `crashes` folder next to the
   executable on Windows. For a save that won't load, a zip of its `.save`, `.txt`
   and `.tga` files.
+
+### Unsafe commands in comments
+
+If someone offers a quick fix and asks you to paste a command that downloads
+and runs code, **don't run it**. Report the comment to GitHub and alert a
+maintainer. If you want to warn other readers, leave the command out of your
+reply. A visible comment can still be unsafe.
+
+The [comment guard](workflows/comment-guard.yml) checks new and edited replies
+on issues, pull request conversations and Discussions. When it spots a likely
+trap, it hides the comment as spam and posts a warning. It never deletes a
+comment or blocks an account. Maintainers can unhide a false positive from the
+comment menu and remove the warning.
+
+The guard focuses on replies from people new to the project. It skips the
+thread starter, bots, owners, members, collaborators and contributors. It
+ignores quoted lines and the standard Scoop installer command. It checks
+the text without opening links or running commands.
+
+Inspired by [Arke's comment guard](https://github.com/Koimsurai/Arke/blob/main/.github/workflows/comment-guard.yml).
+To test the openQ4 rules offline, run `python tools/tests/comment_guard_test.py`
+from the repository root. The workflow takes effect on the default branch.
 
 ### When an Issue Waits for Your Reply
 

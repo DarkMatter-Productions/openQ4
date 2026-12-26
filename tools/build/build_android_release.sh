@@ -9,6 +9,11 @@ if [[ ! "${version}" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
     echo 'Android release version must have three numeric components.' >&2
     exit 1
 fi
+variant="${OPENQ4_ANDROID_VARIANT:-phone}"
+if [[ "${variant}" != "phone" && "${variant}" != "quest" ]]; then
+    echo "Unsupported OPENQ4_ANDROID_VARIANT '${variant}': expected 'phone' or 'quest'." >&2
+    exit 1
+fi
 mkdir -p "${task_root}/sources" "${task_root}/output"
 
 # Use the same patched, checksum-pinned SDL source as the desktop build.
@@ -34,19 +39,28 @@ prebuilt_args=()
 if [ -n "${OPENQ4_PREBUILT_CONTENT_PACKS:-}" ]; then
     prebuilt_args=("-Dprebuilt_content_packs=${OPENQ4_PREBUILT_CONTENT_PACKS}")
 fi
-bash tools/build/meson_setup.sh setup builddir/android-arm64 \
+meson_build_dir="builddir/android-arm64"
+variant_meson_args=()
+variant_gradle_args=()
+if [[ "${variant}" == "quest" ]]; then
+    meson_build_dir="builddir/android-quest"
+    variant_meson_args=("-Dandroid_headset=true")
+    variant_gradle_args=("-Popenq4Quest=true")
+fi
+bash tools/build/meson_setup.sh setup "${meson_build_dir}" \
     --cross-file "${task_root}/arm64.ini" --buildtype=release -Db_ndebug=true \
     --wrap-mode=forcefallback "-Dandroid_deps_root=${task_root}/deps" \
-    -Dversion_track=stable "-Dversion_base_override=${version}" "${prebuilt_args[@]}"
-bash tools/build/meson_setup.sh compile -C builddir/android-arm64 -j 4
-bash tools/build/meson_setup.sh install -C builddir/android-arm64 --no-rebuild --skip-subprojects
+    -Dversion_track=stable "-Dversion_base_override=${version}" "${variant_meson_args[@]}" "${prebuilt_args[@]}"
+bash tools/build/meson_setup.sh compile -C "${meson_build_dir}" -j 4
+bash tools/build/meson_setup.sh install -C "${meson_build_dir}" --no-rebuild --skip-subprojects
 python tools/build/verify_release_source_provenance.py --project-root "${project_root}" \
-    --expected-project-commit "${GITHUB_SHA:?Set GITHUB_SHA}" --build-dir builddir/android-arm64
+    --expected-project-commit "${GITHUB_SHA:?Set GITHUB_SHA}" --build-dir "${meson_build_dir}"
 "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
     --strip-unneeded .install/android/arm64-v8a/lib/*.so
 python tools/build/android_elf.py --api 24 .install/android/arm64-v8a/lib/*.so
 gradle --no-daemon -p mobile/android --project-cache-dir="${task_root}/gradle-project" \
-    "-Psdl3SourceRoot=${sdl_source}" "-Popenq4Stage=${project_root}/.install/android/arm64-v8a" assembleRelease
+    "-Psdl3SourceRoot=${sdl_source}" "-Popenq4Stage=${project_root}/.install/android/arm64-v8a" \
+    "${variant_gradle_args[@]}" assembleRelease
 
 # Include the actual patched SDL tree, untouched OpenAL source and the build
 # recipes. Rebuilders can replace libraries and sign their own APK.

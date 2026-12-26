@@ -97,7 +97,7 @@ SECTIONS = (
     # The weapon's place on screen (VIEW_PLACE rows), then how it is viewed.
     ("viewweapon", "#str_229952", (
         toggle("game_showgun", "#str_200138", "ui_showGun"),
-        verb_choice("game_gunposition", "#str_223007", "gameGunPosition", "#str_223008", 3),
+        verb_choice("game_gunposition", "#str_223007", "gameGunPosition", "#str_223008", 4),
         slider("game_gunx", "#str_229956", "cl_gun_x", -5, 5, 0.1, 1),
         slider("game_guny", "#str_229957", "cl_gun_y", -5, 5, 0.1, 1),
         slider("game_gunz", "#str_229958", "cl_gun_z", -5, 5, 0.1, 1),

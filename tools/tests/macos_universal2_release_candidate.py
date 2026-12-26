@@ -149,6 +149,23 @@ def validate_candidate_workflow() -> None:
     finder_smoke_start = workflow.index(finder_smoke_step_name, package_end)
     finder_smoke_end = workflow.index("\n      - name:", finder_smoke_start + len(finder_smoke_step_name))
     finder_smoke = workflow[finder_smoke_start:finder_smoke_end]
+    require_before(finder_smoke, "+set r_renderApi gl", "+rendererDefaultSafetySelfTest",
+                   "OpenGL rollback test must select the legacy bridge")
+    retry = workflow.split("\n  smoke_archived:", 1)[1]
+    require(workflow, "if: inputs.smoke_run_id == ''", "skip builds for an archived smoke")
+    require(finder_smoke, "run: &finder-smoke", "shared package smoke")
+    for token in (
+        "if: inputs.smoke_run_id != ''",
+        '.path == ".github/workflows/macos-universal2-candidate.yml"',
+        '.event == "workflow_dispatch"',
+        ".head_repository.full_name == env.GITHUB_REPOSITORY",
+        ".head_branch == env.GITHUB_REF_NAME",
+        "steps.source.outputs.sha",
+        "codesign --verify --deep --strict --all-architectures restored/openQ4.app",
+        "run: *finder-smoke",
+    ):
+        require(retry, token, "archived candidate origin and smoke")
+    reject(retry, "package_release.py", "archived smoke must reuse the existing package")
     reject(finder_smoke, "\n        if:", "candidate Finder-style smoke execution")
     canonical_package_dir = 'package_dir="${GITHUB_WORKSPACE}/${{ steps.package.outputs.package_dir }}"'
     require(finder_smoke, canonical_package_dir, "candidate Finder-style package path")

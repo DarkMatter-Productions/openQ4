@@ -37,7 +37,7 @@ def main():
             prefix=value[:match.start()].rstrip().splitlines()[-1]
             if hook not in prefix:raise RuntimeError(filename+' mutation missing preceding hook at '+str(value[:match.start()].count('\n')+1))
         coverage.append({'path':filename,'mutations':len(list(re.finditer(pattern,value)))})
-    files=['src/framework/CVarSystem.cpp','src/framework/CVarSystem.h','src/framework/Session.cpp','src/framework/Session_menu.cpp',
+    files=['src/framework/ConfigSafety.h','src/framework/CVarSystem.cpp','src/framework/CVarSystem.h','src/framework/Session.cpp','src/framework/Session_menu.cpp',
         'src/framework/Console.cpp','src/ui/UserInterface.cpp','src/sys/sdl3/sdl3_backend.cpp','src/framework/NativeInputPublications.h',
         'tools/tests/native/NativeInputLifecycleTest.cpp','tools/tests/native_input_lifecycle.py','tools/tests/filesystem_case_segments.py']
     original={n:sha(ROOT/n) for n in files};report={'passed':False,'sources':original,'coverage':coverage,'cases':[]}

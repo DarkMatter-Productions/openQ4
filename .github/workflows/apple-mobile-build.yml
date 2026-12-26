@@ -1,8 +1,14 @@
 name: Apple Mobile (iOS / visionOS)
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 on:
   workflow_dispatch:
     inputs:
+      retry_lane:
+        description: Retry one unsigned build after contracts have passed, or run full validation
+        type: choice
+        options: [full, iphoneos-arm64, iphonesimulator-arm64, xros-arm64, xrsimulator-arm64]
+        default: full
       version:
         description: Marketing version string stamped into Info.plist (for example 0.15.0)
         required: false
@@ -14,7 +20,7 @@ on:
         default: "1"
         type: string
       package_unsigned_ipa:
-        description: Package unsigned sideload .ipa artifacts for device lanes
+        description: Package non-commercial sideload .ipa artifacts for device lanes (signed when signing secrets are present, else unsigned)
         required: false
         default: false
         type: boolean
@@ -31,6 +37,39 @@ on:
         required: false
         default: true
         type: boolean
+      device_lanes_only:
+        description: Build device lanes only (iphoneos-arm64 and xros-arm64), skipping simulator lanes
+        required: false
+        default: false
+        type: boolean
+      version_track:
+        description: Optional Meson version_track (e.g. stable for release packages)
+        required: false
+        default: ""
+        type: string
+      content_packs_artifact:
+        description: Optional artifact holding prebuilt content packs and content-packs.json
+        required: false
+        default: ""
+        type: string
+      release_artifact_prefix:
+        description: Optional upload artifact prefix (for manual-release.yml aggregation)
+        required: false
+        default: ""
+        type: string
+    secrets:
+      APPLE_MOBILE_SIGNING_CERTIFICATE_BASE64:
+        required: false
+      APPLE_MOBILE_SIGNING_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_MOBILE_SIGNING_IDENTITY:
+        required: false
+      APPLE_MOBILE_TEAM_ID:
+        required: false
+      APPLE_MOBILE_IOS_PROVISIONING_PROFILE_BASE64:
+        required: false
+      APPLE_MOBILE_VISIONOS_PROVISIONING_PROFILE_BASE64:
+        required: false
   pull_request:
     paths:
       - "mobile/apple/**"
@@ -51,6 +90,7 @@ permissions:
 
 jobs:
   contracts:
+    if: github.event_name != 'workflow_dispatch' || !inputs.retry_lane || inputs.retry_lane == 'full'
     name: Apple Mobile Source & Packaging Contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -79,22 +119,24 @@ jobs:
           bash -n tools/build/build_apple_mobile.sh
 
   build-apple-mobile:
-    name: Build ${{ matrix.lane }} (unsigned)
+    name: Build ${{ matrix.lane }}
     needs: contracts
+    if: >-
+      !cancelled() && (needs.contracts.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.retry_lane != 'full' && needs.contracts.result == 'skipped'))
     runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: iphonesimulator-arm64
-            device_lane: false
-          - lane: iphoneos-arm64
-            device_lane: true
-          - lane: xrsimulator-arm64
-            device_lane: false
-          - lane: xros-arm64
-            device_lane: true
+        lane: >-
+          ${{ fromJSON(
+            inputs.retry_lane == 'iphoneos-arm64' && '["iphoneos-arm64"]' ||
+            inputs.retry_lane == 'iphonesimulator-arm64' && '["iphonesimulator-arm64"]' ||
+            inputs.retry_lane == 'xros-arm64' && '["xros-arm64"]' ||
+            inputs.retry_lane == 'xrsimulator-arm64' && '["xrsimulator-arm64"]' ||
+            (inputs.device_lanes_only == true && '["iphoneos-arm64","xros-arm64"]') ||
+            '["iphonesimulator-arm64","iphoneos-arm64","xrsimulator-arm64","xros-arm64"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -105,6 +147,12 @@ jobs:
         run: |
           set -euo pipefail
           brew install meson ninja cmake xcodegen
+      - name: Download the release's content packs
+        if: inputs.content_packs_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.content_packs_artifact }}
+          path: ${{ runner.temp }}/content-packs
       - name: Check target SDK availability
         id: sdkcheck
         shell: bash
@@ -132,14 +180,83 @@ jobs:
           VER: ${{ inputs.version || '0.15.0' }}
           BUILD_NUM: ${{ inputs.build_number || '1' }}
           LANE: ${{ matrix.lane }}
-          DEVICE_LANE: ${{ matrix.device_lane }}
+          DEVICE_LANE: ${{ matrix.lane == 'iphoneos-arm64' || matrix.lane == 'xros-arm64' }}
           PACKAGE_IPA: ${{ inputs.package_unsigned_ipa }}
+          VERSION_TRACK: ${{ inputs.version_track || '' }}
+          CONTENT_PACKS_ARTIFACT: ${{ inputs.content_packs_artifact || '' }}
+          SIGN_CERT_B64: ${{ secrets.APPLE_MOBILE_SIGNING_CERTIFICATE_BASE64 }}
+          SIGN_CERT_PASS: ${{ secrets.APPLE_MOBILE_SIGNING_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_MOBILE_SIGNING_IDENTITY }}
+          SIGN_TEAM_ID: ${{ secrets.APPLE_MOBILE_TEAM_ID }}
+          IOS_PROFILE_B64: ${{ secrets.APPLE_MOBILE_IOS_PROVISIONING_PROFILE_BASE64 }}
+          VISIONOS_PROFILE_B64: ${{ secrets.APPLE_MOBILE_VISIONOS_PROVISIONING_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
+          TEMP_KEYCHAIN=""
+          TEMP_PROFILE=""
+          cleanup_signing() {
+            if [[ -n "${TEMP_KEYCHAIN}" ]]; then
+              security delete-keychain "${TEMP_KEYCHAIN}" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "${TEMP_PROFILE}" ]]; then
+              rm -f -- "${TEMP_PROFILE}" || true
+            fi
+          }
+          trap cleanup_signing EXIT
+
+          if [[ -n "${CONTENT_PACKS_ARTIFACT}" ]]; then
+            EXTRA_ARGS+=(--prebuilt-content-packs "${RUNNER_TEMP}/content-packs")
+          fi
+          if [[ -n "${VERSION_TRACK}" ]]; then
+            EXTRA_ARGS+=(--version-track "${VERSION_TRACK}")
+          fi
+
+          LANE_PROFILE_B64=""
+          if [[ "${LANE}" == "iphoneos-arm64" ]]; then
+            LANE_PROFILE_B64="${IOS_PROFILE_B64}"
+          elif [[ "${LANE}" == "xros-arm64" ]]; then
+            LANE_PROFILE_B64="${VISIONOS_PROFILE_B64}"
+          fi
+
+          SIGNED_SUFFIX="-unsigned"
+          if [[ "${DEVICE_LANE}" == "true" && -n "${SIGN_CERT_B64}" && -n "${SIGN_CERT_PASS}" && -n "${SIGN_IDENTITY}" && -n "${SIGN_TEAM_ID}" && -n "${LANE_PROFILE_B64}" ]]; then
+            umask 077
+            TEMP_KEYCHAIN="${RUNNER_TEMP}/openq4-apple-mobile-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            CERT_PATH="${RUNNER_TEMP}/openq4-apple-mobile-cert.p12"
+            PROFILE_DIR="${HOME}/Library/MobileDevice/Provisioning Profiles"
+            mkdir -p "${PROFILE_DIR}"
+            printf '%s' "${SIGN_CERT_B64}" | base64 --decode > "${CERT_PATH}"
+            security create-keychain -p "${KEYCHAIN_PASS}" "${TEMP_KEYCHAIN}"
+            security set-keychain-settings -lut 21600 "${TEMP_KEYCHAIN}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${TEMP_KEYCHAIN}"
+            security import "${CERT_PATH}" -P "${SIGN_CERT_PASS}" -A -t cert -f pkcs12 -k "${TEMP_KEYCHAIN}"
+            rm -f -- "${CERT_PATH}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${TEMP_KEYCHAIN}"
+            security list-keychains -d user -s "${TEMP_KEYCHAIN}" login.keychain-db
+
+            RAW_PROFILE="${RUNNER_TEMP}/openq4-mobile.mobileprovision"
+            printf '%s' "${LANE_PROFILE_B64}" | base64 --decode > "${RAW_PROFILE}"
+            PROFILE_PLIST="${RUNNER_TEMP}/openq4-mobile-profile.plist"
+            security cms -D -i "${RAW_PROFILE}" > "${PROFILE_PLIST}"
+            PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${PROFILE_PLIST}")"
+            PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "${PROFILE_PLIST}")"
+            rm -f -- "${PROFILE_PLIST}"
+            TEMP_PROFILE="${PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
+            mv -f "${RAW_PROFILE}" "${TEMP_PROFILE}"
+
+            EXTRA_ARGS+=(
+              --team "${SIGN_TEAM_ID}"
+              --sign-identity "${SIGN_IDENTITY}"
+              --provisioning-profile-specifier "${PROFILE_NAME}"
+            )
+            SIGNED_SUFFIX=""
+          fi
+
           if [[ "${DEVICE_LANE}" == "true" && "${PACKAGE_IPA}" == "true" ]]; then
             mkdir -p .tmp/apple-release
-            EXTRA_ARGS+=(--package-ipa ".tmp/apple-release/openQ4-${VER}-${LANE}-unsigned.ipa")
+            EXTRA_ARGS+=(--package-ipa ".tmp/apple-release/openq4-${VER}-${LANE}${SIGNED_SUFFIX}.ipa")
           fi
           bash tools/build/build_apple_mobile.sh \
             --lane "${LANE}" \
@@ -148,10 +265,11 @@ jobs:
             --version "${VER}" \
             --build-number "${BUILD_NUM}" \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
-      - name: Upload unsigned sideload IPA artifact
-        if: steps.sdkcheck.outputs.available == 'true' && matrix.device_lane == true && inputs.package_unsigned_ipa == true
+      - name: Upload sideload IPA artifact
+        if: steps.sdkcheck.outputs.available == 'true' && (matrix.lane == 'iphoneos-arm64' || matrix.lane == 'xros-arm64') && inputs.package_unsigned_ipa == true
         uses: actions/upload-artifact@v7
         with:
-          name: openq4-${{ inputs.version || '0.15.0' }}-${{ matrix.lane }}-unsigned
-          path: .tmp/apple-release/openQ4-*
+          name: ${{ inputs.release_artifact_prefix != '' && format('{0}-{1}', inputs.release_artifact_prefix, matrix.lane) || format('openq4-{0}-{1}-sideload', inputs.version || '0.15.0', matrix.lane) }}
+          path: .tmp/apple-release/openq4-*
           if-no-files-found: error
+          compression-level: 0

@@ -2,7 +2,7 @@
 # game module. One module serves the campaign and network play: the engine
 # loads it as game_sp or game_mp (gameImport_t::mode). The Awakening SP
 # additions are part of it; their substitutions require mounted q4xbase content.
-game_core_pic = host_system == 'linux' or host_system == 'android' or host_system == 'darwin'
+game_core_pic = is_elf_unix or host_system == 'darwin'
 game_core_visibility = host_system == 'windows' ? 'default' : 'hidden'
 
 if build_games
@@ -23,6 +23,7 @@ if build_games
       game_binary_name,
       link_whole: game_core_library,
       link_with: game_idlib_library,
+      dependencies: is_unix_desktop ? [dependency('threads', required: true)] : [],
       override_options: game_target_override_options,
       link_args: game_module_link_args,
       vs_module_defs: game_module_defs_file,
@@ -49,6 +50,7 @@ if build_games
       game_binary_name,
       link_whole: game_core_library,
       link_with: game_idlib_library,
+      dependencies: is_unix_desktop ? [dependency('threads', required: true)] : [],
       override_options: game_target_override_options,
       link_args: game_module_link_args,
       link_depends: game_module_link_depends,

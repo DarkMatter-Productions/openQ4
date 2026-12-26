@@ -378,7 +378,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"createQuadHog","createVampiric","createFrenzy","createWeaponArena","createPowerups","createSelfDamage","createKnockback",
 		"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
-		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
+		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening","createSplitSeats","createSplitLayout","createAllowSplitscreen","createSplitMaxGuests",
 		"createCycleBounds","createCyclePreset","createCycleStepEnabled","createCycleStepGameType","createCycleStepPreset","createCycleStepScoreLimit","createCycleStepTimeLimit","createCycleStepMinPlayers","createCycleStepMaxPlayers",
 		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 		"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage",
@@ -449,7 +449,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_joystick",{1}},{"in_joystickSouthpaw",{0,0,1,true,{},{0,1}}},{"in_joystickDeadZone",{0,0,0.95,false}},
 		{"in_joystickLookSensitivity",{0,0.1,4,false}},{"in_weaponWheelSensitivity",{0,0.25,16,false}},
 		{"ui_weaponWheelOffset",{0,-40,40,true}},{"in_joystickLookCurve",{0,1,3,false}},{"in_joystickInvertLook",{1}},
-		{"in_joystickTriggerThreshold",{0,0,1,false}},{"in_joystickRumble",{1}},{"in_joystickRumbleScale",{0,0,2,false}},{"in_gyro",{1}},
+		{"in_joystickTriggerThreshold",{0,0,1,false}},{"in_joystickRumble",{0,0,2,true,{},{0,1,2}}},{"in_joystickRumbleScale",{0,0,2,false}},{"in_gyro",{1}},
 		{"in_gyroSensitivity",{0,0,8,false}},{"in_touchpadMode",{0,0,3,true,{},{0,1,2,3}}},{"in_touchpadSensitivity",{0,0,8,false}},
 		{"in_touchscreen",{1}},{"in_joystickLowBatteryRumbleThreshold",{0,0,100,true}},
 		// The built-in touch controls (CONTROLS' ON-SCREEN CONTROLS, Android).
@@ -457,11 +457,11 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_touchLookSensitivity",{0,0.1,4,false}},
 		{"in_joystickLowBatteryRumbleScale",{0,0,2,false}},{"in_promptStyle",{0,0,5,true,{},{0,1,2,3,4,5}}},
 		{"in_swapConfirmBack",{0,0,2,true,{},{0,1,2}}},
-		// The controller's own tabs on CONTROLS (PAD-01 to PAD-08): the device
+		// The controller's own tabs on CONTROLS (PAD-01 to PAD-10): the device
 		// and layout, the stick response, gyro, and haptics and lights.
-		{"in_joystickDevicePin",{0,0,1,true,{},{0,1}}},{"in_joystickLayout",{0,0,4,true,{},{0,1,2,3,4}}},
+		{"in_joystickDevicePin",{0,0,2,true,{},{0,1,2}}},{"in_joystickLayout",{0,0,4,true,{},{0,1,2,3,4}}},
 		{"in_toggleCrouch",{1}},{"in_alwaysRun",{1}},{"in_joystickContextActions",{1}},
-		{"in_joystickResponse",{0,0,3,true,{},{0,1,2,3}}},{"in_joystickYawSpeed",{0,30,720,false}},
+		{"in_joystickResponse",{0,0,4,true,{},{0,1,2,3,4}}},{"in_joystickYawSpeed",{0,30,720,false}},
 		{"in_joystickPitchSpeed",{0,30,720,false}},{"in_joystickTurnBoost",{0,0,400,false}},
 		{"in_aimAssist",{0,0,3,true,{},{0,1,2,3}}},{"in_joystickLookDeadZone",{0,0,0.95,false}},
 		{"in_joystickLookOuterDeadZone",{0,0,0.5,false}},{"in_joystickMoveDeadZone",{0,0,0.95,false}},
@@ -480,10 +480,10 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},
 		{"r_hdrOutputSDRCurve",{0,0,1,true,{},{0,1}}},{"r_hdrOutputCalibration",{0,0,2,true,{},{0,1,2}}},
 		// SYSTEM's EXPERIMENTAL tab: the renderer's opt-in previews, which it
-		// follows from the next frame (volumetric lighting, screen-space
-		// reflections and bounce light, Vulkan ray tracing, dynamic resolution,
-		// GPU skinning, character mesh refinement).
-		{"r_rendererFroxelVolumetrics",{1}},{"r_volumetricResolution",{0,1,2,true,{},{2,1}}},{"r_rendererSSR",{1}},
+		// follows from the next frame (screen-space reflections and bounce
+		// light, Vulkan ray tracing, dynamic resolution, GPU skinning,
+		// character mesh refinement).
+		{"r_rendererSSR",{1}},
 		{"r_rendererSSGI",{1}},{"r_rayTracing",{0,0,2,true,{},{0,1,2}}},{"r_rendererDynamicResolution",{1}},
 		{"r_dynamicResolutionMinScale",{0,50,85,true,{},{50,60,70,75,85}}},
 		{"r_gpuSkinning",{1}},{"r_md5Subdivision",{0,0,2,true,{},{0,1,2}}},

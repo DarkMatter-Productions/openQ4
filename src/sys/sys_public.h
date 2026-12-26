@@ -154,26 +154,32 @@ class idStr;
 #endif
 
 
-// Linux
-#ifdef __linux__
+// Linux / FreeBSD
+#if defined( __linux__ ) || defined( __FreeBSD__ )
+
+#if defined( __FreeBSD__ )
+	#define OPENQ4_UNIX_BUILD_OS_PREFIX	"freebsd"
+#else
+	#define OPENQ4_UNIX_BUILD_OS_PREFIX	"linux"
+#endif
 
 #ifdef __i386__
-	#define	BUILD_STRING				"linux-x86"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-x86"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"x86"
 	#define CPU_EASYARGS				1
 #elif defined(__ppc__)
-	#define	BUILD_STRING				"linux-ppc"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-ppc"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"ppc"
 	#define CPU_EASYARGS				0
 #elif defined(__x86_64__)
-	#define	BUILD_STRING				"linux-x64"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-x64"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"x64"
 	#define CPU_EASYARGS				1
 #elif defined(__aarch64__) || defined(__arm64__)
-	#define	BUILD_STRING				"linux-arm64"
+	#define	BUILD_STRING				OPENQ4_UNIX_BUILD_OS_PREFIX "-arm64"
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"arm64"
 	#define CPU_EASYARGS				1
@@ -576,11 +582,35 @@ enum {
 // the pulse ends. Main thread only; in_joystickRumble and in_joystickRumbleScale
 // apply to both.
 void			Sys_UpdateJoystickRumble( float soundLowFrequency, float soundHighFrequency, int soundDurationMsec );
+void			Sys_UpdateJoystickRumbleStereo( float leftLow, float leftHigh, float rightLow, float rightHigh, int soundDurationMsec );
 void			Sys_PulseJoystickRumble( float lowFrequency, float highFrequency, int durationMsec );
 // a shot in the trigger that fires (whichever trigger is bound to attack), and
 // a hit felt from its side: direction -1 from the left .. 1 from the right
 void			Sys_PulseJoystickTriggerRumble( float strength, int durationMsec );
 void			Sys_PulseJoystickRumbleDirected( float strength, float direction, int durationMsec );
+// openQ4 (PAD-10): HD haptics bridge (DualSense & Switch). Engine-internal;
+// kind: -1 = follow held weapon feel, 0 = light shot, 1 = heavy shot, 2 = beam, 3 = hit.
+void			Sys_TriggerHDHapticPulse( int kind, float strength, float direction, int durationMsec, bool directional );
+void			Sys_SetHDHapticSound( float leftLow, float leftHigh, float rightLow, float rightHigh, int durationMsec );
+// openQ4 (MP-25): seat-indexed input, haptics, player LEDs, and UI button events
+// for up to 4 local splitscreen players. Seat 0 aliases the legacy single-player path.
+void			Sys_SyncControllerSeatLeds( void );
+int				Sys_PollSeatKeyboardInputEvents( int seat );
+int				Sys_ReturnSeatKeyboardInputEvent( int seat, const int n, int &ch, bool &state );
+void			Sys_EndSeatKeyboardInputEvents( int seat );
+int				Sys_PollSeatJoystickInputEvents( int seat );
+int				Sys_ReturnSeatJoystickInputEvent( int seat, const int n, int &axis, int &value );
+void			Sys_EndSeatJoystickInputEvents( int seat );
+bool			Sys_GetSeatJoystickAxisState( int seat, int axis, int &value );
+bool			Sys_GetSeatGyroLook( int seat, float &yaw, float &pitch, bool consume );
+bool			Sys_SetSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec );
+bool			Sys_SetSeatJoystickTriggerRumble( int seat, float left, float right, int durationMsec );
+void			Sys_SetSeatControllerPlayerState( int seat, int weaponFeel, int health, int team );
+void			Sys_UpdateSeatJoystickRumble( int seat, float soundLowFrequency, float soundHighFrequency, int soundDurationMsec );
+void			Sys_PulseSeatJoystickRumble( int seat, float lowFrequency, float highFrequency, int durationMsec );
+void			Sys_PulseSeatJoystickTriggerRumble( int seat, float strength, int durationMsec );
+void			Sys_PulseSeatJoystickRumbleDirected( int seat, float strength, float direction, int durationMsec );
+bool			Sys_PopSeatUIKeyEvent( int &seat, int &key, bool &down );
 // openQ4 VR: delivers a tracked-controller button exactly like a gamepad
 // button, to the event queue (menus, console) and the key poll queue (usercmd
 // bindings); mouse buttons are the menu pointer's clicks and take the mouse's
@@ -878,6 +908,11 @@ public:
 	virtual void			ControllerTriggerPulse( float strength, int durationMsec ) = 0;
 	virtual void			ControllerDirectionalPulse( float strength, float direction, int durationMsec ) = 0;
 	virtual void			ControllerSetPlayerState( int weaponFeel, int health, int team ) = 0;
+	// openQ4 (MP-25, GAME_API_VERSION 69): seat-addressed haptics & LEDs (seat 0 = primary).
+	virtual void			ControllerRumblePulseForSeat( int seat, float lowFrequency, float highFrequency, int durationMsec ) = 0;
+	virtual void			ControllerTriggerPulseForSeat( int seat, float strength, int durationMsec ) = 0;
+	virtual void			ControllerDirectionalPulseForSeat( int seat, float strength, float direction, int durationMsec ) = 0;
+	virtual void			ControllerSetPlayerStateForSeat( int seat, int weaponFeel, int health, int team ) = 0;
 };
 
 extern idSys *				sys;

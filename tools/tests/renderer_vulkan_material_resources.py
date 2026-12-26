@@ -127,6 +127,7 @@ bool R_RenderThread_FrontEndMayOverlap() { return frontEndMayOverlap; }
 '''
 
 GLOBALS = r'''
+static vkRing_t *VK_Ring_UploadPage(vkRing_t &,size_t,int,size_t &) { return nullptr; }
 struct {
     bool frameOpen=true;int frameSlot=0;vkRing_t uniformRings[VK_FRAMES_IN_FLIGHT]={};
     int numProgramPipelines=0;vkProgramPipeline_t programPipelines[VK_MAX_PROGRAM_PIPELINES]={};
@@ -379,7 +380,7 @@ def run(output):
         structs+='typedef struct '+name+'_s {'+executor.split('typedef struct '+name+'_s {',1)[1].split('} '+name+'_t;',1)[0]+'} '+name+'_t;\n'
     functions='\n'.join(function_body(source,signature) for source,signature in (
         (executor,'static bool VK_Ring_CountOverflowFrame('),(executor,'static const char *VK_Ring_Label('),
-        (executor,'static int VK_Ring_Alloc('),(executor,'bool VK_Exec_AuthoredUniformAlloc('),
+        (executor,'static bool VK_Ring_ValidCursor('),(executor,'static int VK_Ring_Alloc('),(executor,'bool VK_Exec_AuthoredUniformAlloc('),
         (executor,'int VK_Exec_InteractionUniformCheckpoint('),(executor,'void VK_Exec_InteractionUniformRestore('),
         (executor,'static bool VK_Exec_PipelineTargetsMatch('),(executor,'VkPipeline VK_Exec_AuthoredMaterialPipeline('),
         (executor,'bool VK_Exec_ProgramPipelineCapacityExhausted('),

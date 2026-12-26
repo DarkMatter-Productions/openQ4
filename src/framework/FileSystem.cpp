@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "Unzip.h"
+#include "FdBackedPk4.h"
 #include "GameDirPolicy.h"
 #include "LevelLoadCacheManager.h"
 #include "OSListingCache.h"
@@ -50,6 +51,10 @@ If you have questions concerning this license or the applicable additional terms
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#if defined( __APPLE__ )
+	#include <TargetConditionals.h>
+#endif
 
 #if defined( USE_SDL3 )
 	#include <SDL3/SDL_filesystem.h>
@@ -874,7 +879,84 @@ static bool FS_TryResolveBasePathCandidate( const char *candidatePath, idStr &re
 	return false;
 }
 
+static bool FS_PathsMatchNormalized( const char *a, const char *b ) {
+	if ( !a || !a[0] || !b || !b[0] ) {
+		return false;
+	}
+	idStr lhs = a;
+	idStr rhs = b;
+	lhs.BackSlashesToSlashes();
+	rhs.BackSlashesToSlashes();
+	lhs.StripTrailing( '/' );
+	rhs.StripTrailing( '/' );
+	return lhs.Icmp( rhs ) == 0;
+}
+
+namespace {
+	struct fsSafPk4Registry_t {
+		bool								initialized = false;
+		std::vector<openq4::fd_pk4::Entry>	entries;
+
+		void EnsureInitialized( void ) {
+			if ( initialized ) {
+				return;
+			}
+			initialized = true;
+			const char *spec = getenv( openq4::fd_pk4::kEnvVar );
+			if ( spec == NULL || spec[0] == '\0' ) {
+				return;
+			}
+			std::vector<openq4::fd_pk4::Entry> parsed;
+			std::string parseError;
+			if ( !openq4::fd_pk4::ParseSpec( spec, parsed, &parseError ) ) {
+				if ( common != NULL ) {
+					common->Warning( "Ignoring invalid %s: %s", openq4::fd_pk4::kEnvVar, parseError.c_str() );
+				}
+				return;
+			}
+			for ( openq4::fd_pk4::Entry &entry : parsed ) {
+				if ( !openq4::fd_pk4::ProbeSeekableRegularFd( entry.fd, entry.offset, entry.length ) ) {
+					if ( common != NULL ) {
+						common->Warning( "Ignoring non-seekable or invalid SAF pk4 descriptor for '%s' (fd=%d)", entry.name.c_str(), entry.fd );
+					}
+					openq4::fd_pk4::CloseFd( entry.fd );
+					entry.fd = -1;
+					continue;
+				}
+				entries.push_back( std::move( entry ) );
+			}
+		}
+
+		const openq4::fd_pk4::Entry *FindByName( const char *name ) {
+			EnsureInitialized();
+			if ( !name || !name[0] ) {
+				return NULL;
+			}
+			for ( const openq4::fd_pk4::Entry &entry : entries ) {
+				if ( idStr::Icmp( entry.name.c_str(), name ) == 0 ) {
+					return &entry;
+				}
+			}
+			return NULL;
+		}
+
+		void ReleaseAll( void ) {
+			for ( openq4::fd_pk4::Entry &entry : entries ) {
+				openq4::fd_pk4::CloseFd( entry.fd );
+				entry.fd = -1;
+			}
+			entries.clear();
+			initialized = false;
+		}
+	};
+
+	fsSafPk4Registry_t fsSafPk4Registry;
+}
+
 static bool FS_HasGameFilesAtBasePath( const char *basePath ) {
+	if ( fsSafPk4Registry.FindByName( "pak001.pk4" ) != NULL ) {
+		return true;
+	}
 	idStr resolvedBasePath;
 	return FS_TryResolveBasePathCandidate( basePath, resolvedBasePath );
 }
@@ -1389,6 +1471,7 @@ typedef struct {
 	addonInfo_t			*addon_info;
 	pureStatus_t		pureStatus;
 	bool				isNew;						// for downloaded paks
+	bool				trustedCommands;		// verified game packs only
 	fileInPack_t		*hashTable[FILE_HASH_SIZE];
 	fileInPack_t		*buildBuffer;
 } pack_t;
@@ -1410,6 +1493,7 @@ typedef struct searchpath_s {
 #define FSFLAG_PURE_NOREF		( 1 << 2 )
 #define FSFLAG_BINARY_ONLY		( 1 << 3 )
 #define FSFLAG_SEARCH_ADDONS	( 1 << 4 )
+#define FSFLAG_COMMAND_SOURCE	( 1 << 5 )
 
 // 3 search path (fs_savepath fs_basepath fs_cdpath)
 // + .jpg and .tga
@@ -1727,7 +1811,9 @@ private:
 	void					GetFileListLooseTree( const char *relativePath, const idStrList &extensions, idStrList &list, idHashIndex &hashIndex, const char* gamedir );
 
 	int						GetFileListTree( const char *relativePath, const idStrList &extensions, idStrList &list, idHashIndex &hashIndex, const char* gamedir = NULL );
+	pack_t *				LoadZipFileFromHandle( const char *zipfile, unzFile uf, uint64_t fileLength );
 	pack_t *				LoadZipFile( const char *zipfile );
+	pack_t *				LoadZipFileFromFd( const char *virtualPath, int fd, uint64_t offset, uint64_t length );
 	void					AddGameDirectory( const char *path, const char *dir );
 	void					SetupGameDirectories( const char *gameName );
 	bool					IsGameDirPack( const pack_t *pak, const char *gameDir ) const;
@@ -1803,9 +1889,27 @@ idCVar	idFileSystemLocal::fs_cacheDirectoryListings( "fs_cacheDirectoryListings"
 idCVar	idFileSystemLocal::fs_cacheLooseDirectories( "fs_cacheLooseDirectories", "1", CVAR_SYSTEM | CVAR_BOOL, "during a level load, remember which loose search-path directories do not exist, so a lookup skips them instead of failing an open in each" );
 static idCVar fs_reusePackHandles( "fs_reusePackHandles", "1", CVAR_SYSTEM | CVAR_BOOL, "reuse idle read handles of a pk4 instead of opening the pack file again for every member read" );
 static idCVar fs_mmapPacks( "fs_mmapPacks", "1", CVAR_SYSTEM | CVAR_BOOL, "memory-map pk4 archives read-only on 64-bit platforms for lock-free concurrent member reads without extra OS file handles" );
+static idCVar fs_mmapSafPacks( "fs_mmapSafPacks", "0", CVAR_SYSTEM | CVAR_BOOL, "memory-map descriptor-backed SAF pk4 archives (disabled by default so removable media ejection returns clean I/O errors instead of SIGBUS)" );
 
 idFileSystemLocal	fileSystemLocal;
 idFileSystem *		fileSystem = &fileSystemLocal;
+
+#include "CommandSource.h"
+
+idFile *FS_OpenCommandFile( const char *path ) {
+	return fileSystemLocal.OpenFileReadFlags( path,
+		FSFLAG_SEARCH_DIRS | FSFLAG_SEARCH_PAKS | FSFLAG_COMMAND_SOURCE, NULL, false );
+}
+
+bool FS_AllowGuiCommands( const char *path ) {
+	if ( !path || !*path ) return false;
+	pack_t *pack = NULL;
+	idFile *file = fileSystemLocal.OpenFileReadFlags( path,
+		FSFLAG_SEARCH_DIRS | FSFLAG_SEARCH_PAKS | FSFLAG_PURE_NOREF, &pack, false );
+	if ( !file ) return false;
+	fileSystemLocal.CloseFile( file );
+	return !pack || pack->trustedCommands;
+}
 
 /*
 ================
@@ -3692,13 +3796,12 @@ static bool FS_DirectFileLength64( FILE *f, uint64_t &lengthOut ) {
 
 /*
 =================
-idFileSystemLocal::LoadZipFile
+idFileSystemLocal::LoadZipFileFromHandle
 =================
 */
-pack_t *idFileSystemLocal::LoadZipFile( const char *zipfile ) {
+pack_t *idFileSystemLocal::LoadZipFileFromHandle( const char *zipfile, unzFile uf, uint64_t fileLength ) {
 	fileInPack_t *	buildBuffer;
 	pack_t *		pack;
-	unzFile			uf;
 	int				err;
 	unz_global_info gi;
 	char			filename_inzip[MAX_ZIPPED_FILE_NAME];
@@ -3707,31 +3810,15 @@ pack_t *idFileSystemLocal::LoadZipFile( const char *zipfile ) {
 	int				hash;
 	int				fs_numHeaderLongs;
 	int *			fs_headerLongs;
-	FILE			*f;
 	int				confHash;
 	fileInPack_t	*pakFile;
-	uint64_t		fileLength = 0;
 
-	f = OpenOSFile( zipfile, "rb" );
-	if ( !f ) {
-		common->Warning( "Could not open pk4 '%s': %s", zipfile, strerror( errno ) );
-		return NULL;
-	}
-	const bool gotLength = FS_DirectFileLength64( f, fileLength );
-	fclose( f );
-	if ( !gotLength ) {
-		common->Warning( "Could not seek pk4 '%s': %s", zipfile, strerror( errno ) );
+	if ( !uf ) {
 		return NULL;
 	}
 
 	fs_numHeaderLongs = 0;
 
-	unzSetMemoryMapping( fs_mmapPacks.GetBool() );
-	uf = unzOpen( zipfile );
-	if ( !uf ) {
-		common->Warning( "Could not open pk4 zip '%s'", zipfile );
-		return NULL;
-	}
 	err = unzGetGlobalInfo( uf, &gi );
 
 	if ( err != UNZ_OK ) {
@@ -3855,9 +3942,62 @@ pack_t *idFileSystemLocal::LoadZipFile( const char *zipfile ) {
 	pack->checksum = MD4_BlockChecksum( fs_headerLongs, 4 * fs_numHeaderLongs );
 	pack->checksum = LittleLong( pack->checksum );
 
+	// A pack name, search order or server-supplied checksum is not authority
+	// to execute commands. Runtime packs earn it separately at validation.
+	idStr baseName = pack->pakFilename;
+	baseName.StripPath();
+	const officialPk4Info_t *official = FindOfficialPk4Info( baseName.c_str() );
+	pack->trustedCommands = official && static_cast<unsigned int>( pack->checksum ) == official->checksum &&
+		IsBaseGamePack( pack );
+
 	Mem_Free( fs_headerLongs );
 
 	return pack;
+}
+
+/*
+=================
+idFileSystemLocal::LoadZipFile
+=================
+*/
+pack_t *idFileSystemLocal::LoadZipFile( const char *zipfile ) {
+	FILE			*f;
+	uint64_t		fileLength = 0;
+
+	f = OpenOSFile( zipfile, "rb" );
+	if ( !f ) {
+		common->Warning( "Could not open pk4 '%s': %s", zipfile, strerror( errno ) );
+		return NULL;
+	}
+	const bool gotLength = FS_DirectFileLength64( f, fileLength );
+	fclose( f );
+	if ( !gotLength ) {
+		common->Warning( "Could not seek pk4 '%s': %s", zipfile, strerror( errno ) );
+		return NULL;
+	}
+
+	unzSetMemoryMapping( fs_mmapPacks.GetBool() );
+	unzFile uf = unzOpen( zipfile );
+	if ( !uf ) {
+		common->Warning( "Could not open pk4 zip '%s'", zipfile );
+		return NULL;
+	}
+	return LoadZipFileFromHandle( zipfile, uf, fileLength );
+}
+
+/*
+=================
+idFileSystemLocal::LoadZipFileFromFd
+=================
+*/
+pack_t *idFileSystemLocal::LoadZipFileFromFd( const char *virtualPath, int fd, uint64_t offset, uint64_t length ) {
+	unzSetMemoryMapping( fs_mmapPacks.GetBool() );
+	unzFile uf = unzOpenFd( fd, offset, length, false, fs_mmapSafPacks.GetBool() );
+	if ( !uf ) {
+		common->Warning( "Could not open descriptor-backed pk4 zip '%s'", virtualPath );
+		return NULL;
+	}
+	return LoadZipFileFromHandle( virtualPath, uf, length );
 }
 
 /*
@@ -5814,6 +5954,22 @@ void idFileSystemLocal::AddGameDirectory( const char *path, const char *dir ) {
 	pakfile.StripTrailing( '\\' );
 
 	ListOSFiles( pakfile, ".pk4", pakfiles );
+	const bool mountSafBasePacks = !idStr::Icmp( dir, BASE_GAMEDIR ) && FS_PathsMatchNormalized( path, fs_basepath.GetString() );
+	if ( mountSafBasePacks ) {
+		fsSafPk4Registry.EnsureInitialized();
+		for ( const openq4::fd_pk4::Entry &entry : fsSafPk4Registry.entries ) {
+			bool duplicate = false;
+			for ( int j = 0; j < pakfiles.Num(); j++ ) {
+				if ( pakfiles[ j ].Icmp( entry.name.c_str() ) == 0 ) {
+					duplicate = true;
+					break;
+				}
+			}
+			if ( !duplicate ) {
+				pakfiles.Append( entry.name.c_str() );
+			}
+		}
+	}
 	if ( fs_debug.GetInteger() ) {
 		common->Printf( "Found %d pk4 file(s) in %s\n", pakfiles.Num(), pakfile.c_str() );
 	}
@@ -5841,7 +5997,12 @@ void idFileSystemLocal::AddGameDirectory( const char *path, const char *dir ) {
 		}
 
 		pakfile = BuildOSPath( path, dir, pakfiles[i] );
-		pak = LoadZipFile( pakfile );
+		const openq4::fd_pk4::Entry *safEntry = mountSafBasePacks ? fsSafPk4Registry.FindByName( pakfiles[ i ].c_str() ) : NULL;
+		if ( safEntry != NULL ) {
+			pak = LoadZipFileFromFd( pakfile, safEntry->fd, safEntry->offset, safEntry->length );
+		} else {
+			pak = LoadZipFile( pakfile );
+		}
 		if ( !pak ) {
 			continue;
 		}
@@ -6821,6 +6982,7 @@ bool idFileSystemLocal::ValidateOpenQ4Paks( idStr &errors, bool &onlyClientPacks
 		const verifiedOpenQ4Pak_t *recorded = stamped ? FS_FindVerifiedPak( records, pack->pakFilename.c_str() ) : NULL;
 		if ( recorded != NULL && FS_SameOpenQ4PakStamp( recorded->stamp, stamp ) &&
 			 !idStr::Icmp( recorded->md5, expected.md5 ) ) {
+			pack->trustedCommands = true;
 			common->Printf( "Verified pk4 %s: unchanged since its checksum was recorded\n", pack->pakFilename.c_str() );
 			continue;
 		}
@@ -6845,6 +7007,7 @@ bool idFileSystemLocal::ValidateOpenQ4Paks( idStr &errors, bool &onlyClientPacks
 			onlyClientPacks = onlyClientPacks && expected.clientOnly;
 			continue;
 		}
+		pack->trustedCommands = true;
 		common->Printf( "Verified pk4 %s: hashed in %d ms\n", pack->pakFilename.c_str(), Sys_Milliseconds() - hashStart );
 
 		// record the pass only if the pack did not change while it was read
@@ -8166,6 +8329,10 @@ void idFileSystemLocal::Shutdown( bool reloading ) {
 	cmdSystem->RemoveCommand( "touchFile" );
 	cmdSystem->RemoveCommand( "openq4_mapLevelshot" );
 
+	if ( !reloading ) {
+		fsSafPk4Registry.ReleaseAll();
+	}
+
 	mapDict.Clear();
 }
 
@@ -8653,6 +8820,8 @@ idFile *idFileSystemLocal::OpenFileReadSearch( const char *relativePath, int sea
 			RecordOpenedLevelLoadSource( relativePath, file );
 			return UsePreloadedLevelLoadSource( relativePath, file );
 		} else if ( search->pack && ( searchFlags & FSFLAG_SEARCH_PAKS ) ) {
+			// Skip untrusted overrides, so a mod cannot hide the shipped defaults.
+			if ( ( searchFlags & FSFLAG_COMMAND_SOURCE ) && !search->pack->trustedCommands ) continue;
 
 			if ( !search->pack->hashTable[hash] ) {
 				continue;

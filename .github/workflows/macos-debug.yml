@@ -1,10 +1,11 @@
 name: macOS Debug
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 on:
   workflow_dispatch:
     inputs:
       bridge:
-        description: "macOS graphics bridge to build"
+        description: "Build both bridges and Apple OpenAL, or select one check"
         required: true
         default: "both"
         type: choice
@@ -12,6 +13,21 @@ on:
           - both
           - opengl
           - metal
+          - openal
+      source_checks:
+        description: "All checks, workflow contract retry, or rebuild for selected graphics probes only"
+        type: choice
+        default: all
+        options: [all, workflow, renderer]
+      probe_run_id:
+        description: "Retry failed graphics probes from a completed macOS Debug run without rebuilding"
+        required: false
+        type: string
+      retry_probe:
+        description: "Probe selection for archived or renderer-only retries"
+        type: choice
+        default: both
+        options: [both, modern, vulkan]
       run_runtime_assetless:
         description: "Try assetless renderer startup probes on the macOS runner"
         required: true
@@ -31,57 +47,36 @@ concurrency:
 
 jobs:
   macos-debug:
-    name: macOS ${{ matrix.bridge_label }} Debug
+    if: inputs.bridge != 'openal' && inputs.probe_run_id == ''
+    name: macOS ${{ inputs.bridge == 'both' && inputs.source_checks == 'renderer' && inputs.retry_probe == 'modern' && 'OpenGL + Metal' || matrix.bridge == 'metal' && 'Metal' || 'OpenGL' }} Debug
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.source_checks == 'renderer' && inputs.retry_probe == 'modern' && 16 || 120 }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - bridge_label: OpenGL
-            bridge: opengl
-            artifact_suffix: opengl
-          - bridge_label: Metal
-            bridge: metal
-            artifact_suffix: metal
+        # Only the two bridge consumers and link steps change on reconfigure.
+        bridge: ${{ fromJSON(inputs.bridge == 'both' && inputs.source_checks == 'renderer' && inputs.retry_probe == 'modern' && '["opengl"]' || inputs.bridge == 'both' && '["opengl","metal"]' || format('["{0}"]', inputs.bridge)) }}
 
     steps:
-      - name: Select bridge
-        id: select
-        shell: bash
-        run: |
-          set -euo pipefail
-          requested="${{ inputs.bridge }}"
-          bridge="${{ matrix.bridge }}"
-          if [[ "${requested}" != "both" && "${requested}" != "${bridge}" ]]; then
-            echo "selected=false" >> "${GITHUB_OUTPUT}"
-          else
-            echo "selected=true" >> "${GITHUB_OUTPUT}"
-          fi
-
       - name: Checkout
-        if: steps.select.outputs.selected == 'true'
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.source_checks == 'renderer' && 1 || 0 }}
 
       - name: Setup Python
-        if: steps.select.outputs.selected == 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.x"
 
       - name: Setup Java for Android host storage validation
-        if: steps.select.outputs.selected == 'true'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Install Meson and Ninja
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -89,7 +84,6 @@ jobs:
           python -m pip install meson ninja
 
       - name: Prepare pinned OpenAL Soft
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -102,7 +96,6 @@ jobs:
           echo "PKG_CONFIG_PATH=${prepared_root}/lib/pkgconfig" >> "${GITHUB_ENV}"
 
       - name: Host diagnostics
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -119,8 +112,17 @@ jobs:
             system_profiler SPDisplaysDataType || true
           } | tee macos-debug-host.txt
 
+      # These checks only read the source tree, before either bridge is configured.
+      # When both are requested, OpenGL owns the shared checks.
+      - name: Recheck workflow contracts before resuming
+        if: inputs.source_checks == 'workflow' && (inputs.bridge != 'both' || matrix.bridge == 'opengl')
+        run: |
+          python tools/tests/validation_hardening.py
+          python tools/tests/macos_local_validation_track.py
+          python tools/tests/macos_openal_provider_policy.py
+
       - name: Static macOS guards
-        if: steps.select.outputs.selected == 'true'
+        if: inputs.source_checks == 'all' && (inputs.bridge != 'both' || matrix.bridge == 'opengl')
         shell: bash
         run: |
           set -euo pipefail
@@ -144,7 +146,6 @@ jobs:
           python tools/validation/openq4_validate.py push --skip-build --no-install
 
       - name: Record hosted evidence scope
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -170,7 +171,9 @@ jobs:
             echo "openq4_game_commit=${openq4_game_commit}"
             echo "openq4_dirty=${openq4_dirty}"
             echo "openq4_game_dirty=${openq4_game_dirty}"
-            if [[ "${requested}" == "both" ]]; then
+            if [[ "${requested}" == "both" && "${{ inputs.source_checks }}" == renderer && "${{ inputs.retry_probe }}" == modern ]]; then
+              echo "bridge_coverage=paired composition retry; see individual probe logs"
+            elif [[ "${requested}" == "both" ]]; then
               echo "bridge_coverage=both requested; this artifact contains only ${bridge}"
             else
               echo "bridge_coverage=${bridge} only; the other bridge was intentionally not selected"
@@ -178,7 +181,6 @@ jobs:
           } > macos-debug-evidence-scope.txt
 
       - name: Fetch MoltenVK
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -191,7 +193,6 @@ jobs:
             | tee macos-debug-moltenvk-provenance.txt
 
       - name: Configure
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         env:
           # Keep Meson subprojects (SDL3, GLEW, stb_vorbis) on the same macOS 11.0
@@ -209,7 +210,6 @@ jobs:
             -Dmacos_openal_provider=system
 
       - name: Compile
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -218,39 +218,45 @@ jobs:
           bash tools/build/meson_setup.sh compile -C builddir
 
       - name: Install
-        if: steps.select.outputs.selected == 'true'
         shell: bash
         run: |
           set -euo pipefail
           bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
 
       - name: Validate staged payload
-        if: steps.select.outputs.selected == 'true'
+        if: inputs.source_checks != 'renderer'
         shell: bash
         run: |
           set -euo pipefail
-          python tools/validation/openq4_validate.py push --skip-build --no-install
+          python tools/validation/openq4_validate.py push --skip-build --skip-python-tests --install --build-dir builddir
 
       - name: Assetless renderer probes
-        if: steps.select.outputs.selected == 'true' && inputs.run_runtime_assetless
+        id: gl_probe
+        if: (inputs.source_checks == 'renderer' && inputs.retry_probe != 'vulkan') || (inputs.source_checks != 'renderer' && inputs.run_runtime_assetless)
         continue-on-error: true
+        env:
+          CASES: ${{ inputs.source_checks == 'renderer' && 'renderer-modern-visible-selftest' || 'tier-auto,tier-gl41,renderer-modern-visible-selftest' }}
         shell: bash
         run: |
           set -euo pipefail
           python tools/tests/renderer_validation_matrix.py \
             --tiers auto,gl41 \
-            --cases tier-auto,tier-gl41,renderer-modern-visible-selftest \
+            --cases "$CASES" \
             --timeout 180 \
             --basepath "" \
             --skip-official-pak-validation \
-            --output-dir ".tmp/macos-debug-${{ matrix.artifact_suffix }}-renderer"
+            --output-dir ".tmp/macos-debug-${{ matrix.bridge }}-renderer"
 
       - name: MoltenVK capability probe
-        if: steps.select.outputs.selected == 'true' && inputs.run_runtime_assetless
+        id: vk_probe
+        if: (inputs.source_checks == 'renderer' && inputs.retry_probe != 'modern') || (inputs.source_checks != 'renderer' && inputs.run_runtime_assetless)
         continue-on-error: true
+        env:
+          CASES: ${{ inputs.source_checks == 'renderer' && 'renderer-vk-clear-startup' || 'renderer-vk-clear-startup,renderer-vk-fallback-drill' }}
         shell: bash
         run: |
           set -euo pipefail
+          source tools/validation/macos_vulkan_validation.sh
           # rendererVkProbe records what MoltenVK decides at runtime: advertised
           # Vulkan version, portability-subset feature values, maxBoundDescriptorSets,
           # BC/R5G6B5 format support, VkFormatProperties3 population and the depth
@@ -259,26 +265,64 @@ jobs:
           # without Apple hardware. Best-effort: a hosted runner may not be able to
           # create a Metal device or a window in a non-interactive session.
           python tools/tests/renderer_validation_matrix.py \
-            --cases renderer-vk-clear-startup,renderer-vk-fallback-drill \
+            --cases "$CASES" \
             --timeout 180 \
             --basepath "" \
             --skip-official-pak-validation \
-            --output-dir ".tmp/macos-debug-${{ matrix.artifact_suffix }}-moltenvk"
+            --output-dir ".tmp/macos-debug-${{ matrix.bridge }}-moltenvk"
 
-      - name: Publish debug artifacts
-        if: always() && steps.select.outputs.selected == 'true'
+      - name: Reconfigure for Metal and verify composition
+        if: inputs.bridge == 'both' && inputs.source_checks == 'renderer' && inputs.retry_probe == 'modern'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          grep -Fxq '#undef OPENQ4_MACOS_METAL_BRIDGE' builddir/openq4_macos_bridge.h
+          before="$(shasum -a 256 .install/openQ4-client_arm64)"
+          bash tools/build/meson_setup.sh setup --reconfigure builddir . -Dmacos_graphics_bridge=metal
+          grep -Fxq '#define OPENQ4_MACOS_METAL_BRIDGE' builddir/openq4_macos_bridge.h
+          bash tools/build/meson_setup.sh compile -C builddir
+          bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
+          test "$before" != "$(shasum -a 256 .install/openQ4-client_arm64)"
+          python tools/tests/renderer_validation_matrix.py \
+            --tiers auto,gl41 --cases renderer-modern-visible-selftest \
+            --timeout 180 --basepath "" --skip-official-pak-validation \
+            --output-dir .tmp/macos-debug-metal-renderer
+
+      - name: Require selected probes on a renderer retry
+        if: >-
+          inputs.source_checks == 'renderer' &&
+          ((inputs.retry_probe != 'vulkan' && steps.gl_probe.outcome != 'success') ||
+          (inputs.retry_probe != 'modern' && steps.vk_probe.outcome != 'success'))
+        run: exit 1
+
+      - name: Save renderer retry diagnostics
+        if: always() && inputs.source_checks == 'renderer'
         uses: actions/upload-artifact@v7
         with:
-          name: macos-debug-${{ matrix.artifact_suffix }}
+          name: probe-results-${{ matrix.bridge }}
+          path: |
+            macos-debug-*.txt
+            .tmp/macos-debug-${{ matrix.bridge }}-moltenvk
+            .tmp/macos-debug-*-renderer
+          include-hidden-files: true
+          retention-days: ${{ fromJSON(inputs.retention_days) }}
+
+      - name: Publish debug artifacts
+        if: always() && inputs.source_checks != 'renderer'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-debug-${{ matrix.bridge }}
           path: |
             macos-debug-host.txt
             macos-debug-evidence-scope.txt
             macos-debug-moltenvk-provenance.txt
-            .tmp/macos-debug-${{ matrix.artifact_suffix }}-moltenvk
+            .tmp/macos-debug-${{ matrix.bridge }}-moltenvk
             builddir/meson-logs
             .install
             .home
-            .tmp/macos-debug-${{ matrix.artifact_suffix }}-renderer
+            .tmp/macos-debug-${{ matrix.bridge }}-renderer
           if-no-files-found: warn
           retention-days: ${{ fromJSON(inputs.retention_days) }}
           include-hidden-files: true
@@ -286,6 +330,7 @@ jobs:
   # Compatibility-only compile check for Apple's deprecated framework. Release,
   # package, and standard validation paths use pinned OpenAL Soft instead.
   macos-openal-migration:
+    if: ((inputs.bridge == 'both' && inputs.source_checks != 'renderer') || inputs.bridge == 'openal') && inputs.probe_run_id == ''
     name: macOS Apple OpenAL Compatibility Corridor (compile only)
     runs-on: macos-15
     timeout-minutes: 90
@@ -337,3 +382,75 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/build/meson_setup.sh compile -C builddir
+
+  retry-probes:
+    if: inputs.probe_run_id != '' && inputs.bridge != 'openal'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        bridge: ${{ fromJSON(inputs.bridge == 'both' && '["opengl","metal"]' || format('["{0}"]', inputs.bridge)) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify archived build origin
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.probe_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -er '
+            select(.path == ".github/workflows/macos-debug.yml"
+              and .event == "workflow_dispatch" and .status == "completed"
+              and .head_repository.full_name == env.GITHUB_REPOSITORY
+              and .head_branch == env.GITHUB_REF_NAME) | .head_sha')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing archived binaries from $sha (run $SOURCE_RUN)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.probe_run_id }}
+          name: macos-debug-${{ matrix.bridge }}
+          path: archive
+      - name: Run only failed probes against the archived client
+        env:
+          EXPECTED_SHA: ${{ steps.source.outputs.sha }}
+          BRIDGE: ${{ matrix.bridge }}
+          PROBE: ${{ inputs.retry_probe }}
+        run: |
+          set -euo pipefail
+          grep -Fx "openq4_commit=$EXPECTED_SHA" archive/macos-debug-evidence-scope.txt
+          grep -Fx "artifact_bridge=$BRIDGE" archive/macos-debug-evidence-scope.txt
+          mv archive/.install .install
+          chmod +x .install/openQ4-client_arm64
+          bash tools/build/prepare_macos_moltenvk.sh --verify-only --output-dir .install
+          cases=()
+          failed() {
+            jq -e --arg id "$2" 'any(.results[]; .id == $id and .status == "fail")' \
+              "archive/.tmp/macos-debug-$BRIDGE-$1/renderer_validation_report.json"
+          }
+          if [[ "$PROBE" != vulkan ]] && failed renderer renderer-modern-visible-selftest; then
+            cases+=(renderer-modern-visible-selftest)
+          fi
+          if [[ "$PROBE" != modern ]] && failed moltenvk renderer-vk-clear-startup; then
+            source tools/validation/macos_vulkan_validation.sh
+            cases+=(renderer-vk-clear-startup)
+          fi
+          [[ ${#cases[@]} -gt 0 ]] || { echo "No selected failed probes"; exit 1; }
+          python3 tools/tests/renderer_validation_matrix.py --cases "$(IFS=,; echo "${cases[*]}")" \
+            --timeout 180 --basepath "" --skip-official-pak-validation --output-dir .tmp/retry-probes
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: probe-results-${{ matrix.bridge }}
+          path: .tmp/retry-probes
+          include-hidden-files: true
+          retention-days: 7

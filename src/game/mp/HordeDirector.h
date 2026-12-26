@@ -64,9 +64,10 @@ struct monsterType_t {
 	int				aasSize;		// aasSize_t
 };
 
-// Quake 4's Strogg first, then The Awakening's additions.  Bosses are not in
-// this table; they come from bossProfiles below.  Append only: a type index is
-// carried in the wave plan and in the native test's expected sequences.
+// Quake 4's Strogg first, then The Awakening's additions, followed by later
+// stock additions.  Bosses are not in this table; they come from bossProfiles
+// below.  Append only: a type index is carried in the wave plan and in the
+// native test's expected sequences (Awakening gating uses MF_AWAKENING).
 static const monsterType_t monsterTypes[] = {
 	// chaff
 	{ "monster_strogg_marine",			1, 12, 1, 1.00f, -0.09f, MF_SWARM | MF_RANGED,	AAS_SIZE_32 },
@@ -92,6 +93,8 @@ static const monsterType_t monsterTypes[] = {
 	{ "monster_q4x_gunner_elite",		8,  0, 4, 0.80f,  0.12f, MF_AWAKENING | MF_RANGED,				AAS_SIZE_48 },
 	{ "monster_q4x_walker",				10, 0, 6, 0.85f,  0.15f, MF_AWAKENING | MF_HEAVY | MF_RANGED,	AAS_SIZE_32 },
 	{ "monster_q4x_tank",				11, 0, 7, 0.80f,  0.15f, MF_AWAKENING | MF_HEAVY,				AAS_SIZE_48 },
+	// Stock specialist appended to preserve existing type indices
+	{ "monster_teleport_dropper",		7,  0, 4, 0.55f,  0.04f, 0,										AAS_SIZE_48 },
 };
 static const int NUM_MONSTER_TYPES = sizeof( monsterTypes ) / sizeof( monsterTypes[ 0 ] );
 static const int MAX_MONSTER_TYPES = 32;
@@ -1610,6 +1613,8 @@ static const monsterDropProfile_t monsterDropProfiles[ NUM_MONSTER_TYPES ] = {
 	{ { DROP_AMMO_ROCKET, DROP_AMMO_RAILGUN, DROP_ARMOR_LARGE, DROP_HEALTH_LARGE, DROP_AMMO_DMG, DROP_NONE } },
 	// Awakening: monster_q4x_tank
 	{ { DROP_AMMO_ROCKET, DROP_AMMO_DMG, DROP_ARMOR_LARGE, DROP_HEALTH_LARGE, DROP_AMMO_LIGHTNING, DROP_NONE } },
+	// monster_teleport_dropper
+	{ { DROP_AMMO_HYPERBLASTER, DROP_AMMO_LIGHTNING, DROP_AMMO_NAILGUN, DROP_HEALTH_LARGE, DROP_ARMOR_SMALL, DROP_NONE } },
 };
 
 struct waveLootEntry_t {

@@ -135,7 +135,10 @@
 //      low-latency sleep and simulation/input markers for VK_NV_low_latency2
 //      (NVIDIA Reflex) and VK_AMD_anti_lag (AMD Anti-Lag).
 // 44 - submit debug HUD timings with the frame and read retired stats.
-#define RENDER_API_VERSION			44
+// 45 - idRenderSystem appends SetActiveViewSlot, GetActiveViewSlot,
+//      SetUIViewportOverride, GetUIViewportOverride, SetScenePresentViewport,
+//      GetScenePresentViewport and SetSplitscreenActive for MP-25 splitscreen.
+#define RENDER_API_VERSION			45
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

@@ -83,7 +83,7 @@ CPP = r'''
 #include <string>
 using namespace openq4::touch;
 static void dump(const char* tag,const Layout& l){
-    std::printf("%s %d %d %d %u %.5f %.5f",tag,l.available?1:0,l.edited?1:0,l.editsRejected?1:0,l.hidden,l.stickTop,l.stickHome.y);
+    std::printf("%s %d %d %d %u %.5f %.5f %.5f",tag,l.available?1:0,l.edited?1:0,l.editsRejected?1:0,l.hidden,l.stickTop,l.stickHome.y,HudBottomEdge(l));
     for(int i=0;i<BUTTON_COUNT;i++)std::printf(" %.5f %.5f %.5f %.4f",l.buttons[i].x,l.buttons[i].y,l.buttons[i].radius,RestOpacity(l,i));
     std::printf("\n");
 }
@@ -112,7 +112,7 @@ public class TouchLayoutCheck {
     static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     static String dump(String tag,TouchLayout.Result l){
         StringBuilder b=new StringBuilder(tag);
-        b.append(String.format(Locale.ROOT," %d %d %d %d %.5f %.5f",l.available?1:0,l.edited?1:0,l.editsRejected?1:0,l.hidden,l.stickTop,l.stickHomeY));
+        b.append(String.format(Locale.ROOT," %d %d %d %d %.5f %.5f %.5f",l.available?1:0,l.edited?1:0,l.editsRejected?1:0,l.hidden,l.stickTop,l.stickHomeY,TouchLayout.hudBottomEdge(l,(1<<TouchLayout.COUNT)-1)));
         for(int i=0;i<TouchLayout.COUNT;i++)b.append(String.format(Locale.ROOT," %.5f %.5f %.5f %.4f",l.x[i],l.y[i],l.radius[i],l.opacity(i)));
         return b.toString();
     }

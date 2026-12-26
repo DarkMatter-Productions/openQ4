@@ -449,8 +449,8 @@ bool idMultiplayerGame::ServerSetMap( const char *map, idStr &detail ) {
 		detail = va( "%s (not in the map database)", map );
 		return false;
 	}
-	detail = map;
-	cvarSystem->SetCVarString( "si_map", map );
+	detail = entry->token;
+	cvarSystem->SetCVarString( "si_map", entry->token );
 	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "serverMapRestart\n" );
 	return true;
 }

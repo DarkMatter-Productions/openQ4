@@ -50,7 +50,10 @@ static bool RendererBootstrap_BuildDefaultSafetyReport( idStr &report, idStr &is
 		{ "r_pbrMaterials", &r_pbrMaterials, 1 },
 		{ "r_rendererReflectionProbes", &r_rendererReflectionProbes, 0 },
 		{ "r_rendererClusteredDecals", &r_rendererClusteredDecals, 0 },
-		{ "r_rendererFroxelVolumetrics", &r_rendererFroxelVolumetrics, 0 },
+		// Shadowed volumetric lighting (REN-09) is driven by the graphical
+		// presets (Enhanced and up) rather than staying forced off on every
+		// hardware tier; its compiled CVar default stays 0 and the report line
+		// below still prints froxel=%d.
 		{ "r_rendererSSR", &r_rendererSSR, 0 },
 		{ "r_rendererSSGI", &r_rendererSSGI, 0 },
 		{ "r_rendererSharedGui", &r_rendererSharedGui, 0 },

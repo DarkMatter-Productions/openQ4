@@ -165,4 +165,11 @@
         <item>Téléphone</item>
         <item>Tablette</item>
     </string-array>
+    <string name="setup_storage_location">Emplacement de stockage</string>
+    <string name="setup_storage_location_help">Choisissez où conserver les gros fichiers du jeu et les caches. Les sauvegardes, réglages et journaux restent toujours dans le stockage interne de l’application.</string>
+    <string name="setup_storage_internal">Stockage interne (%1$s libres)</string>
+    <string name="setup_storage_removable">Carte SD (%1$s libres)</string>
+    <string name="setup_storage_removable_missing">La carte SD sélectionnée est indisponible. Réinsérez-la ou revenez au stockage interne ci-dessus ; vos sauvegardes restent en sécurité dans le stockage interne.</string>
+    <string name="setup_saf_direct_notice">Les archives vérifiées sont lues directement depuis le dossier sélectionné sans être copiées.</string>
+    <string name="setup_saf_fallback_notice">Ce fournisseur de dossiers ne permet pas l’accès direct aléatoire. Les archives ont été vérifiées et copiées dans le stockage de l’application.</string>
 </resources>

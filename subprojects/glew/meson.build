@@ -24,7 +24,7 @@ glew_dep = declare_dependency(
 )
 
 glew_dedicated_dep = disabler()
-if host_machine.system() == 'linux' or host_machine.system() == 'windows' or host_machine.system() == 'darwin'
+if host_machine.system() == 'linux' or host_machine.system() == 'freebsd' or host_machine.system() == 'windows' or host_machine.system() == 'darwin'
   # Dedicated targets link no GL. Provide a small static GLEW variant that
   # resolves through openQ4's target-owned hook; the per-platform dedicated
   # GL stubs implement that hook without loading graphics code. The

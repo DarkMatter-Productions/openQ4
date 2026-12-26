@@ -1706,7 +1706,13 @@ static GLuint R_ModernGLExecutor_CompileHiZReduceProgram( void ) {
 		"#version 330\n"
 		"uniform sampler2D uSourceDepth;\n"
 		"uniform int uSourceMip;\n"
+		"in vec2 vTexCoord;\n"
 		"void main() {\n"
+		"	if (uSourceMip < 0) {\n"
+		"		ivec2 size = textureSize(uSourceDepth, 0);\n"
+		"		gl_FragDepth = texelFetch(uSourceDepth, min(ivec2(vTexCoord * vec2(size)), size - 1), 0).r;\n"
+		"		return;\n"
+		"	}\n"
 		"	ivec2 sourceSize = textureSize( uSourceDepth, uSourceMip );\n"
 		"	ivec2 baseCoord = ivec2( gl_FragCoord.xy ) * 2;\n"
 		"	ivec2 maxCoord = max( sourceSize - ivec2(1), ivec2(0) );\n"
@@ -3803,6 +3809,12 @@ static bool R_ModernGLExecutor_EnableDrawRecordIndexAttribute( void ) {
 }
 
 static void R_ModernGLExecutor_DisableDrawRecordIndexAttribute( void ) {
+	// The draw-record attribute belongs to the executor VAO. Core GL may
+	// have VAO zero bound on entry, and GL 4.1 has no vertex binding API.
+	if ( !rg_modernGLExecutorGpuDrivenReady || rg_modernGLExecutorVAO == 0 ) {
+		return;
+	}
+	R_GLStateCache().BindVertexArray( rg_modernGLExecutorVAO );
 	if ( glDisableVertexAttribArray != NULL ) {
 		glDisableVertexAttribArray( MODERN_GL_DRAW_RECORD_ATTR_INDEX );
 	}
@@ -4302,14 +4314,16 @@ static void R_ModernGLExecutor_BindGpuDrivenBuffers( modernGLExecutorStats_t &st
 }
 
 static void R_ModernGLExecutor_UnbindGpuDrivenBuffers( void ) {
-	if ( glBindBufferBase != NULL ) {
+	// GL 4.1 exposes glBindBufferBase for UBOs without accepting the SSBO
+	// target. An unsupported reset poisons the next frame's upload check.
+	if ( rg_modernGLExecutorCaps.hasSSBO && glBindBufferBase != NULL ) {
 		R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, 1, 0 );
 		R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, 2, 0 );
 		R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, 3, 0 );
 		R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, MODERN_GL_DRAW_RECORD_SSBO_BINDING, 0 );
 		R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, MODERN_GL_GPU_BUCKET_SSBO_BINDING, 0 );
 	}
-	if ( glBindBuffer != NULL ) {
+	if ( rg_modernGLExecutorCaps.hasDrawIndirect && glBindBuffer != NULL ) {
 		R_GLStateCache().BindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
 	}
 }
@@ -5844,8 +5858,9 @@ static void R_ModernGLExecutor_FullRestoreForLegacyHandoff( modernGLExecutorStat
 	}
 	R_ModernGLExecutor_ResetDrawVertSourceBinding();
 	R_GLStateCache().BindBuffer( GL_ARRAY_BUFFER, 0 );
-	R_GLStateCache().BindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
-	R_GLStateCache().BindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
+	if ( glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE ) {
+		R_GLStateCache().BindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+	}
 	const int restoreTextureCount = rg_modernGLExecutorCaps.maxTextureImageUnits > 0 ? Min( rg_modernGLExecutorCaps.maxTextureImageUnits, MATERIAL_RESOURCE_TABLE_TEXTURE_ARRAY_CAPACITY ) : MODERN_GL_MATERIAL_TEXTURE_COUNT;
 	for ( int unit = 0; unit < restoreTextureCount; ++unit ) {
 		R_GLStateCache().BindTexture( unit, GL_TEXTURE_2D, 0 );
@@ -6392,6 +6407,31 @@ static bool R_ModernGLExecutor_PrimeGpuDrivenSelfTestHiZ( modernGLExecutorStats_
 	return true;
 }
 
+// Depth blits require identical formats. Core GL can expose a packed D24S8
+// scene, a depth-only pyramid and a D32S8 window. Copy the depth component
+// through a fragment shader without touching color or stencil.
+static void R_ModernGLExecutor_CopyCoreDepth( GLuint source, GLuint target, int x, int y, int width, int height ) {
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, target );
+	R_GLStateCache().BindVertexArray( rg_modernGLExecutorVAO );
+	R_GLStateCache().SetViewport( x, y, width, height );
+	R_GLStateCache().SetScissorTestEnabled( false );
+	R_GLStateCache().SetDepthTestEnabled( true );
+	R_GLStateCache().SetDepthFunc( GL_ALWAYS );
+	R_GLStateCache().SetDepthMask( GL_TRUE );
+	R_GLStateCache().SetStencilTestEnabled( false );
+	R_GLStateCache().SetBlendEnabled( false );
+	R_GLStateCache().SetCullFaceEnabled( false );
+	R_GLStateCache().SetColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	R_GLStateCache().UseProgram( rg_modernGLExecutorHiZReduceProgram );
+	R_GLStateCache().BindTexture( 0, GL_TEXTURE_2D, source );
+	if ( glBindSampler != NULL ) {
+		R_GLStateCache().BindSampler( 0, 0 );
+	}
+	glUniform1i( rg_modernGLExecutorHiZReduceTextureLocation, 0 );
+	glUniform1i( rg_modernGLExecutorHiZReduceSourceMipLocation, -1 );
+	glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+}
+
 static void R_ModernGLExecutor_BuildHiZPyramid( modernGLExecutorStats_t &stats ) {
 	if ( !stats.visibilityHiZRequested || stats.visibilityHiZBuilt || !stats.enabled || !stats.available ) {
 		return;
@@ -6418,21 +6458,16 @@ static void R_ModernGLExecutor_BuildHiZPyramid( modernGLExecutorStats_t &stats )
 	const int startMsec = Sys_Milliseconds();
 	idGLDebugScope scope( "ModernGLExecutor Hi-Z build" );
 	R_GLStateCache().SetScissorTestEnabled( false );
-	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, sceneDepth->framebuffer );
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, sceneHiZ->framebuffer );
-	glReadBuffer( GL_NONE );
-	glDrawBuffer( GL_NONE );
-	glBlitFramebuffer(
-		0,
-		0,
-		Max( 1, sceneDepth->width ),
-		Max( 1, sceneDepth->height ),
-		0,
-		0,
-		Max( 1, sceneHiZ->width ),
-		Max( 1, sceneHiZ->height ),
-		GL_DEPTH_BUFFER_BIT,
-		GL_NEAREST );
+	if ( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE && sceneDepth->samples <= 1 ) {
+		R_ModernGLExecutor_CopyCoreDepth( sceneDepth->texture, sceneHiZ->framebuffer, 0, 0, sceneHiZ->width, sceneHiZ->height );
+	} else {
+		R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, sceneDepth->framebuffer );
+		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, sceneHiZ->framebuffer );
+		glReadBuffer( GL_NONE );
+		glDrawBuffer( GL_NONE );
+		glBlitFramebuffer( 0, 0, Max( 1, sceneDepth->width ), Max( 1, sceneDepth->height ),
+			0, 0, Max( 1, sceneHiZ->width ), Max( 1, sceneHiZ->height ), GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+	}
 
 	R_GLStateCache().BindVertexArray( rg_modernGLExecutorVAO );
 	R_GLStateCache().SetScissorTestEnabled( false );
@@ -6919,8 +6954,9 @@ static modernGLShadowUniformLocations_t *R_ModernGLExecutor_ShadowUniformLocatio
 	loc->currentPointShadowAtlas = glGetUniformLocation( program, "uModernCurrentPointShadowAtlas" );
 	loc->samplerUnitsAssigned = false;
 	loc->samplerReady = loc->projectedAtlas >= 0 && loc->pointAtlas >= 0
-		&& loc->projectedMoments >= 0 && loc->pointMoments >= 0
-		&& loc->resourceState >= 0 && loc->samplerState >= 0 && loc->momentState >= 0;
+		&& loc->resourceState >= 0 && loc->samplerState >= 0
+		&& ( !R_ModernGLShaderLibrary_ShadowMomentsEnabled()
+			|| ( loc->projectedMoments >= 0 && loc->pointMoments >= 0 && loc->momentState >= 0 ) );
 	loc->stateRevision = -1;
 	loc->stateFrameCount = -1;
 	return loc;
@@ -7126,6 +7162,8 @@ static bool R_ModernGLExecutor_BindModernShadowTextures( GLuint program, modernG
 			bindings.projectedAtlasReady = false;
 			bindings.projectedPersistentAtlasReady = false;
 			bindings.pointAtlasReady = false;
+		}
+		if ( !rg_modernGLShadowTextureBindingsCurrent || !R_ModernGLShaderLibrary_ShadowMomentsEnabled() ) {
 			for ( int i = 0; i < RENDERER_SHADOW_TEXTURE_MOMENT_COUNT; ++i ) {
 				bindings.projectedMoments[i].ready = false;
 				bindings.pointMoments[i].ready = false;
@@ -7213,9 +7251,11 @@ static bool R_ModernGLExecutor_BindModernShadowTextures( GLuint program, modernG
 	R_ModernGLExecutor_BindShadowTextureSlot( bindings.projectedAtlas, GL_TEXTURE_2D, MODERN_GL_SHADOW_TEXTURE_UNIT_PROJECTED_ATLAS, stats );
 	R_ModernGLExecutor_BindShadowTextureSlot( bindings.pointAtlas, GL_TEXTURE_CUBE_MAP, MODERN_GL_SHADOW_TEXTURE_UNIT_POINT_ATLAS, stats );
 	R_ModernGLExecutor_BindShadowTextureSlot( bindings.currentPointAtlas, GL_TEXTURE_2D, MODERN_CURRENT_POINT_SHADOW_TEXTURE_UNIT, stats );
-	for ( int i = 0; i < RENDERER_SHADOW_TEXTURE_MOMENT_COUNT; ++i ) {
-		R_ModernGLExecutor_BindShadowTextureSlot( bindings.projectedMoments[i], GL_TEXTURE_2D, MODERN_GL_SHADOW_TEXTURE_UNIT_PROJECTED_MOMENTS + i, stats );
-		R_ModernGLExecutor_BindShadowTextureSlot( bindings.pointMoments[i], GL_TEXTURE_CUBE_MAP, MODERN_GL_SHADOW_TEXTURE_UNIT_POINT_MOMENTS + i, stats );
+	if ( R_ModernGLShaderLibrary_ShadowMomentsEnabled() ) {
+		for ( int i = 0; i < RENDERER_SHADOW_TEXTURE_MOMENT_COUNT; ++i ) {
+			R_ModernGLExecutor_BindShadowTextureSlot( bindings.projectedMoments[i], GL_TEXTURE_2D, MODERN_GL_SHADOW_TEXTURE_UNIT_PROJECTED_MOMENTS + i, stats );
+			R_ModernGLExecutor_BindShadowTextureSlot( bindings.pointMoments[i], GL_TEXTURE_CUBE_MAP, MODERN_GL_SHADOW_TEXTURE_UNIT_POINT_MOMENTS + i, stats );
+		}
 	}
 	stats.shadowTextureBoundTextures += actualTextures;
 
@@ -11803,6 +11843,13 @@ static void R_ModernGLExecutor_BlitVisibleDepthToTarget(
 		return;
 	}
 
+	if ( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE && sceneDepth->samples <= 1
+			&& targetFramebuffer == 0 && rg_modernGLExecutorHiZReduceProgram != 0 ) {
+		R_ModernGLExecutor_CopyCoreDepth( sceneDepth->texture, targetFramebuffer, targetX, targetY, targetWidth, targetHeight );
+		stats.modernVisibleDepthCopies++;
+		return;
+	}
+
 	// The window's default framebuffer may also be multisampled. In
 	// particular, the first gameplay handoff can still target it while the
 	// game creates its post-process target; treating it as single-sample
@@ -11898,7 +11945,9 @@ static void R_ModernGLExecutor_FinishVisibleComposition( modernGLExecutorStats_t
 	R_GLStateCache().UseProgram( 0 );
 	R_GLStateCache().BindVertexArray( 0 );
 	R_GLStateCache().BindBuffer( GL_ARRAY_BUFFER, 0 );
-	R_GLStateCache().BindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+	if ( glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE ) {
+		R_GLStateCache().BindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+	}
 	R_GLStateCache().SetDepthMask( GL_TRUE );
 	R_ModernGLExecutor_RestoreLegacyStateInvariants();
 	idVertexCache::InvalidateBufferBindings();
@@ -14127,14 +14176,17 @@ static bool R_ModernGLExecutor_ShadowBindingContractReady( const modernGLShaderP
 	const char *shadowBindingUniforms[] = {
 		"uModernShadowAtlas",
 		"uModernPointShadowAtlas",
-		rg_modernGLShadowProjectedMomentUniform,
-		rg_modernGLShadowPointMomentUniform,
+		R_ModernGLShaderLibrary_ShadowMomentsEnabled() ? rg_modernGLShadowProjectedMomentUniform : NULL,
+		R_ModernGLShaderLibrary_ShadowMomentsEnabled() ? rg_modernGLShadowPointMomentUniform : NULL,
 		"uModernShadowResourceState",
 		"uModernShadowSamplerState",
-		"uModernShadowMomentState",
+		R_ModernGLShaderLibrary_ShadowMomentsEnabled() ? "uModernShadowMomentState" : NULL,
 		"uModernShadowContractState"
 	};
 	for ( int i = 0; i < static_cast<int>( sizeof( shadowBindingUniforms ) / sizeof( shadowBindingUniforms[0] ) ); ++i ) {
+		if ( shadowBindingUniforms[i] == NULL ) {
+			continue;
+		}
 		const GLint location = glGetUniformLocation != NULL ? glGetUniformLocation( program->program, shadowBindingUniforms[i] ) : -1;
 		if ( location < 0 ) {
 			common->Printf( "%s self-test failed: missing shadow binding %s\n", selfTestName, shadowBindingUniforms[i] );

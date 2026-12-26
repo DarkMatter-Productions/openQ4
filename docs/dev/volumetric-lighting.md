@@ -1,17 +1,37 @@
 # Shadowed volumetric lighting (REN-09)
 
 Per-light shadowed scattering through a haze that the map's fog volumes
-thicken, on OpenGL and Vulkan. Default off (`r_rendererFroxelVolumetrics 0`), with exact rollback.
-The player guide is
-[advanced screen-space lighting](../user/advanced-screen-space-lighting.md#volumetric-lighting);
+thicken, on OpenGL and Vulkan. Compiled CVar default off
+(`r_rendererFroxelVolumetrics 0`), with exact rollback; enabled and scaled
+across the `Enhanced` through `Maximum` graphical presets (`VolumetricQuality`
+ladder, 25 December 2026). The player guide is
+[advanced screen-space lighting](../user/advanced-screen-space-lighting.md#volumetric-lighting)
+and [display settings](../user/display-settings.md#volumetric-lighting);
 the plan entry is REN-09 in the [roadmap](roadmap.md#modern-rendering-engine).
 This document is the evidence for it. The design summary is in the roadmap
 entry and in `src/renderer/VolumetricLighting.h`.
 
-Status: **Partial**. The engineering and the Windows OpenGL/Vulkan
-qualification below are done. Open: the per-tier cost on a quiet reference
-machine against the FPS-01 budgets, the owner's visual review of the defaults,
-and the physical Linux, macOS and Android runs (platform qualification).
+Status: **Partial**. The engineering, Windows OpenGL/Vulkan qualification, and
+graphical preset / retained Display UI integration are done. Open: the per-tier
+cost on a quiet reference machine against the FPS-01 budgets, the owner's
+visual review of the defaults, and the physical Linux, macOS and Android runs
+(platform qualification).
+
+## Graphical preset & UI integration, 25 December 2026
+
+Volumetric lighting graduated from **Settings → Display → Experimental** to
+**Settings → Display → Effects** as a drafted quality-ladder choice backed by
+`VolumetricQuality` in `src/framework/PerformancePreset.h/.cpp` (preset system
+version `1.c4e4c2c5` -> `1.8c338c2a`; SYSTEM catalog V9, 86 keys; 62 preset
+targets; VR-scoped in `VRConfigProfilePolicy.h`). Presets `minimum` through
+`balanced` keep volumetrics **Off**; `enhanced` selects **Low** (half res, 8
+slices, 8 lights, fog volumes on, subviews off), `quality` selects **Medium**
+(half res, 12 slices, 16 lights, subviews on), `ultra` selects **High** (half
+res, 16 slices, 32 lights, subviews on), and `maximum` selects **Ultra** (full
+res, 16 slices, unlimited lights, subviews on), all keeping
+`r_volumetricStencilLights 0`. See
+[SYSTEM performance presets](ui/performance-presets.md#volumetric-lighting-quality-ladder-25-december-2026)
+for the full contract and Windows x64 OpenGL/Vulkan verification evidence.
 
 ## Harnesses
 

@@ -311,10 +311,10 @@ def read_archive(path: Path, wanted=None, rootless: bool = False) -> dict[str, M
                     members[relative] = Member(relative, digest, size)
         return members
     name = path.name.lower()
-    if name.endswith((".zip", ".apk")):
+    if name.endswith((".zip", ".apk", ".ipa")):
         with zipfile.ZipFile(path) as archive:
             infos = [info for info in archive.infolist() if not info.is_dir()]
-            prefix = "" if rootless or name.endswith(".apk") else _strip_root([info.filename for info in infos])
+            prefix = "" if rootless or name.endswith((".apk", ".ipa")) else _strip_root([info.filename for info in infos])
             for info in infos:
                 relative = info.filename[len(prefix):]
                 if wanted is None or wanted(relative):
@@ -333,7 +333,7 @@ def read_archive(path: Path, wanted=None, rootless: bool = False) -> dict[str, M
                     digest, size = _hash_stream(stream)
                     members[relative] = Member(relative, digest, size)
         return members
-    raise RuntimeError(f"cannot read {path}: expected a zip, APK, tar archive or directory")
+    raise RuntimeError(f"cannot read {path}: expected a zip, APK, IPA, tar archive or directory")
 
 
 def pack_member_paths(members: Iterable[str], name: str) -> list[str]:
@@ -373,7 +373,21 @@ def command_verify_update(args: argparse.Namespace) -> int:
             failures.append(f"differs after update: {path} (from the {origin})")
     allowed = tuple(args.allow_stale) or DEFAULT_ALLOWED_STALE
     stale = sorted(set(result) - set(new))
-    harmful = [path for path in stale if not any(fnmatch.fnmatch(path, pattern) for pattern in allowed)]
+    # The 0.15 updater leaves the split libraries on disk. The unified
+    # loader never opens them. Only accept a previous package's exact
+    # filenames when this update also supplies the matching new module.
+    retired = {
+        f"{GAME_DIR_NAME}/game-{mode}_{arch}.{ext}"
+        for arch in ("x64", "arm64") for ext in ("dll", "so")
+        if f"{GAME_DIR_NAME}/game_{arch}.{ext}" in new
+        and f"{GAME_DIR_NAME}/game_{arch}.{ext}" in update
+        for mode in ("sp", "mp")
+    }
+    harmful = [
+        path for path in stale
+        if not (path in retired and path in previous and path not in update)
+        and not any(fnmatch.fnmatch(path, pattern) for pattern in allowed)
+    ]
     failures.extend(f"left behind by the update and still loaded: {path}" for path in harmful)
 
     needed = sorted(
@@ -410,7 +424,7 @@ def command_verify_identity(args: argparse.Namespace) -> int:
         return any(relative == name or relative.endswith("/" + name) for name in wanted_names)
 
     def is_update_archive(path: Path) -> bool:
-        return UPDATE_ARCHIVE_MARKER in path.name and not path.name.endswith(".apk")
+        return UPDATE_ARCHIVE_MARKER in path.name and not path.name.endswith((".apk", ".ipa"))
 
     # Each archive is read and its packs hashed on its own thread (the codecs and
     # hashlib release the GIL); the comparisons below keep the argument order.

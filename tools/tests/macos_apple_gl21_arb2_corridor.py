@@ -425,6 +425,36 @@ def validate_upload_and_vertex_cache_static_coverage() -> None:
         require(virtual_init_section, token, "virtual vertex-cache initialization binding invariant")
         require(end_frame_body, token, "vertex-cache end-of-frame binding invariant")
     reject(end_frame_body, "if( !virtualMemory )", "end-of-frame binding invariant must cover virtual caches")
+    require(end_frame_body, "if ( glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE )",
+            "core profiles have no default VAO to unbind indices from")
+    for path in ("src/renderer/VertexCache.cpp", "src/renderer/RendererUpload.cpp"):
+        require(read(path), "indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE",
+                "index uploads outside a VAO must use the array target on core GL")
+
+    modern = read("src/renderer/ModernGLExecutor.cpp")
+    unbind = function_body(modern, "static void R_ModernGLExecutor_UnbindGpuDrivenBuffers(")
+    require(unbind, "rg_modernGLExecutorCaps.hasSSBO && glBindBufferBase != NULL",
+            "a UBO entry point does not imply SSBO support on Apple GL 4.1")
+    require(unbind, "rg_modernGLExecutorCaps.hasDrawIndirect && glBindBuffer != NULL",
+            "indirect buffer cleanup must check target support")
+    restore = function_body(modern, "static void R_ModernGLExecutor_FullRestoreForLegacyHandoff(")
+    require(restore, "R_ModernGLExecutor_UnbindGpuDrivenBuffers();", "centralized buffer cleanup")
+    reject(restore, "GL_DRAW_INDIRECT_BUFFER", "avoid an unguarded duplicate reset")
+    disable = function_body(modern, "static void R_ModernGLExecutor_DisableDrawRecordIndexAttribute(")
+    before_disable = disable.split("glDisableVertexAttribArray", 1)[0]
+    require(before_disable, "!rg_modernGLExecutorGpuDrivenReady", "skip unused draw record attributes")
+    require(before_disable, "BindVertexArray( rg_modernGLExecutorVAO )", "reset attributes on their owning VAO")
+    copy = function_body(modern, "static void R_ModernGLExecutor_CopyCoreDepth(")
+    for token in ("SetDepthFunc( GL_ALWAYS )", "SetDepthMask( GL_TRUE )",
+                  "SetStencilTestEnabled( false )", "SetColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE )",
+                  "rg_modernGLExecutorHiZReduceSourceMipLocation, -1", "glDrawArrays("):
+        require(copy, token, "core GL depth-only copy")
+    require(modern, "gl_FragDepth = texelFetch(uSourceDepth", "copy the original depth without reduction")
+    for name, target in (("BuildHiZPyramid", "sceneHiZ->framebuffer"), ("BlitVisibleDepthToTarget", "targetFramebuffer")):
+        body = function_body(modern, f"static void R_ModernGLExecutor_{name}(")
+        before_blit = body.split("glBlitFramebuffer(", 1)[0]
+        require(before_blit, "RENDERER_CONTEXT_PROFILE_CORE && sceneDepth->samples <= 1", name)
+        require(before_blit, f"R_ModernGLExecutor_CopyCoreDepth( sceneDepth->texture, {target}", name)
 
     require(attr_helper, "reinterpret_cast<uintptr_t>( base ) + byteOffset", "VBO-safe draw-vertex attribute pointer helper")
     for token in (

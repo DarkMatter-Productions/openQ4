@@ -787,7 +787,7 @@ def validate_filesystem_pure_pack_contract() -> None:
     )
     require(
         licensee_header,
-        '#define PROJECT_REPO\t\t\t\t\t"https://github.com/themuffinator/openQ4"',
+        '#define PROJECT_REPO\t\t\t\t\t"https://github.com/openQ4/openQ4"',
         "HTTPS openQ4 project destination",
     )
     require(
@@ -1400,6 +1400,7 @@ struct pack_t {
 	idStr	pakFilename;
 	int		checksum;
 	int		numfiles;
+	bool trustedCommands = false;
 };
 '''
 

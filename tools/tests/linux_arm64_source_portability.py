@@ -613,22 +613,22 @@ def main() -> None:
 
     require(
         meson,
-        "linux_cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']",
+        "cross_dso_sanitizer_cpp_args += ['-fno-sanitize=vptr']",
         "Linux engine/game cross-DSO sanitizer boundary",
     )
     require(
         meson,
-        "engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + linux_cross_dso_sanitizer_cpp_args",
+        "engine_cpp_args = shared_cpp_args + common_header_cpp_args + ['-D__DOOM_DLL__'] + cross_dso_sanitizer_cpp_args",
         "Linux engine cross-DSO sanitizer scope",
     )
     require(
         meson,
-        "game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + linux_cross_dso_sanitizer_cpp_args",
+        "game_common_cpp_args = shared_cpp_args + common_header_cpp_args + ['-DGAME_DLL'] + cross_dso_sanitizer_cpp_args",
         "Linux game cross-DSO sanitizer scope",
     )
     require(
         meson,
-        "bse_cpp_args = shared_cpp_args + common_header_cpp_args + linux_cross_dso_sanitizer_cpp_args",
+        "bse_cpp_args = shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args",
         "Linux BSE cross-DSO sanitizer scope",
     )
     require(

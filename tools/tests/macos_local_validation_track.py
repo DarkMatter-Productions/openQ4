@@ -144,12 +144,50 @@ def validate_workflow_wiring() -> None:
     require(macos_debug, "python tools/tests/macos_local_validation_track.py", "macOS debug static guards")
     require(macos_debug, "bash -n tools/validation/validate_macos_static.sh", "macOS debug static guards")
 
+    guards = macos_debug.split("- name: Static macOS guards", 1)[1].split("\n      - name:", 1)[0]
+    require(guards, "inputs.bridge != 'both' || matrix.bridge == 'opengl'", "shared debug checks")
+    require(guards, "inputs.source_checks == 'all'", "full source validation by default")
+    require(macos_debug, "inputs.source_checks == 'workflow'", "targeted workflow contract retry")
+    require(macos_debug, "python tools/tests/validation_hardening.py", "workflow contract retry")
+    require(guards, "openq4_validate.py push --skip-build --no-install", "source validation")
+    if macos_debug.count("openq4_validate.py push --skip-build --no-install") != 1:
+        raise AssertionError("Debug builds must run the source suite only once per dispatch")
+    staged = macos_debug.split("- name: Validate staged payload", 1)[1].split("\n      - name:", 1)[0]
+    require(staged, "push --skip-build --skip-python-tests --install --build-dir builddir", "debug payload checks")
+
+    retry = push.split("\n  macos-metal:\n", 1)[1].split("\n  windows-build:", 1)[0]
+    require(retry, "github.event_name == 'workflow_dispatch' && inputs.only_jobs == 'macos-metal'", "Metal retry")
+    for alias in ("env: *posix-env", "- *macos-metal", "steps: *posix-steps"):
+        require(retry, alias, "Metal retry reuses the full push job")
+    require(push, "- &macos-metal\n            name: macOS Metal Push Verification", "Metal matrix entry")
+
+
+def validate_debug_probes() -> None:
+    from unittest.mock import patch
+    from renderer_validation_matrix import common_args
+
+    with patch("sys.platform", "darwin"):
+        modern = common_args(ROOT, "renderer-modern-visible-selftest", "", ROOT, True)
+        startup = common_args(ROOT, "tier-auto", "", ROOT, True)
+    assert modern[modern.index("r_glTier") + 1] == "gl41"
+    assert modern[modern.index("r_glCoreProfileFirst") + 1] == "1"
+    assert startup[startup.index("r_glTier") + 1] == "auto" and "r_glCoreProfileFirst" not in startup
+    workflow = read(".github/workflows/macos-debug.yml")
+    require(workflow, "source tools/validation/macos_vulkan_validation.sh", "Mac validation layer")
+    for case in ("renderer-modern-visible-selftest", "renderer-vk-clear-startup"):
+        require(workflow, f"inputs.source_checks == 'renderer' && '{case}' ||", "single renderer retry")
+    retry = workflow.split("\n  retry-probes:", 1)[1]
+    for gate in ("failed renderer renderer-modern-visible-selftest", "failed moltenvk renderer-vk-clear-startup"):
+        require(retry, gate, "archived probe selection")
+    assert "meson_setup" not in retry
+
 
 def main() -> None:
     validate_runner_profile()
     validate_wrappers_and_docs()
     validate_phase9_plan_and_release_notes()
     validate_workflow_wiring()
+    validate_debug_probes()
     print("macos_local_validation_track: ok")
 
 

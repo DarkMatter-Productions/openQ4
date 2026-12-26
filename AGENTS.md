@@ -6,10 +6,10 @@ This file describes project goals, rules, and upstream credits for anyone workin
 - Name: openQ4
 - Author: themuffinator
 - Company: DarkMatter Productions
-- Latest available release: 0.15.0 (the Multiplayer Edition)
-- Withdrawn release: 0.14.0 (tag `v0.14.000`); retain historical evidence, but do not present it as an available release. Source changes after 0.15.0 are unreleased; see `docs/user/release-status.md`.
+- Latest available release: 0.16.0 (the Horde Edition)
+- Withdrawn release: 0.14.0 (tag `v0.14.000`); retain historical evidence, but do not present it as an available release. Source changes after 0.16.0 are unreleased; see `docs/user/release-status.md`.
 - Website: `www.darkmatter-quake.com`
-- Repository: `https://github.com/themuffinator/openQ4`
+- Repository: `https://github.com/openQ4/openQ4`
 - Game Sources: `src/game/` (SDK EULA), one tree for single-player and multiplayer; Awakening SP additions in `src/game/awakening/`
 
 **Goals**

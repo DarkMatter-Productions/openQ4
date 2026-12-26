@@ -123,6 +123,8 @@ std::string PlatformKey( void ) {
 		false;
 #endif
 	return openq4::UpdaterPlatformKey( openq4::AppleUpdaterOsKey( isVision, isIphone ), ArchName() );
+#elif defined( __FreeBSD__ )
+	return openq4::UpdaterPlatformKey( "freebsd", ArchName() );
 #else
 	return openq4::UpdaterPlatformKey( "linux", ArchName() );
 #endif

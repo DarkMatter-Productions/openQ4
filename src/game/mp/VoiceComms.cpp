@@ -146,11 +146,23 @@ bool idMultiplayerGame::CanTalk( idPlayer *from, idPlayer *to, bool echo ) {
 }
 
 void idMultiplayerGame::XmitVoiceData() {
-	idPlayer* player = gameLocal.GetLocalPlayer();
+	idPlayer *player = gameLocal.GetLocalPlayer();
+	idPlayer *talkerPlayer = player;
+	bool anyVoicePressed = ( player != NULL && ( player->usercmd.buttons & BUTTON_VOICECHAT ) != 0 );
+	if ( gameLocal.numLocalSeats > 1 ) {
+		for ( int s = 0; s < gameLocal.numLocalSeats && s < idGameLocal::MAX_LOCAL_SEATS; ++s ) {
+			idPlayer *seatPlayer = gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] );
+			if ( seatPlayer != NULL && ( seatPlayer->usercmd.buttons & BUTTON_VOICECHAT ) != 0 ) {
+				talkerPlayer = seatPlayer;
+				anyVoicePressed = true;
+				break;
+			}
+		}
+	}
 	const bool active = gameLocal.isMultiplayer && player && !gameLocal.IsServerDemoPlaying() &&
 		!gameLocal.isRepeater && gameLocal.serverInfo.GetBool( "si_voiceChat" ) &&
 		gameLocal.serverInfo.GetInt( "si_voiceProtocol" ) == oq4voice::Version;
-	const bool send = soundSystem->UpdateVoiceChat( active, player && ( player->usercmd.buttons & BUTTON_VOICECHAT ),
+	const bool send = soundSystem->UpdateVoiceChat( active, anyVoicePressed,
 		cvarSystem->GetCVarBool( "s_voiceChatTest" ) );
 	if ( mainGui ) {
 		static const char* statusKeys[] = { "#str_231306", "#str_231302", "#str_231303", "#str_231304", "#str_231305" };
@@ -164,7 +176,7 @@ void idMultiplayerGame::XmitVoiceData() {
 	for ( int i = 0; i < gameLocal.numClients; ++i ) {
 		if ( !gameLocal.entities[i] || player->IsPlayerMuted( i ) || !receive ) soundSystem->StopVoiceData( i );
 	}
-	if ( send && cvarSystem->GetCVarBool( "s_voiceChatSend" ) ) {
+	if ( send && talkerPlayer != NULL && cvarSystem->GetCVarBool( "s_voiceChatSend" ) ) {
 		byte packet[MAX_VOICE_PACKET_SIZE];
 		byte buffer[MAX_VOICE_PACKET_SIZE + 1];
 		for ( int i = 0; i < 3; ++i ) {
@@ -174,25 +186,30 @@ void idMultiplayerGame::XmitVoiceData() {
 			outMsg.Init( buffer, sizeof( buffer ) );
 			outMsg.WriteByte( cvarSystem->GetCVarBool( "s_voiceChatEcho" ) ? 1 : 0 );
 			outMsg.WriteData( packet, count );
-			const bool sent = networkSystem->ClientSendVoice( outMsg );
+			const bool sent = networkSystem->ClientSendVoiceForClient( talkerPlayer->entityNumber, outMsg );
 			if ( g_voiceChatDebug.GetInteger() & 1 ) common->Printf( "VOICE_SEND bytes=%d sent=%d\n", count, sent );
 		}
 	}
-	if ( player->mphud ) {
-		const int transmitSelf = send ? 1 : 0;
-		if ( hudTransmitSelf != transmitSelf ) {
-			player->mphud->HandleNamedEvent( transmitSelf ? "show_transmit_self" : "hide_transmit_self" );
-			hudTransmitSelf = transmitSelf;
+	const int seatCount = Max( 1, gameLocal.numLocalSeats );
+	const int talker = soundSystem->GetVoiceTalker();
+	for ( int s = 0; s < seatCount && s < idGameLocal::MAX_LOCAL_SEATS; ++s ) {
+		idPlayer *seatPlayer = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] ) : player;
+		if ( seatPlayer == NULL || seatPlayer->mphud == NULL ) {
+			continue;
 		}
-		const int talker = soundSystem->GetVoiceTalker();
-		if ( talker != hudTransmitOther ) {
+		const int transmitSelf = ( send && talkerPlayer == seatPlayer ) ? 1 : 0;
+		if ( hudTransmitSelf[ s ] != transmitSelf ) {
+			seatPlayer->mphud->HandleNamedEvent( transmitSelf ? "show_transmit_self" : "hide_transmit_self" );
+			hudTransmitSelf[ s ] = transmitSelf;
+		}
+		if ( talker != hudTransmitOther[ s ] ) {
 			if ( talker >= 0 && talker < gameLocal.numClients && gameLocal.entities[talker] ) {
 				idPlayer* from = static_cast<idPlayer*>( gameLocal.entities[talker] );
-				player->mphud->SetStateString( "audio_name", from->GetUserInfo()->GetString( "ui_name" ) );
-				player->mphud->SetStateInt( "oq4_audio_team", gameLocal.PlayersShareSide() ? from->team : -1 );
-				player->mphud->HandleNamedEvent( "show_transmit" );
-			} else player->mphud->HandleNamedEvent( "hide_transmit" );
-			hudTransmitOther = talker;
+				seatPlayer->mphud->SetStateString( "audio_name", from->GetUserInfo()->GetString( "ui_name" ) );
+				seatPlayer->mphud->SetStateInt( "oq4_audio_team", gameLocal.PlayersShareSide() ? from->team : -1 );
+				seatPlayer->mphud->HandleNamedEvent( "show_transmit" );
+			} else seatPlayer->mphud->HandleNamedEvent( "hide_transmit" );
+			hudTransmitOther[ s ] = talker;
 		}
 	}
 }
@@ -203,6 +220,17 @@ void idMultiplayerGame::ReceiveAndPlayVoiceData( const idBitMsg &inMsg ) {
 	const int generation = inMsg.ReadLong();
 	idPlayer* local = gameLocal.GetLocalPlayer();
 	if ( !local || client < 0 || client >= gameLocal.numClients || client >= MAX_CLIENTS ||
-		!gameLocal.entities[client] || gameLocal.spawnIds[client] != generation || local->IsPlayerMuted( client ) ) return;
+		!gameLocal.entities[client] || gameLocal.spawnIds[client] != generation ) return;
+	// Allow room playback unless every local seat has muted the talker.
+	bool allMuted = true;
+	const int seatCount = Max( 1, gameLocal.numLocalSeats );
+	for ( int s = 0; s < seatCount && s < idGameLocal::MAX_LOCAL_SEATS; ++s ) {
+		idPlayer *seatPlayer = ( gameLocal.numLocalSeats > 0 ) ? gameLocal.GetClientByNum( gameLocal.localSeatClients[ s ] ) : local;
+		if ( seatPlayer != NULL && !seatPlayer->IsPlayerMuted( client ) ) {
+			allMuted = false;
+			break;
+		}
+	}
+	if ( allMuted ) return;
 	soundSystem->PlayVoiceData( client, generation, inMsg.GetReadData(), inMsg.GetRemainingData() );
 }

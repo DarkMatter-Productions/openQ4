@@ -3011,6 +3011,12 @@ rvSpawnerProjectile::SetSpawner
 =================
 */
 void rvSpawnerProjectile::Spawn ( void ) {
+	// Spawner pods bounce under gravity and come to rest on the floor before
+	// deploying; sync their authoritative physics in multiplayer so clients see
+	// their actual arc and resting position rather than straight-line dead reckoning.
+	if ( gameLocal.isMultiplayer ) {
+		SetSyncPhysics ( true );
+	}
 	if ( *spawnArgs.GetString ( "spawner" ) ) {
 		PostEventMS ( &EV_PostSpawn, 0 );
 	}
@@ -3032,8 +3038,18 @@ rvSpawnerProjectile::Think
 */
 void rvSpawnerProjectile::Think ( void ) {
 	idProjectile::Think ( );
+
+	// Destroyed or fizzled pods call PutToRest() while waiting on remove_time;
+	// detach them immediately and never register them as active spawn points.
+	if ( state == EXPLODED || state == FIZZLED ) {
+		if ( spawnState == STATE_ADDED && spawner ) {
+			spawner->RemoveSpawnPoint ( this );
+			spawnState = STATE_NONE;
+		}
+		return;
+	}
 	
-	if ( physicsObj.IsAtRest ( ) ) {
+	if ( state == LAUNCHED && physicsObj.IsAtRest ( ) ) {
 		if ( spawnState == STATE_NONE && spawner ) {
 			spawner->AddSpawnPoint ( this );
 			spawnState = STATE_ADDED;

@@ -45,6 +45,42 @@ const std::array<ShadowQuality,ShadowQualityCount>& ShadowQualities() noexcept;
 // mix), which the menu shows as Custom.
 int ShadowQualityFor(const ShadowQuality& values) noexcept;
 
+// One volumetric lighting setting for the presets and the settings menu. A
+// level is a whole recipe: every volumetric cvar a preset writes takes its
+// value from this table, and the menu's Volumetric Lighting choice offers the
+// same five levels, so a preset is nothing but the levels a player could pick
+// by hand.
+//   off     no volumetric scattering (Minimum, Low Power, Low, Performance,
+//           Balanced: tiers without shadow maps)
+//   low     half-resolution, 8 march steps, 8 priority lights, fog volumes on,
+//           main view only (Enhanced: spotlights and sunlight shadow-mapped)
+//   medium  half-resolution, 12 march steps, 16 priority lights, fog volumes
+//           and subviews on (Quality)
+//   high    half-resolution, 16 march steps, 32 priority lights, fog volumes
+//           and subviews on (Ultra)
+//   ultra   full-resolution, 16 march steps, unlimited lights, fog volumes and
+//           subviews on (Maximum)
+// The values under off only wait for volumetric lighting to be turned on.
+// Presets always keep r_volumetricStencilLights at 0 so stencil-shadowed
+// lights never leak unshadowed beams through walls.
+struct VolumetricQuality {
+	const char *name;
+	int enabled;             // r_rendererFroxelVolumetrics
+	int resolution;          // r_volumetricResolution (2 = half, 1 = full)
+	int slices;              // r_froxelVolumetricSlices
+	int maxLights;           // r_volumetricMaxLights (0 = unlimited)
+	int fogVolumes;          // r_volumetricFogVolumes
+	int subviews;            // r_volumetricSubviews
+};
+inline constexpr int VolumetricQualityCount = 5;
+enum VolumetricQualityLevel : int { VolumetricQualityOff, VolumetricQualityLow, VolumetricQualityMedium,
+	VolumetricQualityHigh, VolumetricQualityUltra };
+const std::array<VolumetricQuality,VolumetricQualityCount>& VolumetricQualities() noexcept;
+// The level whose recipe these values are: off by its switch alone, an active
+// level by every value. -1 when they match none (a custom mix), which the menu
+// shows as Custom.
+int VolumetricQualityFor(const VolumetricQuality& values) noexcept;
+
 struct PerformancePreset {
 	const char *name;
 	int machineSpec;
@@ -67,6 +103,8 @@ struct PerformancePreset {
 	// unlimited, because a budget makes moving shadows stale, and so does the
 	// menu when it turns a shadow-map level on.
 	int shadowMapMaxUpdates;
+	// A VolumetricQualityLevel: the preset's whole volumetric lighting recipe.
+	int volumetricQuality;
 	int bloom;
 	int ssao;
 	int hdrToneMap;
@@ -87,7 +125,7 @@ struct PerformancePreset {
 };
 inline constexpr const char* PerformancePresetDefaultName = "balanced";
 inline constexpr int PerformancePresetCount = 9;
-inline constexpr int PerformancePresetTargetCount = 55;
+inline constexpr int PerformancePresetTargetCount = 62;
 const std::array<PerformancePreset,PerformancePresetCount>& PerformancePresets() noexcept;
 const std::array<const char*,PerformancePresetTargetCount>& PerformancePresetTargets() noexcept;
 const PerformancePreset* FindPerformancePreset(std::string_view name) noexcept;

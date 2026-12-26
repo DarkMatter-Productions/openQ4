@@ -539,8 +539,11 @@ struct idRemasteredHud::Impl {
 };
 
 namespace {
-// When the multiplayer document last presented, in presentation time.
-int chatPresentedTime=-100000;
+// When the multiplayer document last presented per splitscreen view slot, in presentation time.
+int chatPresentedTime[4] = { -100000, -100000, -100000, -100000 };
+int ActiveHudViewSlot() {
+	return ( renderSystem != NULL ) ? idMath::ClampInt( 0, 3, renderSystem->GetActiveViewSlot() ) : 0;
+}
 }
 idRemasteredHud::idRemasteredHud(const char* document) : impl(std::make_unique<Impl>()) {
 	impl->document=document;
@@ -562,7 +565,7 @@ bool idRemasteredHud::Enabled() {
 bool idRemasteredHud::PresentsChat() {
 	// A second without a frame of it (a load, a failed document, a mod's own
 	// HUD) hands chat back to the stock surfaces.
-	return Enabled() && common->GetPresentationTime()-chatPresentedTime<1000;
+	return Enabled() && common->GetPresentationTime()-chatPresentedTime[ActiveHudViewSlot()]<1000;
 }
 void idRemasteredHud::Rejoin() {
 	impl->joined=false;
@@ -719,7 +722,7 @@ bool idRemasteredHud::Draw(const idUserInterfaceLocal& legacy,int time) {
 	idStr drawn;
 	if (impl->gui->GetPresentationValue("__retained::drawSucceeded",drawn) && drawn=="1") {
 		impl->failures=0;
-		if (impl->chat) chatPresentedTime=common->GetPresentationTime();
+		if (impl->chat) chatPresentedTime[ActiveHudViewSlot()]=common->GetPresentationTime();
 		// Width/height/visibility readbacks only change when presentation
 		// relays out. A scrolling bitmap alone cannot change these metrics.
 		idStr layoutChanged;
@@ -910,15 +913,51 @@ void idLegacyHudLayout::Publish(idUserInterfaceLocal& gui,const Settings& settin
 	gui.SetStateFloat("oq4_hudScale",settings.scale);
 }
 
+#ifndef ID_DEDICATED
+bool LegacyViewportTouchInsets(std::array<float,4>& safeDp,float& touchTopDp,float& touchBottomDp) {
+	safeDp={0.f,0.f,0.f,0.f};
+	touchTopDp=0.f;
+	touchBottomDp=0.f;
+	openq4::ui::Viewport viewport;
+	if (!RetainedUI_DefaultViewport(viewport)) return false;
+	viewport.canvasHeight=720; viewport.canvasMinWidth=960; viewport.fitScale=1;
+	const float ratio=viewport.DpRatio();
+	if (!(ratio>0.f)) return false;
+	safeDp={viewport.safeLeft/ratio,viewport.safeTop/ratio,viewport.safeRight/ratio,viewport.safeBottom/ratio};
+	float touchTopPts=Sys_GetTouchHudTopInset();
+	float deckEdgePts=Sys_GetTouchHudBottomEdge();
+#if defined(__ANDROID__)
+	touchTopPts=Max(touchTopPts,AndroidTouchControls_HudTop());
+	deckEdgePts=Max(deckEdgePts,AndroidTouchControls_HudBottomEdge());
+#endif
+	if (touchTopPts>0.f) {
+		const float touchTopPx=touchTopPts*viewport.pixelDensityY;
+		touchTopDp=Max(0.f,touchTopPx-viewport.originY)/ratio;
+	}
+	if (deckEdgePts>0.f) {
+		const float deckEdgePx=deckEdgePts*viewport.pixelDensityY;
+		touchBottomDp=Max(0.f,viewport.originY+float(viewport.height)-deckEdgePx)/ratio;
+	}
+	return true;
+}
+#endif
+
 void idLegacyHudLayout::Edges(float xExpand,float yExpand,float edges[4],float scale,float* centerScale) {
 	// The view as the Remastered documents' dp (1.5 dp a unit on the 720 dp
 	// high, at least 960 dp wide canvas), so both interfaces share one rule.
-	const auto layout=openq4::ui::HudLayoutFor((640+2*xExpand)*1.5f,(480+2*yExpand)*1.5f,1.f,{0,0,0,0},
+	std::array<float,4> safeDp={0.f,0.f,0.f,0.f};
+	float touchTopDp=0.f,touchBottomDp=0.f;
+#ifndef ID_DEDICATED
+	LegacyViewportTouchInsets(safeDp,touchTopDp,touchBottomDp);
+#endif
+	const auto layout=openq4::ui::HudLayoutFor((640+2*xExpand)*1.5f,(480+2*yExpand)*1.5f,1.f,safeDp,
 		hudWidthVar.Integer(1),hudInsetVar.Float(0),scale);
+	const float top=Max(layout.top,touchTopDp);
+	const float bottom=Max(layout.bottom,touchBottomDp);
 	edges[0]=xExpand-layout.left/1.5f;
-	edges[1]=yExpand-layout.top/1.5f;
+	edges[1]=Max(-180.f,yExpand-top/1.5f);
 	edges[2]=xExpand-layout.right/1.5f;
-	edges[3]=yExpand-layout.bottom/1.5f;
+	edges[3]=Max(-180.f,yExpand-bottom/1.5f);
 	if (centerScale) *centerScale=layout.centerScale;
 }
 
@@ -945,7 +984,9 @@ void idUserInterfaceLocal::PublishLegacyHud(float xExpand,float yExpand) {
 	// The retained interface's Classic keeps the centered 4:3 canvas.
 	classicCanvas=settings.layout==0 && !route.modOwned && retainedVar.Bool(false);
 	float edges[4]={0,0,0,0},centerScale=1.0f;
-	// Classic keeps the stock anchors (the retained Classic its 4:3 canvas).
+	// Classic keeps the stock anchors (the retained Classic its 4:3 canvas),
+	// except when active mobile touch chrome or display safe-area insets need
+	// clearance so portrait thumb decks and cutouts never cover stock HUDs.
 	if (settings.layout>0) {
 		idLegacyHudLayout::Edges(xExpand,yExpand,edges,settings.scale,&centerScale);
 		for (int i=0;i<4;++i) legacyEdge[i]=edges[i];
@@ -953,6 +994,25 @@ void idUserInterfaceLocal::PublishLegacyHud(float xExpand,float yExpand) {
 		if (route.scales) { legacyScale=settings.scale; legacyCenterScale=centerScale; }
 		if (route.fades) legacyOpacity=settings.opacity;
 	}
+#ifndef ID_DEDICATED
+	else if (!route.modOwned) {
+		std::array<float,4> safeDp={0.f,0.f,0.f,0.f};
+		float touchTopDp=0.f,touchBottomDp=0.f;
+		if (LegacyViewportTouchInsets(safeDp,touchTopDp,touchBottomDp)) {
+			const bool hasTouch=touchTopDp>0.f || touchBottomDp>0.f;
+			const bool hasSafe=safeDp[0]>0.f || safeDp[1]>0.f || safeDp[2]>0.f || safeDp[3]>0.f;
+			if (hasTouch || (hasSafe && !classicCanvas)) {
+				if (hasTouch) classicCanvas=false;
+				edges[0]=xExpand-safeDp[0]/1.5f;
+				edges[1]=Max(-180.f,yExpand-Max(safeDp[1],touchTopDp)/1.5f);
+				edges[2]=xExpand-safeDp[2]/1.5f;
+				edges[3]=Max(-180.f,yExpand-Max(safeDp[3],touchBottomDp)/1.5f);
+				for (int i=0;i<4;++i) legacyEdge[i]=edges[i];
+				legacyEdges=true;
+			}
+		}
+	}
+#endif
 	// The stock windows read these every frame; the dictionary takes them
 	// only when one changes (each was eleven lookups and forwards a frame).
 	const float published[11]={float(settings.layout),float(settings.pickups),float(settings.strip),float(settings.damage),
@@ -1042,10 +1102,36 @@ void idUserInterfaceLocal::PublishLegacyPickup() {
 	SetStateInt("oq4_pick_newest",slot);
 }
 
+int idUserInterfaceLocal::ActiveRemasteredSlot() const {
+	return ( renderSystem != NULL ) ? idMath::ClampInt( 0, MAX_REMASTERED_SLOTS - 1, renderSystem->GetActiveViewSlot() ) : 0;
+}
+
+idRemasteredHud* idUserInterfaceLocal::ActiveRemasteredHud() const {
+	return remasteredSlots[ActiveRemasteredSlot()];
+}
+
+bool idUserInterfaceLocal::AnyRemasteredHud() const {
+	for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+		if ( remasteredSlots[s] != NULL ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void idUserInterfaceLocal::ClearRemasteredHuds() {
+	for ( int s = 0; s < MAX_REMASTERED_SLOTS; ++s ) {
+		delete remasteredSlots[s];
+		remasteredSlots[s] = NULL;
+	}
+}
+
 bool idUserInterfaceLocal::DrawRemasteredHud(int drawTime) {
 	const char* document=ResolveHudRoute().document;
-	if (!document || !idRemasteredHud::Enabled()) { delete remastered; remastered=nullptr; return false; }
+	const int slot=ActiveRemasteredSlot();
+	if (!document || !idRemasteredHud::Enabled()) { ClearRemasteredHuds(); return false; }
 	delete essentialHud; essentialHud=nullptr;
+	idRemasteredHud*& remastered=remasteredSlots[slot];
 	if (!remastered) remastered=new idRemasteredHud(document);
 	if (remastered->Failed() || !remastered->Draw(*this,drawTime)) return false;
 	// The stock windows keep evaluating unseen, so their scripts, timers and
@@ -1073,6 +1159,7 @@ void idUserInterfaceLocal::DrawEssentialHud(int drawTime) {
 bool idUserInterfaceLocal::RemasteredActive() const {
 	// Answers before the first draw too, so a caller never pairs the stock
 	// gauges with the Remastered layout for a frame.
+	idRemasteredHud* remastered=ActiveRemasteredHud();
 	if (!idRemasteredHud::Enabled() || (remastered && remastered->Failed())) return false;
 	return hudRoute.resolved ? hudRoute.document!=nullptr : idRemasteredHud::DocumentFor(source.c_str())!=nullptr;
 }
@@ -1125,10 +1212,15 @@ void idUserInterfaceManagerLocal::BuildHudText(const char* text,float scale,floa
 }
 
 idRetainedHud* idUserInterfaceManagerLocal::GeneratedHud(const char* source) {
-	int index=generatedHudNames.FindIndex(source);
+	const int slot = ( renderSystem != NULL ) ? idMath::ClampInt( 0, 3, renderSystem->GetActiveViewSlot() ) : 0;
+	idStr key( source );
+	if ( slot > 0 ) {
+		key.Append( va( "#seat%d", slot ) );
+	}
+	int index=generatedHudNames.FindIndex(key.c_str());
 	if (index<0) {
-		if (generatedHuds.Num()>=16) return nullptr;
-		index=generatedHudNames.Append(source); generatedHuds.Append(new idRetainedHud);
+		if (generatedHuds.Num()>=64) return nullptr;
+		index=generatedHudNames.Append(key.c_str()); generatedHuds.Append(new idRetainedHud);
 	}
 	return generatedHuds[index];
 }

@@ -329,8 +329,10 @@ final class TouchLayoutPage {
             canvas.drawLine(cx - theme.dp(6), cy, cx + theme.dp(6), cy, paint);
             canvas.drawLine(cx, cy - theme.dp(6), cx, cy + theme.dp(6), paint);
             if (layout.stickTop > 0) {
+                float hudEdge = TouchLayout.hudBottomEdge(layout, (1 << TouchLayout.COUNT) - 1);
+                float lineY = hudEdge > 0 ? hudEdge : layout.stickTop;
                 paint.setColor(0x80b3d06e); paint.setPathEffect(new DashPathEffect(new float[] {theme.dp(4), theme.dp(4)}, 0));
-                canvas.drawLine(0, layout.stickTop * scale, width() * scale, layout.stickTop * scale, paint);
+                canvas.drawLine(0, lineY * scale, width() * scale, lineY * scale, paint);
                 paint.setPathEffect(null);
             }
             if (layout.available) {

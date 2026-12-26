@@ -69,12 +69,24 @@ void rvInstance::Populate( int serverChecksum ) {
 		if ( gameLocal.isMultiplayer ) {
 			BuildInstanceMessage();
 
-			// force joins of anyone in our instance so they get potentially new map entitynumbers
+			// force joins of anyone in our instance so they get potentially new map entitynumbers.
+			// openQ4 (MP-25): deduplicate by transport owner so multiplexed splitscreen clients
+			// only populate the shared map instance once instead of repeating per guest seat.
+			uint32_t sentTransportMask = 0;
 			for( int i = 0; i < MAX_CLIENTS; i++ ) {
 				PACIFIER_UPDATE;
 				idPlayer* player = (idPlayer*)gameLocal.entities[ i ];
 				if( player && player->GetInstance() == instanceID ) {
-					networkSystem->ServerSendReliableMessage( player->entityNumber, mapEntityMsg );
+					const int transportSlot = networkSystem->ServerGetClientTransportOwner( player->entityNumber );
+					if ( transportSlot >= 0 && transportSlot < MAX_CLIENTS ) {
+						if ( ( sentTransportMask & ( 1u << transportSlot ) ) != 0 ) {
+							continue;
+						}
+						sentTransportMask |= ( 1u << transportSlot );
+						networkSystem->ServerSendReliableMessage( transportSlot, mapEntityMsg );
+					} else {
+						networkSystem->ServerSendReliableMessage( player->entityNumber, mapEntityMsg );
+					}
 				}
 			}
 		}
@@ -128,16 +140,11 @@ void rvInstance::Populate( int serverChecksum ) {
 	gameLocal.minSpawnIndex = latchMinSpawnIndex;
 }
 
-void rvInstance::PopulateFromMessage( const idBitMsg& msg ) {
-	initialSpawnCount = msg.ReadShort();
-
+void rvInstance::PopulateFromMessage( int spawnCount, int populateIndex, int checksum ) {
+	initialSpawnCount = spawnCount;
 	delete[] mapEntityNumbers;
 	mapEntityNumbers = NULL;
-
-	int populateIndex = msg.ReadLong();
 	gameLocal.ClientSetStartingIndex( populateIndex );
-	//common->Printf( "pos: set firstFreeIndex to %d\n", populateIndex );
-	int checksum = msg.ReadLong();
 	Populate( checksum );
 }
 
@@ -169,11 +176,18 @@ void rvInstance::BuildInstanceMessage( void ) {
 void rvInstance::JoinInstance( idPlayer* player ) {
 	assert( player && gameLocal.isServer );
 
-	// Transmit the instance information to the new client
-	if( gameLocal.isListenServer && player == gameLocal.GetLocalPlayer() ) {
-		gameLocal.mpGame.ServerSetInstance( instanceID );
+	// Transmit the instance information to the new client.
+	// openQ4 (MP-25): multiplexed splitscreen guests share one client world instance with their
+	// primary connection; re-sending SET_INSTANCE per guest would run PopulateFromMessage 2-4x.
+	if( gameLocal.isListenServer && gameLocal.IsLocalSeatClient( player->entityNumber ) ) {
+		if ( player->entityNumber == gameLocal.localClientNum ) {
+			gameLocal.mpGame.ServerSetInstance( instanceID );
+		}
 	} else {
-		networkSystem->ServerSendReliableMessage( player->entityNumber, mapEntityMsg );
+		const int transportSlot = networkSystem->ServerGetClientTransportOwner( player->entityNumber );
+		if ( transportSlot == player->entityNumber ) {
+			networkSystem->ServerSendReliableMessage( player->entityNumber, mapEntityMsg );
+		}
 	}
 }
 

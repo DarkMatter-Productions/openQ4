@@ -34,7 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #if defined( _WIN32 )
 #include <windows.h>
-#elif defined( __linux__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
+#elif defined( __linux__ ) || defined( __FreeBSD__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
 #include <dlfcn.h>
 #endif
 
@@ -111,7 +111,7 @@ static openq4RenderDocState_t renderDocState;
 static bool RenderDoc_ModuleLoaded( void ) {
 #if defined( _WIN32 )
 	return GetModuleHandleA( "renderdoc.dll" ) != NULL;
-#elif defined( __linux__ )
+#elif defined( __linux__ ) || defined( __FreeBSD__ )
 #if defined( RTLD_NOLOAD )
 	void *handle = dlopen( "librenderdoc.so", RTLD_NOW | RTLD_NOLOAD );
 	if ( handle == NULL ) {
@@ -144,7 +144,7 @@ static bool RenderDoc_ModuleLoaded( void ) {
 static void *RenderDoc_FindModule( void ) {
 #if defined( _WIN32 )
 	return (void *)GetModuleHandleA( "renderdoc.dll" );
-#elif defined( __linux__ )
+#elif defined( __linux__ ) || defined( __FreeBSD__ )
 #if defined( RTLD_NOLOAD )
 	void *handle = dlopen( "librenderdoc.so", RTLD_NOW | RTLD_NOLOAD );
 	if ( handle == NULL ) {
@@ -172,7 +172,7 @@ static void *RenderDoc_GetProcAddress( void *moduleHandle, const char *name ) {
 
 #if defined( _WIN32 )
 	return (void *)GetProcAddress( (HMODULE)moduleHandle, name );
-#elif defined( __linux__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
+#elif defined( __linux__ ) || defined( __FreeBSD__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
 	return dlsym( moduleHandle, name );
 #else
 	return NULL;
@@ -194,7 +194,7 @@ static bool RenderDoc_InitAPI( void ) {
 		return false;
 	}
 
-#if defined( __linux__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
+#if defined( __linux__ ) || defined( __FreeBSD__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
 	renderDocState.moduleHandleNeedsRelease = true;
 #else
 	renderDocState.moduleHandleNeedsRelease = false;
@@ -340,7 +340,7 @@ void RenderDoc_RegisterCommands( void ) {
 }
 
 void RenderDoc_Shutdown( void ) {
-#if defined( __linux__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
+#if defined( __linux__ ) || defined( __FreeBSD__ ) || ( defined( __APPLE__ ) && !TARGET_OS_IPHONE )
 	if ( renderDocState.moduleHandleNeedsRelease && renderDocState.moduleHandle != NULL ) {
 		dlclose( renderDocState.moduleHandle );
 	}

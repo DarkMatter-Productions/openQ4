@@ -105,8 +105,10 @@ bool idPlayerStart::ClientReceiveEvent( int event, int time, const idBitMsg &msg
 
 	switch( event ) {
 		case EVENT_TELEPORTPLAYER: {
+			if ( msg.GetRemainingReadBits() < GENTITYNUM_BITS + 3 * 32 ) return false;
 			entityNumber = msg.ReadBits( GENTITYNUM_BITS );
-			idPlayer *player = static_cast<idPlayer *>( gameLocal.entities[entityNumber] );
+			if ( msg.IsReadOverflowed() || entityNumber < 0 || entityNumber >= ENTITYNUM_WORLD ) return false;
+			idEntity *player = gameLocal.entities[entityNumber];
 			float x = msg.ReadFloat();
 			float y = msg.ReadFloat();
 			float z = msg.ReadFloat();
@@ -118,7 +120,9 @@ bool idPlayerStart::ClientReceiveEvent( int event, int time, const idBitMsg &msg
 			return true;
 		}
 		case EVENT_TELEPORTITEM: {
+			if ( msg.GetRemainingReadBits() < GENTITYNUM_BITS ) return false;
 			entityNumber = msg.ReadBits( GENTITYNUM_BITS );
+			if ( msg.IsReadOverflowed() || entityNumber < 0 || entityNumber >= ENTITYNUM_WORLD ) return false;
 			idEntity* activator = gameLocal.entities[ entityNumber ];
 
 			if ( activator != NULL ) {

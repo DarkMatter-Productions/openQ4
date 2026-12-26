@@ -267,6 +267,66 @@ static void Battery() {
 	CHECK(openq4::UpdateControllerBattery(handover, 0, ControllerPower::Unknown, -1, 15) == ControllerBatteryNotice::None);
 }
 
+static void Copilot() {
+	ControllerRoster roster;
+	ControllerChange change;
+	roster.Add(11, true, "guid-xbox", change);
+	roster.Add(12, true, "guid-dualsense", change);
+	CHECK(roster.Active() == 11 && roster.Copilot() == 0 && !roster.CopilotEnabled());
+
+	// enabling co-pilot picks the second pad automatically without changing primary
+	CHECK(roster.SetCopilotEnabled(true));
+	CHECK(roster.CopilotEnabled() && roster.Active() == 11 && roster.Copilot() == 12);
+	CHECK(roster.IsActiveOrCopilot(11) && roster.IsActiveOrCopilot(12) && !roster.IsActiveOrCopilot(99));
+
+	// using the co-pilot never triggers primary handover, even after long rest
+	int now = 1000;
+	CHECK(roster.NoteUse(11, now, false, false) == ControllerChange::None);
+	now += 10 * openq4::CONTROLLER_TWIN_REST_MSEC;
+	CHECK(roster.NoteUse(12, now, false, false) == ControllerChange::None);
+	CHECK(roster.Active() == 11 && roster.Copilot() == 12);
+
+	// a third controller waits until co-pilot rests, then takes the co-pilot seat (not primary)
+	roster.Add(13, true, "guid-switch", change);
+	CHECK(roster.Active() == 11 && roster.Copilot() == 12);
+	CHECK(roster.NoteUse(13, now + 100, false, true) == ControllerChange::None && roster.Copilot() == 12);
+	CHECK(roster.NoteUse(13, now + 100, false, false) == ControllerChange::None && roster.Copilot() == 12);
+	now += openq4::CONTROLLER_HANDOVER_REST_MSEC + 50;
+	CHECK(roster.NoteUse(13, now, false, false) == ControllerChange::None && roster.Active() == 11 && roster.Copilot() == 13);
+
+	// saved co-pilot preference pins a specific device and reclaims on reconnect
+	CHECK(roster.SetCopilotPreference("guid-dualsense") && roster.Copilot() == 12 && roster.CopilotPreferenceConnected());
+	now += openq4::CONTROLLER_HANDOVER_REST_MSEC + 50;
+	CHECK(roster.NoteUse(13, now, false, false) == ControllerChange::None && roster.Copilot() == 12);
+	CHECK(roster.Remove(12) == ControllerChange::None && roster.Active() == 11 && roster.Copilot() == 13);
+	CHECK(!roster.CopilotPreferenceConnected());
+	CHECK(roster.Add(22, true, "guid-dualsense", change) && change == ControllerChange::None);
+	CHECK(roster.Active() == 11 && roster.Copilot() == 22 && roster.CopilotPreferenceConnected());
+
+	// losing primary promotes the connected co-pilot cleanly, and the third pad becomes co-pilot
+	CHECK(roster.Remove(11) == ControllerChange::HandedOver);
+	CHECK(roster.Active() == 22 && roster.Copilot() == 13);
+
+	// losing co-pilot never triggers Lost
+	CHECK(roster.Remove(13) == ControllerChange::None && roster.Active() == 22 && roster.Copilot() == 0);
+
+	// twin exclusion: a known remapper twin of the active pad is never promoted to co-pilot
+	ControllerRoster twins;
+	twins.Add(1, true, "phys-pad", change);
+	twins.Add(2, true, "virt-twin", change);
+	CHECK(twins.NoteUse(2, 2000, false) == ControllerChange::HandedOver && twins.Active() == 2);
+	CHECK(twins.NoteUse(1, 2005, true) == ControllerChange::None && twins.ActiveTwin() == 1);
+	CHECK(!twins.SetCopilotEnabled(true));
+	CHECK(twins.CopilotEnabled() && twins.Copilot() == 0);
+	// a real third pad still joins as co-pilot
+	twins.Add(3, true, "real-helper", change);
+	CHECK(twins.Copilot() == 3);
+
+	// disabling co-pilot clears the co-pilot seat and restores normal handover
+	CHECK(twins.SetCopilotEnabled(false) && twins.Copilot() == 0 && !twins.CopilotEnabled());
+	CHECK(twins.NoteUse(3, 50000, false) == ControllerChange::HandedOver && twins.Active() == 3);
+}
+
 int main() {
 	ConnectAndUse();
 	Loss();
@@ -276,6 +336,7 @@ int main() {
 	Twins();
 	Capacity();
 	Battery();
+	Copilot();
 	std::puts("controller roster: ok");
 	return 0;
 }

@@ -91,7 +91,7 @@ void rvDuelGameState::ReceiveState( const idBitMsg &msg ) {
 	rvGameState::operator=( decoded );
 	contenders[ 0 ] = first == 255 ? -1 : first;
 	contenders[ 1 ] = second == 255 ? -1 : second;
-	if ( gameLocal.localClientNum >= 0 ) {
+	if ( gameLocal.HasAnyLocalSeat() ) {
 		GameStateChanged();
 	}
 	*previousGameState = *this;

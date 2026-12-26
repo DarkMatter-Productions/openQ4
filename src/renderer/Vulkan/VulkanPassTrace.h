@@ -38,6 +38,7 @@ struct vkPassTraceEntry_t {
 	vkPassStoreOp_t		depthStore;
 	bool				hasStencil;
 	uint32_t			draws;
+	uint32_t			clears;
 };
 
 struct vkPassLoadStoreCounts_t {
@@ -122,6 +123,7 @@ inline void VK_PassTrace_RecordPass( vkPassTrace_t &trace, const char *site,
 	entry.depthStore = depthStore;
 	entry.hasStencil = hasStencil;
 	entry.draws = 0;
+	entry.clears = 0;
 }
 
 inline void VK_PassTrace_NoteDraw( vkPassTrace_t &trace ) {
@@ -129,6 +131,13 @@ inline void VK_PassTrace_NoteDraw( vkPassTrace_t &trace ) {
 		return;
 	}
 	trace.entries[ trace.count - 1 ].draws++;
+}
+
+inline void VK_PassTrace_NoteClear( vkPassTrace_t &trace ) {
+	if ( !trace.armed || trace.count <= 0 ) {
+		return;
+	}
+	trace.entries[ trace.count - 1 ].clears++;
 }
 
 inline int VK_PassTrace_CountEmptyPasses( const vkPassTrace_t &trace ) {

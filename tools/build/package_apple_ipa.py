@@ -43,7 +43,14 @@ def git_head_sha() -> str:
     return res.stdout.strip() if res.returncode == 0 else "unknown"
 
 
-def package_ipa(app_dir: Path, output_ipa: Path, lane: str, version: str, build_number: str) -> Path:
+def package_ipa(
+    app_dir: Path,
+    output_ipa: Path,
+    lane: str,
+    version: str,
+    build_number: str,
+    signed: bool = False,
+) -> Path:
     if not app_dir.is_dir() or app_dir.suffix != ".app":
         raise ValueError(f"Expected a .app directory, got: {app_dir}")
 
@@ -90,7 +97,8 @@ def package_ipa(app_dir: Path, output_ipa: Path, lane: str, version: str, build_
         "gameModule": "Frameworks/game_arm64.dylib",
         "gameModuleSha256": sha256_file(game_dylib) if game_dylib.is_file() else "",
         "retailAssetsBundled": False,
-        "distribution": "non-commercial-sideload-unsigned-or-user-signed",
+        "signed": bool(signed),
+        "distribution": "non-commercial-sideload-signed" if signed else "non-commercial-sideload-unsigned",
     }
     manifest_path = output_ipa.with_suffix(".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -108,10 +116,19 @@ def self_test() -> int:
         (app / "baseoq4" / "pak0.pk4").write_bytes(b"PK\x03\x04")
         (app / "Info.plist").write_text("<plist/>", encoding="utf-8")
 
-        ipa = root / "openQ4-ios.ipa"
-        manifest_path = package_ipa(app, ipa, "iphoneos-arm64", "0.15.0", "42")
+        ipa = root / "openq4-ios.ipa"
+        manifest_path = package_ipa(app, ipa, "iphoneos-arm64", "0.15.0", "42", signed=False)
         assert ipa.is_file() and manifest_path.is_file()
         assert ipa.with_suffix(".ipa.sha256").is_file()
+        unsigned_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert unsigned_manifest["signed"] is False
+        assert unsigned_manifest["distribution"] == "non-commercial-sideload-unsigned"
+
+        signed_ipa = root / "openq4-ios-signed.ipa"
+        signed_manifest_path = package_ipa(app, signed_ipa, "iphoneos-arm64", "0.15.0", "42", signed=True)
+        signed_manifest = json.loads(signed_manifest_path.read_text(encoding="utf-8"))
+        assert signed_manifest["signed"] is True
+        assert signed_manifest["distribution"] == "non-commercial-sideload-signed"
         with zipfile.ZipFile(ipa, "r") as zf:
             names = set(zf.namelist())
             infos = {info.filename: info for info in zf.infolist()}
@@ -160,6 +177,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--lane", default="iphoneos-arm64")
     parser.add_argument("--version", default="0.15.0")
     parser.add_argument("--build-number", default="1")
+    parser.add_argument("--signed", action="store_true", help="Mark the packaged IPA manifest as signed.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
 
@@ -167,7 +185,9 @@ def main(argv: list[str]) -> int:
         return self_test()
     if not args.app or not args.output:
         parser.error("--app and --output are required unless --self-test is passed")
-    manifest = package_ipa(args.app, args.output, args.lane, args.version, args.build_number)
+    manifest = package_ipa(
+        args.app, args.output, args.lane, args.version, args.build_number, signed=args.signed
+    )
     print(f"package_apple_ipa: wrote {args.output} and {manifest}")
     return 0
 

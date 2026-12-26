@@ -719,6 +719,20 @@ def check_source_root(source_root: str) -> dict[str, str]:
         context,
     )
     require(apply_transform, "GetPresentationViewModelTransform", f"{context} cached viewmodel sample")
+    require_before(apply_transform, "GetPresentationViewModelTransform", "ApplyViewWeaponHand(",
+                   f"{context} reflect only the final pose, never an interpolation endpoint")
+    require_before(apply_transform, "ApplyViewWeaponHand(", "SetAxis( presentationWeaponAxis )",
+                   f"{context} joint-bound effects follow the selected hand")
+    hand = function(weapon_cpp, "static int FlatViewWeaponHand()", context)
+    require(hand, "!vrSystem->IsActive()", f"{context} desktop hand never overrides VR")
+    for signature in ("void rvWeapon::Think ( void )", "void rvWeapon::Attack(", "void rvWeapon::Hitscan("):
+        tick = function(weapon_cpp, signature, context)
+        for token in ("cl_gunHand", "ApplyViewWeaponHand(", "AdjustViewEffect("):
+            reject(tick, token, f"{context} {signature} uses the original firing pose")
+    trace = function(game_local_cpp, "idEntity* idGameLocal::HitScan(", context)
+    require_before(trace, "pvs.GetPVSArea( origFxOrigin )", "AdjustViewEffect( fxOrigin )",
+                   f"{context} placement cannot change shot visibility routing")
+    require(trace, "owner == GetLocalPlayer()", f"{context} only adjust local tracers")
     require(apply_transform, "presentationRestoreViewModelOrigin = viewModelOrigin;", f"{context} authoritative cached pose stashed")
     require(apply_transform, "viewModelOrigin = presentationWeaponOrigin;", f"{context} joint queries see the drawn pose")
     require(apply_transform, "viewModelAxis = presentationWeaponAxis;", f"{context} joint queries see the drawn pose")

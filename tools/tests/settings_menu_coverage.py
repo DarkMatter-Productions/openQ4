@@ -720,12 +720,16 @@ def validate_scripted_pseudo_setting_adapters(game_gui: str, session_menu: str) 
     for token in (
         "MAINMENU_GUN_POSITION_PRESETS",
         "ApplyMainMenuGunPositionChoice",
+        'SetCVarInteger( "cl_gunHand", preset.hand )',
+        'SetStateInt( "game.gunPosition", MainMenuGunPositionChoice() )',
+        'SetStateInt( "g_gunXYZ", MainMenuGunPositionChoice() )',
         "g_gunX",
         "g_gunY",
         "g_gunZ",
         "g_weaponFovEffect",
         "1.0f, 2.0f, -1.0f",
-        "1.0f, -5.0f, -1.0f",
+        "1.0f, 0.0f, -1.0f, true, 1",
+        "1.0f, 0.0f, -1.0f, true, 2",
     ):
         require(session_menu, token, "Gun Position typed adapter")
 

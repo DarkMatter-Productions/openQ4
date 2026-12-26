@@ -1,4 +1,5 @@
 name: Push Verification
+run-name: "${{ github.workflow }} / ${{ github.ref_name }} / ${{ github.sha }}"
 
 # Pull requests run Commit Validation, so branch pushes do not also run this
 # workflow on the same commit. Dispatch it manually for a branch without a PR.
@@ -7,24 +8,42 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      only_jobs:
+        description: "Comma-separated job IDs without spaces, or macos-metal alone for the Metal build"
+        type: string
+        default: ""
+      smoke_shard:
+        description: "Script smoke shard"
+        type: choice
+        options: [both, "1", "2"]
+        default: both
+      python_shard:
+        description: "Windows Python shard"
+        type: choice
+        options: [both, "1", "2"]
+        default: both
 
 permissions:
   contents: read
 
 concurrency:
-  group: openq4-push-verification-${{ github.ref }}
+  # A targeted dispatch must never cancel the full validation run.
+  group: openq4-push-verification-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (inputs.only_jobs || inputs.smoke_shard != 'both' || inputs.python_shard != 'both') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   # The check list below runs in two interleaved halves on parallel runners:
   # it is CPU-bound, and one 4-core runner took 28 minutes over it.
   script-smoke:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',script-smoke,')
     name: Validation Script Smoke (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        exclude: ${{ fromJSON(inputs.smoke_shard == '1' && '[{"shard":2}]' || inputs.smoke_shard == '2' && '[{"shard":1}]' || '[]') }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
 
@@ -497,6 +516,7 @@ jobs:
             tools/tests/oob_reply_budget_state.py \
             tools/tests/oob_reply_contract.py \
             tools/tests/network_security.py \
+            tools/tests/multiplayer_trust.py \
             tools/tests/untrusted_file_bounds.py \
             tools/tests/openurl_security.py \
             tools/tests/openq4_pure_pack.py \
@@ -565,6 +585,7 @@ jobs:
             tools/tests/renderer_supersampling_safety.py \
             tools/tests/renderer_vulkan_decal_compatibility.py \
             tools/tests/renderer_vulkan_gui_residency.py \
+            tools/tests/renderer_vulkan_frame_rings.py \
             tools/tests/renderer_vulkan_gui_upload.py \
             tools/tests/renderer_vulkan_md5r_compatibility.py \
             tools/tests/renderer_vulkan_probe_safety.py \
@@ -987,6 +1008,7 @@ jobs:
           python tools/tests/ui_generated_images.py
           python tools/tests/filesystem_case_segments.py
           python tools/tests/repository_path_portability.py
+          python tools/tests/comment_guard_test.py
           python tools/tests/roadmap_index_contract.py
           python tools/tests/pinned_archive_headers.py
           python tools/tests/filesystem_mod_manifest.py
@@ -1166,6 +1188,7 @@ jobs:
           python tools/tests/oob_reply_budget_state.py
           python tools/tests/oob_reply_contract.py
           python tools/tests/network_security.py
+          python tools/tests/multiplayer_trust.py
           python tools/tests/untrusted_file_bounds.py
           python tools/tests/openurl_security.py
           python tools/tests/openq4_pure_pack.py
@@ -1221,6 +1244,7 @@ jobs:
           python tools/tests/renderer_supersampling_safety.py
           python tools/tests/renderer_vulkan_decal_compatibility.py
           python tools/tests/renderer_vulkan_gui_residency.py
+          python tools/tests/renderer_vulkan_frame_rings.py
           python tools/tests/renderer_vulkan_gui_upload.py
           python tools/tests/renderer_vulkan_md5r_compatibility.py
           python tools/tests/renderer_vulkan_probe_safety.py
@@ -1458,6 +1482,7 @@ jobs:
   # minutes in front of every Windows x64 and macOS OpenGL build. Windows takes
   # two interleaved halves, about 22 minutes each; macOS takes one job.
   windows-python-checks:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-python-checks,')
     name: Windows x64 Python Checks (${{ matrix.shard }}/2)
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
@@ -1465,6 +1490,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        exclude: ${{ fromJSON(inputs.python_shard == '1' && '[{"shard":2}]' || inputs.python_shard == '2' && '[{"shard":1}]' || '[]') }}
     env:
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
       # The VS 2026 image pairs the MSVC 14.52 STL, which refuses Clang older
@@ -1504,6 +1530,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/validation/validate_push.ps1 --skip-build --fail-on-dirty --python-shard ${{ matrix.shard }}/2
 
   macos-python-checks:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',macos-python-checks,')
     name: macOS ARM64 Python Checks
     runs-on: macos-15
     timeout-minutes: 90
@@ -1541,10 +1568,11 @@ jobs:
   # the Python checks itself. Only Linux x64 runs the SYSTEM page's non-English
   # 'locales' test suite; the others skip it (see meson.build).
   posix-builds:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',posix-builds,')
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
-    env:
+    env: &posix-env
       OPENQ4_GAMELIBS_REPO: ${{ github.workspace }}
       OPENQ4_MESON_TEST_TIMEOUT_MULTIPLIER: ${{ matrix.test_timeout_multiplier }}
     strategy:
@@ -1572,7 +1600,8 @@ jobs:
             native_locales: false
             macos_graphics_bridge: opengl
             macos_openal_provider: system
-          - name: macOS Metal Push Verification
+          - &macos-metal
+            name: macOS Metal Push Verification
             os: macos-15
             artifact_name: macos-metal
             runtime_smoke: true
@@ -1593,13 +1622,15 @@ jobs:
             # changed from run to run (menus, pointer reach, mp pages,
             # settings journals), so every bound is scaled here.
             test_timeout_multiplier: "3"
-    steps:
+    steps: &posix-steps
       - name: Checkout
         uses: actions/checkout@v7
         with:
           # These jobs publish the test payloads players are given. Save payloads use
           # the engine commit count as their build number; a shallow checkout makes
           # it 1, and the build then rejects every save it writes (#183).
+          # Keep the commit history for versioning without storing old binary assets.
+          filter: blob:none
           fetch-depth: 0
 
       - name: Setup Python
@@ -1695,6 +1726,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Keep line numbers and assertions, but avoid duplicating full debug
+            # type information across the hundreds of test executables.
+            export CFLAGS="${CFLAGS:-} -g1"
+            export CXXFLAGS="${CXXFLAGS:-} -g1"
+          fi
           validation_args=(--install --fail-on-dirty --skip-python-tests)
           if [[ "${{ matrix.native_locales }}" != "true" ]]; then
             validation_args+=(--skip-test-suite locales)
@@ -1797,7 +1834,22 @@ jobs:
           retention-days: 14
           include-hidden-files: true
 
+  # A new commit needs a dispatch, since a job rerun uses the original SHA.
+  # Share the exact matrix entry, environment and steps with the full run.
+  macos-metal:
+    if: github.event_name == 'workflow_dispatch' && inputs.only_jobs == 'macos-metal'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env: *posix-env
+    strategy:
+      matrix:
+        include:
+          - *macos-metal
+    steps: *posix-steps
+
   windows-build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-build,')
     name: Windows Push Verification
     runs-on: windows-2025-vs2026
     timeout-minutes: 150
@@ -1922,6 +1974,7 @@ jobs:
           include-hidden-files: true
 
   windows-arm64-build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',windows-arm64-build,')
     name: Windows ARM64 Push Verification
     runs-on: windows-11-arm
     timeout-minutes: 150

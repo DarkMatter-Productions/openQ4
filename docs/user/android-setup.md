@@ -33,6 +33,16 @@ The setup screen is available in English, German, Spanish and French.
    only give a warning.
 4. When the files are ready, select **Single player** or **Multiplayer**.
 
+> **Post-0.15.0 development note (removable SD & zero-copy folders):** On
+> devices with a microSD card, newer builds show a **Storage location** selector
+> in setup so game packs and caches can live on removable storage while your
+> saves and logs stay safely in internal app storage. When you pick a local or
+> SD `q4base` folder, setup verifies and mounts compatible `.pk4` files in place
+> without duplicating them onto internal storage, automatically falling back to
+> copying if the provider cannot stream directly. If an SD card is removed or
+> folder access is revoked, setup reports the missing volume cleanly without
+> touching your saves.
+
 **Cancel** keeps the files already copied. **Retry last operation** checks
 those and starts the unfinished file again. If the source folder disappears,
 reconnect it or choose it again. If you copied the files into the app's
@@ -65,8 +75,10 @@ Interface page (see [Adjust menu and text size](#adjust-menu-and-text-size)).
 Held upright, the game view sits at the top and the band below it becomes the
 thumb deck: drag in its left half to move, and find fire in its right half with
 the weapon button above it, jump and crouch toward the edge, and zoom and
-reload toward the middle. Dragging anywhere else looks. The Remastered HUD
-moves health, armour and ammunition above the deck.
+reload toward the middle. Dragging anywhere else looks. The Remastered HUD moves health, armour and ammunition above the deck (and, in
+post-0.15.0 builds, automatically clears raised portrait controls such as the
+weapon button by 8 dp, while keeping Classic/stock HUDs clear of cutouts and the
+thumb deck too).
 
 Turning the device keeps your game, but releases any buttons you are holding.
 On shorter phones some buttons can sit above the deck, and at larger button

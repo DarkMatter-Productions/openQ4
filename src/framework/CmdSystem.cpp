@@ -243,14 +243,14 @@ void idCmdSystemLocal::ToolList_f( const idCmdArgs &args ) {
 	idCmdSystemLocal::ListByFlags( args, CMD_FL_TOOL );
 }
 
+#include "CommandSource.h"
+
 /*
 ===============
 idCmdSystemLocal::Exec_f
 ===============
 */
 void idCmdSystemLocal::Exec_f( const idCmdArgs &args ) {
-	char *	f;
-	int		len;
 	idStr	filename;
 
 	if ( args.Argc () != 2 ) {
@@ -260,16 +260,32 @@ void idCmdSystemLocal::Exec_f( const idCmdArgs &args ) {
 
 	filename = args.Argv(1);
 	filename.DefaultFileExtension( ".cfg" );
-	len = fileSystem->ReadFile( filename, reinterpret_cast<void **>(&f), NULL );
-	if ( !f ) {
+	// Read from the handle selected under the execution policy. Reopening
+	// the name through the ordinary asset search could select a different pack.
+	idFile *file = FS_OpenCommandFile( filename );
+	if ( !file ) {
 		common->Printf( "couldn't exec %s\n", args.Argv(1) );
 		return;
 	}
+	const int len = file->Length();
+	if ( len < 0 || len >= MAX_CMD_BUFFER ) {
+		fileSystem->CloseFile( file );
+		common->Warning( "Invalid config size for %s", filename.c_str() );
+		return;
+	}
+	char *f = static_cast<char *>( Mem_Alloc( len + 1 ) );
+	const int bytes = len ? file->Read( f, len ) : 0;
+	fileSystem->CloseFile( file );
+	if ( bytes != len ) {
+		Mem_Free( f );
+		return;
+	}
+	f[len] = '\0';
 	common->Printf( "execing %s\n", args.Argv(1) );
 	
 	cmdSystemLocal.BufferCommandText( CMD_EXEC_INSERT, f );
 
-	fileSystem->FreeFile( f );
+	Mem_Free( f );
 }
 
 /*

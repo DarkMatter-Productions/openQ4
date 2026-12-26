@@ -1443,12 +1443,18 @@ static void RB_ClearRenderTarget(const void* data) {
 
 	cmd = (renderClearBufferCommand_t*)data;
 
-	// this command means "clear the whole target": it must not be clipped by
-	// whatever scissor box the previous view left (same hazard as the alpha
-	// clear at the top of this file, and measured on Android clipping the
-	// postprocess target's clear to one surface's box)
+	// this command means "clear the whole target" unless a splitscreen seat
+	// present viewport scopes a backbuffer clear to that seat's sub-rect.
 	const GLboolean clearScissorWasEnabled = glIsEnabled( GL_SCISSOR_TEST );
-	if ( clearScissorWasEnabled ) {
+	GLint savedScissor[4] = { 0, 0, 0, 0 };
+	const bool scissoredSeatClear = cmd->hasPresentViewport && backEnd.renderTexture == NULL
+		&& cmd->presentViewport[2] > 0 && cmd->presentViewport[3] > 0;
+	if ( scissoredSeatClear ) {
+		glGetIntegerv( GL_SCISSOR_BOX, savedScissor );
+		const int bottomY = glConfig.vidHeight - ( cmd->presentViewport[1] + cmd->presentViewport[3] );
+		glEnable( GL_SCISSOR_TEST );
+		glScissor( cmd->presentViewport[0], bottomY, cmd->presentViewport[2], cmd->presentViewport[3] );
+	} else if ( clearScissorWasEnabled ) {
 		glDisable( GL_SCISSOR_TEST );
 	}
 
@@ -1480,7 +1486,12 @@ static void RB_ClearRenderTarget(const void* data) {
 
 	glClearDepth(1.0f);
 
-	if ( clearScissorWasEnabled ) {
+	if ( scissoredSeatClear ) {
+		glScissor( savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3] );
+		if ( !clearScissorWasEnabled ) {
+			glDisable( GL_SCISSOR_TEST );
+		}
+	} else if ( clearScissorWasEnabled ) {
 		glEnable( GL_SCISSOR_TEST );
 	}
 

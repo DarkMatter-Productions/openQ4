@@ -48,6 +48,7 @@ void rvSpawner::Spawn( void ){
 	spawnDelay		= SEC2MS( spawnArgs.GetFloat( "delay", "2" ) );
 	numSpawned		= 0;
 	nextSpawnTime	= 0;
+	hordeOwner		= NULL;
 
 	// Spawn waves has to be less than max active
 	if ( spawnWaves > maxActive ) {
@@ -202,6 +203,11 @@ bool rvSpawner::ValidateSpawnPoint ( const idVec3 origin, const idBounds &bounds
 		return true;
 	}
 
+	if ( gameLocal.isMultiplayer && MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) &&
+		gameLocal.Contents( NULL, origin + idVec3( 0.0f, 0.0f, 16.0f ), NULL, mat3_identity, CONTENTS_LAVA | CONTENTS_SLIME, NULL ) != 0 ) {
+		return false;
+	}
+
 	gameLocal.TraceBounds( this, tr, origin, origin, bounds, MASK_MONSTERSOLID, NULL );
 	return tr.fraction >= 1.0f;
 }
@@ -342,6 +348,11 @@ bool rvSpawner::SpawnEnt( void ){
 	idEntity*	spawnPoint;
 	idEntity*	spawnedEnt;
 	const char* temp;
+	const bool	hordeSpawner = gameLocal.isMultiplayer && !gameLocal.isClient && MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE );
+
+	if ( hordeSpawner && !gameLocal.mpGame.HordeCanSpawnAuxiliary( hordeOwner.GetEntity() ) ) {
+		return false;
+	}
 
 	// Find a spawn point to spawn the entity
 	spawnPoint = GetSpawnPoint ( );
@@ -356,6 +367,40 @@ bool rvSpawner::SpawnEnt( void ){
 		return false;
 	}
 
+	if ( hordeSpawner ) {
+		auto candidateFitsAt = [&]( const char *cls ) -> bool {
+			const idDict *dict = gameLocal.FindEntityDefDict( cls, false );
+			if ( dict == NULL ) {
+				return false;
+			}
+			const char *aasName = dict->GetString( "use_aas", "" );
+			if ( aasName[ 0 ] && gameLocal.GetAAS( aasName ) == NULL ) {
+				return false;
+			}
+			const idVec3 sz = dict->GetVector( "size", "32 32 72" );
+			if ( sz.x > 32.0f || sz.y > 32.0f || sz.z > 72.0f ) {
+				const idBounds hull( idVec3( -0.5f * sz.x, -0.5f * sz.y, 0.0f ), idVec3( 0.5f * sz.x, 0.5f * sz.y, sz.z ) );
+				if ( !ValidateSpawnPoint( spawnPoint->GetPhysics()->GetOrigin(), hull ) ) {
+					return false;
+				}
+			}
+			return true;
+		};
+		if ( !candidateFitsAt( temp ) ) {
+			const char *fallback = NULL;
+			for ( int i = 0; i < spawnTypes.Num(); i++ ) {
+				if ( candidateFitsAt( spawnTypes[ i ].c_str() ) ) {
+					fallback = spawnTypes[ i ].c_str();
+					break;
+				}
+			}
+			if ( fallback == NULL ) {
+				return false;
+			}
+			temp = fallback;
+		}
+	}
+
 	// Build the spawn parameters for the entity about to be spawned
 	args.Set	   ( "origin",			spawnPoint->GetPhysics()->GetOrigin().ToString() );
 	args.SetFloat  ( "angle",			spawnPoint->GetPhysics()->GetAxis().ToAngles()[YAW] );
@@ -368,6 +413,9 @@ bool rvSpawner::SpawnEnt( void ){
 	if( spawnPoint != this ) {
 		CopyPrefixedSpawnArgs( spawnPoint, "spawn_", args );
 	}
+	if ( hordeSpawner ) {
+		gameLocal.mpGame.HordePrepareAuxiliarySpawnArgs( temp, args );
+	}
 
 	// Spawn the entity
 	if ( !gameLocal.SpawnEntityDef ( args, &spawnedEnt ) ) {
@@ -377,8 +425,12 @@ bool rvSpawner::SpawnEnt( void ){
 	// Activate the spawned entity
 	spawnedEnt->ProcessEvent( &EV_Activate, this );
 
+	if ( hordeSpawner && spawnedEnt->IsType( idAI::GetClassType() ) ) {
+		gameLocal.mpGame.HordeRegisterAuxiliaryMonster( hordeOwner.GetEntity(), static_cast< idAI * >( spawnedEnt ) );
+	}
+
 	// Play a spawning effect if it has one - do we possibly want some script hooks in here?
-	gameLocal.PlayEffect ( spawnArgs, "fx_spawning", spawnPoint->GetPhysics()->GetOrigin(), idVec3(0,0,1).ToMat3() );
+	gameLocal.PlayEffect ( spawnArgs, "fx_spawning", spawnPoint->GetPhysics()->GetOrigin(), idVec3(0,0,1).ToMat3(), false, vec3_origin, gameLocal.isMultiplayer );
 
 	// script function for spawning guys
 	if( spawnArgs.GetString( "call", "", &temp ) && *temp ) {
@@ -405,6 +457,7 @@ bool rvSpawner::SpawnEnt( void ){
 		
 		// One time use on this target?
 		if ( spawnPoint->spawnArgs.GetBool ( "remove" ) ) {
+			RemoveSpawnPoint ( spawnPoint );
 			spawnPoint->PostEventMS ( &EV_Remove, 0 );
 		}
 	}
@@ -413,6 +466,18 @@ bool rvSpawner::SpawnEnt( void ){
 	numSpawned++;
 
 	return true;
+}
+
+/*
+==============
+rvSpawner::ThinkMatchPaused
+==============
+*/
+void rvSpawner::ThinkMatchPaused( int deltaMsec ) {
+	idEntity::ThinkMatchPaused( deltaMsec );
+	if ( deltaMsec > 0 && nextSpawnTime > 0.0f ) {
+		nextSpawnTime += float( deltaMsec );
+	}
 }
 
 /*
