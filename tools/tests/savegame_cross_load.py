@@ -265,7 +265,7 @@ def run_leg(args: argparse.Namespace) -> int:
     log.unlink(missing_ok=True)
 
     environment = dict(os.environ)
-    if sys.platform.startswith("linux"):
+    if sys.platform.startswith(("linux", "freebsd")):
         # Software GL under Xvfb and no audio device, as the Linux CI smokes run.
         for name, value in (("LIBGL_ALWAYS_SOFTWARE", "1"), ("SDL_VIDEODRIVER", "x11"),
                             ("ALSOFT_DRIVERS", "null"), ("SDL_AUDIODRIVER", "dummy")):

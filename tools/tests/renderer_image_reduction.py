@@ -247,7 +247,7 @@ def main():
  try:
   for tag,source,rejected in cases:
    cpp=out/(tag+'.cpp');cpp.write_text(source);exe=out/(tag+'.exe')
-   command=[compiler,'-std=c++20','-I',str(out),str(cpp),str(ROOT/'src/imagetools/ImageContentIdentity.cpp'),str(ROOT/'src/idlib/CryptoHash.cpp'),'-o',str(exe)]
+   command=[compiler,'-std=c++20','-pthread','-I',str(out),str(cpp),str(ROOT/'src/imagetools/ImageContentIdentity.cpp'),str(ROOT/'src/idlib/CryptoHash.cpp'),'-o',str(exe)]
    if a.sanitize:command+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-g','-no-pie']
    if Path(compiler).stem.lower() in ['cl','clang-cl']:command=[compiler,'/nologo','/std:c++20','/EHsc','/MTd','/D_DEBUG','/Zc:strictStrings-','/I'+str(out),str(cpp),str(ROOT/'src/imagetools/ImageContentIdentity.cpp'),str(ROOT/'src/idlib/CryptoHash.cpp'),'/Fe:'+str(exe),'/Fo:'+str(out)+os.sep]
    for stage,cmd in [('compile',command),('run',[str(exe)])]:

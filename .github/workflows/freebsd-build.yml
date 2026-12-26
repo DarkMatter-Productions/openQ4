@@ -1,7 +1,8 @@
 name: FreeBSD Build
 
-# Experimental FreeBSD x64 source-build verification using a hosted FreeBSD VM.
-# Runs on changes to platform/build files, weekly, and on demand.
+# FreeBSD x64 source-build, ELF hardening, native test, and dedicated-server
+# verification using a hosted FreeBSD VM.
+# Runs on changes to platform/build/FreeBSD files, weekly, and on demand.
 on:
   push:
     branches:
@@ -17,8 +18,13 @@ on:
       - "src/idlib/precompiled.h"
       - "src/idlib/Heap.cpp"
       - "src/idlib/Lib.cpp"
+      - "src/renderer/Vulkan/**"
+      - "subprojects/packagefiles/jsoncpp/**"
       - "tools/build/meson_sources.py"
       - "tools/build/gamelibs_stage_path.py"
+      - "tools/validation/openq4_validate.py"
+      - "tools/tests/freebsd_platform_contract.py"
+      - "tools/tests/linux_dedicated_server_smoke.py"
       - ".github/workflows/freebsd-build.yml"
   pull_request:
     paths:
@@ -32,8 +38,13 @@ on:
       - "src/idlib/precompiled.h"
       - "src/idlib/Heap.cpp"
       - "src/idlib/Lib.cpp"
+      - "src/renderer/Vulkan/**"
+      - "subprojects/packagefiles/jsoncpp/**"
       - "tools/build/meson_sources.py"
       - "tools/build/gamelibs_stage_path.py"
+      - "tools/validation/openq4_validate.py"
+      - "tools/tests/freebsd_platform_contract.py"
+      - "tools/tests/linux_dedicated_server_smoke.py"
       - ".github/workflows/freebsd-build.yml"
   schedule:
     - cron: "23 5 * * 1"
@@ -48,7 +59,7 @@ permissions:
 
 jobs:
   freebsd-x64:
-    name: FreeBSD x64 Build (SDL3)
+    name: FreeBSD x64 Build & Smoke (SDL3)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -63,7 +74,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Build and stage openQ4 on FreeBSD
+      - name: Build, stage, and verify openQ4 on FreeBSD
         uses: vmactions/freebsd-vm@v1
         with:
           usesh: true
@@ -72,6 +83,8 @@ jobs:
           cpu: 4
           prepare: |
             pkg install -y \
+              bash \
+              curl \
               meson \
               ninja \
               pkgconf \
@@ -87,16 +100,13 @@ jobs:
               git
           run: |
             set -eu
-            meson setup builddir \
-              --buildtype=release \
-              -Dplatform_backend=sdl3 \
-              -Dbuild_renderer_gl=true \
-              -Dbuild_renderer_vk=true
+            meson setup builddir --buildtype=release -Dplatform_backend=sdl3 -Dbuild_renderer_gl=true -Dbuild_renderer_vk=true -Dbuild_native_tests=true
             meson compile -C builddir
             meson install -C builddir --no-rebuild --skip-subprojects
-            ls -la .install .install/baseoq4
-            test -x .install/openQ4-client_x64
-            test -x .install/openQ4-ded_x64
-            test -f .install/baseoq4/game_x64.so
-            test -f .install/renderer-gl_x64.so
-            test -f .install/renderer-vk_x64.so
+            test -x .install/openQ4-updater_x64 && test -f .install/share/applications/openq4.desktop
+            python3 tools/tests/freebsd_platform_contract.py
+            python3 tools/validation/openq4_validate.py push --skip-python-tests --skip-build --install
+            python3 tools/tests/linux_dedicated_server_smoke.py
+            T="meson test -C builddir --print-errorlogs"
+            $T openq4-linux_portability openq4-lp64_semantics openq4-md4_checksum openq4-md5_checksum openq4-crc_checksum openq4-ui-json-number
+            $T openq4-ui-settings-journal-exact openq4-updater-helper-apply openq4-job-system openq4-fd-backed-pk4 openq4-savegame-durability openq4-save-codec

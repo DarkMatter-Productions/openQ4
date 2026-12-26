@@ -831,7 +831,13 @@ void Sys_GetCurrentMemoryStatus( sysMemoryStats_t &stats ) {
 	if ( sysctlbyname( "vm.swap_total", &totalSwap, &swapLen, NULL, 0 ) != 0 ) {
 		totalSwap = 0;
 	}
-	Sys_SetMemoryStatsFromBytes( stats, totalPhysical, availPhysical, totalPhysical + totalSwap, availPhysical + totalSwap );
+	unsigned long long reservedSwap = 0;
+	size_t reservedSwapLen = sizeof( reservedSwap );
+	if ( sysctlbyname( "vm.swap_reserved", &reservedSwap, &reservedSwapLen, NULL, 0 ) != 0 ) {
+		reservedSwap = 0;
+	}
+	const unsigned long long availSwap = ( totalSwap > reservedSwap ) ? ( totalSwap - reservedSwap ) : 0ULL;
+	Sys_SetMemoryStatsFromBytes( stats, totalPhysical, availPhysical, totalPhysical + totalSwap, availPhysical + availSwap );
 #elif defined( MACOS_X )
 	unsigned long long totalPhysical = 0;
 	size_t totalPhysicalSize = sizeof( totalPhysical );

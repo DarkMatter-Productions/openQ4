@@ -126,10 +126,10 @@ def validate_every_unload_restores() -> None:
         "if ( gameExportPtr == NULL ) {",
         "if ( gameExport.version != GAME_API_VERSION ) {",
     ):
-        require_ordered(braced_block(load, marker), (UNLOAD_CALL, "gameDLL = NULL;"), f"{context} {marker}")
+        require_ordered(braced_block(load, marker), (UNLOAD_CALL, "gameDLL = 0;"), f"{context} {marker}")
 
     unload_dll = braced_block(common, "void idCommonLocal::UnloadGameDLL( void ) {")
-    require_ordered(unload_dll, ("if ( gameDLL ) {", UNLOAD_CALL, "gameDLL = NULL;"), "idCommonLocal::UnloadGameDLL")
+    require_ordered(unload_dll, ("if ( gameDLL ) {", UNLOAD_CALL, "gameDLL = 0;"), "idCommonLocal::UnloadGameDLL")
 
     calls = re.findall(r"Com_UnloadGameModuleBinary\([^;{]*\);", common)
     for call in calls:

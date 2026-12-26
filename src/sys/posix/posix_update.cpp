@@ -122,6 +122,8 @@ const curlApi_t &CurlApi() {
 		static const char *const names[] = {
 #if defined( __APPLE__ )
 			"/usr/lib/libcurl.4.dylib", "libcurl.4.dylib", "libcurl.dylib",
+#elif defined( __FreeBSD__ )
+			"libcurl.so.4", "/usr/local/lib/libcurl.so.4", "libcurl.so", "/usr/local/lib/libcurl.so",
 #else
 			"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl-nss.so.4", "libcurl.so",
 #endif

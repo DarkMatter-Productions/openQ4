@@ -2,7 +2,7 @@ diff --git a/src/lib_json/json_reader.cpp b/src/lib_json/json_reader.cpp
 index 1bf92f3..ce841fb 100644
 --- a/src/lib_json/json_reader.cpp
 +++ b/src/lib_json/json_reader.cpp
-@@ -23,6 +23,17 @@
+@@ -23,6 +23,25 @@
  #include <set>
  #include <sstream>
  #include <utility>
@@ -10,17 +10,25 @@ index 1bf92f3..ce841fb 100644
 +#include <charconv>
 +#endif
 +// openQ4: std::from_chars decodes an ordinary number without a stream, a
-+// locale or a copy. libc++ gained floating from_chars only in LLVM 20, so a
-+// library without it keeps the stream path for every number.
-+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
++// locale or a copy. libc++ gained floating from_chars in LLVM 20 without
++// defining __cpp_lib_to_chars; enable it on non-Apple libc++ 20+ (including
++// FreeBSD 14.5+) so subnormal parsing stays exact under SSE FTZ/DAZ.
++#if (defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L) || \
++    (defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 200000 && !defined(__APPLE__))
 +#define JSONCPP_OPENQ4_FROM_CHARS 1
 +#else
 +#define JSONCPP_OPENQ4_FROM_CHARS 0
 +#endif
++#if !JSONCPP_OPENQ4_FROM_CHARS && defined(__FreeBSD__) && (defined(__SSE__) || defined(__x86_64__))
++#include <xmmintrin.h>
++#define JSONCPP_OPENQ4_FREEBSD_FTZ_GUARD 1
++#else
++#define JSONCPP_OPENQ4_FREEBSD_FTZ_GUARD 0
++#endif
  
  #include <cstdio>
  
-@@ -1647,6 +1658,20 @@ bool OurReader::decodeDouble(Token& token) {
+@@ -1647,6 +1666,27 @@ bool OurReader::decodeDouble(Token& token) {
  
  bool OurReader::decodeDouble(Token& token, Value& decoded) {
    double value = 0;
@@ -37,6 +45,13 @@ index 1bf92f3..ce841fb 100644
 +    }
 +    value = 0;
 +  }
++#endif
++#if JSONCPP_OPENQ4_FREEBSD_FTZ_GUARD
++  struct ScopedGradualUnderflow {
++    unsigned saved = _mm_getcsr();
++    ScopedGradualUnderflow() { _mm_setcsr(saved & ~0x8040u); }
++    ~ScopedGradualUnderflow() { _mm_setcsr(saved); }
++  } gradualUnderflow;
 +#endif
    IStringStream is(String(token.start_, token.end_));
    is.imbue(std::locale::classic());

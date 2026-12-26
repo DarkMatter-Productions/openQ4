@@ -93,8 +93,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    if sys.platform != "linux":
-        raise RuntimeError("linux_dedicated_server_smoke must run natively on Linux")
+    if sys.platform != "linux" and not sys.platform.startswith("freebsd"):
+        raise RuntimeError("linux_dedicated_server_smoke must run natively on Linux or FreeBSD")
     if args.timeout <= 0:
         raise RuntimeError("--timeout must be greater than zero")
 

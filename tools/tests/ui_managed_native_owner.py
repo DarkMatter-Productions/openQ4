@@ -161,7 +161,7 @@ int main() {
     valid.write_text('#include "Interaction.h"\n#include <cmath>\nnamespace openq4::ui {\n'+function_body(doc,'bool Utf8(')+function_body(doc,'bool ValidStateValue(')+'}\n',newline='\n')
     includes=[ROOT,core,ROOT/'subprojects/packagefiles/sdl3/include',sdl/'include']
     if args.msvc:flags=[args.compiler,'/nologo','/std:c++20','/EHsc','/W3','/MTd' if args.debug_crt else '/MT']+['/I'+str(p) for p in includes]
-    else:flags=[args.compiler,'-std=c++20','-I',str(ROOT),'-I',str(core),'-I',str(includes[2]),'-I',str(includes[3])]
+    else:flags=[args.compiler,'-std=c++20','-pthread','-I',str(ROOT),'-I',str(core),'-I',str(includes[2]),'-I',str(includes[3])]
     if args.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-g0','-no-pie']
     units=[valid]+[core/(n+'.cpp') for n in ['Interaction','ScrollGeometry','TextInput','TextEdit','NativeTextDocument','NativeTextEditor','Input','ColorText']]+[ROOT/'src/ui/application/ManagedNativeTextOwner.cpp']
     report={'passed':False,'scope':__doc__,'sources':before,'sdl_source':provision,'sdl_headers':sdl_before,'cases':[],'objects':[],'validation_sha256':sha(valid)}

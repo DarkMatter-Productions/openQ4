@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -523,7 +524,7 @@ def source_discovery_contract() -> None:
     lister = ROOT / "tools/build/list_sources.py"
     listed = subprocess.run(
         [
-            os.environ.get("PYTHON", "python"),
+            os.environ.get("PYTHON", sys.executable),
             str(lister),
             str(ROOT / "src"),
             "game",

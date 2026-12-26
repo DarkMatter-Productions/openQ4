@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -287,7 +288,7 @@ def freshness_contract(source: str) -> None:
 def source_listing_contract() -> None:
     listing = subprocess.run(
         [
-            "python",
+            sys.executable,
             str(ROOT / "tools/build/list_sources.py"),
             str(ROOT / "src"),
             "game",

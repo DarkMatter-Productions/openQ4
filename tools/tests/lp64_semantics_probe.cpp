@@ -30,8 +30,8 @@ public:
 #include "../../src/idlib/math/Random.h"
 
 int main() {
-#if !defined( __linux__ )
-#error This LP64 semantics probe must be compiled on Linux.
+#if !defined( __linux__ ) && !defined( __FreeBSD__ )
+#error This LP64 semantics probe must be compiled on Linux or FreeBSD.
 #endif
 
 	static_assert( sizeof( unsigned long ) == 8, "Linux x64/arm64 must use the LP64 data model" );

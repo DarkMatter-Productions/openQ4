@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -363,7 +364,7 @@ def integration_contract(multiplayer: str, player: str, game_state: str) -> None
 def source_listing_contract() -> None:
     listing = subprocess.run(
         [
-            "python",
+            sys.executable,
             str(ROOT / "tools/build/list_sources.py"),
             str(ROOT / "src"),
             "game",

@@ -39,7 +39,7 @@ The experimental Android ARM64 APK, native builds, SigmaTouch host integration a
 |----------|---------|-------|
 | **Windows** | MSVC 19.46+ (Visual Studio 2026+) | Use the Developer PowerShell or run `tools/build/openq4_devcmd.cmd` to initialise the environment |
 | **Linux** | GCC 13+ or Clang 17+ | Distro packages are fine |
-| **FreeBSD (experimental)** | Base Clang 17+ | Install dependencies via `pkg install meson ninja pkgconf python3 sdl3 openal-soft mesa-libs libglvnd vulkan-headers vulkan-loader libX11 libXext` |
+| **FreeBSD** | Base Clang 17+ (tested on FreeBSD 14.5 / Clang 21) | Install dependencies via `pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext` |
 | **macOS (preview)** | Xcode 16+ / Clang 17+ | Install Command Line Tools via `xcode-select --install` |
 
 ### Build Tools
@@ -535,6 +535,27 @@ powershell -ExecutionPolicy Bypass -File tools/build/meson_setup.ps1 compile -C 
 builddir\openQ4-client_<arch>.exe
 ```
 
+### FreeBSD Notes
+
+FreeBSD shares the SDL3/POSIX desktop build and headless dedicated-server link split (`is_unix_desktop` in `meson.build`). Install dependencies with `pkg`:
+
+```sh
+pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext
+```
+
+Configure, compile, stage, and run the FreeBSD ELF/dedicated validation checks:
+
+```sh
+bash tools/build/meson_setup.sh setup builddir . --backend ninja --buildtype=release -Dplatform_backend=sdl3 -Dbuild_renderer_gl=true -Dbuild_renderer_vk=true -Dbuild_native_tests=true
+bash tools/build/meson_setup.sh compile -C builddir
+bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
+python3 tools/validation/openq4_validate.py push --skip-python-tests --skip-build --install
+python3 tools/tests/linux_dedicated_server_smoke.py
+```
+
+- `openQ4-client_<arch>` uses SDL3 (`x11` or `wayland`), OpenGL 4.x (`renderer-gl_<arch>.so`), Vulkan (`renderer-vk_<arch>.so`), OpenAL Soft over native FreeBSD OSS, and dynamically loads `libcurl.so.4` (including `/usr/local/lib/libcurl.so.4`) for HTTPS update checks.
+- `openQ4-ded_<arch>` and `baseoq4/game_<arch>.so` use the headless link split and fail-closed FreeBSD base-library `DT_NEEDED` validation (`libc.so.7`, `libc++.so.1`, `libcxxrt.so.1`, `libdl.so.1`, `libexecinfo.so.1`, `libgcc_s.so.1`, `libm.so.5`, `libthr.so.3`), with full PIE, `GNU_RELRO`, `BIND_NOW`, and non-executable `GNU_STACK` hardening.
+
 ### Optimized Build
 
 ```powershell
@@ -635,6 +656,27 @@ Before shipping a downstream package, run at least:
 bash tools/validation/validate_push.sh --install
 bash tools/validation/validate_pr.sh --runtime --runtime-cases renderer-default-safety-selftest,sdl3-x11-display-diagnostics --runtime-tiers auto --runtime-basepath "" --runtime-skip-official-pak-validation
 ```
+
+### FreeBSD Notes
+
+FreeBSD shares the SDL3/POSIX desktop build and headless dedicated-server link split (`is_unix_desktop` in `meson.build`). Install dependencies with `pkg`:
+
+```sh
+pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext
+```
+
+Configure, compile, stage, and run the FreeBSD ELF/dedicated validation checks:
+
+```sh
+bash tools/build/meson_setup.sh setup builddir . --backend ninja --buildtype=release -Dplatform_backend=sdl3 -Dbuild_renderer_gl=true -Dbuild_renderer_vk=true -Dbuild_native_tests=true
+bash tools/build/meson_setup.sh compile -C builddir
+bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
+python3 tools/validation/openq4_validate.py push --skip-python-tests --skip-build --install
+python3 tools/tests/linux_dedicated_server_smoke.py
+```
+
+- `openQ4-client_<arch>` uses SDL3 (`x11` or `wayland`), OpenGL 4.x (`renderer-gl_<arch>.so`), Vulkan (`renderer-vk_<arch>.so`), OpenAL Soft over native FreeBSD OSS, and dynamically loads `libcurl.so.4` (including `/usr/local/lib/libcurl.so.4`) for HTTPS update checks.
+- `openQ4-ded_<arch>` and `baseoq4/game_<arch>.so` use the headless link split and fail-closed FreeBSD base-library `DT_NEEDED` validation (`libc.so.7`, `libc++.so.1`, `libcxxrt.so.1`, `libdl.so.1`, `libexecinfo.so.1`, `libgcc_s.so.1`, `libm.so.5`, `libthr.so.3`), with full PIE, `GNU_RELRO`, `BIND_NOW`, and non-executable `GNU_STACK` hardening.
 
 ### Optimized Build
 

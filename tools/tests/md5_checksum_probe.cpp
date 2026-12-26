@@ -22,8 +22,8 @@ struct checksumVector_t {
 };
 
 int main() {
-#if !defined( __linux__ )
-#error This checksum probe must be compiled on Linux.
+#if !defined( __linux__ ) && !defined( __FreeBSD__ )
+#error This checksum probe must be compiled on Linux or FreeBSD.
 #endif
 
 	const checksumVector_t vectors[] = {

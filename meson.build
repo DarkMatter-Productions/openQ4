@@ -1057,7 +1057,7 @@ if get_option('build_native_tests')
       cpp_args: probe_args, install: false)
     test('openq4-' + probe, probe_exe, timeout: 30)
   endforeach
-  if host_machine.system() == 'linux'
+  if is_unix_desktop
     foreach probe : ['linux_portability', 'lp64_semantics', 'md4_checksum', 'md5_checksum', 'crc_checksum']
       probe_exe = executable('openq4-' + probe + '-probe', files('tools/tests/' + probe + '_probe.cpp'),
         cpp_args: game_probe_cpp.get_supported_arguments(['-Wno-unknown-pragmas', '-Wno-register']), install: false)
@@ -1188,6 +1188,7 @@ if get_option('build_native_tests')
       'src/framework/ParallelJobSystem.cpp',
     ),
     include_directories: root_include_dir,
+    dependencies: dependency('threads'),
     install: false,
   )
   test(
@@ -2335,7 +2336,7 @@ if build_engine or get_option('build_native_tests')
     openq4_ui_document_canvas_test = executable('openq4-ui-document-canvas-test',
       files('tools/tests/native/UiDocumentCanvasTest.cpp'),
       include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
+      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep'), dependency('threads')],
       install: false)
     test('openq4-ui-document-canvas', openq4_ui_document_canvas_test, timeout: 120)
     openq4_ui_document_view_methods = custom_target('openq4-ui-document-view-methods',
@@ -2345,7 +2346,7 @@ if build_engine or get_option('build_native_tests')
     openq4_ui_document_view_test = executable('openq4-ui-document-view-test',
       files('tools/tests/native/UiDocumentViewTest.cpp'), openq4_ui_document_view_methods,
       include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
+      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep'), dependency('threads')],
       install: false)
     test('openq4-ui-document-view', openq4_ui_document_view_test, timeout: 120)
     openq4_ui_popup_placement_test = executable('openq4-ui-popup-placement-test',
@@ -3319,7 +3320,7 @@ if build_engine or get_option('build_native_tests')
     fd_backed_pk4_test = executable(
       'openq4-fd-backed-pk4', files('tools/tests/native/FdBackedPk4Test.cpp'),
       include_directories: root_include_dir,
-      dependencies: [zlibng_dep],
+      dependencies: [zlibng_dep, dependency('threads')],
       install: false,
     )
     test('openq4-fd-backed-pk4', fd_backed_pk4_test, timeout: 30)
@@ -3348,12 +3349,12 @@ if build_engine or get_option('build_native_tests')
     native_collection_coordinator_test = executable('openq4-ui-native-collection-coordinator-test',
       files('tools/tests/native/UiNativeCollectionCoordinatorTest.cpp'),
       include_directories: text_ingress_test_headers,
-      dependencies: [openq4_retained_dep, native_queue_dep] + text_ingress_headers, install: false)
+      dependencies: [openq4_retained_dep, native_queue_dep, dependency('threads')] + text_ingress_headers, install: false)
     test('openq4-ui-native-collection-coordinator', native_collection_coordinator_test, timeout: 30)
     native_event_disposition_test = executable('openq4-ui-native-event-disposition-test',
       files('tools/tests/native/NativeRouteAccountingTest.cpp'),
       include_directories: text_ingress_test_headers,
-      dependencies: [openq4_retained_dep, native_queue_dep] + text_ingress_headers, install: false)
+      dependencies: [openq4_retained_dep, native_queue_dep, dependency('threads')] + text_ingress_headers, install: false)
     test('openq4-ui-native-event-disposition', native_event_disposition_test, timeout: 30)
     if host_system == 'windows'
       windows_collection_bridge_test = executable('openq4-ui-windows-text-collection-bridge-test',
@@ -3478,7 +3479,7 @@ if host_system == 'darwin'
   configure_file(output: 'openq4_macos_bridge.h', configuration: bridge_config)
 endif
 
-if host_system in ['linux', 'android', 'darwin']
+if host_system in ['linux', 'freebsd', 'android', 'darwin']
   if cpp.has_argument('-fno-sanitize=vptr')
     # Engine, game, and in-process BSE translation units consume polymorphic
     # interfaces whose key functions and RTTI live on the opposite side of a
@@ -4622,39 +4623,41 @@ if host_system == 'darwin'
   )
 endif
 
-if host_system == 'linux'
+if is_unix_desktop
   linux_desktop_conf = configuration_data()
   linux_desktop_conf.set('OPENQ4_CLIENT_BINARY', engine_client_binary_name)
   linux_desktop_conf.set('OPENQ4_PROJECT_VERSION', openq4_version_short)
   linux_desktop_conf.set('OPENQ4_PROJECT_VERSION_FULL', openq4_version_full)
-  linux_steamdeck_launcher = configure_file(
-    input: 'assets/linux/openQ4-steamdeck.in',
-    output: 'openQ4-steamdeck',
-    configuration: linux_desktop_conf,
-  )
   linux_desktop_entry = configure_file(
     input: 'assets/linux/openq4.desktop.in',
     output: 'openq4.desktop',
     configuration: linux_desktop_conf,
   )
-  linux_steamdeck_desktop_entry = configure_file(
-    input: 'assets/linux/openq4-steamdeck.desktop.in',
-    output: 'openq4-steamdeck.desktop',
-    configuration: linux_desktop_conf,
-  )
-  install_data(
-    linux_steamdeck_launcher,
-    install_dir: install_root_dir,
-    install_mode: 'rwxr-xr-x',
-  )
   install_data(
     linux_desktop_entry,
     install_dir: install_root_dir / 'share' / 'applications',
   )
-  install_data(
-    linux_steamdeck_desktop_entry,
-    install_dir: install_root_dir / 'share' / 'applications',
-  )
+  if host_system == 'linux'
+    linux_steamdeck_launcher = configure_file(
+      input: 'assets/linux/openQ4-steamdeck.in',
+      output: 'openQ4-steamdeck',
+      configuration: linux_desktop_conf,
+    )
+    linux_steamdeck_desktop_entry = configure_file(
+      input: 'assets/linux/openq4-steamdeck.desktop.in',
+      output: 'openq4-steamdeck.desktop',
+      configuration: linux_desktop_conf,
+    )
+    install_data(
+      linux_steamdeck_launcher,
+      install_dir: install_root_dir,
+      install_mode: 'rwxr-xr-x',
+    )
+    install_data(
+      linux_steamdeck_desktop_entry,
+      install_dir: install_root_dir / 'share' / 'applications',
+    )
+  endif
 
   if fs_mod.is_file('assets/icons/quake4.svg')
     install_data(
