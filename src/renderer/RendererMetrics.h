@@ -102,6 +102,7 @@ void R_RendererMetrics_RecordGpuFrameTimingResolved( renderGpuTimingBackend_t ba
 	int currentFrameNumber );
 void R_RendererMetrics_RecordGpuFrameTimingUnavailable( void );
 void R_RendererMetrics_RecordGpuFrameTimingDropped( void );
+void R_RendererMetrics_FillProfilerSnapshot( renderProfilerSnapshot_t &out );
 
 #endif /* !__RENDERER_METRICS_H__ */
 

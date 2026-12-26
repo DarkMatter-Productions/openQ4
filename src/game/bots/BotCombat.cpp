@@ -1146,7 +1146,7 @@ void BotCombatPrecomputeSightBatch( idPlayer *const *observers, int numObservers
 			common != NULL &&
 			common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
 		if ( runParallel ) {
-			common->RunFrameParallelFor( numJobs, BotCombat_ParallelSightJob, jobs, 2, JOB_LANE_FOREGROUND );
+			common->RunFrameParallelForNamed( numJobs, BotCombat_ParallelSightJob, jobs, 2, JOB_LANE_FOREGROUND, "BotSight", JOB_TRACE_CAT_SIM );
 		} else {
 			idFrameJobContext inlineCtx = { jobs, 0, numJobs, 0, 0 };
 			BotCombat_ParallelSightJob( inlineCtx );

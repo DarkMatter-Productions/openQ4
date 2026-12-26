@@ -1128,6 +1128,7 @@ public:
 	virtual void			SetPortalSkyCaptureViewCallback( renderPortalSkyCaptureViewCallback_t callback );
 	void SetDebugHudTimings( int gameMsec, int waitingMsec ) override;
 	void GetDebugHudStats( renderDebugHudStats_t &stats ) const override;
+	bool GetProfilerSnapshot( renderProfilerSnapshot_t &out ) const override;
 	virtual void			UnCrop();
 	virtual void			GetCardCaps( bool &oldCard, bool &nv10or20 );
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height );

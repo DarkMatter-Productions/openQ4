@@ -21,6 +21,8 @@ spin-wait behavior.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 class idJobList;
 struct idJobListState;
@@ -93,6 +95,34 @@ enum class idJobLane : std::uint8_t {
 	BACKGROUND = 1
 };
 
+enum class idJobPowerProfile : std::uint8_t {
+	AUTO = 0,
+	PERFORMANCE = 1,
+	BALANCED = 2,
+	POWERSAVE = 3
+};
+
+struct idJobTimelineThreadInfo {
+	unsigned int		threadSlot;
+	idJobLane			lane;
+	bool				isWorker;
+	char				name[24];
+
+	idJobTimelineThreadInfo();
+};
+
+struct idJobTimelineSnapshot {
+	std::uint64_t		captureClockUs;
+	std::uint64_t		minTimestampUs;
+	std::uint64_t		maxTimestampUs;
+	std::uint64_t		totalEventsRecorded;
+	unsigned int		foregroundWorkers;
+	unsigned int		backgroundWorkers;
+	std::size_t			eventCount;
+
+	idJobTimelineSnapshot();
+};
+
 struct idJobCpuTopology {
 	unsigned int		totalLogicalCores;
 	unsigned int		performanceCores;
@@ -136,6 +166,9 @@ struct idJobSystemConfig {
 	unsigned int		frameSpinMicroseconds;
 	std::size_t			scratchBytesPerWorker;
 	bool				enableHybridQoS;
+	idJobPowerProfile	powerProfile;
+	bool				isHandheldHost;
+	bool				isLowPowerHost;
 
 	idJobSystemConfig();
 };
@@ -195,6 +228,11 @@ struct idJobSystemMetrics {
 	unsigned int		foregroundWorkers;
 	unsigned int		backgroundWorkers;
 	idJobCpuTopology	topology;
+	idJobPowerProfile	requestedPowerProfile;
+	idJobPowerProfile	resolvedPowerProfile;
+	unsigned int		effectiveSpinMicroseconds;
+	bool				timelineEnabled;
+	std::uint64_t		timelineEventsRecorded;
 
 	idJobSystemMetrics();
 };
@@ -238,7 +276,8 @@ public:
 	bool				IsCounterComplete( idJobCounter counter ) const;
 	void				ReleaseCounter( idJobCounter counter );
 	void				ParallelForFrame( int count, idFrameJobFunction function, void *data,
-		int minGrain = 1, idJobLane lane = idJobLane::FOREGROUND );
+		int minGrain = 1, idJobLane lane = idJobLane::FOREGROUND,
+		const char *debugName = nullptr, std::uint8_t traceCategory = JOB_TRACE_CAT_JOB_FG );
 
 	// Per-worker linear frame scratch allocator (16-byte+ aligned, lazy frame reset).
 	void *				AllocFrameScratch( std::size_t bytes, std::size_t alignment = 16 );
@@ -246,8 +285,25 @@ public:
 	void				EndScratchScope( const idJobScratchMark &mark );
 	void				ResetFrameScratch();
 
+	// Zero-overhead-when-off lock-free per-thread timeline instrumentation (CORE-20 / TOOL-06).
+	void				SetTimelineEnabled( bool enabled );
+	bool				IsTimelineEnabled() const;
+	void				ClearTimeline();
+	std::uint64_t		GetTimelineClockMicroseconds() const;
+	void				SetCurrentThreadTimelineName( const char *name );
+	void				RecordTimelineSpan( const char *name, std::uint8_t category,
+		std::uint64_t startUs, std::uint64_t endUs, std::uint8_t flags = JOB_TRACE_FLAG_NONE );
+	idJobTimelineSnapshot SnapshotTimelineEvents( jobTimelineEvent_t *outEvents, std::size_t maxEvents,
+		idJobTimelineThreadInfo *outThreads = nullptr, std::size_t maxThreads = 0,
+		std::size_t *outThreadCount = nullptr, std::uint64_t windowMicroseconds = 0 ) const;
+	std::string			FormatTimelineChromeTraceJson( std::size_t *outEventCount = nullptr,
+		std::size_t *outThreadCount = nullptr, std::uint64_t *outSpanMicroseconds = nullptr ) const;
+
 	static unsigned int ResolveWorkerThreadCount( int requestedThreads );
 	static idJobCpuTopology DetectCpuTopology();
+	static idJobPowerProfile ResolvePowerProfileConfig( idJobSystemConfig &config,
+		const idJobCpuTopology &topology, int requestedThreads, int requestedSpinUs );
+	static bool			ParsePowerProfileName( const char *name, idJobPowerProfile &outProfile );
 
 private:
 	std::shared_ptr<idJobSystemImpl> impl;
@@ -307,5 +363,7 @@ extern idJobSystem jobSystem;
 
 const char *idJobListStatusName( idJobListStatus status );
 const char *idJobSubmitResultName( idJobSubmitResult result );
+const char *idJobPowerProfileName( idJobPowerProfile profile );
+const char *idJobTraceCategoryName( std::uint8_t category );
 
 #endif

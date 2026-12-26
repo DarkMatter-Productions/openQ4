@@ -812,6 +812,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "packaging_safety.py",
         root / "tools" / "tests" / "content_pack_release_tests.py",
         root / "tools" / "tests" / "parallel_job_system.py",
+        root / "tools" / "tests" / "multithreading_parity_gate.py",
         root / "tools" / "tests" / "pbr_orm_packer.py",
         root / "tools" / "tests" / "pbr_procedural_fixture.py",
         root / "tools" / "tests" / "pbr_laboratory_fixture.py",

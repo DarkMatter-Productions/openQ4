@@ -22548,7 +22548,7 @@ static bool VK_Exec_FillDepthPhaseParallel( int slot, const viewDef_t *viewDef,
 	ctx.useScissor = useScissor;
 
 	// Phase 2 (parallel workers): each bucket b records exclusively into secCmds[b].
-	common->RunFrameParallelFor( bucketCount,
+	common->RunFrameParallelForNamed( bucketCount,
 		[]( const idFrameJobContext &job ) {
 			vkDepthParallelCtx_t *c = static_cast<vkDepthParallelCtx_t *>( job.data );
 			for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
@@ -22662,7 +22662,7 @@ static bool VK_Exec_FillDepthPhaseParallel( int slot, const viewDef_t *viewDef,
 			c->bucketVerts[ bucketIdx ] = localVerts;
 			c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
 			}
-		}, &ctx, 1 );
+		}, &ctx, 1, JOB_LANE_FOREGROUND, "VkDepthSec", JOB_TRACE_CAT_VULKAN );
 
 	bool allOk = true;
 	for ( int b = 0; b < bucketCount; ++b ) {

@@ -171,6 +171,9 @@ idCVar jobs_queueCapacity( "jobs_queueCapacity", "64", CVAR_INTEGER | CVAR_ARCHI
 idCVar jobs_spinMicroseconds( "jobs_spinMicroseconds", "50", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "bounded adaptive spin-pause budget in microseconds for foreground frame-job bursts (0 = park immediately)", 0, 2000, idCmdSystem::ArgCompletion_Integer<0,2000> );
 idCVar jobs_scratchKB( "jobs_scratchKB", "256", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "per-worker linear frame scratch slab size in KiB (0 = disabled)", 0, 16384, idCmdSystem::ArgCompletion_Integer<0,16384> );
 idCVar jobs_hybridQoS( "jobs_hybridQoS", "1", CVAR_BOOL | CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "apply OS QoS / P+E-core lane hints for foreground and background job workers" );
+static const char *jobs_powerProfileArgs[] = { "auto", "performance", "balanced", "powersave", NULL };
+idCVar jobs_powerProfile( "jobs_powerProfile", "auto", CVAR_ARCHIVE | CVAR_INIT | CVAR_SYSTEM, "job worker scaling and spin-budget profile: auto (desktop=performance, handheld/lowpower=powersave), performance, balanced, powersave", jobs_powerProfileArgs, idCmdSystem::ArgCompletion_String<jobs_powerProfileArgs> );
+idCVar jobs_trace( "jobs_trace", "0", CVAR_BOOL | CVAR_SYSTEM, "enable lock-free per-thread job timeline ring buffer for jobsTraceExport (zero overhead when 0)" );
 #define ASYNCSOUND_INFO "0: mix sound inline, 1: memory mapped async mix, 2: callback mixing, 3: write async mix"
 #if defined( MACOS_X )
 idCVar com_asyncSound( "com_asyncSound", "2", CVAR_INTEGER|CVAR_SYSTEM|CVAR_ROM, ASYNCSOUND_INFO );
@@ -192,6 +195,10 @@ idCVar com_maxfps( "com_maxfps", "240", CVAR_INTEGER | CVAR_SYSTEM | CVAR_ARCHIV
 static idCVar com_preciseFrameWait( "com_preciseFrameWait", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "frame cap wait: 1 = sleep on the high-resolution timer and spin only its measured wake-up error, 0 = whole-millisecond sleeps and a fixed spin" );
 static idCVar com_presentationStallProbe( "com_presentationStallProbe", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_CHEAT, "development probe: once a second, stall one frame this many milliseconds, so hitch catch-up can be measured without a real hitch; requires cheats", 0, 1000 );
 idCVar com_showFramePacing( "com_showFramePacing", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_NOCHEAT, "show frame pacing diagnostics: 1 = HUD overlay, 2 = overlay plus console logging", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar com_showProfiler( "com_showProfiler", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_NOCHEAT, "developer profiler overlay (TOOL-06): 0 = off (zero overhead), 1 = full frame/timeline/residency/warnings HUD, 2 = compact frame + live job timeline", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar com_profilerTimelineWindowMs( "com_profilerTimelineWindowMs", "16.67", CVAR_FLOAT | CVAR_SYSTEM | CVAR_NOCHEAT, "time window in milliseconds displayed in the developer profiler job timeline", 4.0f, 100.0f );
+idCVar com_profilerWarningFilter( "com_profilerWarningFilter", "", CVAR_SYSTEM | CVAR_NOCHEAT, "optional case-insensitive substring filter for warnings shown in the developer profiler overlay" );
+idCVar com_profilerPause( "com_profilerPause", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "freeze the live developer profiler frame graph and job timeline snapshot for inspection" );
 idCVar com_showMemoryUsage( "com_showMemoryUsage", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show total and per frame memory usage" );
 idCVar com_showAsyncStats( "com_showAsyncStats", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show async network stats" );
 idCVar com_showSoundDecoders( "com_showSoundDecoders", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show sound decoders" );
@@ -1438,6 +1445,12 @@ public:
 	virtual void				RunFrameParallelFor( int count, jobFrameFunction_t func, void *userData, int minGrain = 1, jobLane_t lane = JOB_LANE_FOREGROUND );
 	virtual void *				AllocJobFrameScratch( size_t bytes, size_t alignment = 16 );
 	virtual void				ResetJobFrameScratch( void );
+	virtual bool				IsJobTimelineEnabled( void ) const;
+	virtual uint64_t			GetJobTimelineClockMicroseconds( void ) const;
+	virtual void				RecordJobTimelineSpan( const char *name, uint8_t category, uint64_t startUs, uint64_t endUs, uint8_t flags = JOB_TRACE_FLAG_NONE );
+	virtual void				SetCurrentThreadTimelineName( const char *name );
+	virtual void				RunFrameParallelForNamed( int count, jobFrameFunction_t func, void *userData, int minGrain, jobLane_t lane, const char *debugName, uint8_t traceCategory = JOB_TRACE_CAT_JOB_FG );
+	void						CaptureWarningSnapshot( const char *filter, openq4WarningSummarySnapshot_t &out ) const;
 	virtual void				DPrintf( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				Warning( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				DWarning( const char *fmt, ...) id_attribute((format(printf,2,3)));
@@ -2358,6 +2371,45 @@ idCommonLocal::ResetJobFrameScratch
 */
 void idCommonLocal::ResetJobFrameScratch( void ) {
 	jobSystem.ResetFrameScratch();
+}
+
+bool idCommonLocal::IsJobTimelineEnabled( void ) const {
+	return jobSystem.IsTimelineEnabled();
+}
+
+uint64_t idCommonLocal::GetJobTimelineClockMicroseconds( void ) const {
+	return jobSystem.GetTimelineClockMicroseconds();
+}
+
+void idCommonLocal::RecordJobTimelineSpan( const char *name, uint8_t category, uint64_t startUs, uint64_t endUs, uint8_t flags ) {
+	jobSystem.RecordTimelineSpan( name, category, startUs, endUs, flags );
+}
+
+void idCommonLocal::SetCurrentThreadTimelineName( const char *name ) {
+	jobSystem.SetCurrentThreadTimelineName( name );
+}
+
+void idCommonLocal::RunFrameParallelForNamed( int count, jobFrameFunction_t func, void *userData, int minGrain, jobLane_t lane, const char *debugName, uint8_t traceCategory ) {
+	if ( count <= 0 || func == NULL ) {
+		return;
+	}
+	jobSystem.ParallelForFrame( count, func, userData, minGrain, Common_ToJobLane( lane ), debugName, traceCategory );
+}
+
+void idCommonLocal::CaptureWarningSnapshot( const char *filter, openq4WarningSummarySnapshot_t &out ) const {
+	memset( &out, 0, sizeof( out ) );
+	openq4::WarningSummary::TopEntryView topViews[6] = {};
+	const openq4::WarningSummary::Snapshot snap = warnings.CaptureSnapshot( filter, topViews, 6 );
+	out.distinctCount = static_cast<int>( snap.distinctCount );
+	out.matchedCount = static_cast<int>( snap.matchedCount );
+	out.totalOccurrences = snap.totalOccurrences;
+	out.matchedOccurrences = snap.matchedOccurrences;
+	out.omittedCount = snap.omittedCount;
+	out.topCount = static_cast<int>( snap.topCount );
+	for ( int i = 0; i < out.topCount && i < 6; ++i ) {
+		idStr::Copynz( out.top[ i ].message, topViews[ i ].message != NULL ? topViews[ i ].message : "", sizeof( out.top[ i ].message ) );
+		out.top[ i ].count = topViews[ i ].count;
+	}
 }
 
 /*
@@ -5672,7 +5724,7 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 	( void )args;
 	const idJobSystemMetrics metrics = jobSystem.GetMetrics();
 	common->Printf(
-		"Job system: initialized=%s mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) accepting=%s queued=%llu/%d highWater=%llu running=%llu sleeping=%llu\n",
+		"Job system: initialized=%s mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) powerProfile=%s(%s) spinUs=%u accepting=%s queued=%llu/%d highWater=%llu running=%llu sleeping=%llu\n",
 		jobSystem.IsInitialized() ? "yes" : "no",
 		metrics.synchronous ? "synchronous" : "threaded",
 		metrics.workerThreads,
@@ -5681,6 +5733,9 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 		metrics.topology.isHybrid ? "hybrid" : "symmetric",
 		metrics.topology.performanceCores,
 		metrics.topology.efficiencyCores,
+		idJobPowerProfileName( metrics.resolvedPowerProfile ),
+		idJobPowerProfileName( metrics.requestedPowerProfile ),
+		metrics.effectiveSpinMicroseconds,
 		metrics.accepting ? "yes" : "no",
 		static_cast<unsigned long long>( metrics.queuedLists ),
 		jobs_queueCapacity.GetInteger(),
@@ -5703,7 +5758,7 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 		static_cast<unsigned long long>( metrics.totalExecutionMicroseconds ),
 		static_cast<unsigned long long>( metrics.totalWaitMicroseconds ) );
 	common->Printf(
-		"Frame jobs: submitted=%llu executed=%llu inline=%llu failed=%llu stolen=%llu continuations=%llu callerHelps=%llu spinHits=%llu fallbacks=%llu active=%llu scratchPeak=%llu/%lluB\n",
+		"Frame jobs: submitted=%llu executed=%llu inline=%llu failed=%llu stolen=%llu continuations=%llu callerHelps=%llu spinHits=%llu fallbacks=%llu active=%llu scratchPeak=%llu/%lluB timeline=%s(%llu events)\n",
 		static_cast<unsigned long long>( metrics.frameJobsSubmitted ),
 		static_cast<unsigned long long>( metrics.frameJobsExecuted ),
 		static_cast<unsigned long long>( metrics.frameJobsExecutedInline ),
@@ -5715,7 +5770,66 @@ static void Com_JobsStats_f( const idCmdArgs &args ) {
 		static_cast<unsigned long long>( metrics.frameInlineFallbacks ),
 		static_cast<unsigned long long>( metrics.activeFrameJobs ),
 		static_cast<unsigned long long>( metrics.scratchPeakBytes ),
-		static_cast<unsigned long long>( metrics.scratchBytesPerWorker ) );
+		static_cast<unsigned long long>( metrics.scratchBytesPerWorker ),
+		metrics.timelineEnabled ? "on" : "off",
+		static_cast<unsigned long long>( metrics.timelineEventsRecorded ) );
+}
+
+static bool Common_JobTracePathOk( const char *path ) {
+	idStr candidate( path );
+	if ( candidate.Length() < 6 || candidate[0] == '/' || candidate[0] == '\\' ) {
+		return false;
+	}
+	if ( candidate.Find( ".." ) != -1 || candidate.Find( ':' ) != -1 ) {
+		return false;
+	}
+	return idStr::Icmp( candidate.Right( 5 ), ".json" ) == 0;
+}
+
+static void Com_JobsTraceClear_f( const idCmdArgs &args ) {
+	( void )args;
+	jobSystem.ClearTimeline();
+	common->Printf( "jobsTraceClear: cleared timeline ring buffer (recording=%s)\n",
+		jobSystem.IsTimelineEnabled() ? "on" : "off" );
+}
+
+static void Com_JobsTraceExport_f( const idCmdArgs &args ) {
+	if ( args.Argc() > 2 ) {
+		common->Printf( "usage: jobsTraceExport [relative .json path below fs_savepath]\n" );
+		return;
+	}
+	const char *relPath = ( args.Argc() == 2 ) ? args.Argv( 1 ) : "diagnostics/jobs-trace.json";
+	if ( !Common_JobTracePathOk( relPath ) ) {
+		common->Printf( "jobsTraceExport: path must be a relative .json path below fs_savepath\n" );
+		return;
+	}
+	std::size_t eventCount = 0;
+	std::size_t threadCount = 0;
+	std::uint64_t spanUs = 0;
+	const std::string json = jobSystem.FormatTimelineChromeTraceJson( &eventCount, &threadCount, &spanUs );
+	idFile *file = fileSystem->OpenFileWrite( relPath, "fs_savepath" );
+	if ( file == NULL ) {
+		common->Warning( "jobsTraceExport: failed to open '%s' for writing", relPath );
+		return;
+	}
+	file->Write( json.data(), static_cast<int>( json.size() ) );
+	fileSystem->CloseFile( file );
+	common->Printf( "jobsTraceExport: wrote %llu events across %llu threads (%.2f ms span) -> %s\n",
+		static_cast<unsigned long long>( eventCount ),
+		static_cast<unsigned long long>( threadCount ),
+		static_cast<double>( spanUs ) / 1000.0,
+		relPath );
+}
+
+void Com_RefreshJobTimelineEnabled( void ) {
+	const bool wantTimeline = jobs_trace.GetBool() || ( com_showProfiler.GetInteger() > 0 );
+	if ( jobSystem.IsTimelineEnabled() != wantTimeline ) {
+		jobSystem.SetTimelineEnabled( wantTimeline );
+	}
+}
+
+void Com_GetWarningSummarySnapshot( const char *filter, openq4WarningSummarySnapshot_t &out ) {
+	commonLocal.CaptureWarningSnapshot( filter, out );
 }
 
 static void Com_VerifyFastMapParse_f( const idCmdArgs &args ) {
@@ -7889,6 +8003,8 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "performancePresetSelfTest", Com_PerformancePresetSelfTest_f, CMD_FL_SYSTEM, "validates openQ4 performance preset commands and cvar mappings" );
 	cmdSystem->AddCommand( "jobsStats", Com_JobsStats_f, CMD_FL_SYSTEM, "prints bounded job-service scheduling and timing counters" );
 	cmdSystem->AddCommand( "jobsSelfTest", Com_JobsSelfTest_f, CMD_FL_SYSTEM, "validates job execution, dependencies, deterministic fallback, and metrics" );
+	cmdSystem->AddCommand( "jobsTraceClear", Com_JobsTraceClear_f, CMD_FL_SYSTEM, "clears the lock-free per-thread job timeline ring buffer" );
+	cmdSystem->AddCommand( "jobsTraceExport", Com_JobsTraceExport_f, CMD_FL_SYSTEM, "exports the lock-free per-thread job timeline ring buffer to Chrome/Perfetto trace JSON below fs_savepath" );
 	cmdSystem->AddCommand( "listWarnings", []( const idCmdArgs &args ) {
 		const idStr filter = args.Args( 1 );
 		commonLocal.WriteWarningSummary( NULL, filter.c_str() );
@@ -8422,6 +8538,25 @@ static void Common_EndFrameWork(int frame) {
 	Common_WriteFrameWorkTrace();
 }
 
+// Fixed-size allocation-free frame-history ring for the opt-in TOOL-06 developer
+// profiler overlay. Never touched when com_showProfiler == 0.
+static const int COMMON_PROFILER_FRAME_HISTORY = 160;
+static openq4ProfilerFrameSample_t commonProfilerFrames[ COMMON_PROFILER_FRAME_HISTORY ];
+static int commonProfilerFrameHead = 0;
+static int commonProfilerFrameCount = 0;
+
+int Com_GetProfilerFrameHistory( openq4ProfilerFrameSample_t *outSamples, int maxSamples ) {
+	if ( outSamples == NULL || maxSamples <= 0 || commonProfilerFrameCount <= 0 ) {
+		return 0;
+	}
+	const int toCopy = Min( commonProfilerFrameCount, maxSamples );
+	const int startIdx = ( commonProfilerFrameHead - toCopy + COMMON_PROFILER_FRAME_HISTORY * 2 ) % COMMON_PROFILER_FRAME_HISTORY;
+	for ( int i = 0; i < toCopy; ++i ) {
+		outSamples[ i ] = commonProfilerFrames[ ( startIdx + i ) % COMMON_PROFILER_FRAME_HISTORY ];
+	}
+	return toCopy;
+}
+
 extern void CM_AdvanceFrame( void );
 
 void idCommonLocal::Frame( void ) {
@@ -8429,6 +8564,14 @@ void idCommonLocal::Frame( void ) {
 		jobSystem.ResetFrameScratch();
 		CM_AdvanceFrame();
 		Common_FlushOffMainThreadPrints();
+		if ( jobs_trace.IsModified() || com_showProfiler.IsModified() ) {
+			jobs_trace.ClearModified();
+			com_showProfiler.ClearModified();
+			Com_RefreshJobTimelineEnabled();
+		}
+		const bool profilerOverlayActive = ( com_showProfiler.GetInteger() > 0 );
+		const bool timelineActive = jobSystem.IsTimelineEnabled();
+		const uint64_t frameT0Us = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();
 		Common_PresentationStallProbe();
@@ -8440,10 +8583,18 @@ void idCommonLocal::Frame( void ) {
 			renderSystem->BeginLowLatencyFrame();
 		}
 #endif
+		const uint64_t frameTWaitUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+		if ( timelineActive && frameTWaitUs > frameT0Us ) {
+			jobSystem.RecordTimelineSpan( "FrameWait", JOB_TRACE_CAT_FRAME, frameT0Us, frameTWaitUs );
+		}
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Wait);
 
 		// pump all the events
 		Sys_GenerateEvents();
+		const uint64_t frameTEventsUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+		if ( timelineActive && frameTEventsUs > frameTWaitUs ) {
+			jobSystem.RecordTimelineSpan( "FrameEvents", JOB_TRACE_CAT_FRAME, frameTWaitUs, frameTEventsUs );
+		}
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Events);
 
 		// Settings cleanup/confirmation is independent of GUI/input ownership and
@@ -8476,6 +8627,8 @@ void idCommonLocal::Frame( void ) {
 		// Report a finished update check or install once the title is idle.
 		Updater_Frame();
 #endif
+		const uint64_t frameTPreSessionUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+		uint64_t frameTSessionUs = frameTPreSessionUs;
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Commands);
 
 	if ( idAsyncNetwork::IsActive() ) {
@@ -8484,19 +8637,62 @@ void idCommonLocal::Frame( void ) {
 			soundSystem->Render();
 			session->GuiFrameEvents();
 			openQ4_RecordMultiplayerFramePacing();
+			frameTSessionUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+			if ( timelineActive && frameTSessionUs > frameTPreSessionUs ) {
+				jobSystem.RecordTimelineSpan( "FrameSession", JOB_TRACE_CAT_FRAME, frameTPreSessionUs, frameTSessionUs );
+			}
 			Common_MarkFrameWork(openq4::FrameWorkPhase::Session);
 			session->UpdateScreen( false );
 		} else {
+			frameTSessionUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
 			Common_MarkFrameWork(openq4::FrameWorkPhase::Session);
 		}
 	} else {
 			session->Frame();
+			frameTSessionUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+			if ( timelineActive && frameTSessionUs > frameTPreSessionUs ) {
+				jobSystem.RecordTimelineSpan( "FrameSession", JOB_TRACE_CAT_FRAME, frameTPreSessionUs, frameTSessionUs );
+			}
 			Common_MarkFrameWork(openq4::FrameWorkPhase::Session);
 
 			// normal, in-sequence screen update
 			session->UpdateScreen( false );
 		}
+		const uint64_t frameTDrawUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
+		if ( timelineActive && frameTDrawUs > frameTSessionUs ) {
+			jobSystem.RecordTimelineSpan( "FrameDraw", JOB_TRACE_CAT_FRAME, frameTSessionUs, frameTDrawUs );
+		}
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Draw);
+
+		if ( profilerOverlayActive && !com_profilerPause.GetBool() ) {
+			openq4ProfilerFrameSample_t sample = {};
+			sample.frameNumber = com_frameNumber;
+			sample.totalMs = static_cast<float>( frameTDrawUs >= frameT0Us ? ( frameTDrawUs - frameT0Us ) : 0u ) / 1000.0f;
+			sample.waitMs = static_cast<float>( frameTWaitUs >= frameT0Us ? ( frameTWaitUs - frameT0Us ) : 0u ) / 1000.0f;
+			sample.eventsMs = static_cast<float>( frameTEventsUs >= frameTWaitUs ? ( frameTEventsUs - frameTWaitUs ) : 0u ) / 1000.0f;
+			const float sessionMs = static_cast<float>( frameTSessionUs >= frameTPreSessionUs ? ( frameTSessionUs - frameTPreSessionUs ) : 0u ) / 1000.0f;
+			sample.simMs = sessionMs;
+			sample.drawMs = static_cast<float>( frameTDrawUs >= frameTSessionUs ? ( frameTDrawUs - frameTSessionUs ) : 0u ) / 1000.0f;
+			sample.frontEndMs = static_cast<float>( time_frontend );
+			sample.backEndMs = static_cast<float>( time_backend );
+			const float accounted = sample.waitMs + sample.eventsMs + sample.simMs + sample.drawMs;
+			sample.otherMs = ( sample.totalMs > accounted ) ? ( sample.totalMs - accounted ) : 0.0f;
+#ifndef ID_DEDICATED
+			if ( renderSystem != NULL ) {
+				renderGpuFrameTiming_t gpuTiming = {};
+				renderSystem->GetGpuFrameTiming( gpuTiming );
+				if ( gpuTiming.valid && gpuTiming.elapsedMicroseconds > 0 ) {
+					sample.gpuValid = true;
+					sample.gpuMs = static_cast<float>( gpuTiming.elapsedMicroseconds ) / 1000.0f;
+				}
+			}
+#endif
+			commonProfilerFrames[ commonProfilerFrameHead ] = sample;
+			commonProfilerFrameHead = ( commonProfilerFrameHead + 1 ) % COMMON_PROFILER_FRAME_HISTORY;
+			if ( commonProfilerFrameCount < COMMON_PROFILER_FRAME_HISTORY ) {
+				commonProfilerFrameCount++;
+			}
+		}
 
 		// report timing information
 		if ( com_speeds.GetBool() ) {
@@ -9541,17 +9737,31 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 		// Disabling jobs never drops work: it selects the deterministic inline path.
 		idJobSystemConfig jobConfig;
 		jobConfig.synchronous = !jobs_enable.GetBool() || jobs_deterministic.GetBool();
-		jobConfig.workerThreads = jobConfig.synchronous ? 0 :
+		jobConfig.workerThreads = ( jobConfig.synchronous || jobs_numThreads.GetInteger() <= 0 ) ? 0u :
 			idJobSystem::ResolveWorkerThreadCount( jobs_numThreads.GetInteger() );
 		jobConfig.maxQueuedLists = static_cast<std::size_t>( jobs_queueCapacity.GetInteger() );
 		jobConfig.frameSpinMicroseconds = static_cast<unsigned int>( Max( 0, jobs_spinMicroseconds.GetInteger() ) );
 		jobConfig.scratchBytesPerWorker = static_cast<std::size_t>( Max( 0, jobs_scratchKB.GetInteger() ) ) * 1024u;
 		jobConfig.enableHybridQoS = jobs_hybridQoS.GetBool();
+		idJobPowerProfile parsedPowerProfile = idJobPowerProfile::AUTO;
+		if ( !idJobSystem::ParsePowerProfileName( jobs_powerProfile.GetString(), parsedPowerProfile ) ) {
+			Warning( "Unknown jobs_powerProfile '%s'; falling back to 'auto'", jobs_powerProfile.GetString() );
+			parsedPowerProfile = idJobPowerProfile::AUTO;
+		}
+		jobConfig.powerProfile = parsedPowerProfile;
+		const char *platformProfileStr = com_platformProfile.GetString();
+		jobConfig.isHandheldHost = ( idStr::Icmp( platformProfileStr, "steamdeck" ) == 0 ) ||
+			( idStr::Icmp( platformProfileStr, "ios" ) == 0 ) ||
+			Common_HasSteamDeckHostSignal();
+		jobConfig.isLowPowerHost = ( idStr::Icmp( com_performancePreset.GetString(), "lowpower" ) == 0 );
 		if ( !jobSystem.Initialize( jobConfig ) ) {
 			FatalError( "Failed to initialize the portable job system" );
 		}
+		jobSystem.SetCurrentThreadTimelineName( "Main" );
+		Com_RefreshJobTimelineEnabled();
 		const idJobCpuTopology jobTopo = jobSystem.GetCpuTopology();
-		Printf( "Job system initialized: mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) queueCapacity=%d spinUs=%d scratchKB=%d (jobs_enable=%d deterministic=%d)\n",
+		const idJobSystemMetrics jobInitMetrics = jobSystem.GetMetrics();
+		Printf( "Job system initialized: mode=%s workers=%u (fg=%u bg=%u) topology=%s(%uP/%uE) powerProfile=%s(%s) queueCapacity=%d spinUs=%u scratchKB=%d (jobs_enable=%d deterministic=%d)\n",
 			jobSystem.IsSynchronous() ? "synchronous" : "threaded",
 			jobSystem.GetWorkerThreadCount(),
 			jobSystem.GetWorkerThreadCountForLane( idJobLane::FOREGROUND ),
@@ -9559,8 +9769,10 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 			jobTopo.isHybrid ? "hybrid" : "symmetric",
 			jobTopo.performanceCores,
 			jobTopo.efficiencyCores,
+			idJobPowerProfileName( jobInitMetrics.resolvedPowerProfile ),
+			idJobPowerProfileName( jobInitMetrics.requestedPowerProfile ),
 			jobs_queueCapacity.GetInteger(),
-			jobs_spinMicroseconds.GetInteger(),
+			jobInitMetrics.effectiveSpinMicroseconds,
 			jobs_scratchKB.GetInteger(),
 			jobs_enable.GetBool() ? 1 : 0,
 			jobs_deterministic.GetBool() ? 1 : 0 );

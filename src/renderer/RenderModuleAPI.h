@@ -143,7 +143,12 @@
 //      SubmitFrameJobsAfter, WaitForJobCounter, IsJobCounterComplete,
 //      ReleaseJobCounter, RunFrameParallelFor, AllocJobFrameScratch,
 //      ResetJobFrameScratch).
-#define RENDER_API_VERSION			46
+// 47 - CORE-20 / TOOL-06 (Phase 4): idCommon appends IsJobTimelineEnabled,
+//      GetJobTimelineClockMicroseconds, RecordJobTimelineSpan,
+//      SetCurrentThreadTimelineName, and RunFrameParallelForNamed;
+//      idRenderSystem appends GetProfilerSnapshot (CPU/GPU passes, VK-09
+//      parallel/async-compute telemetry, and CORE-13 asset/VRAM residency).
+#define RENDER_API_VERSION			47
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

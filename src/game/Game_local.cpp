@@ -11256,7 +11256,7 @@ void idGameLocal::RunParallelAuthoritativeAnimWave( void ) {
 	if ( authCmds.Num() > 0 ) {
 		gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
 		if ( authCmds.Num() >= 8 ) {
-			common->RunFrameParallelFor( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND );
+			common->RunFrameParallelForNamed( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND, "SimAnim", JOB_TRACE_CAT_SIM );
 		} else {
 			idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
 			Game_ParallelEvalPoseJob( inlineCtx );
@@ -11403,7 +11403,7 @@ idEntity *idGameLocal::RunParallelPassivePhysicsWave( idEntity *firstPassive ) {
 	const double startTicks = idLib::sys->GetClockTicks();
 	{
 		idGameScopedParallelClipReadOnly parallelClipScope( *this );
-		common->RunFrameParallelFor( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 1, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 1, JOB_LANE_FOREGROUND, "SimPhysics", JOB_TRACE_CAT_SIM );
 	}
 	const double ticksPerMs = idLib::sys->ClockTicksPerSecond() * 0.001;
 	const double elapsedMs = ( ticksPerMs > 0.0 ) ? ( ( idLib::sys->GetClockTicks() - startTicks ) / ticksPerMs ) : 0.0;
@@ -11485,7 +11485,7 @@ void idGameLocal::RunParallelClientDebrisPhysicsWave( void ) {
 	const double startTicks = idLib::sys->GetClockTicks();
 	{
 		idGameScopedParallelClipReadOnly parallelClipScope( *this );
-		common->RunFrameParallelFor( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 2, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 2, JOB_LANE_FOREGROUND, "SimDebris", JOB_TRACE_CAT_SIM );
 	}
 	const double ticksPerMs = idLib::sys->ClockTicksPerSecond() * 0.001;
 	const double elapsedMs = ( ticksPerMs > 0.0 ) ? ( ( idLib::sys->GetClockTicks() - startTicks ) / ticksPerMs ) : 0.0;
@@ -11566,7 +11566,7 @@ void idGameLocal::UpdatePresentationEntityPoses( void ) {
 			if ( authCmds.Num() > 0 ) {
 				gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
 				if ( authCmds.Num() >= 8 ) {
-					common->RunFrameParallelFor( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND );
+					common->RunFrameParallelForNamed( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND, "SimAnimAuth", JOB_TRACE_CAT_SIM );
 				} else {
 					idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
 					Game_ParallelEvalPoseJob( inlineCtx );
@@ -11576,7 +11576,7 @@ void idGameLocal::UpdatePresentationEntityPoses( void ) {
 			if ( presCmds.Num() > 0 ) {
 				gameParallelPoseBatch_t presBatch = { presCmds.Ptr(), modBuffer.Ptr() };
 				if ( presCmds.Num() >= 8 ) {
-					common->RunFrameParallelFor( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 4, JOB_LANE_FOREGROUND );
+					common->RunFrameParallelForNamed( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 4, JOB_LANE_FOREGROUND, "SimAnimPres", JOB_TRACE_CAT_SIM );
 				} else {
 					idFrameJobContext inlineCtx = { &presBatch, 0, presCmds.Num(), 0, 0 };
 					Game_ParallelEvalPoseJob( inlineCtx );

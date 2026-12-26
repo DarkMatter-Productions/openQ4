@@ -1604,6 +1604,8 @@ void R_RenderView( viewDef_t *parms ) {
 		return;
 	}
 
+	idScopedJobTimeline frontEndScope( "FrontEnd", JOB_TRACE_CAT_RENDER );
+
 	tr.viewCount++;
 
 	// save view in case we are a subview

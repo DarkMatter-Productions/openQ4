@@ -1205,7 +1205,7 @@ void rvAIManager::RunParallelPerceptionWave( void ) {
 			common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 &&
 			totalJobs >= 8;
 		if ( runParallel ) {
-			common->RunFrameParallelFor( totalJobs, AI_ParallelVisRayJob, &batchCtx, 4, JOB_LANE_FOREGROUND );
+			common->RunFrameParallelForNamed( totalJobs, AI_ParallelVisRayJob, &batchCtx, 4, JOB_LANE_FOREGROUND, "AIPercept", JOB_TRACE_CAT_SIM );
 		} else {
 			idFrameJobContext inlineCtx = { &batchCtx, 0, totalJobs, 0, 0 };
 			AI_ParallelVisRayJob( inlineCtx );

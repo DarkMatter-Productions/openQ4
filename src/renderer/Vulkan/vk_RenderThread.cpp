@@ -94,6 +94,9 @@ void VK_Backend_CompleteThreadedFrame( void );
 
 static void R_RenderThread_Main( void ) {
 	rt_isRenderThread = true;
+	if ( common != NULL ) {
+		common->SetCurrentThreadTimelineName( "RenderThread" );
+	}
 	for ( ;; ) {
 		const emptyCommand_t *cmds;
 		{
@@ -111,6 +114,7 @@ static void R_RenderThread_Main( void ) {
 		const int start = Sys_Milliseconds();
 		R_SetBackEndFrameData( rt_frame );
 		try {
+			idScopedJobTimeline vkRtScope( "VkRenderThread", JOB_TRACE_CAT_VULKAN );
 			RB_ExecuteBackEndCommands( cmds );
 		} catch ( const renderThreadException_t &ex ) {
 			failed = true;

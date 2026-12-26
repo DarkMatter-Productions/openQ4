@@ -35,8 +35,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "ConsoleCompletion.h"
 #include "ConsoleInput.h"
 #include "ConsolePresentation.h"
+#include "DeveloperProfilerMath.h"
 #include "DiagnosticSafeArea.h"
 #include "NativeInputPublications.h"
+#include "ParallelJobSystem.h"
 #include "../sys/KeyEventMetadata.h"
 #include "../ui/PointerCursor.h"
 #ifndef ID_DEDICATED
@@ -260,6 +262,7 @@ private:
 	int					GetScrollStep( int lines = -1 ) const;
 
 	void				DrawSolidRect( float x, float y, float w, float h, const idVec4 &color, float alphaScale = 1.0f ) const;
+	void				DrawDeveloperProfiler( void ) const;
 	void				DrawScrollbarVisual( float trackX, float trackY, float trackW, float trackH,
 							float thumbY, float thumbH, float hoverFrac, float alphaScale, const idVec4 &lineColor ) const;
 	void				DrawInputSelection( float x, float y, int prestep, int drawLen ) const;
@@ -6577,6 +6580,602 @@ void idConsoleLocal::DrawSolidConsole( float frac ) {
 	renderSystem->SetColor( colorWhite );
 }
 
+static const char *ProfilerLocalized( const char *key, const char *fallback ) {
+	if ( common != NULL && common->GetLanguageDict() != NULL && key != NULL ) {
+		const char *localized = common->GetLocalizedString( key );
+		if ( localized != NULL && localized[ 0 ] != '\0' && idStr::Cmpn( localized, "#str_", 5 ) != 0 ) {
+			return localized;
+		}
+	}
+	return fallback;
+}
+
+static idVec4 ProfilerCategoryColor( const uint8_t category ) {
+	switch ( category ) {
+		case JOB_TRACE_CAT_JOB_FG: return idVec4( 0.94f, 0.72f, 0.16f, 0.94f );	// Gold / FG worker
+		case JOB_TRACE_CAT_JOB_BG: return idVec4( 0.16f, 0.78f, 0.74f, 0.92f );	// Teal / BG worker
+		case JOB_TRACE_CAT_WAIT:   return idVec4( 0.88f, 0.24f, 0.26f, 0.88f );	// Crimson / Wait
+		case JOB_TRACE_CAT_FRAME:  return idVec4( 0.36f, 0.56f, 0.86f, 0.90f );	// Steel blue / Engine frame
+		case JOB_TRACE_CAT_RENDER: return idVec4( 0.18f, 0.82f, 0.98f, 0.94f );	// Cyan / Renderer FE/BE
+		case JOB_TRACE_CAT_VULKAN: return idVec4( 0.82f, 0.38f, 0.98f, 0.95f );	// Violet / Vulkan SecRec/Async
+		case JOB_TRACE_CAT_SIM:    return idVec4( 0.22f, 0.88f, 0.48f, 0.95f );	// Strogg emerald / 60 Hz Sim
+		case JOB_TRACE_CAT_BSE:    return idVec4( 0.98f, 0.52f, 0.18f, 0.94f );	// Orange / BSE particles
+		default:                   return idVec4( 0.68f, 0.72f, 0.78f, 0.88f );
+	}
+}
+
+static void ProfilerDrawClippedText( float x, float y, float maxWidth, float scale,
+		const char *text, const idVec4 &color, bool rightAlign = false ) {
+	if ( text == NULL || text[ 0 ] == '\0' || maxWidth <= 2.0f ) {
+		return;
+	}
+	const float charW = Max( 2.0f, localConsole.GetSmallCharWidth() * scale );
+	const float charH = SMALLCHAR_HEIGHT * scale;
+	const int maxChars = static_cast<int>( maxWidth / charW );
+	if ( maxChars <= 0 ) {
+		return;
+	}
+	char clipped[ 256 ];
+	const int srcLen = static_cast<int>( strlen( text ) );
+	int drawLen = srcLen;
+	if ( srcLen <= maxChars && srcLen < static_cast<int>( sizeof( clipped ) ) ) {
+		idStr::Copynz( clipped, text, sizeof( clipped ) );
+	} else {
+		const int keep = Min( maxChars, static_cast<int>( sizeof( clipped ) ) - 1 );
+		if ( keep > 3 ) {
+			memcpy( clipped, text, static_cast<size_t>( keep - 3 ) );
+			clipped[ keep - 3 ] = '.';
+			clipped[ keep - 2 ] = '.';
+			clipped[ keep - 1 ] = '.';
+			clipped[ keep ] = '\0';
+			drawLen = keep;
+		} else {
+			memcpy( clipped, text, static_cast<size_t>( keep ) );
+			clipped[ keep ] = '\0';
+			drawLen = keep;
+		}
+	}
+	const float drawX = rightAlign ? ( x + maxWidth - static_cast<float>( drawLen ) * charW ) : x;
+	Con_DrawSizedStringExt( drawX, y, charW, charH, clipped, color, true );
+}
+
+/*
+==============
+idConsoleLocal::DrawDeveloperProfiler
+
+Opt-in developer-only in-engine profiler overlay (TOOL-06 / CORE-20).
+Strictly off by default (com_showProfiler 0) with zero per-frame overhead and
+zero heap allocations on the draw path.
+==============
+*/
+void idConsoleLocal::DrawDeveloperProfiler( void ) const {
+	const int mode = com_showProfiler.GetInteger();
+	if ( mode <= 0 || renderSystem == NULL || whiteShader == NULL || charSetShader == NULL ) {
+		return;
+	}
+
+	static constexpr int MAX_FRAME_SAMPLES = 160;
+	static constexpr int MAX_TIMELINE_EVENTS = 4096;
+	static constexpr int MAX_TIMELINE_THREADS = 48;
+	static struct profilerOverlayCache_t {
+		bool								initialized = false;
+		int									frameCount = 0;
+		openq4ProfilerFrameSample_t			frames[ MAX_FRAME_SAMPLES ];
+		renderProfilerSnapshot_t			renderSnap;
+		idJobSystemMetrics					jobMetrics;
+		idJobTimelineSnapshot				timelineSnap;
+		jobTimelineEvent_t					timelineEvents[ MAX_TIMELINE_EVENTS ];
+		idJobTimelineThreadInfo				timelineThreads[ MAX_TIMELINE_THREADS ];
+		size_t								timelineThreadCount = 0;
+		openq4WarningSummarySnapshot_t		warningSnap;
+	} cache;
+
+	const bool paused = com_profilerPause.GetBool();
+	const float windowMs = idMath::ClampFloat( 4.0f, 100.0f, com_profilerTimelineWindowMs.GetFloat() );
+	const uint64_t windowUs = static_cast<uint64_t>( windowMs * 1000.0f );
+
+	if ( !paused || !cache.initialized ) {
+		cache.initialized = true;
+		cache.frameCount = Com_GetProfilerFrameHistory( cache.frames, MAX_FRAME_SAMPLES );
+		cache.renderSnap = renderProfilerSnapshot_t();
+		(void)renderSystem->GetProfilerSnapshot( cache.renderSnap );
+		cache.jobMetrics = jobSystem.GetMetrics();
+		cache.timelineThreadCount = 0;
+		cache.timelineSnap = jobSystem.SnapshotTimelineEvents(
+			cache.timelineEvents, MAX_TIMELINE_EVENTS,
+			cache.timelineThreads, MAX_TIMELINE_THREADS,
+			&cache.timelineThreadCount, windowUs );
+		Com_GetWarningSummarySnapshot( com_profilerWarningFilter.GetString(), cache.warningSnap );
+	}
+
+	const openq4::DiagnosticSafeArea safe = SCR_GetDiagnosticSafeArea();
+	const float marginX = Max( 8.0f, safe.left + 4.0f );
+	const float rightEdge = SCREEN_WIDTH - Max( 8.0f, safe.right + 4.0f );
+	const float topY = Max( 6.0f, safe.top + 4.0f );
+	const float bottomEdge = SCREEN_HEIGHT - Max( 6.0f, safe.bottom + 4.0f );
+	const float usableW = rightEdge - marginX;
+	if ( usableW < 280.0f ) {
+		return;
+	}
+
+	const idVec4 colBg( 0.03f, 0.045f, 0.065f, 0.86f );
+	const idVec4 colHeaderBg( 0.06f, 0.085f, 0.115f, 0.94f );
+	const idVec4 colBorder( 0.24f, 0.34f, 0.42f, 0.78f );
+	const idVec4 colAmber( 0.95f, 0.66f, 0.16f, 0.98f );
+	const idVec4 colGreen( 0.24f, 0.88f, 0.50f, 0.98f );
+	const idVec4 colCyan( 0.22f, 0.84f, 0.98f, 0.98f );
+	const idVec4 colMagenta( 0.96f, 0.40f, 0.90f, 0.98f );
+	const idVec4 colRed( 0.95f, 0.30f, 0.30f, 0.98f );
+	const idVec4 colText( 0.92f, 0.95f, 0.98f, 0.98f );
+	const idVec4 colDim( 0.64f, 0.72f, 0.80f, 0.94f );
+
+	auto drawPanelFrame = [&]( float x, float y, float w, float h, const idVec4 &accent ) {
+		DrawSolidRect( x, y, w, h, colBg );
+		DrawSolidRect( x, y, w, 1.0f, colBorder );
+		DrawSolidRect( x, y + h - 1.0f, w, 1.0f, colBorder );
+		DrawSolidRect( x, y, 1.0f, h, colBorder );
+		DrawSolidRect( x + w - 1.0f, y, 1.0f, h, colBorder );
+		DrawSolidRect( x, y, w, 1.5f, accent );
+		DrawSolidRect( x + 1.0f, y + 1.5f, 3.0f, 10.5f, accent );
+	};
+
+	// Aggregate frame-time summary from fixed history ring (zero allocations).
+	float cpuArr[ MAX_FRAME_SAMPLES ];
+	float gpuArr[ MAX_FRAME_SAMPLES ];
+	bool gpuValidArr[ MAX_FRAME_SAMPLES ];
+	float peakFrameMs = 0.0f;
+	for ( int i = 0; i < cache.frameCount; ++i ) {
+		cpuArr[ i ] = cache.frames[ i ].totalMs;
+		gpuArr[ i ] = cache.frames[ i ].gpuMs;
+		gpuValidArr[ i ] = cache.frames[ i ].gpuValid;
+		if ( cpuArr[ i ] > peakFrameMs ) {
+			peakFrameMs = cpuArr[ i ];
+		}
+		if ( gpuValidArr[ i ] && gpuArr[ i ] > peakFrameMs ) {
+			peakFrameMs = gpuArr[ i ];
+		}
+	}
+	const openq4::profiler::FrameSummaryStats frameSummary =
+		openq4::profiler::SummarizeFrameSamples( cpuArr, gpuArr, gpuValidArr, cache.frameCount );
+
+	// ---------------------------------------------------------------------
+	// Top Header Bar
+	// ---------------------------------------------------------------------
+	const float uiScale = SCR_DIAGNOSTIC_TEXT_SCALE;
+	const float headerH = 18.0f;
+	drawPanelFrame( marginX, topY, usableW, headerH, colAmber );
+	DrawSolidRect( marginX + 1.0f, topY + 1.5f, usableW - 2.0f, headerH - 2.5f, colHeaderBg );
+
+	const char *titleStr = ProfilerLocalized( "#str_234430", "DEVELOPER PROFILER" );
+	const char *stateStr = paused
+		? ProfilerLocalized( "#str_234435", "PAUSED" )
+		: ProfilerLocalized( "#str_234436", "LIVE" );
+	const char *apiStr = cache.renderSnap.isVulkan ? "VULKAN" : "OPENGL";
+	const char *topoStr = cache.jobMetrics.topology.isHybrid ? "HYBRID" : "SYMM";
+	const char *pwrStr = idJobPowerProfileName( cache.jobMetrics.resolvedPowerProfile );
+
+	char headerLeft[ 256 ];
+	idStr::snPrintf( headerLeft, sizeof( headerLeft ),
+		"%s [%s] | %s | %uP/%uE %s (FG:%u BG:%u) | PWR:%s (spin:%uus)",
+		titleStr, stateStr, apiStr,
+		cache.jobMetrics.topology.performanceCores,
+		cache.jobMetrics.topology.efficiencyCores,
+		topoStr,
+		cache.jobMetrics.foregroundWorkers,
+		cache.jobMetrics.backgroundWorkers,
+		pwrStr,
+		cache.jobMetrics.effectiveSpinMicroseconds );
+	ProfilerDrawClippedText( marginX + 7.0f, topY + 5.5f, usableW * 0.69f, uiScale, headerLeft, colText );
+
+	char headerRight[ 128 ];
+	if ( frameSummary.hasGpu ) {
+		idStr::snPrintf( headerRight, sizeof( headerRight ),
+			"%.0f FPS | CPU %.2fms | GPU %.2fms",
+			frameSummary.fps, frameSummary.avgCpuMs, frameSummary.avgGpuMs );
+	} else {
+		idStr::snPrintf( headerRight, sizeof( headerRight ),
+			"%.0f FPS | CPU %.2fms | GPU n/a",
+			frameSummary.fps, frameSummary.avgCpuMs );
+	}
+	const idVec4 perfColor = ( frameSummary.avgCpuMs <= 8.33f ) ? colGreen
+		: ( frameSummary.avgCpuMs <= 16.67f ? colAmber : colRed );
+	ProfilerDrawClippedText( marginX + usableW * 0.69f, topY + 5.5f, usableW * 0.30f, uiScale, headerRight, perfColor, true );
+
+	// ---------------------------------------------------------------------
+	// Row 1: Frame Timing & Passes (Left) + Residency & Warnings (Right)
+	// ---------------------------------------------------------------------
+	const float row1Y = topY + headerH + 3.0f;
+	const bool compact = ( mode >= 2 );
+	const float row1H = compact ? 78.0f : 138.0f;
+	const float leftW = compact ? usableW : ( usableW * 0.62f );
+
+	drawPanelFrame( marginX, row1Y, leftW, row1H, colCyan );
+	DrawSolidRect( marginX + 1.0f, row1Y + 1.5f, leftW - 2.0f, 13.0f, colHeaderBg );
+	const char *frameTitle = ProfilerLocalized( "#str_234431", "FRAME TIMING & PASSES" );
+	ProfilerDrawClippedText( marginX + 7.0f, row1Y + 4.0f, leftW * 0.44f, uiScale, frameTitle, colCyan );
+
+	char frameMeta[ 128 ];
+	idStr::snPrintf( frameMeta, sizeof( frameMeta ),
+		"avg %.2f | p95 %.2f | max %.2f ms",
+		frameSummary.avgCpuMs, frameSummary.p95CpuMs, frameSummary.maxCpuMs );
+	ProfilerDrawClippedText( marginX + leftW * 0.44f, row1Y + 4.0f, leftW * 0.54f, uiScale, frameMeta, colDim, true );
+
+	// Scrolling CPU stacked bar + GPU frame-time graph
+	const float graphX = marginX + 6.0f;
+	const float graphY = row1Y + 17.5f;
+	const float graphW = leftW - 12.0f;
+	const float graphH = compact ? 42.0f : 72.0f;
+	DrawSolidRect( graphX, graphY, graphW, graphH, idVec4( 0.015f, 0.025f, 0.038f, 0.92f ) );
+
+	const float scaleMs = openq4::profiler::SelectGraphScaleMs( peakFrameMs );
+	const float budgetMarks[ 3 ] = { 4.17f, 8.33f, 16.67f };
+	const char *budgetLabels[ 3 ] = { "240Hz", "120Hz", "60Hz" };
+	for ( int b = 0; b < 3; ++b ) {
+		if ( budgetMarks[ b ] > scaleMs ) {
+			continue;
+		}
+		const float lineY = graphY + graphH - ( budgetMarks[ b ] / scaleMs ) * graphH;
+		DrawSolidRect( graphX, lineY, graphW, 0.8f, idVec4( 0.45f, 0.58f, 0.70f, 0.36f ) );
+	}
+
+	if ( cache.frameCount > 0 ) {
+		const float barStep = graphW / static_cast<float>( MAX_FRAME_SAMPLES );
+		const float barW = Max( 1.0f, barStep - 0.35f );
+		const int startSlot = MAX_FRAME_SAMPLES - cache.frameCount;
+		for ( int i = 0; i < cache.frameCount; ++i ) {
+			const openq4ProfilerFrameSample_t &s = cache.frames[ i ];
+			const float bx = graphX + static_cast<float>( startSlot + i ) * barStep;
+			const float simH = Min( graphH, ( s.simMs / scaleMs ) * graphH );
+			const float drawH = Min( graphH - simH, ( s.drawMs / scaleMs ) * graphH );
+			const float waitH = Min( graphH - simH - drawH, ( ( s.waitMs + s.eventsMs + s.otherMs ) / scaleMs ) * graphH );
+
+			float curBottom = graphY + graphH;
+			if ( simH > 0.2f ) {
+				curBottom -= simH;
+				DrawSolidRect( bx, curBottom, barW, simH, idVec4( 0.20f, 0.84f, 0.48f, 0.88f ) );
+			}
+			if ( drawH > 0.2f ) {
+				curBottom -= drawH;
+				DrawSolidRect( bx, curBottom, barW, drawH, idVec4( 0.18f, 0.76f, 0.96f, 0.88f ) );
+			}
+			if ( waitH > 0.2f ) {
+				curBottom -= waitH;
+				DrawSolidRect( bx, curBottom, barW, waitH, idVec4( 0.44f, 0.50f, 0.60f, 0.68f ) );
+			}
+			if ( s.gpuValid && s.gpuMs > 0.0f ) {
+				const float gpuY = graphY + graphH - Min( graphH - 1.5f, ( s.gpuMs / scaleMs ) * graphH );
+				DrawSolidRect( bx, gpuY - 1.0f, Max( 1.5f, barW ), 1.8f, colMagenta );
+			}
+		}
+	}
+
+	// Draw crisp budget labels above frame bars on subtle dark pills so they stay readable.
+	for ( int b = 0; b < 3; ++b ) {
+		if ( budgetMarks[ b ] > scaleMs ) {
+			continue;
+		}
+		const float lineY = graphY + graphH - ( budgetMarks[ b ] / scaleMs ) * graphH;
+		const float pillY = Max( graphY + 1.0f, lineY - 9.0f );
+		DrawSolidRect( graphX + graphW - 26.0f, pillY, 25.0f, 9.0f, idVec4( 0.02f, 0.03f, 0.05f, 0.82f ) );
+		ProfilerDrawClippedText( graphX + graphW - 25.0f, pillY + 0.5f, 24.0f, uiScale,
+			budgetLabels[ b ], idVec4( 0.76f, 0.86f, 0.94f, 0.95f ), true );
+	}
+
+	// Pass timing legend & scene/VK-09 concurrency lines
+	const float infoY = graphY + graphH + 4.0f;
+	const openq4ProfilerFrameSample_t lastSample = ( cache.frameCount > 0 )
+		? cache.frames[ cache.frameCount - 1 ] : openq4ProfilerFrameSample_t();
+	const float feMs = ( cache.renderSnap.frameBuildUs > 0 )
+		? ( static_cast<float>( cache.renderSnap.frameBuildUs ) / 1000.0f )
+		: static_cast<float>( cache.renderSnap.frontEndMsec );
+	const float beMs = ( cache.renderSnap.frameSubmitUs > 0 )
+		? ( static_cast<float>( cache.renderSnap.frameSubmitUs ) / 1000.0f )
+		: static_cast<float>( cache.renderSnap.backEndMsec );
+	const float gpuMsNow = cache.renderSnap.gpuFrameValid
+		? ( static_cast<float>( cache.renderSnap.gpuFrameUs ) / 1000.0f ) : 0.0f;
+
+	char passLine[ 256 ];
+	idStr::snPrintf( passLine, sizeof( passLine ),
+		"SIM %.2fms | DRAW %.2fms (FE %.2f BE %.2f) | WAIT %.2fms | GPU %.2fms (lat %df)",
+		lastSample.simMs, lastSample.drawMs, feMs, beMs, lastSample.waitMs,
+		gpuMsNow, cache.renderSnap.gpuLatencyFrames );
+	DrawSolidRect( graphX, infoY + 1.5f, 4.0f, 5.5f, colGreen );
+	DrawSolidRect( graphX + 5.0f, infoY + 1.5f, 4.0f, 5.5f, colCyan );
+	DrawSolidRect( graphX + 10.0f, infoY + 1.5f, 4.0f, 5.5f, colMagenta );
+	ProfilerDrawClippedText( graphX + 17.0f, infoY, graphW - 18.0f, uiScale, passLine, colText );
+
+	if ( !compact ) {
+		char sceneLine[ 256 ];
+		idStr::snPrintf( sceneLine, sizeof( sceneLine ),
+			"Views:%d  Draws:%d  Tris:%dk (Sh:%dk)  Ents:%d  Lights:%d  Stalls:%d",
+			cache.renderSnap.views,
+			cache.renderSnap.draws,
+			cache.renderSnap.triangles / 1000,
+			cache.renderSnap.shadowTriangles / 1000,
+			cache.renderSnap.visibleEntities,
+			cache.renderSnap.visibleLights,
+			cache.renderSnap.bufferStalls );
+		ProfilerDrawClippedText( graphX, infoY + 11.5f, graphW, uiScale, sceneLine, colDim );
+
+		char backendLine[ 256 ];
+		if ( cache.renderSnap.isVulkan ) {
+			idStr::snPrintf( backendLine, sizeof( backendLine ),
+				"VK RT:%d FE:%s | SecRec:%s (c:%llu d:%llu) | Async:%s Q%d (sub:%llu SSAO:%llu Skin:%llu RT:%llu)",
+				cache.renderSnap.renderThreadStage,
+				cache.renderSnap.parallelFrontEnd ? "PAR" : "SER",
+				cache.renderSnap.vkParallelRecordActive ? "ON" : "OFF",
+				static_cast<unsigned long long>( cache.renderSnap.vkSecondaryCmdsTotal ),
+				static_cast<unsigned long long>( cache.renderSnap.vkSecondaryDrawsTotal ),
+				cache.renderSnap.vkAsyncComputeActive ? "ON" : "OFF",
+				cache.renderSnap.vkComputeQueueFamily,
+				static_cast<unsigned long long>( cache.renderSnap.vkAsyncComputeSubmits ),
+				static_cast<unsigned long long>( cache.renderSnap.vkAsyncSSAODispatches ),
+				static_cast<unsigned long long>( cache.renderSnap.vkAsyncSkinDispatches ),
+				static_cast<unsigned long long>( cache.renderSnap.vkAsyncRTDispatches ) );
+		} else {
+			idStr::snPrintf( backendLine, sizeof( backendLine ),
+				"GL FE:%s | GpuPassTimers:%s (3D:%dms 2D:%dms FX:%dms) | Upload:%dKB",
+				cache.renderSnap.parallelFrontEnd ? "PAR" : "SER",
+				cache.renderSnap.gpuPassTimersValid ? "ON" : "OFF",
+				cache.renderSnap.gpuPassMsec[ 1 ],
+				cache.renderSnap.gpuPassMsec[ 2 ],
+				cache.renderSnap.gpuPassMsec[ 3 ],
+				cache.renderSnap.uploadBytes / 1024 );
+		}
+		ProfilerDrawClippedText( graphX, infoY + 23.0f, graphW, uiScale, backendLine,
+			cache.renderSnap.isVulkan ? colMagenta : colCyan );
+
+		// -----------------------------------------------------------------
+		// Right Top Panel: CORE-13 Unified Asset & VRAM Residency
+		// -----------------------------------------------------------------
+		const float rightX = marginX + leftW + 4.0f;
+		const float rightW = usableW - leftW - 4.0f;
+		const float resH = 84.0f;
+		drawPanelFrame( rightX, row1Y, rightW, resH, colGreen );
+		DrawSolidRect( rightX + 1.0f, row1Y + 1.5f, rightW - 2.0f, 13.0f, colHeaderBg );
+		const char *resTitle = ProfilerLocalized( "#str_234433", "ASSET & VRAM RESIDENCY" );
+		ProfilerDrawClippedText( rightX + 7.0f, row1Y + 4.0f, rightW * 0.66f, uiScale, resTitle, colGreen );
+
+		const auto toMiB = []( long long b ) { return static_cast<float>( b ) / ( 1024.0f * 1024.0f ); };
+		const float texMiB = toMiB( cache.renderSnap.textures.residentBytes );
+		const float modMiB = toMiB( cache.renderSnap.models.residentBytes );
+		const float audMiB = toMiB( cache.renderSnap.audio.residentBytes );
+		const float totalMiB = texMiB + modMiB + audMiB;
+		const float vramLimMiB = toMiB( cache.renderSnap.vramLimitBytes );
+		const float lruMiB = toMiB( cache.renderSnap.textures.retainedLruBytes + cache.renderSnap.models.retainedLruBytes );
+		const float lruBudMiB = toMiB( cache.renderSnap.retentionBudgetBytes );
+
+		char resHdrRight[ 64 ];
+		idStr::snPrintf( resHdrRight, sizeof( resHdrRight ), "%.1f MiB", totalMiB );
+		ProfilerDrawClippedText( rightX + rightW * 0.66f, row1Y + 4.0f, rightW * 0.31f, uiScale, resHdrRight, colText, true );
+
+		auto drawResRow = [&]( float ry, const char *label, const renderProfilerSubsystemResidency_t &sub,
+				float capMiB, const idVec4 &barCol ) {
+			const float mib = toMiB( sub.residentBytes );
+			const float lru = toMiB( sub.retainedLruBytes );
+			char line[ 128 ];
+			idStr::snPrintf( line, sizeof( line ), "%-8s %6.1fM (lru %.1f) [%d]",
+				label, mib, lru, sub.residentCount );
+			ProfilerDrawClippedText( rightX + 6.0f, ry, rightW - 12.0f, uiScale, line, colText );
+			const float barX = rightX + 6.0f;
+			const float barY = ry + 9.5f;
+			const float barMaxW = rightW - 12.0f;
+			DrawSolidRect( barX, barY, barMaxW, 3.5f, idVec4( 0.10f, 0.14f, 0.18f, 0.90f ) );
+			const float denom = Max( 64.0f, capMiB > 0.0f ? capMiB : Max( 256.0f, totalMiB ) );
+			const float frac = idMath::ClampFloat( 0.0f, 1.0f, mib / denom );
+			DrawSolidRect( barX, barY, barMaxW * frac, 3.5f, barCol );
+		};
+
+		drawResRow( row1Y + 17.0f, ProfilerLocalized( "#str_234437", "TEXTURES" ), cache.renderSnap.textures, vramLimMiB, colCyan );
+		drawResRow( row1Y + 34.0f, ProfilerLocalized( "#str_234438", "MODELS" ), cache.renderSnap.models, Max( 128.0f, totalMiB ), colGreen );
+		drawResRow( row1Y + 51.0f, ProfilerLocalized( "#str_234439", "AUDIO" ), cache.renderSnap.audio, Max( 128.0f, totalMiB ), colAmber );
+
+		char lruLine[ 128 ];
+		idStr::snPrintf( lruLine, sizeof( lruLine ),
+			"LRU %.1f/%.0fM (h:%lld e:%lld) Mip:%s",
+			lruMiB, lruBudMiB,
+			cache.renderSnap.textures.lruHits + cache.renderSnap.models.lruHits,
+			cache.renderSnap.textures.lruEvictions + cache.renderSnap.models.lruEvictions,
+			cache.renderSnap.mipStreamingEnabled ? "ON" : "OFF" );
+		ProfilerDrawClippedText( rightX + 6.0f, row1Y + 70.0f, rightW - 12.0f, uiScale, lruLine, colDim );
+
+		// -----------------------------------------------------------------
+		// Right Bottom Panel: CORE-17 Hashed Warning Summary
+		// -----------------------------------------------------------------
+		const float warnY = row1Y + resH + 3.0f;
+		const float warnH = row1H - resH - 3.0f;
+		const idVec4 warnAccent = ( cache.warningSnap.distinctCount > 0 ) ? colAmber : colGreen;
+		drawPanelFrame( rightX, warnY, rightW, warnH, warnAccent );
+		DrawSolidRect( rightX + 1.0f, warnY + 1.5f, rightW - 2.0f, 13.0f, colHeaderBg );
+
+		const char *warnTitle = ProfilerLocalized( "#str_234434", "WARNINGS" );
+		char warnHdr[ 128 ];
+		const char *warnFilter = com_profilerWarningFilter.GetString();
+		if ( warnFilter != NULL && warnFilter[ 0 ] != '\0' ) {
+			idStr::snPrintf( warnHdr, sizeof( warnHdr ), "%s [%s]: %d/%d (%llu)",
+				warnTitle, warnFilter,
+				cache.warningSnap.matchedCount, cache.warningSnap.distinctCount,
+				static_cast<unsigned long long>( cache.warningSnap.matchedOccurrences ) );
+		} else {
+			idStr::snPrintf( warnHdr, sizeof( warnHdr ), "%s: %d distinct / %llu total (omit %llu)",
+				warnTitle,
+				cache.warningSnap.distinctCount,
+				static_cast<unsigned long long>( cache.warningSnap.totalOccurrences ),
+				static_cast<unsigned long long>( cache.warningSnap.omittedCount ) );
+		}
+		ProfilerDrawClippedText( rightX + 7.0f, warnY + 4.0f, rightW - 12.0f, uiScale, warnHdr, warnAccent );
+
+		if ( cache.warningSnap.topCount <= 0 ) {
+			ProfilerDrawClippedText( rightX + 7.0f, warnY + 18.0f, rightW - 12.0f, uiScale,
+				"0 warnings recorded", colGreen );
+		} else {
+			const int maxWarnRows = Min( 3, cache.warningSnap.topCount );
+			for ( int wi = 0; wi < maxWarnRows; ++wi ) {
+				char wline[ 160 ];
+				idStr::snPrintf( wline, sizeof( wline ), "(%llux) %s",
+					static_cast<unsigned long long>( cache.warningSnap.top[ wi ].count ),
+					cache.warningSnap.top[ wi ].message );
+				ProfilerDrawClippedText( rightX + 6.0f, warnY + 17.0f + static_cast<float>( wi ) * 11.0f,
+					rightW - 12.0f, uiScale, wline, colText );
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------------
+	// Row 2 (Bottom): Live Per-Thread CORE-18 / CORE-20 Job-System Timeline
+	// Leaves the middle 3D gameplay viewport open and unobstructed!
+	// ---------------------------------------------------------------------
+	const int maxVisibleLanes = compact ? 9 : 10;
+	const float laneRowH = 11.0f;
+	const float laneGap = 1.5f;
+	const float timelineH = 29.0f + static_cast<float>( maxVisibleLanes ) * ( laneRowH + laneGap );
+	const float timelineY = bottomEdge - timelineH;
+
+	drawPanelFrame( marginX, timelineY, usableW, timelineH, colAmber );
+	DrawSolidRect( marginX + 1.0f, timelineY + 1.5f, usableW - 2.0f, 13.5f, colHeaderBg );
+
+	const char *tlTitle = ProfilerLocalized( "#str_234432", "JOB SYSTEM TIMELINE" );
+	char tlHeader[ 256 ];
+	idStr::snPrintf( tlHeader, sizeof( tlHeader ),
+		"%s [%.1fms] | Jobs:%llu Steals:%llu Helps:%llu Spin:%llu Scratch:%llu/%lluKB",
+		tlTitle, windowMs,
+		static_cast<unsigned long long>( cache.jobMetrics.frameJobsExecuted ),
+		static_cast<unsigned long long>( cache.jobMetrics.frameJobsStolen ),
+		static_cast<unsigned long long>( cache.jobMetrics.frameCallerHelpRuns ),
+		static_cast<unsigned long long>( cache.jobMetrics.frameSpinHits ),
+		static_cast<unsigned long long>( cache.jobMetrics.scratchPeakBytes / 1024u ),
+		static_cast<unsigned long long>( cache.jobMetrics.scratchBytesPerWorker / 1024u ) );
+	ProfilerDrawClippedText( marginX + 7.0f, timelineY + 4.0f, usableW * 0.65f, uiScale, tlHeader, colAmber );
+
+	// Compact category legend on top-right of timeline header
+	const struct { const char *tag; uint8_t cat; } legend[] = {
+		{ "FRM", JOB_TRACE_CAT_FRAME },
+		{ "SIM", JOB_TRACE_CAT_SIM },
+		{ "REN", JOB_TRACE_CAT_RENDER },
+		{ "VK",  JOB_TRACE_CAT_VULKAN },
+		{ "BSE", JOB_TRACE_CAT_BSE },
+		{ "FG",  JOB_TRACE_CAT_JOB_FG },
+		{ "BG",  JOB_TRACE_CAT_JOB_BG },
+		{ "WT",  JOB_TRACE_CAT_WAIT }
+	};
+	float legX = marginX + usableW - 212.0f;
+	for ( int li = 0; li < 8; ++li ) {
+		DrawSolidRect( legX, timelineY + 5.0f, 4.5f, 5.5f, ProfilerCategoryColor( legend[ li ].cat ) );
+		ProfilerDrawClippedText( legX + 5.5f, timelineY + 4.0f, 20.0f, uiScale, legend[ li ].tag, colDim );
+		legX += 26.0f;
+	}
+
+	// Build prioritized visible lanes (Main, RenderThread, busiest FG/BG workers).
+	openq4::profiler::TimelineLaneDescriptor laneDescs[ MAX_TIMELINE_THREADS ];
+	int laneCount = 0;
+	for ( size_t ti = 0; ti < cache.timelineThreadCount && laneCount < MAX_TIMELINE_THREADS; ++ti ) {
+		openq4::profiler::TimelineLaneDescriptor &d = laneDescs[ laneCount++ ];
+		d.threadSlot = cache.timelineThreads[ ti ].threadSlot;
+		d.lane = static_cast<uint8_t>( cache.timelineThreads[ ti ].lane );
+		d.isWorker = cache.timelineThreads[ ti ].isWorker ? 1u : 0u;
+		d.eventCount = 0;
+		d.busyUs = 0;
+		idStr::Copynz( d.name, cache.timelineThreads[ ti ].name, sizeof( d.name ) );
+	}
+	for ( size_t ei = 0; ei < cache.timelineSnap.eventCount; ++ei ) {
+		const jobTimelineEvent_t &ev = cache.timelineEvents[ ei ];
+		for ( int li = 0; li < laneCount; ++li ) {
+			if ( laneDescs[ li ].threadSlot == ev.threadSlot ) {
+				laneDescs[ li ].eventCount++;
+				laneDescs[ li ].busyUs += ( ev.endUs >= ev.startUs ) ? ( ev.endUs - ev.startUs ) : 0u;
+				break;
+			}
+		}
+	}
+	const int visibleLanes = openq4::profiler::SelectVisibleTimelineLanes( laneDescs, laneCount, maxVisibleLanes );
+
+	const float labelW = 54.0f;
+	const float trackX = marginX + labelW + 4.0f;
+	const float trackW = usableW - labelW - 10.0f;
+	const float lanesTopY = timelineY + 26.5f;
+	const float lanesAreaH = static_cast<float>( maxVisibleLanes ) * ( laneRowH + laneGap );
+
+	// Determine visible time window anchored at captureClockUs (or maxTimestampUs).
+	const uint64_t anchorEndUs = Max( cache.timelineSnap.captureClockUs, cache.timelineSnap.maxTimestampUs );
+	const uint64_t windowStartUs = ( anchorEndUs > windowUs ) ? ( anchorEndUs - windowUs ) : 0u;
+
+	// Vertical time-axis grid & ms labels
+	for ( int tick = 0; tick <= 4; ++tick ) {
+		const float frac = static_cast<float>( tick ) * 0.25f;
+		const float gx = trackX + frac * trackW;
+		DrawSolidRect( gx, lanesTopY - 2.0f, 0.75f, lanesAreaH + 2.0f, idVec4( 0.45f, 0.56f, 0.68f, 0.26f ) );
+		char tickStr[ 24 ];
+		if ( tick == 4 ) {
+			idStr::snPrintf( tickStr, sizeof( tickStr ), "now" );
+		} else {
+			idStr::snPrintf( tickStr, sizeof( tickStr ), "-%.1fms", windowMs * ( 1.0f - frac ) );
+		}
+		ProfilerDrawClippedText( tick == 4 ? ( gx - 24.0f ) : ( gx + 2.0f ), timelineY + 16.5f,
+			40.0f, uiScale, tickStr, colDim );
+	}
+
+	// Render each thread lane + its projected spans (longest parent spans underneath,
+	// shorter nested child spans cleanly layered on top).
+	static size_t laneEventIndices[ MAX_TIMELINE_EVENTS ];
+	for ( int li = 0; li < visibleLanes; ++li ) {
+		const openq4::profiler::TimelineLaneDescriptor &lane = laneDescs[ li ];
+		const float ry = lanesTopY + static_cast<float>( li ) * ( laneRowH + laneGap );
+		const idVec4 rowBg = ( ( li & 1 ) == 0 )
+			? idVec4( 0.05f, 0.07f, 0.10f, 0.62f )
+			: idVec4( 0.08f, 0.11f, 0.15f, 0.62f );
+		DrawSolidRect( trackX, ry, trackW, laneRowH, rowBg );
+
+		idVec4 labelColor = colText;
+		if ( lane.isWorker == 0 ) {
+			labelColor = ( idStr::Cmp( lane.name, "RenderThread" ) == 0 ) ? colMagenta : colCyan;
+		} else {
+			labelColor = ( lane.lane == JOB_LANE_BACKGROUND )
+				? idVec4( 0.24f, 0.84f, 0.78f, 0.96f ) : colAmber;
+		}
+		ProfilerDrawClippedText( marginX + 4.0f, ry + 1.5f, labelW - 2.0f, uiScale, lane.name, labelColor );
+
+		size_t laneEventCount = 0;
+		for ( size_t ei = 0; ei < cache.timelineSnap.eventCount && laneEventCount < MAX_TIMELINE_EVENTS; ++ei ) {
+			if ( cache.timelineEvents[ ei ].threadSlot == lane.threadSlot ) {
+				laneEventIndices[ laneEventCount++ ] = ei;
+			}
+		}
+		if ( laneEventCount > 1 ) {
+			std::sort( laneEventIndices, laneEventIndices + laneEventCount, [&]( size_t a, size_t b ) {
+				const jobTimelineEvent_t &ea = cache.timelineEvents[ a ];
+				const jobTimelineEvent_t &eb = cache.timelineEvents[ b ];
+				const uint64_t durA = ( ea.endUs >= ea.startUs ) ? ( ea.endUs - ea.startUs ) : 0u;
+				const uint64_t durB = ( eb.endUs >= eb.startUs ) ? ( eb.endUs - eb.startUs ) : 0u;
+				if ( durA != durB ) {
+					return durA > durB;
+				}
+				return ea.startUs < eb.startUs;
+			} );
+		}
+
+		for ( size_t idx = 0; idx < laneEventCount; ++idx ) {
+			const jobTimelineEvent_t &ev = cache.timelineEvents[ laneEventIndices[ idx ] ];
+			const openq4::profiler::TimelineSpanProjection proj = openq4::profiler::ProjectTimelineSpan(
+				ev.startUs, ev.endUs, windowStartUs, windowUs, trackX, trackW, 1.8f );
+			if ( !proj.visible ) {
+				continue;
+			}
+			const idVec4 barColor = ProfilerCategoryColor( ev.category );
+			DrawSolidRect( proj.x0, ry + 1.0f, proj.width, laneRowH - 2.0f, barColor );
+			if ( ( ev.flags & JOB_TRACE_FLAG_STOLEN ) != 0u ) {
+				// Crisp bright white top edge marks work-stealing across worker deques.
+				DrawSolidRect( proj.x0, ry + 1.0f, proj.width, 1.4f, colorWhite );
+			}
+			if ( proj.width >= 30.0f && ev.name[ 0 ] != '\0' ) {
+				ProfilerDrawClippedText( proj.x0 + 2.0f, ry + 1.6f, proj.width - 3.5f, uiScale,
+					ev.name, idVec4( 0.02f, 0.03f, 0.04f, 0.98f ) );
+			}
+		}
+	}
+
+	renderSystem->SetColor( colorWhite );
+}
+
 
 /*
 ==============
@@ -6650,6 +7249,10 @@ void	idConsoleLocal::Draw( bool forceFullScreen ) {
 
 	if ( com_showSoundDecoders.GetBool() ) {
 		y = SCR_DrawSoundDecoders( y );
+	}
+
+	if ( com_showProfiler.GetInteger() > 0 ) {
+		DrawDeveloperProfiler();
 	}
 
 	if ( procFileOutOfDate ) {

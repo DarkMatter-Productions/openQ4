@@ -43,7 +43,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
 | [Steam (STEAM)](#steam-integration) | 0% | 0 / 6 | Identity, licence and distribution decisions first |
-| [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 72% / 67% | 12 / 20, 4 / 6 | CORE-07 macOS/human check; work-stealing `idJobSystem` & parallel 60 Hz sim/guardrails (CORE-18..20), glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
+| [Engine (CORE) and map tools (TOOL)](#engine-loading-safety-and-developer-tools) | 76% / 72% | 12 / 20, 4 / 6 | CORE-07 macOS/human check; work-stealing `idJobSystem`, parallel 60 Hz sim & timeline/TSan/parity/scaling guardrails (CORE-18..20), glTF 2.0, SIMD/jobified anim & BSE, thread-safe CM/AI vis cache, idLib hygiene; Valve 220/TrenchBroom, dev profiler/inspector |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 9 decisions | Choose scope before any implementation |
 | [Release (REL)](#release-qualification-and-completion-rules) | 55% | 0 / 4 | Other platforms, human reviews, signing, promotion |
 
@@ -334,9 +334,9 @@ Loading safety, compilers, core map-editor tools (TOOL-01 through TOOL-04), and 
 - **CORE-17** Core `idLib` allocators, atlas packing, spatial math and diagnostic warning hygiene. *P3, partial.*
 - **CORE-18** High-frequency work-stealing `idJobSystem` foundation (Phase 0). *P2, partial.*
 - **CORE-19** Deterministic parallel 60 Hz game simulation (Phase 3). *P2, partial.*
-- **CORE-20** Multi-threading timeline instrumentation, TSan/parity gates and cross-platform scaling (Phase 4). *P2, not started.*
+- **CORE-20** Multi-threading timeline instrumentation, TSan/parity gates and cross-platform scaling (Phase 4). *P2, partial.*
 - **TOOL-05** Valve 220 `.map` and TrenchBroom authoring interoperability. *P2, not started.*
-- **TOOL-06** Interactive in-engine developer profiler and live lighting/PBR inspector. *P3, not started.*
+- **TOOL-06** Interactive in-engine developer profiler and live lighting/PBR inspector. *P3, partial.*
 
 Closed: CORE-01, CORE-02, CORE-03, CORE-04, CORE-05, CORE-06, CORE-08, CORE-09, CORE-10, CORE-11, CORE-12, CORE-13, TOOL-01, TOOL-02, TOOL-03, TOOL-04.
 

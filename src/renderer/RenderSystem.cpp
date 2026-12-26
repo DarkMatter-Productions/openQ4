@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "AssetResidency.h"
 #include "GLDebugScope.h"
 #include "Model_local.h"
 #include "ModernGLExecutor.h"
@@ -44,6 +45,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "DisplayPresentation.h"
 #include "../external/smaa/AreaTex.h"
 #include "../external/smaa/SearchTex.h"
+#ifdef OPENQ4_RENDERER_VK_MODULE
+#include "Vulkan/VulkanDevice.h"
+#endif
 
 idRenderSystemLocal	tr;
 idRenderSystem	*renderSystem = &tr;
@@ -274,6 +278,74 @@ void idRenderSystemLocal::GetDebugHudStats( renderDebugHudStats_t &stats ) const
 	stats = debugHudStats;
 }
 
+static void R_CopySubsystemResidency( const assetSubsystemResidency_t &src, renderProfilerSubsystemResidency_t &dst ) {
+	dst.residentBytes = static_cast<long long>( src.residentBytes );
+	dst.staticBytes = static_cast<long long>( src.staticBytes );
+	dst.dynamicBytes = static_cast<long long>( src.dynamicBytes );
+	dst.retainedLruBytes = static_cast<long long>( src.retainedLruBytes );
+	dst.peakResidentBytes = static_cast<long long>( src.peakResidentBytes );
+	dst.residentCount = src.residentCount;
+	dst.staticCount = src.staticCount;
+	dst.dynamicCount = src.dynamicCount;
+	dst.retainedLruCount = src.retainedLruCount;
+	dst.lruHits = static_cast<long long>( src.lruHits );
+	dst.lruEvictions = static_cast<long long>( src.lruEvictions );
+}
+
+bool idRenderSystemLocal::GetProfilerSnapshot( renderProfilerSnapshot_t &out ) const {
+	out = renderProfilerSnapshot_t();
+	R_RendererMetrics_FillProfilerSnapshot( out );
+
+	renderGpuFrameTiming_t gpuTiming = {};
+	R_RendererMetrics_GetGpuFrameTiming( gpuTiming );
+	out.gpuFrameSupported = gpuTiming.supported;
+	out.gpuFrameValid = gpuTiming.valid && gpuTiming.elapsedMicroseconds > 0;
+	out.gpuFrameUs = out.gpuFrameValid ? gpuTiming.elapsedMicroseconds : 0;
+	out.gpuLatencyFrames = gpuTiming.latencyFrames;
+
+	out.parallelFrontEnd = r_parallelFrontEnd.GetBool();
+	out.views = debugHudStats.views;
+	out.draws = debugHudStats.draws;
+	out.vertices = debugHudStats.vertices;
+	out.triangles = debugHudStats.triangles;
+	out.shadowTriangles = debugHudStats.shadowTriangles;
+	out.visibleEntities = debugHudStats.visibleEntities;
+	out.shadowEntities = debugHudStats.shadowEntities;
+	out.visibleLights = debugHudStats.visibleLights;
+	if ( out.frameNumber <= 0 ) {
+		out.frameNumber = debugHudStats.frame;
+	}
+	if ( out.frontEndMsec <= 0 ) {
+		out.frontEndMsec = debugHudStats.frontendMsec;
+	}
+	if ( out.backEndMsec <= 0 ) {
+		out.backEndMsec = debugHudStats.backendMsec;
+	}
+
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern idCVar r_vkRenderThread;
+	out.isVulkan = true;
+	out.renderThreadStage = r_vkRenderThread.GetInteger();
+	VK_Device_FillProfilerSnapshot( out );
+#else
+	out.isVulkan = false;
+	out.renderThreadStage = 0;
+#endif
+
+	assetResidencySnapshot_t residency = {};
+	R_GetAssetResidencySnapshot( residency );
+	R_CopySubsystemResidency( residency.textures, out.textures );
+	R_CopySubsystemResidency( residency.models, out.models );
+	R_CopySubsystemResidency( residency.audio, out.audio );
+	out.mipStreamingEnabled = residency.mipStreaming.enabled;
+	out.mipStreamingPending = residency.mipStreaming.pendingCount;
+	out.mipStreamingPromoted = residency.mipStreaming.promotedCount;
+	out.mipStreamingPromotedBytes = static_cast<long long>( residency.mipStreaming.promotedBytes );
+	out.retentionBudgetBytes = static_cast<long long>( residency.retentionBudgetBytes );
+	out.vramLimitBytes = static_cast<long long>( residency.vramLimitBytes );
+	return true;
+}
+
 static void R_PerformanceCounters( void ) {
 	if ( r_showDynamic.GetBool() ) {
 		common->Printf( "callback:%i md5:%i dfrmVerts:%i dfrmTris:%i tangTris:%i guis:%i guisShared:%i decals:%i eyeSubviews:%i remoteSubviews:%i\n",
@@ -431,7 +503,10 @@ static void R_IssueRenderCommands( void ) {
 	// draw 2D graphics
 	if ( !r_skipBackEnd.GetBool() ) {
 		const int submitStart = Sys_Milliseconds();
-		RB_ExecuteBackEndCommands( frameData->cmdHead );
+		{
+			idScopedJobTimeline backEndScope( "BackEnd", JOB_TRACE_CAT_RENDER );
+			RB_ExecuteBackEndCommands( frameData->cmdHead );
+		}
 		R_RendererMetrics_RecordSubmitMsec( Sys_Milliseconds() - submitStart );
 	}
 
@@ -2112,7 +2187,7 @@ void idRenderSystemLocal::CompleteBackEndFrame( void ) {
 
 	// print any other statistics and clear all of them
 	r_completedBackEndMsec = backEnd.pc.msec;
-	if ( cvarSystem->GetCVarInteger( "g_showDebugHud" ) > 0 ) {
+	if ( cvarSystem->GetCVarInteger( "g_showDebugHud" ) > 0 || cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 ) {
 		const int completedMsec = Sys_Milliseconds( );
 		debugHudStats.totalMsec = 0;
 		if ( debugHudLastFrameMsec != 0 && debugHudStats.frame == submittedFrame->debugHudFrame - 1 ) {

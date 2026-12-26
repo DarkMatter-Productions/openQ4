@@ -758,6 +758,25 @@ static rendererCpuFrameClock_t::time_point rg_backendFinishTimes[2];
 static bool rg_backendFinishValid[2];
 static rendererUploadStats_t rg_frameUploadStats[2];
 static bool rg_rendererMetricsCaptureEnabledLastFrame = false;
+static bool rg_profilerOverlayActive = false;
+
+struct rendererProfilerMetricsCache_t {
+	int frameCount = 0;
+	unsigned long long cpuFrameUs = 0;
+	unsigned long long frameBuildUs = 0;
+	unsigned long long frameSubmitUs = 0;
+	unsigned long long waitFenceUs = 0;
+	unsigned long long waitSwapchainUs = 0;
+	unsigned long long presentSwapUs = 0;
+	int frontEndMsec = 0;
+	int backEndMsec = 0;
+	int visibilityMsec = 0;
+	int uploadBytes = 0;
+	int bufferStalls = 0;
+	bool gpuPassTimersValid = false;
+	int gpuPassMsec[RENDERER_GPU_TIMER_COUNT] = {};
+};
+static rendererProfilerMetricsCache_t rg_lastProfilerMetrics;
 
 static void R_RendererMetrics_EnsureGpuFrameTimingInitialized( void ) {
 	if ( rg_gpuFrameTimingInitialized ) {
@@ -871,6 +890,26 @@ void R_RendererMetrics_RecordGpuFrameTimingDropped( void ) {
 	rg_gpuFrameTiming.droppedSamples++;
 }
 
+void R_RendererMetrics_FillProfilerSnapshot( renderProfilerSnapshot_t &out ) {
+	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
+	out.frameNumber = rg_lastProfilerMetrics.frameCount;
+	out.cpuFrameUs = rg_lastProfilerMetrics.cpuFrameUs;
+	out.frameBuildUs = rg_lastProfilerMetrics.frameBuildUs;
+	out.frameSubmitUs = rg_lastProfilerMetrics.frameSubmitUs;
+	out.waitFenceUs = rg_lastProfilerMetrics.waitFenceUs;
+	out.waitSwapchainUs = rg_lastProfilerMetrics.waitSwapchainUs;
+	out.presentSwapUs = rg_lastProfilerMetrics.presentSwapUs;
+	out.frontEndMsec = rg_lastProfilerMetrics.frontEndMsec;
+	out.backEndMsec = rg_lastProfilerMetrics.backEndMsec;
+	out.visibilityMsec = rg_lastProfilerMetrics.visibilityMsec;
+	out.uploadBytes = rg_lastProfilerMetrics.uploadBytes;
+	out.bufferStalls = rg_lastProfilerMetrics.bufferStalls;
+	out.gpuPassTimersValid = rg_lastProfilerMetrics.gpuPassTimersValid;
+	for ( int i = 0; i < RENDERER_GPU_TIMER_COUNT && i < 11; ++i ) {
+		out.gpuPassMsec[i] = rg_lastProfilerMetrics.gpuPassMsec[i];
+	}
+}
+
 static const char *R_RendererMetrics_ModernExecutorModeName( rendererModernExecutorMetricsMode_t mode ) {
 	switch ( mode ) {
 	case RENDERER_MODERN_EXECUTOR_METRICS_OFF:
@@ -907,7 +946,7 @@ static bool R_RendererMetrics_GpuPassTimersAvailable( void ) {
 }
 
 static bool R_RendererMetrics_GpuTimersEnabled( void ) {
-	if ( r_rendererMetrics.GetInteger() <= 0 || !r_rendererGpuTimers.GetBool() ) {
+	if ( ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) || !r_rendererGpuTimers.GetBool() ) {
 		return false;
 	}
 	return R_RendererMetrics_GpuPassTimersAvailable();
@@ -1074,7 +1113,8 @@ void R_RendererMetrics_BeginFrame( int frameCount ) {
 	// rebuild below is dead work while metrics are off.
 	memset( &rg_rendererMetrics, 0, sizeof( rg_rendererMetrics ) );
 	rg_rendererMetrics.frameCount = frameCount;
-	const bool captureEnabled = r_rendererMetrics.GetInteger() > 0;
+	rg_profilerOverlayActive = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 );
+	const bool captureEnabled = r_rendererMetrics.GetInteger() > 0 || rg_profilerOverlayActive;
 	if ( captureEnabled && !rg_rendererMetricsCaptureEnabledLastFrame ) {
 		R_RendererMetrics_ResetGpuFrameTiming( "renderer metrics capture window started" );
 	}
@@ -1959,7 +1999,7 @@ void R_RendererMetrics_RecordClusteredLighting( const rendererClusteredLightingS
 // reads the counters, and it returns early with metrics off, so skip the
 // lock while they are off.
 void R_RendererMetrics_AddUploadBytes( int bytes ) {
-	if ( bytes <= 0 || r_rendererMetrics.GetInteger() <= 0 ) {
+	if ( bytes <= 0 || ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) ) {
 		return;
 	}
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
@@ -1968,7 +2008,7 @@ void R_RendererMetrics_AddUploadBytes( int bytes ) {
 }
 
 void R_RendererMetrics_AddBufferStall( void ) {
-	if ( r_rendererMetrics.GetInteger() <= 0 ) {
+	if ( r_rendererMetrics.GetInteger() <= 0 && !rg_profilerOverlayActive ) {
 		return;
 	}
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
@@ -2048,7 +2088,10 @@ static void R_RendererMetrics_RecordBenchmarkCapture( void ) {
 void R_RendererMetrics_EndFrame( int frontEndMsec, int backEndMsec, int viewCount, int visibleEntities, int viewLights, int drawElements, int surfaces, int vertexes, int indexes ) {
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
 	rendererMetricsFrame_t &rg_rendererMetrics = R_RendererMetrics_CurrentFrame();
-	if ( r_rendererMetrics.GetInteger() <= 0 ) {
+	const int metricsDetail = r_rendererMetrics.GetInteger();
+	const bool profilerActive = rg_profilerOverlayActive ||
+		( cvarSystem != NULL && cvarSystem->GetCVarInteger( "com_showProfiler" ) > 0 );
+	if ( metricsDetail <= 0 && !profilerActive ) {
 		return;
 	}
 
@@ -2062,9 +2105,33 @@ void R_RendererMetrics_EndFrame( int frontEndMsec, int backEndMsec, int viewCoun
 	rg_rendererMetrics.surfaces = surfaces;
 	rg_rendererMetrics.vertexes = vertexes;
 	rg_rendererMetrics.indexes = indexes;
+
+	if ( profilerActive ) {
+		rg_lastProfilerMetrics.frameCount = rg_rendererMetrics.frameCount;
+		rg_lastProfilerMetrics.cpuFrameUs = rg_rendererMetrics.cpuFrameMicroseconds;
+		rg_lastProfilerMetrics.frameBuildUs = rg_rendererMetrics.frameBuildMicroseconds;
+		rg_lastProfilerMetrics.frameSubmitUs = rg_rendererMetrics.frameSubmitMicroseconds;
+		rg_lastProfilerMetrics.waitFenceUs = rg_rendererMetrics.waitPhaseMicroseconds[RENDERER_WAIT_FRAME_FENCE];
+		rg_lastProfilerMetrics.waitSwapchainUs = rg_rendererMetrics.waitPhaseMicroseconds[RENDERER_WAIT_SWAPCHAIN_IMAGE];
+		rg_lastProfilerMetrics.presentSwapUs = rg_rendererMetrics.presentPhaseMicroseconds[RENDERER_PRESENT_SWAP];
+		rg_lastProfilerMetrics.frontEndMsec = frontEndMsec;
+		rg_lastProfilerMetrics.backEndMsec = backEndMsec;
+		rg_lastProfilerMetrics.visibilityMsec = rg_rendererMetrics.visibilityMsec;
+		rg_lastProfilerMetrics.uploadBytes = rg_rendererMetrics.uploadBytes;
+		rg_lastProfilerMetrics.bufferStalls = rg_rendererMetrics.bufferStalls;
+		rg_lastProfilerMetrics.gpuPassTimersValid = rg_rendererMetrics.gpuTimersValid;
+		for ( int i = 0; i < RENDERER_GPU_TIMER_COUNT; ++i ) {
+			rg_lastProfilerMetrics.gpuPassMsec[i] = rg_rendererMetrics.gpuTimerMsec[i];
+		}
+	}
+
+	if ( metricsDetail <= 0 ) {
+		return;
+	}
+
 	R_RendererMetrics_RecordBenchmarkCapture();
 
-	const int detail = r_rendererMetrics.GetInteger();
+	const int detail = metricsDetail;
 	const rendererUploadStats_t &uploadStats = rg_frameUploadStats[R_RendererMetrics_FrameSlot()];
 	char gpuText[32];
 	R_RendererMetrics_FormatGpuMsec( rg_rendererMetrics, gpuText, sizeof( gpuText ) );

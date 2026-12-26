@@ -26,6 +26,84 @@ struct renderDebugHudStats_t {
 	float textureMiB	  = 0;
 };
 
+struct renderProfilerSubsystemResidency_t {
+	long long			residentBytes = 0;
+	long long			staticBytes = 0;
+	long long			dynamicBytes = 0;
+	long long			retainedLruBytes = 0;
+	long long			peakResidentBytes = 0;
+	int					residentCount = 0;
+	int					staticCount = 0;
+	int					dynamicCount = 0;
+	int					retainedLruCount = 0;
+	long long			lruHits = 0;
+	long long			lruEvictions = 0;
+};
+
+struct renderProfilerSnapshot_t {
+	int					frameNumber = 0;
+	bool				isVulkan = false;
+	bool				parallelFrontEnd = false;
+	int					renderThreadStage = 0;
+
+	// CPU/GPU timing snapshot (microseconds & milliseconds)
+	unsigned long long	cpuFrameUs = 0;
+	unsigned long long	frameBuildUs = 0;
+	unsigned long long	frameSubmitUs = 0;
+	unsigned long long	waitFenceUs = 0;
+	unsigned long long	waitSwapchainUs = 0;
+	unsigned long long	presentSwapUs = 0;
+	int					frontEndMsec = 0;
+	int					backEndMsec = 0;
+	int					visibilityMsec = 0;
+	bool				gpuFrameValid = false;
+	bool				gpuFrameSupported = false;
+	unsigned long long	gpuFrameUs = 0;
+	int					gpuLatencyFrames = 0;
+	bool				gpuPassTimersValid = false;
+	int					gpuPassMsec[11] = {};
+
+	// Scene & submission counters
+	int					views = 0;
+	int					draws = 0;
+	int					vertices = 0;
+	int					triangles = 0;
+	int					shadowTriangles = 0;
+	int					visibleEntities = 0;
+	int					shadowEntities = 0;
+	int					visibleLights = 0;
+	int					uploadBytes = 0;
+	int					bufferStalls = 0;
+
+	// Vulkan VK-09 parallel recording & async compute telemetry
+	bool				vkParallelRecordActive = false;
+	unsigned long long	vkSecondaryCmdsTotal = 0;
+	unsigned long long	vkSecondaryDrawsTotal = 0;
+	unsigned long long	vkParallelPassesProj = 0;
+	unsigned long long	vkParallelPassesPoint = 0;
+	unsigned long long	vkParallelPassesDepth = 0;
+	unsigned long long	vkParallelPassesInter = 0;
+	bool				vkAsyncComputeActive = false;
+	bool				vkDedicatedComputeQueue = false;
+	int					vkComputeQueueFamily = -1;
+	int					vkGraphicsQueueFamily = -1;
+	unsigned long long	vkAsyncComputeSubmits = 0;
+	unsigned long long	vkAsyncSSAODispatches = 0;
+	unsigned long long	vkAsyncSkinDispatches = 0;
+	unsigned long long	vkAsyncRTDispatches = 0;
+
+	// CORE-13 unified asset & VRAM residency counters
+	renderProfilerSubsystemResidency_t textures;
+	renderProfilerSubsystemResidency_t models;
+	renderProfilerSubsystemResidency_t audio;
+	bool				mipStreamingEnabled = false;
+	int					mipStreamingPending = 0;
+	int					mipStreamingPromoted = 0;
+	long long			mipStreamingPromotedBytes = 0;
+	long long			retentionBudgetBytes = 0;
+	long long			vramLimitBytes = 0;
+};
+
 #include "ImageOpts.h"
 #include "RendererCaps.h"
 #include "RendererHardware.h"
@@ -978,6 +1056,12 @@ public:
 	virtual void SetScenePresentViewport( int x, int y, int width, int height ) { (void)x; (void)y; (void)width; (void)height; }
 	virtual bool GetScenePresentViewport( int &x, int &y, int &width, int &height ) const { x = y = width = height = 0; return false; }
 	virtual void SetSplitscreenActive( bool active, int seatCount ) { (void)active; (void)seatCount; }
+
+	// Appended slot, render API 47 (TOOL-06 / CORE-20): allocation-free snapshot
+	// of retired CPU/GPU pass timings, VK-09 parallel/async-compute telemetry,
+	// and CORE-13 unified asset/VRAM residency counters for the opt-in developer
+	// profiler overlay. Never called when com_showProfiler == 0.
+	virtual bool GetProfilerSnapshot( renderProfilerSnapshot_t &out ) const { (void)out; return false; }
 };
 
 

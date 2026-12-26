@@ -5916,7 +5916,7 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 		wctx.offsetFactor = offsetFactor;
 		wctx.depthBoundsSupported = depthBoundsSupported;
 
-		common->RunFrameParallelFor( bucketCount,
+		common->RunFrameParallelForNamed( bucketCount,
 			[]( const idFrameJobContext &job ) {
 				vkInterWorkerCtx_t *c = static_cast<vkInterWorkerCtx_t *>( job.data );
 				for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
@@ -6052,7 +6052,7 @@ static void VK_Inter_FlushParallelDraws( bool restorePrimaryBaseline ) {
 				c->bucketShadow[ bucketIdx ] = localShadow;
 				c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
 				}
-			}, &wctx, 1 );
+			}, &wctx, 1, JOB_LANE_FOREGROUND, "VkInterSec", JOB_TRACE_CAT_VULKAN );
 
 		bool allOk = true;
 		for ( int b = 0; b < bucketCount; ++b ) {

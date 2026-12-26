@@ -6160,7 +6160,7 @@ static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int
 	wctx.casterPipeline = casterPipeline;
 	wctx.layout = layout;
 
-	common->RunFrameParallelFor( bucketCount,
+	common->RunFrameParallelForNamed( bucketCount,
 		[]( const idFrameJobContext &job ) {
 			vkShadowProjWorkerCtx_t *c = static_cast<vkShadowProjWorkerCtx_t *>( job.data );
 			for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
@@ -6257,7 +6257,7 @@ static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int
 			c->bucketVerts[ bucketIdx ] = localVerts;
 			c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
 			}
-		}, &wctx, 1 );
+		}, &wctx, 1, JOB_LANE_FOREGROUND, "VkProjShSec", JOB_TRACE_CAT_VULKAN );
 
 	bool allOk = true;
 	for ( int b = 0; b < bucketCount; ++b ) {
@@ -6461,7 +6461,7 @@ static bool VK_ShadowMap_DrawPointCubeLayeredParallel( VkCommandBuffer cmd, int 
 	wctx.pipeline = pointCasterLayeredPipeline;
 	wctx.layout = ctx.layout;
 
-	common->RunFrameParallelFor( bucketCount,
+	common->RunFrameParallelForNamed( bucketCount,
 		[]( const idFrameJobContext &job ) {
 			vkShadowPointWorkerCtx_t *c = static_cast<vkShadowPointWorkerCtx_t *>( job.data );
 			for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
@@ -6554,7 +6554,7 @@ static bool VK_ShadowMap_DrawPointCubeLayeredParallel( VkCommandBuffer cmd, int 
 			c->bucketVerts[ bucketIdx ] = localVerts;
 			c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
 			}
-		}, &wctx, 1 );
+		}, &wctx, 1, JOB_LANE_FOREGROUND, "VkPtShSec", JOB_TRACE_CAT_VULKAN );
 
 	for ( int b = 0; b < bucketCount; ++b ) {
 		if ( !wctx.bucketOk[ b ] ) {

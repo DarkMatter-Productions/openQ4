@@ -1427,7 +1427,7 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.cullMode = r_useCulling.GetInteger();
 				batch.disableCulling = R_ShouldDisableEntityCullingForLevelshot() || !r_useEntityCulling.GetBool();
 				if ( numEntityJobs >= 512 && !batch.disableCulling ) {
-					common->RunFrameParallelFor( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 128, JOB_LANE_FOREGROUND );
+					common->RunFrameParallelForNamed( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 128, JOB_LANE_FOREGROUND, "PortalEntCull", JOB_TRACE_CAT_RENDER );
 				} else {
 					idFrameJobContext inlineCtx = { &batch, 0, numEntityJobs, 0, 0 };
 					R_ParallelCullEntitiesJob( inlineCtx );
@@ -1442,7 +1442,7 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.viewOrigin = tr.viewDef->renderView.vieworg;
 				batch.lightCullMode = r_useLightCulling.GetInteger();
 				if ( numLightJobs >= 48 && batch.lightCullMode > 0 ) {
-					common->RunFrameParallelFor( numLightJobs, R_ParallelCullLightsJob, &batch, 16, JOB_LANE_FOREGROUND );
+					common->RunFrameParallelForNamed( numLightJobs, R_ParallelCullLightsJob, &batch, 16, JOB_LANE_FOREGROUND, "PortalLightCull", JOB_TRACE_CAT_RENDER );
 				} else {
 					idFrameJobContext inlineCtx = { &batch, 0, numLightJobs, 0, 0 };
 					R_ParallelCullLightsJob( inlineCtx );

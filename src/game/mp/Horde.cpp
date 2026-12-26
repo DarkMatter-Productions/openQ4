@@ -5637,7 +5637,7 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			};
 			const bool runParallel = common != NULL && common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
 			if ( runParallel ) {
-				common->RunFrameParallelFor( hordeJobs.Num(), hordeJobFn, hordeJobs.Ptr(), 4, JOB_LANE_FOREGROUND );
+				common->RunFrameParallelForNamed( hordeJobs.Num(), hordeJobFn, hordeJobs.Ptr(), 4, JOB_LANE_FOREGROUND, "HordePercept", JOB_TRACE_CAT_SIM );
 			} else {
 				idFrameJobContext inlineCtx = { hordeJobs.Ptr(), 0, hordeJobs.Num(), 0, 0 };
 				hordeJobFn( inlineCtx );

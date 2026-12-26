@@ -97,6 +97,7 @@ static idCVar r_vkAsyncComputeSkinning( "r_vkAsyncComputeSkinning", "1", CVAR_RE
 static idCVar r_vkAsyncComputeRT( "r_vkAsyncComputeRT", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
 	"dispatch Vulkan ray-tracing BLAS/TLAS builds/refits and light-grid compute on the dedicated async compute queue via timeline semaphores (VK-09)" );
 
+static std::mutex vkProfilerStatsMutex;
 static vkParallelRecordStats_t vkParallelStats;
 static vkAsyncComputeStats_t vkAsyncStats;
 static uint64_t vkLastGlobalSSAOComputeValue = 0;
@@ -6002,6 +6003,7 @@ void VK_Device_ResetWorkerCommandPools( int slot ) {
 }
 
 void VK_Device_RecordParallelPassStats( vkParallelPassKind_t kind, int secondaryCount, int drawCount ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
 	if ( kind >= 0 && kind < VK_PARALLEL_PASS_KIND_COUNT ) {
 		vkParallelStats.passesRecorded[ kind ]++;
 	}
@@ -6014,6 +6016,7 @@ void VK_Device_RecordParallelPassStats( vkParallelPassKind_t kind, int secondary
 }
 
 void VK_Device_NoteParallelFallback( bool capacity ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
 	if ( capacity ) {
 		vkParallelStats.fallbacksCapacity++;
 	} else {
@@ -6183,7 +6186,13 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 	si.signalSemaphoreInfoCount = 1u;
 	si.pSignalSemaphoreInfos = &signalInfo;
 
-	const VkResult subRes = vkQueueSubmit2( vkCtx.computeQueue, 1u, &si, VK_NULL_HANDLE );
+	VkResult subRes = VK_SUCCESS;
+	{
+		idScopedJobTimeline asyncSubScope(
+			( workloadTag != NULL && workloadTag[ 0 ] != '\0' ) ? workloadTag : "VkAsyncCompute",
+			JOB_TRACE_CAT_VULKAN, JOB_TRACE_FLAG_ASYNC_GPU );
+		subRes = vkQueueSubmit2( vkCtx.computeQueue, 1u, &si, VK_NULL_HANDLE );
+	}
 	if ( subRes != VK_SUCCESS ) {
 		VK_Device_BlockPresentation( RDP_SUBMIT_FAILED, subRes,
 				workloadTag != NULL ? workloadTag : "async compute queue submit" );
@@ -6194,10 +6203,13 @@ uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
 	} else {
 		VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
 	}
-	vkAsyncStats.computeSubmits++;
-	vkAsyncStats.timelineSignals++;
-	if ( waitCount > 0u ) {
-		vkAsyncStats.timelineWaits += waitCount;
+	{
+		std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+		vkAsyncStats.computeSubmits++;
+		vkAsyncStats.timelineSignals++;
+		if ( waitCount > 0u ) {
+			vkAsyncStats.timelineWaits += waitCount;
+		}
 	}
 	return signalValue;
 }
@@ -6284,6 +6296,7 @@ void VK_Device_ResetAsyncComputeSlot( int slot ) {
 }
 
 void VK_Device_NoteAsyncComputeStat( int kind ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
 	switch ( kind ) {
 		case 0: vkAsyncStats.ssaoDispatches++; break;
 		case 1: vkAsyncStats.ssaoDepthDirtyInvalidations++; break;
@@ -6390,6 +6403,26 @@ void VK_Device_PrintParallelAndAsyncComputeInfo( bool reset ) {
 		vkParallelStats.Reset();
 		vkAsyncStats.Reset();
 	}
+}
+
+void VK_Device_FillProfilerSnapshot( renderProfilerSnapshot_t &out ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+	out.isVulkan = true;
+	out.vkParallelRecordActive = VK_Device_ParallelRecordActive();
+	out.vkSecondaryCmdsTotal = vkParallelStats.secondaryCmdsRecorded;
+	out.vkSecondaryDrawsTotal = vkParallelStats.secondaryDrawsRecorded;
+	out.vkParallelPassesProj = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_PROJECTED ];
+	out.vkParallelPassesPoint = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_POINT ];
+	out.vkParallelPassesDepth = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_DEPTH_FILL ];
+	out.vkParallelPassesInter = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_INTERACTIONS ];
+	out.vkAsyncComputeActive = VK_Device_AsyncComputeActive();
+	out.vkDedicatedComputeQueue = vkCtx.dedicatedComputeQueueActive;
+	out.vkComputeQueueFamily = static_cast<int>( vkCtx.computeQueueFamily );
+	out.vkGraphicsQueueFamily = static_cast<int>( vkCtx.graphicsQueueFamily );
+	out.vkAsyncComputeSubmits = vkAsyncStats.computeSubmits;
+	out.vkAsyncSSAODispatches = vkAsyncStats.ssaoDispatches;
+	out.vkAsyncSkinDispatches = vkAsyncStats.skinningDispatches;
+	out.vkAsyncRTDispatches = vkAsyncStats.rtPrepareDispatches;
 }
 
 #endif /* OPENQ4_RENDERER_VK_MODULE */

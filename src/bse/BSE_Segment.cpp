@@ -1179,7 +1179,7 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 			};
 
 			if ( totals.emittedCount >= 256 ) {
-				common->RunFrameParallelFor( totals.emittedCount, emitJob, &batch, 128, JOB_LANE_FOREGROUND );
+				common->RunFrameParallelForNamed( totals.emittedCount, emitJob, &batch, 128, JOB_LANE_FOREGROUND, "BSEEmit", JOB_TRACE_CAT_BSE );
 			} else {
 				idFrameJobContext inlineCtx = { &batch, 0, totals.emittedCount, 0, 0 };
 				emitJob( inlineCtx );

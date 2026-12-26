@@ -813,7 +813,11 @@ extern rvGameLog *				gameLog;
 //     SubmitFrameJobsAfter, WaitForJobCounter, IsJobCounterComplete,
 //     ReleaseJobCounter, RunFrameParallelFor, AllocJobFrameScratch, and
 //     ResetJobFrameScratch.
-const int GAME_API_VERSION		= 70;
+// 71: CORE-20 / TOOL-06 Phase 4 timeline & profiler ABI: idCommon appends
+//     IsJobTimelineEnabled, GetJobTimelineClockMicroseconds,
+//     RecordJobTimelineSpan, SetCurrentThreadTimelineName, and
+//     RunFrameParallelForNamed; idRenderSystem appends GetProfilerSnapshot.
+const int GAME_API_VERSION		= 71;
 
 // openQ4 (CORE-07): what the engine loads the game library for. The logical
 // module names game_sp and game_mp (com_activeGameModule) are these two modes of

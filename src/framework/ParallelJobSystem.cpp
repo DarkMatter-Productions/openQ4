@@ -23,15 +23,29 @@ caller-helps waits, QoS worker lanes, and per-worker linear scratch slabs.
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#ifdef snprintf
+#undef snprintf
+#endif
+#ifdef vsnprintf
+#undef vsnprintf
+#endif
 #include <cstring>
+#ifdef strcmp
+#undef strcmp
+#endif
+#ifdef strncmp
+#undef strncmp
+#endif
 #include <exception>
 #include <fstream>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -84,10 +98,75 @@ const std::size_t DEFAULT_SCRATCH_BYTES_PER_WORKER = 256 * 1024;
 const std::size_t MAX_SCRATCH_BYTES_PER_WORKER = 16 * 1024 * 1024;
 const unsigned int DEFAULT_FRAME_SPIN_MICROSECONDS = 50;
 const unsigned int MAX_FRAME_SPIN_MICROSECONDS = 2000;
+const std::size_t TIMELINE_EVENTS_PER_SLOT = 512;
+const std::size_t TIMELINE_EVENTS_MASK = TIMELINE_EVENTS_PER_SLOT - 1;
+const unsigned int MAX_TIMELINE_SLOTS = MAX_JOB_WORKERS + idJobSystem::MAX_EXTERNAL_WORKER_SLOTS;
+static_assert( ( TIMELINE_EVENTS_PER_SLOT & TIMELINE_EVENTS_MASK ) == 0 && TIMELINE_EVENTS_PER_SLOT >= 16,
+	"TIMELINE_EVENTS_PER_SLOT must be a power of two" );
 
 const std::uint32_t INVALID_SLOT_INDEX = 0xFFFFFFFFu;
 const std::uint32_t CONTINUATION_SEALED = 0xFFFFFFFFu;
 const std::uint32_t CONTINUATION_EMPTY = 0xFFFFFFFEu;
+
+void PackInlineName24( const char *src, std::uint64_t &w0, std::uint64_t &w1, std::uint64_t &w2 ) {
+	char buf[24] = {};
+	if ( src != nullptr ) {
+		std::size_t len = 0;
+		while ( len < 23 && src[ len ] != '\0' ) {
+			buf[ len ] = src[ len ];
+			++len;
+		}
+		buf[ len ] = '\0';
+	}
+	std::memcpy( &w0, buf + 0, 8 );
+	std::memcpy( &w1, buf + 8, 8 );
+	std::memcpy( &w2, buf + 16, 8 );
+}
+
+void UnpackInlineName24( const std::uint64_t w0, const std::uint64_t w1, const std::uint64_t w2, char out[24] ) {
+	std::memcpy( out + 0, &w0, 8 );
+	std::memcpy( out + 8, &w1, 8 );
+	std::memcpy( out + 16, &w2, 8 );
+	out[ 23 ] = '\0';
+}
+
+inline std::uint64_t PackTimelineMeta( const std::uint8_t category, const std::uint8_t flags,
+	const std::uint8_t lane, const std::uint8_t isWorker,
+	const std::uint16_t timelineGen, const std::uint16_t threadSlot ) {
+	return static_cast<std::uint64_t>( category ) |
+		( static_cast<std::uint64_t>( flags ) << 8 ) |
+		( static_cast<std::uint64_t>( lane ) << 16 ) |
+		( static_cast<std::uint64_t>( isWorker ) << 24 ) |
+		( static_cast<std::uint64_t>( timelineGen ) << 32 ) |
+		( static_cast<std::uint64_t>( threadSlot ) << 48 );
+}
+
+void AppendJsonEscaped( std::string &out, const char *text ) {
+	if ( text == nullptr ) {
+		return;
+	}
+	for ( const unsigned char *p = reinterpret_cast<const unsigned char *>( text ); *p != '\0'; ++p ) {
+		const unsigned char c = *p;
+		switch ( c ) {
+			case '\"': out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if ( c < 0x20 ) {
+					char hex[8];
+					std::snprintf( hex, sizeof( hex ), "\\u%04x", static_cast<unsigned int>( c ) );
+					out += hex;
+				} else {
+					out.push_back( static_cast<char>( c ) );
+				}
+				break;
+		}
+	}
+}
 
 std::atomic<std::uint64_t> g_nextJobSystemInstanceId( 1 );
 
@@ -456,6 +535,8 @@ struct ThreadJobIdentity {
 	bool isWorker = false;
 	bool hasSlot = false;
 	bool ownsExternalBit = false;
+	std::uint64_t threadNameStampedEpoch = 0;
+	char threadName[24] = {};
 
 	void ReleaseExternalSlot() {
 		if ( ownsExternalBit ) {
@@ -473,6 +554,7 @@ struct ThreadJobIdentity {
 		externalBitIndex = 0;
 		isWorker = false;
 		hasSlot = false;
+		threadNameStampedEpoch = 0;
 	}
 
 	~ThreadJobIdentity() {
@@ -656,6 +738,92 @@ struct alignas( 64 ) FrameJobSlot {
 	std::uint32_t counterIndex;
 	std::uint32_t nextContinuation;
 	idJobLane lane;
+	std::uint8_t traceCategory;
+	std::uint64_t debugName0;
+	std::uint64_t debugName1;
+	std::uint64_t debugName2;
+};
+
+// All-atomic seqlock cell: wait-free single-producer writes and 100% C++20/TSan
+// data-race-free concurrent reader snapshots even across ring wrap-around.
+struct alignas( 64 ) TimelineCell {
+	std::atomic<std::uint64_t> seq;
+	std::atomic<std::uint64_t> startUs;
+	std::atomic<std::uint64_t> endUs;
+	std::atomic<std::uint64_t> packedMeta;
+	std::atomic<std::uint64_t> name0;
+	std::atomic<std::uint64_t> name1;
+	std::atomic<std::uint64_t> name2;
+
+	TimelineCell()
+		: seq( 0 )
+		, startUs( 0 )
+		, endUs( 0 )
+		, packedMeta( 0 )
+		, name0( 0 )
+		, name1( 0 )
+		, name2( 0 ) {
+	}
+};
+
+struct alignas( 64 ) TimelineSlotBuffer {
+	std::atomic<std::uint64_t> writeIndex;
+	std::atomic<std::uint64_t> nameSeq;
+	std::atomic<std::uint64_t> name0;
+	std::atomic<std::uint64_t> name1;
+	std::atomic<std::uint64_t> name2;
+	std::atomic<std::uint8_t> lane;
+	std::atomic<std::uint8_t> isWorker;
+	std::unique_ptr<TimelineCell[]> cells;
+
+	TimelineSlotBuffer()
+		: writeIndex( 0 )
+		, nameSeq( 0 )
+		, name0( 0 )
+		, name1( 0 )
+		, name2( 0 )
+		, lane( 0 )
+		, isWorker( 0 )
+		, cells( new TimelineCell[TIMELINE_EVENTS_PER_SLOT] ) {
+	}
+
+	void SetNameAtomic( const char *name, const std::uint8_t laneVal, const std::uint8_t workerVal ) {
+		std::uint64_t w0 = 0, w1 = 0, w2 = 0;
+		PackInlineName24( name, w0, w1, w2 );
+		const std::uint64_t s = nameSeq.load( std::memory_order_relaxed );
+		nameSeq.store( s + 1u, std::memory_order_relaxed );
+		std::atomic_thread_fence( std::memory_order_release );
+		name0.store( w0, std::memory_order_relaxed );
+		name1.store( w1, std::memory_order_relaxed );
+		name2.store( w2, std::memory_order_relaxed );
+		lane.store( laneVal, std::memory_order_relaxed );
+		isWorker.store( workerVal, std::memory_order_relaxed );
+		nameSeq.store( s + 2u, std::memory_order_release );
+	}
+
+	bool ReadNameAtomic( char outName[24], std::uint8_t &outLane, std::uint8_t &outIsWorker ) const {
+		for ( int attempt = 0; attempt < 4; ++attempt ) {
+			const std::uint64_t s1 = nameSeq.load( std::memory_order_acquire );
+			if ( s1 == 0 || ( s1 & 1u ) != 0u ) {
+				continue;
+			}
+			const std::uint64_t w0 = name0.load( std::memory_order_relaxed );
+			const std::uint64_t w1 = name1.load( std::memory_order_relaxed );
+			const std::uint64_t w2 = name2.load( std::memory_order_relaxed );
+			const std::uint8_t l = lane.load( std::memory_order_relaxed );
+			const std::uint8_t w = isWorker.load( std::memory_order_relaxed );
+			std::atomic_thread_fence( std::memory_order_acquire );
+			const std::uint64_t s2 = nameSeq.load( std::memory_order_relaxed );
+			if ( s1 == s2 ) {
+				UnpackInlineName24( w0, w1, w2, outName );
+				outLane = l;
+				outIsWorker = w;
+				return outName[ 0 ] != '\0';
+			}
+		}
+		outName[ 0 ] = '\0';
+		return false;
+	}
 };
 
 struct alignas( 64 ) CounterSlot {
@@ -787,6 +955,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 	idJobSystemConfig config;
 	idJobSystemMetrics metrics;
 	idJobCpuTopology topology;
+	idJobPowerProfile requestedPowerProfile;
+	idJobPowerProfile resolvedPowerProfile;
 	unsigned int foregroundWorkers;
 	unsigned int backgroundWorkers;
 	bool initialized;
@@ -844,8 +1014,19 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 	alignas( 64 ) std::atomic<std::uint64_t> frameSpinHitsMetric;
 	alignas( 64 ) std::atomic<std::uint64_t> frameCallerHelpRunsMetric;
 
+	// Lock-free per-thread timeline ring buffers (CORE-20 / TOOL-06).
+	// Allocated lazily on first enable so default-off runs pay zero memory and zero CPU.
+	mutable std::mutex timelineInitMutex;
+	std::unique_ptr<TimelineSlotBuffer[]> timelineBuffers;
+	std::atomic<bool> timelineReadyAtomic;
+	alignas( 64 ) std::atomic<bool> timelineEnabledAtomic;
+	std::atomic<std::uint64_t> timelineGeneration;
+	alignas( 64 ) std::atomic<std::uint64_t> timelineEventsRecordedMetric;
+
 	idJobSystemImpl()
 		: instanceId( g_nextJobSystemInstanceId.fetch_add( 1, std::memory_order_relaxed ) )
+		, requestedPowerProfile( idJobPowerProfile::AUTO )
+		, resolvedPowerProfile( idJobPowerProfile::PERFORMANCE )
 		, foregroundWorkers( 0 )
 		, backgroundWorkers( 0 )
 		, initialized( false )
@@ -879,7 +1060,11 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		, frameContinuationsTriggeredMetric( 0 )
 		, frameInlineFallbacksMetric( 0 )
 		, frameSpinHitsMetric( 0 )
-		, frameCallerHelpRunsMetric( 0 ) {
+		, frameCallerHelpRunsMetric( 0 )
+		, timelineReadyAtomic( false )
+		, timelineEnabledAtomic( false )
+		, timelineGeneration( 1 )
+		, timelineEventsRecordedMetric( 0 ) {
 	}
 
 	void ResetFrameSchedulerLocked() {
@@ -945,6 +1130,15 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		frameInlineFallbacksMetric.store( 0, std::memory_order_relaxed );
 		frameSpinHitsMetric.store( 0, std::memory_order_relaxed );
 		frameCallerHelpRunsMetric.store( 0, std::memory_order_relaxed );
+
+		timelineGeneration.fetch_add( 1, std::memory_order_release );
+		timelineEventsRecordedMetric.store( 0, std::memory_order_relaxed );
+		{
+			std::lock_guard<std::mutex> tlLock( timelineInitMutex );
+			if ( timelineReadyAtomic.load( std::memory_order_acquire ) && timelineBuffers != nullptr ) {
+				StampWorkerTimelineNames();
+			}
+		}
 
 		// Allocate cache-line-aligned per-worker and external-thread scratch slabs.
 		{
@@ -1033,9 +1227,420 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		tl_jobIdentity.isWorker = false;
 		tl_jobIdentity.hasSlot = true;
 		tl_jobIdentity.ownsExternalBit = true;
+		tl_jobIdentity.threadNameStampedEpoch = 0;
 		outSlot = assignedSlot;
 		outWorkerIndex = synchronousAtomic.load( std::memory_order_relaxed ) ? 0u : assignedSlot;
 		return true;
+	}
+
+	void StampWorkerTimelineNames() {
+		if ( timelineBuffers == nullptr ) {
+			return;
+		}
+		for ( unsigned int i = 0; i < MAX_TIMELINE_SLOTS; ++i ) {
+			if ( i < workerSlotCount ) {
+				const bool isFg = ( i < foregroundWorkers );
+				char buf[24];
+				std::snprintf( buf, sizeof( buf ), isFg ? "FG-%u" : "BG-%u",
+					isFg ? i : ( i - foregroundWorkers ) );
+				timelineBuffers[ i ].SetNameAtomic( buf,
+					static_cast<std::uint8_t>( isFg ? idJobLane::FOREGROUND : idJobLane::BACKGROUND ), 1u );
+			} else {
+				timelineBuffers[ i ].SetNameAtomic( "", static_cast<std::uint8_t>( idJobLane::FOREGROUND ), 0u );
+			}
+		}
+	}
+
+	void EnsureTimelineBuffersAllocated() {
+		if ( timelineReadyAtomic.load( std::memory_order_acquire ) ) {
+			return;
+		}
+		std::lock_guard<std::mutex> sysLock( mutex );
+		std::lock_guard<std::mutex> lock( timelineInitMutex );
+		if ( timelineBuffers == nullptr ) {
+			timelineBuffers.reset( new TimelineSlotBuffer[MAX_TIMELINE_SLOTS] );
+			StampWorkerTimelineNames();
+		}
+		timelineReadyAtomic.store( true, std::memory_order_release );
+	}
+
+	void SetTimelineEnabled( const bool enabled ) {
+		if ( enabled ) {
+			EnsureTimelineBuffersAllocated();
+			timelineEnabledAtomic.store( true, std::memory_order_release );
+		} else {
+			timelineEnabledAtomic.store( false, std::memory_order_release );
+		}
+	}
+
+	void ClearTimeline() {
+		timelineGeneration.fetch_add( 1, std::memory_order_release );
+		timelineEventsRecordedMetric.store( 0, std::memory_order_relaxed );
+	}
+
+	void SetCurrentThreadTimelineName( const char *name ) {
+		if ( name == nullptr ) {
+			tl_jobIdentity.threadName[ 0 ] = '\0';
+			tl_jobIdentity.threadNameStampedEpoch = 0;
+			return;
+		}
+		std::size_t len = 0;
+		while ( len < 23 && name[ len ] != '\0' ) {
+			tl_jobIdentity.threadName[ len ] = name[ len ];
+			++len;
+		}
+		tl_jobIdentity.threadName[ len ] = '\0';
+		tl_jobIdentity.threadNameStampedEpoch = 0;
+		if ( timelineReadyAtomic.load( std::memory_order_acquire ) && timelineBuffers != nullptr ) {
+			unsigned int slotIndex = 0;
+			unsigned int workerIdx = 0;
+			if ( ResolveCallingThreadSlot( slotIndex, workerIdx ) && slotIndex < MAX_TIMELINE_SLOTS ) {
+				const std::uint8_t laneVal = static_cast<std::uint8_t>( tl_jobIdentity.laneIndex );
+				const std::uint8_t workerVal = tl_jobIdentity.isWorker ? 1u : 0u;
+				timelineBuffers[ slotIndex ].SetNameAtomic( tl_jobIdentity.threadName, laneVal, workerVal );
+				tl_jobIdentity.threadNameStampedEpoch = tl_jobIdentity.initEpoch;
+			}
+		}
+	}
+
+	void RecordTimelineSpanPacked( const std::uint64_t name0, const std::uint64_t name1, const std::uint64_t name2,
+		const std::uint8_t category, const std::uint64_t startUs, std::uint64_t endUs,
+		const std::uint8_t flags, const idJobLane laneHint ) {
+		if ( !timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+			return;
+		}
+		if ( !timelineReadyAtomic.load( std::memory_order_acquire ) || timelineBuffers == nullptr ) {
+			return;
+		}
+		unsigned int slotIndex = 0;
+		unsigned int workerIdx = 0;
+		if ( !ResolveCallingThreadSlot( slotIndex, workerIdx ) || slotIndex >= MAX_TIMELINE_SLOTS ) {
+			return;
+		}
+		const bool isWorker = tl_jobIdentity.isWorker;
+		if ( !isWorker && tl_jobIdentity.threadName[ 0 ] != '\0' &&
+			tl_jobIdentity.threadNameStampedEpoch != tl_jobIdentity.initEpoch ) {
+			timelineBuffers[ slotIndex ].SetNameAtomic( tl_jobIdentity.threadName,
+				static_cast<std::uint8_t>( idJobLane::FOREGROUND ), 0u );
+			tl_jobIdentity.threadNameStampedEpoch = tl_jobIdentity.initEpoch;
+		}
+		if ( endUs < startUs ) {
+			endUs = startUs;
+		}
+		const std::uint16_t gen16 = static_cast<std::uint16_t>(
+			timelineGeneration.load( std::memory_order_acquire ) & 0xFFFFu );
+		TimelineSlotBuffer &buf = timelineBuffers[ slotIndex ];
+		const std::uint64_t idx = buf.writeIndex.load( std::memory_order_relaxed );
+		TimelineCell &cell = buf.cells[ static_cast<std::size_t>( idx ) & TIMELINE_EVENTS_MASK ];
+		const std::uint64_t seq = cell.seq.load( std::memory_order_relaxed );
+		cell.seq.store( seq + 1u, std::memory_order_relaxed );
+		std::atomic_thread_fence( std::memory_order_release );
+		cell.startUs.store( startUs, std::memory_order_relaxed );
+		cell.endUs.store( endUs, std::memory_order_relaxed );
+		cell.packedMeta.store(
+			PackTimelineMeta( category, flags, static_cast<std::uint8_t>( laneHint ),
+				isWorker ? 1u : 0u, gen16, static_cast<std::uint16_t>( slotIndex ) ),
+			std::memory_order_relaxed );
+		cell.name0.store( name0, std::memory_order_relaxed );
+		cell.name1.store( name1, std::memory_order_relaxed );
+		cell.name2.store( name2, std::memory_order_relaxed );
+		cell.seq.store( seq + 2u, std::memory_order_release );
+		buf.writeIndex.store( idx + 1u, std::memory_order_release );
+		timelineEventsRecordedMetric.fetch_add( 1, std::memory_order_relaxed );
+	}
+
+	void RecordTimelineSpan( const char *name, const std::uint8_t category,
+		const std::uint64_t startUs, const std::uint64_t endUs, const std::uint8_t flags,
+		const idJobLane laneHint ) {
+		if ( !timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+			return;
+		}
+		std::uint64_t w0 = 0, w1 = 0, w2 = 0;
+		PackInlineName24( ( name != nullptr && name[ 0 ] != '\0' ) ? name : "Span", w0, w1, w2 );
+		RecordTimelineSpanPacked( w0, w1, w2, category, startUs, endUs, flags, laneHint );
+	}
+
+	idJobTimelineSnapshot SnapshotTimelineEvents( jobTimelineEvent_t *outEvents, const std::size_t maxEvents,
+		idJobTimelineThreadInfo *outThreads, const std::size_t maxThreads,
+		std::size_t *outThreadCount, const std::uint64_t windowMicroseconds ) const {
+		idJobTimelineSnapshot snap;
+		snap.captureClockUs = JobClockMicroseconds();
+		snap.totalEventsRecorded = timelineEventsRecordedMetric.load( std::memory_order_relaxed );
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			snap.foregroundWorkers = ( initialized && !config.synchronous ) ? foregroundWorkers : 0u;
+			snap.backgroundWorkers = ( initialized && !config.synchronous ) ? backgroundWorkers : 0u;
+		}
+		if ( outThreadCount != nullptr ) {
+			*outThreadCount = 0;
+		}
+		if ( !timelineReadyAtomic.load( std::memory_order_acquire ) || timelineBuffers == nullptr ) {
+			return snap;
+		}
+
+		const std::uint16_t activeGen16 = static_cast<std::uint16_t>(
+			timelineGeneration.load( std::memory_order_acquire ) & 0xFFFFu );
+		const std::uint64_t cutoffUs = ( windowMicroseconds > 0 && snap.captureClockUs > windowMicroseconds )
+			? ( snap.captureClockUs - windowMicroseconds ) : 0u;
+		const unsigned int activeWorkers = snap.foregroundWorkers + snap.backgroundWorkers;
+
+		std::size_t writtenEvents = 0;
+		std::size_t writtenThreads = 0;
+		bool hasBounds = false;
+
+		// Build scan order: external threads (Main, RenderThread, etc.) first, then
+		// foreground workers, then background workers. Also pre-count slots that have
+		// any recorded events so bounded snapshots (e.g. live TOOL-06 overlay) give
+		// every active thread a fair share instead of letting one chatty worker starve
+		// Main/RenderThread or peer lanes.
+		unsigned int scanOrder[MAX_TIMELINE_SLOTS];
+		std::uint64_t slotEndIdx[MAX_TIMELINE_SLOTS];
+		unsigned int scanCount = 0;
+		unsigned int activeEventSlotCount = 0;
+		for ( unsigned int slot = activeWorkers; slot < MAX_TIMELINE_SLOTS; ++slot ) {
+			scanOrder[ scanCount++ ] = slot;
+		}
+		for ( unsigned int slot = 0; slot < activeWorkers && slot < MAX_TIMELINE_SLOTS; ++slot ) {
+			scanOrder[ scanCount++ ] = slot;
+		}
+		for ( unsigned int si = 0; si < scanCount; ++si ) {
+			const unsigned int slot = scanOrder[ si ];
+			const std::uint64_t endIdx = timelineBuffers[ slot ].writeIndex.load( std::memory_order_acquire );
+			slotEndIdx[ si ] = endIdx;
+			if ( endIdx > 0u ) {
+				activeEventSlotCount++;
+			}
+		}
+
+		unsigned int activeSlotsVisited = 0;
+		for ( unsigned int si = 0; si < scanCount; ++si ) {
+			const unsigned int slot = scanOrder[ si ];
+			const TimelineSlotBuffer &buf = timelineBuffers[ slot ];
+			const std::uint64_t endIdx = slotEndIdx[ si ];
+			const std::uint64_t beginIdx = endIdx > TIMELINE_EVENTS_PER_SLOT ? ( endIdx - TIMELINE_EVENTS_PER_SLOT ) : 0u;
+			bool slotHasEvent = false;
+
+			std::size_t slotEventLimit = TIMELINE_EVENTS_PER_SLOT;
+			if ( endIdx > 0u ) {
+				const unsigned int remainingActiveSlots = ( activeEventSlotCount > activeSlotsVisited )
+					? ( activeEventSlotCount - activeSlotsVisited ) : 1u;
+				activeSlotsVisited++;
+				if ( outEvents != nullptr && maxEvents > 0 ) {
+					const std::size_t remainingEvents = ( maxEvents > writtenEvents ) ? ( maxEvents - writtenEvents ) : 0u;
+					const std::size_t fairShare = ( remainingEvents + remainingActiveSlots - 1u ) / remainingActiveSlots;
+					slotEventLimit = ( std::min )( static_cast<std::size_t>( TIMELINE_EVENTS_PER_SLOT ), fairShare );
+				}
+			}
+
+			std::size_t slotCopied = 0;
+			for ( std::uint64_t rev = endIdx; rev > beginIdx; --rev ) {
+				const std::uint64_t idx = rev - 1u;
+				const TimelineCell &cell = buf.cells[ static_cast<std::size_t>( idx ) & TIMELINE_EVENTS_MASK ];
+				const std::uint64_t s1 = cell.seq.load( std::memory_order_acquire );
+				if ( s1 == 0 || ( s1 & 1u ) != 0u ) {
+					continue;
+				}
+				const std::uint64_t startUs = cell.startUs.load( std::memory_order_relaxed );
+				const std::uint64_t endUs = cell.endUs.load( std::memory_order_relaxed );
+				const std::uint64_t meta = cell.packedMeta.load( std::memory_order_relaxed );
+				const std::uint64_t w0 = cell.name0.load( std::memory_order_relaxed );
+				const std::uint64_t w1 = cell.name1.load( std::memory_order_relaxed );
+				const std::uint64_t w2 = cell.name2.load( std::memory_order_relaxed );
+				std::atomic_thread_fence( std::memory_order_acquire );
+				const std::uint64_t s2 = cell.seq.load( std::memory_order_relaxed );
+				if ( s1 != s2 ) {
+					continue;
+				}
+				const std::uint16_t cellGen = static_cast<std::uint16_t>( ( meta >> 32 ) & 0xFFFFu );
+				if ( cellGen != activeGen16 ) {
+					break;
+				}
+				if ( cutoffUs > 0 && endUs < cutoffUs ) {
+					break;
+				}
+				slotHasEvent = true;
+				if ( outEvents != nullptr ) {
+					if ( writtenEvents >= maxEvents || slotCopied >= slotEventLimit ) {
+						break;
+					}
+					jobTimelineEvent_t &ev = outEvents[ writtenEvents++ ];
+					ev.startUs = startUs;
+					ev.endUs = endUs;
+					ev.category = static_cast<std::uint8_t>( meta & 0xFFu );
+					ev.flags = static_cast<std::uint8_t>( ( meta >> 8 ) & 0xFFu );
+					ev.lane = static_cast<std::uint8_t>( ( meta >> 16 ) & 0xFFu );
+					ev.isWorker = static_cast<std::uint8_t>( ( meta >> 24 ) & 0xFFu );
+					ev.threadSlot = slot;
+					UnpackInlineName24( w0, w1, w2, ev.name );
+					slotCopied++;
+				}
+				if ( !hasBounds ) {
+					snap.minTimestampUs = startUs;
+					snap.maxTimestampUs = endUs;
+					hasBounds = true;
+				} else {
+					if ( startUs < snap.minTimestampUs ) {
+						snap.minTimestampUs = startUs;
+					}
+					if ( endUs > snap.maxTimestampUs ) {
+						snap.maxTimestampUs = endUs;
+					}
+				}
+			}
+
+			if ( outThreads != nullptr && writtenThreads < maxThreads &&
+				( slot < activeWorkers || slotHasEvent ) ) {
+				idJobTimelineThreadInfo &info = outThreads[ writtenThreads++ ];
+				info.threadSlot = slot;
+				std::uint8_t laneVal = 0;
+				std::uint8_t workerVal = ( slot < activeWorkers ) ? 1u : 0u;
+				if ( !buf.ReadNameAtomic( info.name, laneVal, workerVal ) || info.name[ 0 ] == '\0' ) {
+					if ( slot < snap.foregroundWorkers ) {
+						std::snprintf( info.name, sizeof( info.name ), "FG-%u", slot );
+						laneVal = static_cast<std::uint8_t>( idJobLane::FOREGROUND );
+						workerVal = 1u;
+					} else if ( slot < activeWorkers ) {
+						std::snprintf( info.name, sizeof( info.name ), "BG-%u", slot - snap.foregroundWorkers );
+						laneVal = static_cast<std::uint8_t>( idJobLane::BACKGROUND );
+						workerVal = 1u;
+					} else {
+						const unsigned int extIdx = slot - activeWorkers;
+						if ( extIdx == 0 ) {
+							std::snprintf( info.name, sizeof( info.name ), "Main" );
+						} else {
+							std::snprintf( info.name, sizeof( info.name ), "Ext-%u", extIdx );
+						}
+						laneVal = static_cast<std::uint8_t>( idJobLane::FOREGROUND );
+						workerVal = 0u;
+					}
+				}
+				info.lane = ( laneVal == static_cast<std::uint8_t>( idJobLane::BACKGROUND ) )
+					? idJobLane::BACKGROUND : idJobLane::FOREGROUND;
+				info.isWorker = ( workerVal != 0u );
+			}
+		}
+
+		if ( outEvents != nullptr && writtenEvents > 1 ) {
+			std::sort( outEvents, outEvents + writtenEvents,
+				[]( const jobTimelineEvent_t &a, const jobTimelineEvent_t &b ) {
+					if ( a.startUs != b.startUs ) {
+						return a.startUs < b.startUs;
+					}
+					if ( a.threadSlot != b.threadSlot ) {
+						return a.threadSlot < b.threadSlot;
+					}
+					return a.endUs < b.endUs;
+				} );
+		}
+
+		snap.eventCount = writtenEvents;
+		if ( outThreadCount != nullptr ) {
+			*outThreadCount = writtenThreads;
+		}
+		return snap;
+	}
+
+	std::string FormatTimelineChromeTraceJson( std::size_t *outEventCount,
+		std::size_t *outThreadCount, std::uint64_t *outSpanMicroseconds ) const {
+		std::vector<jobTimelineEvent_t> events( MAX_TIMELINE_SLOTS * TIMELINE_EVENTS_PER_SLOT );
+		std::array<idJobTimelineThreadInfo, MAX_TIMELINE_SLOTS> threads;
+		std::size_t threadCount = 0;
+		const idJobTimelineSnapshot snap = SnapshotTimelineEvents(
+			events.data(), events.size(), threads.data(), threads.size(), &threadCount, 0 );
+		events.resize( snap.eventCount );
+
+		const std::uint64_t spanUs = ( snap.eventCount > 0 && snap.maxTimestampUs >= snap.minTimestampUs )
+			? ( snap.maxTimestampUs - snap.minTimestampUs ) : 0u;
+		if ( outEventCount != nullptr ) {
+			*outEventCount = snap.eventCount;
+		}
+		if ( outThreadCount != nullptr ) {
+			*outThreadCount = threadCount;
+		}
+		if ( outSpanMicroseconds != nullptr ) {
+			*outSpanMicroseconds = spanUs;
+		}
+
+		std::string json;
+		json.reserve( 1024 + snap.eventCount * 160 + threadCount * 128 );
+		json += "{\"displayTimeUnit\":\"ms\",\"metadata\":{\"engine\":\"openQ4\",\"schema\":\"core20-timeline-v1\",\"fgWorkers\":";
+		json += std::to_string( snap.foregroundWorkers );
+		json += ",\"bgWorkers\":";
+		json += std::to_string( snap.backgroundWorkers );
+		json += "},\"traceEvents\":[";
+
+		bool first = true;
+		auto appendComma = [&]() {
+			if ( !first ) {
+				json.push_back( ',' );
+			}
+			first = false;
+		};
+
+		appendComma();
+		json += "{\"ph\":\"M\",\"pid\":1,\"tid\":0,\"name\":\"process_name\",\"args\":{\"name\":\"openQ4\"}}";
+
+		for ( std::size_t i = 0; i < threadCount; ++i ) {
+			const idJobTimelineThreadInfo &t = threads[ i ];
+			int sortIndex = 90 + static_cast<int>( t.threadSlot );
+			if ( !t.isWorker ) {
+				const std::string_view nameView( t.name );
+				if ( nameView == "Main" ) {
+					sortIndex = 0;
+				} else if ( nameView == "RenderThread" ) {
+					sortIndex = 1;
+				} else {
+					sortIndex = 5 + static_cast<int>( i );
+				}
+			} else if ( t.lane == idJobLane::FOREGROUND ) {
+				sortIndex = 10 + static_cast<int>( t.threadSlot );
+			} else {
+				sortIndex = 50 + static_cast<int>( t.threadSlot );
+			}
+
+			appendComma();
+			json += "{\"ph\":\"M\",\"pid\":1,\"tid\":";
+			json += std::to_string( t.threadSlot + 1u );
+			json += ",\"name\":\"thread_name\",\"args\":{\"name\":\"";
+			AppendJsonEscaped( json, t.name );
+			json += "\"}}";
+
+			appendComma();
+			json += "{\"ph\":\"M\",\"pid\":1,\"tid\":";
+			json += std::to_string( t.threadSlot + 1u );
+			json += ",\"name\":\"thread_sort_index\",\"args\":{\"sort_index\":";
+			json += std::to_string( sortIndex );
+			json += "}}";
+		}
+
+		const std::uint64_t baseUs = ( snap.eventCount > 0 ) ? snap.minTimestampUs : 0u;
+		for ( const jobTimelineEvent_t &ev : events ) {
+			const std::uint64_t relStart = ( ev.startUs >= baseUs ) ? ( ev.startUs - baseUs ) : 0u;
+			const std::uint64_t dur = ( ev.endUs >= ev.startUs ) ? ( ev.endUs - ev.startUs ) : 0u;
+			appendComma();
+			json += "{\"ph\":\"X\",\"pid\":1,\"tid\":";
+			json += std::to_string( ev.threadSlot + 1u );
+			json += ",\"name\":\"";
+			AppendJsonEscaped( json, ev.name[ 0 ] != '\0' ? ev.name : "Job" );
+			json += "\",\"cat\":\"";
+			AppendJsonEscaped( json, idJobTraceCategoryName( ev.category ) );
+			json += "\",\"ts\":";
+			json += std::to_string( relStart );
+			json += ",\"dur\":";
+			json += std::to_string( dur );
+			json += ",\"args\":{\"lane\":\"";
+			json += ( ev.lane == JOB_LANE_BACKGROUND ) ? "bg" : "fg";
+			json += "\",\"stolen\":";
+			json += ( ( ev.flags & JOB_TRACE_FLAG_STOLEN ) != 0u ) ? "true" : "false";
+			json += ",\"callerHelp\":";
+			json += ( ( ev.flags & JOB_TRACE_FLAG_CALLER_HELP ) != 0u ) ? "true" : "false";
+			json += ",\"inline\":";
+			json += ( ( ev.flags & JOB_TRACE_FLAG_INLINE ) != 0u ) ? "true" : "false";
+			json += "}}";
+		}
+
+		json += "]}\n";
+		return json;
 	}
 
 	unsigned int GetCallingWorkerIndexFast() {
@@ -1299,7 +1904,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			} else {
 				// Queue saturation fallback: run inline immediately so work is never dropped.
 				frameInlineFallbacksMetric.fetch_add( 1, std::memory_order_relaxed );
-				ExecuteFrameJobSlot( slotIndex, callerWorkerIdx, !isWorker );
+				ExecuteFrameJobSlot( slotIndex, callerWorkerIdx, !isWorker, false );
 			}
 		}
 
@@ -1349,7 +1954,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		}
 	}
 
-	void ExecuteFrameJobSlot( const std::uint32_t slotIndex, const unsigned int workerIndex, const bool isCallerHelp ) {
+	void ExecuteFrameJobSlot( const std::uint32_t slotIndex, const unsigned int workerIndex,
+		const bool isCallerHelp, const bool wasStolen ) {
 		const FrameJobSlot localJob = frameJobSlots[ slotIndex ];
 		frameJobSlots[ slotIndex ].function = nullptr;
 		frameJobSlots[ slotIndex ].data = nullptr;
@@ -1363,6 +1969,9 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			scratchMark = BeginScratchScope();
 		}
 
+		const bool traceOn = timelineEnabledAtomic.load( std::memory_order_relaxed );
+		const std::uint64_t traceStartUs = traceOn ? JobClockMicroseconds() : 0u;
+
 		bool failed = false;
 		if ( localJob.function != nullptr ) {
 			try {
@@ -1375,6 +1984,28 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				localJob.function( ctx );
 			} catch ( ... ) {
 				failed = true;
+			}
+		}
+
+		if ( traceOn ) {
+			const std::uint64_t traceEndUs = JobClockMicroseconds();
+			std::uint8_t flags = JOB_TRACE_FLAG_NONE;
+			if ( wasStolen ) {
+				flags |= JOB_TRACE_FLAG_STOLEN;
+			}
+			if ( isCallerHelp ) {
+				flags |= JOB_TRACE_FLAG_CALLER_HELP;
+			}
+			std::uint8_t cat = localJob.traceCategory;
+			if ( cat == JOB_TRACE_CAT_JOB_FG && localJob.lane == idJobLane::BACKGROUND ) {
+				cat = JOB_TRACE_CAT_JOB_BG;
+			}
+			if ( localJob.debugName0 != 0u ) {
+				RecordTimelineSpanPacked( localJob.debugName0, localJob.debugName1, localJob.debugName2,
+					cat, traceStartUs, traceEndUs, flags, localJob.lane );
+			} else {
+				RecordTimelineSpan( localJob.lane == idJobLane::BACKGROUND ? "BgJob" : "FrameJob",
+					cat, traceStartUs, traceEndUs, flags, localJob.lane );
 			}
 		}
 
@@ -1451,6 +2082,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			if ( scopeScratch ) {
 				scratchMark = BeginScratchScope();
 			}
+			const bool traceOn = timelineEnabledAtomic.load( std::memory_order_relaxed );
+			const std::uint64_t traceStartUs = traceOn ? JobClockMicroseconds() : 0u;
 			bool failed = false;
 			try {
 				idFrameJobContext ctx;
@@ -1462,6 +2095,16 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				jobs[ i ].function( ctx );
 			} catch ( ... ) {
 				failed = true;
+			}
+			if ( traceOn ) {
+				const std::uint64_t traceEndUs = JobClockMicroseconds();
+				const char *label = ( jobs[ i ].debugName != nullptr && jobs[ i ].debugName[ 0 ] != '\0' )
+					? jobs[ i ].debugName : "InlineJob";
+				std::uint8_t cat = jobs[ i ].traceCategory;
+				if ( cat == JOB_TRACE_CAT_JOB_FG && lane == idJobLane::BACKGROUND ) {
+					cat = JOB_TRACE_CAT_JOB_BG;
+				}
+				RecordTimelineSpan( label, cat, traceStartUs, traceEndUs, JOB_TRACE_FLAG_INLINE, lane );
 			}
 			if ( scopeScratch ) {
 				EndScratchScope( scratchMark );
@@ -1542,6 +2185,14 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				slot.counterIndex = counterIndex;
 				slot.nextContinuation = CONTINUATION_EMPTY;
 				slot.lane = lane;
+				slot.traceCategory = jobs[ i ].traceCategory;
+				if ( timelineEnabledAtomic.load( std::memory_order_relaxed ) && jobs[ i ].debugName != nullptr ) {
+					PackInlineName24( jobs[ i ].debugName, slot.debugName0, slot.debugName1, slot.debugName2 );
+				} else {
+					slot.debugName0 = 0;
+					slot.debugName1 = 0;
+					slot.debugName2 = 0;
+				}
 
 				if ( TryPushFrameJobSlot( slotIndex, lane ) ) {
 					pushedCount++;
@@ -1691,6 +2342,14 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			slot.counterIndex = outCounterIndex;
 			slot.nextContinuation = CONTINUATION_EMPTY;
 			slot.lane = lane;
+			slot.traceCategory = jobs[ i ].traceCategory;
+			if ( timelineEnabledAtomic.load( std::memory_order_relaxed ) && jobs[ i ].debugName != nullptr ) {
+				PackInlineName24( jobs[ i ].debugName, slot.debugName0, slot.debugName1, slot.debugName2 );
+			} else {
+				slot.debugName0 = 0;
+				slot.debugName1 = 0;
+				slot.debugName2 = 0;
+			}
 			if ( chainHead == CONTINUATION_EMPTY ) {
 				chainHead = slotIndex;
 				chainTail = slotIndex;
@@ -1766,6 +2425,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		const bool isWorker = IsCurrentThreadWorker();
 		std::uint32_t localRng = 0xA511E9B3u ^ ( callerWorkerIdx * 0x9E3779B9u );
 		const unsigned int spinBudgetUs = config.frameSpinMicroseconds;
+		const bool traceOn = timelineEnabledAtomic.load( std::memory_order_relaxed );
+		const std::uint64_t waitTraceStartUs = traceOn ? JobClockMicroseconds() : 0u;
 
 		while ( slot.generation.load( std::memory_order_acquire ) == gen &&
 			!slot.completed.load( std::memory_order_acquire ) ) {
@@ -1775,7 +2436,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				if ( wasStolen ) {
 					frameJobsStolenMetric.fetch_add( 1, std::memory_order_relaxed );
 				}
-				ExecuteFrameJobSlot( stolenSlot, callerWorkerIdx, !isWorker );
+				ExecuteFrameJobSlot( stolenSlot, callerWorkerIdx, !isWorker, wasStolen );
 				continue;
 			}
 
@@ -1823,6 +2484,14 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			frameCounterWaiters.fetch_sub( 1, std::memory_order_relaxed );
 		}
 
+		if ( traceOn ) {
+			const std::uint64_t waitTraceEndUs = JobClockMicroseconds();
+			if ( waitTraceEndUs > waitTraceStartUs ) {
+				RecordTimelineSpan( "CounterWait", JOB_TRACE_CAT_WAIT,
+					waitTraceStartUs, waitTraceEndUs, JOB_TRACE_FLAG_NONE, preferredLane );
+			}
+		}
+
 		if ( releaseAfterWait ) {
 			ReleaseCounter( counter );
 		}
@@ -1857,13 +2526,16 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 	}
 
 	void ParallelForFrame( const int count, const idFrameJobFunction function, void *data,
-		const int minGrain, const idJobLane lane ) {
+		const int minGrain, const idJobLane lane,
+		const char *debugName = nullptr, const std::uint8_t traceCategory = JOB_TRACE_CAT_JOB_FG ) {
 		if ( count <= 0 || function == nullptr ) {
 			return;
 		}
 		const int grain = minGrain > 1 ? minGrain : 1;
 		const int totalChunks = 1 + ( count - 1 ) / grain;
 		const bool scopeScratch = ( lane == idJobLane::BACKGROUND );
+		const std::uint8_t resolvedCat = ( traceCategory == JOB_TRACE_CAT_JOB_FG && lane == idJobLane::BACKGROUND )
+			? static_cast<std::uint8_t>( JOB_TRACE_CAT_JOB_BG ) : traceCategory;
 
 		const bool syncMode = !initializedAtomic.load( std::memory_order_acquire ) ||
 			synchronousAtomic.load( std::memory_order_acquire ) ||
@@ -1871,6 +2543,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			workerSlotCount == 0;
 		if ( syncMode || totalChunks <= 1 ) {
 			const unsigned int workerIdx = GetCallingWorkerIndexFast();
+			const bool traceOn = timelineEnabledAtomic.load( std::memory_order_relaxed );
+			const std::uint64_t traceStartUs = traceOn ? JobClockMicroseconds() : 0u;
 			frameJobsSubmittedMetric.fetch_add( static_cast<std::uint64_t>( totalChunks ), std::memory_order_relaxed );
 			for ( std::int64_t start = 0; start < count; start += grain ) {
 				const int end = static_cast<int>( ( std::min )( start + grain, static_cast<std::int64_t>( count ) ) );
@@ -1898,6 +2572,11 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				if ( failed ) {
 					frameJobsFailedMetric.fetch_add( 1, std::memory_order_relaxed );
 				}
+			}
+			if ( traceOn ) {
+				const std::uint64_t traceEndUs = JobClockMicroseconds();
+				RecordTimelineSpan( ( debugName != nullptr && debugName[ 0 ] != '\0' ) ? debugName : "ParallelFor",
+					resolvedCat, traceStartUs, traceEndUs, JOB_TRACE_FLAG_INLINE, lane );
 			}
 			return;
 		}
@@ -1963,7 +2642,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		std::array<idFrameJobDesc, MAX_JOB_WORKERS> descs;
 		for ( unsigned int i = 0; i < dispatchCount; ++i ) {
-			descs[ i ] = idFrameJobDesc( chunkWorker, &state, 0, count );
+			descs[ i ] = idFrameJobDesc( chunkWorker, &state, 0, count, debugName, resolvedCat );
 		}
 
 		const idJobCounter counter = SubmitFrameJobs( descs.data(), dispatchCount, lane );
@@ -1980,6 +2659,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 
 		// Caller immediately participates in chunk claiming alongside workers.
 		const unsigned int callerWorkerIdx = GetCallingWorkerIndexFast();
+		const bool traceOn = timelineEnabledAtomic.load( std::memory_order_relaxed );
+		const std::uint64_t callerStartUs = traceOn ? JobClockMicroseconds() : 0u;
 		idFrameJobContext callerCtx;
 		callerCtx.data = &state;
 		callerCtx.rangeStart = 0;
@@ -1987,6 +2668,11 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		callerCtx.workerIndex = callerWorkerIdx;
 		callerCtx.laneIndex = static_cast<unsigned int>( lane );
 		chunkWorker( callerCtx );
+		if ( traceOn ) {
+			const std::uint64_t callerEndUs = JobClockMicroseconds();
+			RecordTimelineSpan( ( debugName != nullptr && debugName[ 0 ] != '\0' ) ? debugName : "ParallelFor",
+				resolvedCat, callerStartUs, callerEndUs, JOB_TRACE_FLAG_CALLER_HELP, lane );
+		}
 	}
 
 	bool DependenciesReadyLocked( const idJobListState &list ) const {
@@ -2251,7 +2937,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				if ( wasStolen ) {
 					frameJobsStolenMetric.fetch_add( 1, std::memory_order_relaxed );
 				}
-				ExecuteFrameJobSlot( frameSlot, workerIndex, false );
+				ExecuteFrameJobSlot( frameSlot, workerIndex, false, wasStolen );
 				hadRecentFrameWork = ( lane == idJobLane::FOREGROUND );
 				continue;
 			}
@@ -2278,7 +2964,12 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 					} catch ( ... ) {
 						failed = true;
 					}
-					const std::uint64_t elapsed = JobClockMicroseconds() - start;
+					const std::uint64_t end = JobClockMicroseconds();
+					const std::uint64_t elapsed = end - start;
+					if ( timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+						RecordTimelineSpan( work.list != nullptr ? work.list->name.c_str() : "JobList",
+							JOB_TRACE_CAT_JOB_BG, start, end, JOB_TRACE_FLAG_NONE, lane );
+					}
 					EndScratchScope( scratchMark );
 
 					std::lock_guard<std::mutex> lock( mutex );
@@ -2303,7 +2994,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 							if ( wasStolen ) {
 								frameJobsStolenMetric.fetch_add( 1, std::memory_order_relaxed );
 							}
-							ExecuteFrameJobSlot( frameSlot, workerIndex, false );
+							ExecuteFrameJobSlot( frameSlot, workerIndex, false, wasStolen );
 							caughtFrameWork = true;
 							break;
 						}
@@ -2368,7 +3059,12 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			} catch ( ... ) {
 				failed = true;
 			}
-			const std::uint64_t elapsed = JobClockMicroseconds() - start;
+			const std::uint64_t end = JobClockMicroseconds();
+			const std::uint64_t elapsed = end - start;
+			if ( timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+				RecordTimelineSpan( work.list != nullptr ? work.list->name.c_str() : "JobList",
+					JOB_TRACE_CAT_JOB_BG, start, end, JOB_TRACE_FLAG_NONE, lane );
+			}
 			EndScratchScope( scratchMark );
 
 			std::lock_guard<std::mutex> lock( mutex );
@@ -2474,7 +3170,12 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			} catch ( ... ) {
 				failed = true;
 			}
-			const std::uint64_t elapsed = JobClockMicroseconds() - start;
+			const std::uint64_t end = JobClockMicroseconds();
+			const std::uint64_t elapsed = end - start;
+			if ( timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+				RecordTimelineSpan( list != nullptr ? list->name.c_str() : "JobList",
+					JOB_TRACE_CAT_JOB_BG, start, end, JOB_TRACE_FLAG_INLINE, idJobLane::BACKGROUND );
+			}
 			EndScratchScope( scratchMark );
 			std::lock_guard<std::mutex> lock( mutex );
 			list->executionTimeMicroseconds += elapsed;
@@ -2608,6 +3309,23 @@ idJobCancellationToken::operator bool() const {
 	return flag != nullptr;
 }
 
+idJobTimelineThreadInfo::idJobTimelineThreadInfo()
+	: threadSlot( 0 )
+	, lane( idJobLane::FOREGROUND )
+	, isWorker( false ) {
+	name[ 0 ] = '\0';
+}
+
+idJobTimelineSnapshot::idJobTimelineSnapshot()
+	: captureClockUs( 0 )
+	, minTimestampUs( 0 )
+	, maxTimestampUs( 0 )
+	, totalEventsRecorded( 0 )
+	, foregroundWorkers( 0 )
+	, backgroundWorkers( 0 )
+	, eventCount( 0 ) {
+}
+
 idJobCpuTopology::idJobCpuTopology()
 	: totalLogicalCores( 1 )
 	, performanceCores( 1 )
@@ -2623,7 +3341,10 @@ idJobSystemConfig::idJobSystemConfig()
 	, backgroundWorkers( 0 )
 	, frameSpinMicroseconds( DEFAULT_FRAME_SPIN_MICROSECONDS )
 	, scratchBytesPerWorker( DEFAULT_SCRATCH_BYTES_PER_WORKER )
-	, enableHybridQoS( true ) {
+	, enableHybridQoS( true )
+	, powerProfile( idJobPowerProfile::AUTO )
+	, isHandheldHost( false )
+	, isLowPowerHost( false ) {
 }
 
 idJobListMetrics::idJobListMetrics()
@@ -2676,7 +3397,12 @@ idJobSystemMetrics::idJobSystemMetrics()
 	, scratchPeakBytes( 0 )
 	, foregroundWorkers( 0 )
 	, backgroundWorkers( 0 )
-	, topology() {
+	, topology()
+	, requestedPowerProfile( idJobPowerProfile::AUTO )
+	, resolvedPowerProfile( idJobPowerProfile::PERFORMANCE )
+	, effectiveSpinMicroseconds( DEFAULT_FRAME_SPIN_MICROSECONDS )
+	, timelineEnabled( false )
+	, timelineEventsRecorded( 0 ) {
 }
 
 idJobSystem::idJobSystem()
@@ -2711,6 +3437,12 @@ bool idJobSystem::Initialize( const idJobSystemConfig &requestedConfig ) {
 
 	idJobSystemConfig resolved = requestedConfig;
 	const idJobCpuTopology topo = DetectCpuTopologyInternal();
+	const idJobPowerProfile requestedProfile = resolved.powerProfile;
+	const idJobPowerProfile resolvedProfile = ResolvePowerProfileConfig(
+		resolved,
+		topo,
+		static_cast<int>( requestedConfig.workerThreads ),
+		static_cast<int>( requestedConfig.frameSpinMicroseconds ) );
 	if ( !resolved.synchronous ) {
 		if ( resolved.workerThreads == 0 ) {
 			if ( resolved.foregroundWorkers > 0 || resolved.backgroundWorkers > 0 ) {
@@ -2745,6 +3477,8 @@ bool idJobSystem::Initialize( const idJobSystemConfig &requestedConfig ) {
 
 	impl->config = resolved;
 	impl->topology = topo;
+	impl->requestedPowerProfile = requestedProfile;
+	impl->resolvedPowerProfile = resolvedProfile;
 	impl->foregroundWorkers = fgWorkers;
 	impl->backgroundWorkers = bgWorkers;
 
@@ -2769,6 +3503,9 @@ bool idJobSystem::Initialize( const idJobSystemConfig &requestedConfig ) {
 	impl->metrics.backgroundWorkers = impl->backgroundWorkers;
 	impl->metrics.scratchBytesPerWorker = impl->scratchBytesPerSlot;
 	impl->metrics.topology = impl->topology;
+	impl->metrics.requestedPowerProfile = impl->requestedPowerProfile;
+	impl->metrics.resolvedPowerProfile = impl->resolvedPowerProfile;
+	impl->metrics.effectiveSpinMicroseconds = impl->config.frameSpinMicroseconds;
 	impl->metrics.accepting = true;
 	impl->accepting = true;
 	impl->stopping = false;
@@ -2976,6 +3713,11 @@ idJobSystemMetrics idJobSystem::GetMetrics() const {
 	snapshot.synchronous = impl->config.synchronous;
 	snapshot.accepting = impl->accepting;
 	snapshot.topology = impl->topology;
+	snapshot.requestedPowerProfile = impl->requestedPowerProfile;
+	snapshot.resolvedPowerProfile = impl->resolvedPowerProfile;
+	snapshot.effectiveSpinMicroseconds = impl->config.frameSpinMicroseconds;
+	snapshot.timelineEnabled = impl->timelineEnabledAtomic.load( std::memory_order_acquire );
+	snapshot.timelineEventsRecorded = impl->timelineEventsRecordedMetric.load( std::memory_order_relaxed );
 
 	snapshot.frameJobsSubmitted = impl->frameJobsSubmittedMetric.load( std::memory_order_relaxed );
 	snapshot.frameJobsExecuted = impl->frameJobsExecutedMetric.load( std::memory_order_relaxed );
@@ -3057,11 +3799,11 @@ void idJobSystem::ReleaseCounter( const idJobCounter counter ) {
 }
 
 void idJobSystem::ParallelForFrame( const int count, const idFrameJobFunction function, void *data,
-		const int minGrain, const idJobLane lane ) {
+		const int minGrain, const idJobLane lane, const char *debugName, const std::uint8_t traceCategory ) {
 	if ( impl == nullptr ) {
 		return;
 	}
-	impl->ParallelForFrame( count, function, data, minGrain, lane );
+	impl->ParallelForFrame( count, function, data, minGrain, lane, debugName, traceCategory );
 }
 
 void *idJobSystem::AllocFrameScratch( const std::size_t bytes, const std::size_t alignment ) {
@@ -3092,6 +3834,74 @@ void idJobSystem::ResetFrameScratch() {
 	impl->scratchGeneration.fetch_add( 1, std::memory_order_release );
 }
 
+void idJobSystem::SetTimelineEnabled( const bool enabled ) {
+	if ( impl == nullptr ) {
+		return;
+	}
+	impl->SetTimelineEnabled( enabled );
+}
+
+bool idJobSystem::IsTimelineEnabled() const {
+	return impl != nullptr && impl->timelineEnabledAtomic.load( std::memory_order_relaxed );
+}
+
+void idJobSystem::ClearTimeline() {
+	if ( impl == nullptr ) {
+		return;
+	}
+	impl->ClearTimeline();
+}
+
+std::uint64_t idJobSystem::GetTimelineClockMicroseconds() const {
+	return JobClockMicroseconds();
+}
+
+void idJobSystem::SetCurrentThreadTimelineName( const char *name ) {
+	if ( impl == nullptr ) {
+		return;
+	}
+	impl->SetCurrentThreadTimelineName( name );
+}
+
+void idJobSystem::RecordTimelineSpan( const char *name, const std::uint8_t category,
+		const std::uint64_t startUs, const std::uint64_t endUs, const std::uint8_t flags ) {
+	if ( impl == nullptr || !impl->timelineEnabledAtomic.load( std::memory_order_relaxed ) ) {
+		return;
+	}
+	const idJobLane laneHint = ( tl_jobIdentity.laneIndex == static_cast<unsigned int>( idJobLane::BACKGROUND ) )
+		? idJobLane::BACKGROUND : idJobLane::FOREGROUND;
+	impl->RecordTimelineSpan( name, category, startUs, endUs, flags, laneHint );
+}
+
+idJobTimelineSnapshot idJobSystem::SnapshotTimelineEvents( jobTimelineEvent_t *outEvents, const std::size_t maxEvents,
+		idJobTimelineThreadInfo *outThreads, const std::size_t maxThreads,
+		std::size_t *outThreadCount, const std::uint64_t windowMicroseconds ) const {
+	if ( impl == nullptr ) {
+		if ( outThreadCount != nullptr ) {
+			*outThreadCount = 0;
+		}
+		return idJobTimelineSnapshot();
+	}
+	return impl->SnapshotTimelineEvents( outEvents, maxEvents, outThreads, maxThreads, outThreadCount, windowMicroseconds );
+}
+
+std::string idJobSystem::FormatTimelineChromeTraceJson( std::size_t *outEventCount,
+		std::size_t *outThreadCount, std::uint64_t *outSpanMicroseconds ) const {
+	if ( impl == nullptr ) {
+		if ( outEventCount != nullptr ) {
+			*outEventCount = 0;
+		}
+		if ( outThreadCount != nullptr ) {
+			*outThreadCount = 0;
+		}
+		if ( outSpanMicroseconds != nullptr ) {
+			*outSpanMicroseconds = 0;
+		}
+		return "{\"displayTimeUnit\":\"ms\",\"traceEvents\":[]}\n";
+	}
+	return impl->FormatTimelineChromeTraceJson( outEventCount, outThreadCount, outSpanMicroseconds );
+}
+
 unsigned int idJobSystem::ResolveWorkerThreadCount( const int requestedThreads ) {
 	if ( requestedThreads > 0 ) {
 		return ( std::min )( static_cast<unsigned int>( requestedThreads ), MAX_JOB_WORKERS );
@@ -3105,6 +3915,87 @@ unsigned int idJobSystem::ResolveWorkerThreadCount( const int requestedThreads )
 
 idJobCpuTopology idJobSystem::DetectCpuTopology() {
 	return DetectCpuTopologyInternal();
+}
+
+idJobPowerProfile idJobSystem::ResolvePowerProfileConfig( idJobSystemConfig &config,
+		const idJobCpuTopology &topology, const int requestedThreads, const int requestedSpinUs ) {
+	idJobPowerProfile effective = config.powerProfile;
+	if ( effective == idJobPowerProfile::AUTO ) {
+		effective = ( config.isHandheldHost || config.isLowPowerHost )
+			? idJobPowerProfile::POWERSAVE
+			: idJobPowerProfile::PERFORMANCE;
+	}
+
+	const unsigned int clampedSpin = requestedSpinUs <= 0
+		? 0u
+		: ( std::min )( static_cast<unsigned int>( requestedSpinUs ), MAX_FRAME_SPIN_MICROSECONDS );
+	const unsigned int totalCores = topology.totalLogicalCores > 0 ? topology.totalLogicalCores : 1u;
+	const bool hasExplicitSplit = ( config.foregroundWorkers > 0 || config.backgroundWorkers > 0 );
+
+	if ( effective == idJobPowerProfile::POWERSAVE ) {
+		// Handheld / battery / Steam Deck budget: zero busy-spin burn (immediate CV park),
+		// EcoQoS enabled, and capped automatic worker count unless user explicitly requested threads.
+		config.frameSpinMicroseconds = 0u;
+		config.enableHybridQoS = true;
+		if ( !config.synchronous && requestedThreads <= 0 && !hasExplicitSplit ) {
+			unsigned int capped = ( totalCores <= 2u ) ? 1u : ( std::max )( 2u, totalCores / 2u );
+			if ( capped > 4u ) {
+				capped = 4u;
+			}
+			if ( capped >= totalCores && totalCores > 1u ) {
+				capped = totalCores - 1u;
+			}
+			config.workerThreads = ( std::min )( capped, MAX_JOB_WORKERS );
+		}
+	} else if ( effective == idJobPowerProfile::BALANCED ) {
+		config.frameSpinMicroseconds = ( std::min )( clampedSpin, 15u );
+		config.enableHybridQoS = true;
+		if ( !config.synchronous && requestedThreads <= 0 && !hasExplicitSplit ) {
+			unsigned int balanced = ( totalCores <= 2u ) ? 1u
+				: ( totalCores >= 8u ? ( totalCores - 2u ) : ( totalCores - 1u ) );
+			if ( balanced > MAX_JOB_WORKERS ) {
+				balanced = MAX_JOB_WORKERS;
+			}
+			config.workerThreads = balanced;
+		}
+	} else {
+		config.frameSpinMicroseconds = clampedSpin;
+		if ( !config.synchronous && requestedThreads <= 0 && !hasExplicitSplit && config.workerThreads == 0 ) {
+			const unsigned int autoWorkers = ( totalCores <= 1u ) ? 1u : ( totalCores - 1u );
+			config.workerThreads = ( std::min )( autoWorkers, MAX_JOB_WORKERS );
+		}
+	}
+
+	return effective;
+}
+
+bool idJobSystem::ParsePowerProfileName( const char *name, idJobPowerProfile &outProfile ) {
+	if ( name == nullptr || name[ 0 ] == '\0' ) {
+		outProfile = idJobPowerProfile::AUTO;
+		return false;
+	}
+	std::string lower;
+	for ( const unsigned char *p = reinterpret_cast<const unsigned char *>( name ); *p != '\0'; ++p ) {
+		lower.push_back( static_cast<char>( std::tolower( *p ) ) );
+	}
+	if ( lower == "auto" || lower == "default" || lower == "0" ) {
+		outProfile = idJobPowerProfile::AUTO;
+		return true;
+	}
+	if ( lower == "performance" || lower == "perf" || lower == "desktop" || lower == "1" ) {
+		outProfile = idJobPowerProfile::PERFORMANCE;
+		return true;
+	}
+	if ( lower == "balanced" || lower == "2" ) {
+		outProfile = idJobPowerProfile::BALANCED;
+		return true;
+	}
+	if ( lower == "powersave" || lower == "power" || lower == "handheld" || lower == "battery" || lower == "lowpower" || lower == "3" ) {
+		outProfile = idJobPowerProfile::POWERSAVE;
+		return true;
+	}
+	outProfile = idJobPowerProfile::AUTO;
+	return false;
 }
 
 idJobList::idJobList( const std::shared_ptr<idJobListState> &state_ )
@@ -3298,6 +4189,30 @@ const char *idJobSubmitResultName( const idJobSubmitResult result ) {
 		case idJobSubmitResult::SYSTEM_UNAVAILABLE: return "system-unavailable";
 	}
 	return "unknown";
+}
+
+const char *idJobPowerProfileName( const idJobPowerProfile profile ) {
+	switch ( profile ) {
+		case idJobPowerProfile::AUTO: return "auto";
+		case idJobPowerProfile::PERFORMANCE: return "performance";
+		case idJobPowerProfile::BALANCED: return "balanced";
+		case idJobPowerProfile::POWERSAVE: return "powersave";
+	}
+	return "unknown";
+}
+
+const char *idJobTraceCategoryName( const std::uint8_t category ) {
+	switch ( category ) {
+		case JOB_TRACE_CAT_JOB_FG: return "job.fg";
+		case JOB_TRACE_CAT_JOB_BG: return "job.bg";
+		case JOB_TRACE_CAT_WAIT: return "job.wait";
+		case JOB_TRACE_CAT_FRAME: return "engine.frame";
+		case JOB_TRACE_CAT_RENDER: return "render";
+		case JOB_TRACE_CAT_VULKAN: return "vulkan";
+		case JOB_TRACE_CAT_SIM: return "sim";
+		case JOB_TRACE_CAT_BSE: return "bse";
+		default: return "other";
+	}
 }
 
 idJobSystem jobSystem;

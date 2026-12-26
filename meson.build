@@ -1212,6 +1212,22 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_timeline_profiler_test = executable(
+    'openq4-timeline-profiler-test',
+    files(
+      'tools/tests/native/TimelineProfilerTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-timeline-profiler',
+    openq4_timeline_profiler_test,
+    timeout: 30,
+  )
+
   openq4_simd_blend_joints_test = executable(
     'openq4-simd-blend-joints-test',
     files('tools/tests/native/SimdBlendJointsTest.cpp'),
@@ -3771,6 +3787,66 @@ endif
 bse_cpp_args = shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args
 bse_c_args = shared_c_args
 bse_library = disabler()
+
+if get_option('build_native_tests')
+  # Permanent real-src/cm concurrent stress test (CORE-16 / CORE-20): links the
+  # production CollisionModel query TUs + idJobSystem directly so MSVC, Linux
+  # GCC/Clang, ASan+UBSan, and TSan all validate real collision thread-safety.
+  openq4_cm_real_parallel_test = executable(
+    'openq4-cm-real-parallel-test',
+    [
+      files(
+        'tools/tests/native/CollisionModelRealParallelTest.cpp',
+        'src/cm/CollisionModel.cpp',
+        'src/cm/CollisionModel_contacts.cpp',
+        'src/cm/CollisionModel_contents.cpp',
+        'src/cm/CollisionModel_debug.cpp',
+        'src/cm/CollisionModel_rotate.cpp',
+        'src/cm/CollisionModel_trace.cpp',
+        'src/cm/CollisionModel_translate.cpp',
+        'src/framework/ParallelJobSystem.cpp',
+        'src/idlib/Dict.cpp',
+        'src/idlib/Heap.cpp',
+        'src/idlib/Lexer.cpp',
+        'src/idlib/Lib.cpp',
+        'src/idlib/Parser.cpp',
+        'src/idlib/Str.cpp',
+        'src/idlib/Timer.cpp',
+        'src/idlib/Token.cpp',
+        'src/idlib/bv/Bounds.cpp',
+        'src/idlib/containers/HashIndex.cpp',
+        'src/idlib/geometry/JointTransform.cpp',
+        'src/idlib/geometry/TraceModel.cpp',
+        'src/idlib/geometry/Winding.cpp',
+        'src/idlib/hashing/CRC32.cpp',
+        'src/idlib/math/Angles.cpp',
+        'src/idlib/math/Math.cpp',
+        'src/idlib/math/Matrix.cpp',
+        'src/idlib/math/Plane.cpp',
+        'src/idlib/math/Pluecker.cpp',
+        'src/idlib/math/Polynomial.cpp',
+        'src/idlib/math/Quat.cpp',
+        'src/idlib/math/Rotation.cpp',
+        'src/idlib/math/Simd.cpp',
+        'src/idlib/math/Simd_generic.cpp',
+        'src/idlib/math/Simd_SSE2.cpp',
+        'src/idlib/math/Simd_NEON.cpp',
+        'src/idlib/math/Vector.cpp',
+      ),
+      generated_version_header,
+    ],
+    include_directories: [root_include_dir, src_include_dir, src_idlib_include_dir],
+    cpp_args: shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args,
+    cpp_pch: pch_headers,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-cm-real-parallel',
+    openq4_cm_real_parallel_test,
+    timeout: 60,
+  )
+endif
 
 if build_engine
   openq4_dedicated_sources = openq4_engine_sources

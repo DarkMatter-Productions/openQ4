@@ -3147,7 +3147,7 @@ void R_AddLightSurfaces( void ) {
 				batch.items = items.data();
 				batch.useLightScissors = r_useLightScissors.GetBool();
 				batch.useDepthBoundsTest = r_useDepthBoundsTest.GetBool();
-				common->RunFrameParallelFor( numItems, R_ParallelPrepLightSurfacesJob, &batch, 16, JOB_LANE_FOREGROUND );
+				common->RunFrameParallelForNamed( numItems, R_ParallelPrepLightSurfacesJob, &batch, 16, JOB_LANE_FOREGROUND, "LightSurfPrep", JOB_TRACE_CAT_RENDER );
 
 				const bool showLightScissors = r_showLightScissors.GetBool();
 				ptr = &tr.viewDef->viewLights;
@@ -5408,7 +5408,7 @@ static void R_PrewarmDynamicMD5ModelsParallel( viewEntity_t **sortedEntities, in
 
 	// Stage 2 (Parallel Wave 1): multiply joint palettes & hash joints per entity.
 	if ( numPrep >= 16 ) {
-		common->RunFrameParallelFor( numPrep, R_ParallelMd5JointsJob, prepEntities.data(), 4, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( numPrep, R_ParallelMd5JointsJob, prepEntities.data(), 4, JOB_LANE_FOREGROUND, "MD5Joints", JOB_TRACE_CAT_RENDER );
 	} else {
 		idFrameJobContext inlineCtx = { prepEntities.data(), 0, numPrep, 0, 0 };
 		R_ParallelMd5JointsJob( inlineCtx );
@@ -5435,7 +5435,7 @@ static void R_PrewarmDynamicMD5ModelsParallel( viewEntity_t **sortedEntities, in
 	}
 	if ( numMeshWork >= 4 && totalSkinVerts >= 4096 ) {
 		R_RenderThread_SyncFrontEnd( "frame memory" );
-		common->RunFrameParallelFor( numMeshWork, R_ParallelMd5SkinJob, meshWork.Ptr(), 2, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( numMeshWork, R_ParallelMd5SkinJob, meshWork.Ptr(), 2, JOB_LANE_FOREGROUND, "MD5Skin", JOB_TRACE_CAT_RENDER );
 	} else if ( numMeshWork > 0 ) {
 		R_RenderThread_SyncFrontEnd( "frame memory" );
 		idFrameJobContext inlineCtx = { meshWork.Ptr(), 0, numMeshWork, 0, 0 };
@@ -5606,8 +5606,8 @@ void R_AddModelSurfaces( void ) {
 		scissorBatch.lodEntitiesPercent = lodEntitiesPercent;
 		scissorBatch.viewW = viewW;
 		scissorBatch.viewH = viewH;
-		common->RunFrameParallelFor( static_cast<int>( numViewEntities ), R_ParallelEntityScissorJob,
-			&scissorBatch, 64, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( static_cast<int>( numViewEntities ), R_ParallelEntityScissorJob,
+			&scissorBatch, 64, JOB_LANE_FOREGROUND, "EntScissor", JOB_TRACE_CAT_RENDER );
 
 		if ( showEntityScissors && useEntityScissors ) {
 			for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
@@ -5683,8 +5683,8 @@ void R_AddModelSurfaces( void ) {
 			evalBatch.cullMode = r_useCulling.GetInteger();
 			evalBatch.singleSurface = r_singleSurface.GetInteger();
 			evalBatch.disableEntityCulling = R_ShouldDisableEntityCullingForLevelshot();
-			common->RunFrameParallelFor( static_cast<int>( preEvalEntities.size() ),
-				R_ParallelAmbientShaderEvalJob, &evalBatch, 16, JOB_LANE_FOREGROUND );
+			common->RunFrameParallelForNamed( static_cast<int>( preEvalEntities.size() ),
+				R_ParallelAmbientShaderEvalJob, &evalBatch, 16, JOB_LANE_FOREGROUND, "AmbientEval", JOB_TRACE_CAT_RENDER );
 		}
 	}
 

@@ -618,6 +618,7 @@ void	VK_Device_ArmPriorFrameSSAOWait( void );
 bool	VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue );
 void	VK_Device_NoteSSAOComputeWaited( uint64_t value );
 bool	VK_Device_HasUnwaitedSSAOCompute( uint64_t &outValue );
+void	VK_Device_FillProfilerSnapshot( renderProfilerSnapshot_t &out );
 uint64_t VK_Device_LastSSAOComputeValue( void );
 void	VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value );
 void	VK_Device_PrintParallelAndAsyncComputeInfo( bool reset = false );

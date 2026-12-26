@@ -522,10 +522,10 @@ static void R_TTFForEachGlyphBlock( int count, body_t &&body ) {
 		body_t *body;
 	};
 	glyphBlockRunner_t runner = { &body };
-	common->RunFrameParallelFor( count, []( const jobRangeContext_t &ctx ) {
+	common->RunFrameParallelForNamed( count, []( const jobRangeContext_t &ctx ) {
 		glyphBlockRunner_t *r = static_cast<glyphBlockRunner_t *>( ctx.data );
 		( *r->body )( ctx.rangeStart, ctx.rangeEnd );
-	}, &runner, blockGlyphs, JOB_LANE_BACKGROUND );
+	}, &runner, blockGlyphs, JOB_LANE_BACKGROUND, "TTFGlyph", JOB_TRACE_CAT_JOB_BG );
 }
 
 /*

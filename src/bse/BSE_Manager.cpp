@@ -510,7 +510,7 @@ void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* def
 			}
 			bseInParallelEffectWave = false;
 		};
-		common->RunFrameParallelFor( parallelDefs.Num(), jobFn, &batch, 2, JOB_LANE_FOREGROUND );
+		common->RunFrameParallelForNamed( parallelDefs.Num(), jobFn, &batch, 2, JOB_LANE_FOREGROUND, "BSERender", JOB_TRACE_CAT_BSE );
 	} else {
 		for (int i = 0; i < parallelDefs.Num(); ++i) {
 			parallelDefs[i]->dynamicModel = RenderEffect(parallelDefs[i], view);
